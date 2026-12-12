@@ -1405,25 +1405,27 @@ public sealed partial class AgentChatSession : IDisposable
                     {
                         var marked = await NewMarkImagesAsync(live, ct);
                         if (live.Stopping || ct.IsCancellationRequested) break;
-                        raw = await CompleteAsync(async () =>
+                        // Whether it went to build with a mark: a recheck can drop a mark whose frame was cut.
+                        var carriesMarks = CarriesMarks(live.Run, marked);
+                        var mismatches = 0;
+                        raw = await CompleteAsync(async moved =>
                         {
                             // Checked against the live project right before it goes out: an edit made while the request was
-                            // built (a cut marked frame) builds it again from the edited project.
-                            LlmRequest request;
-                            var attempts = 0;
-                            // Whether it went to build with a mark: a recheck can drop a mark whose frame was cut.
-                            var carriesMarks = CarriesMarks(live.Run, marked);
+                            // built (a cut marked frame), or after it was built and before the connector got it, builds it
+                            // again from the edited project. Each network retry starts its count again.
+                            if (!moved) mismatches = 0;
+                            else if (++mismatches == 4) throw new StaleBuildException(carriesMarks);
                             while (true)
                             {
                                 var revision = ProjectRevision;
                                 marked = RecheckMarks(live.Run, marked);
-                                request = await MakeRequestAsync(live.Run, ct);
-                                if (ProjectRevision == revision) break;
+                                var request = await MakeRequestAsync(live.Run, ct);
+                                if (ProjectRevision == revision)
+                                    return (marked.Count > 0 ? request with { Images = marked.Select(picture => picture.Image).ToArray() } : request, revision);
                                 // Still changing after the last allowed rebuild (other turns saving): refused, never sent
                                 // from a stale project.
-                                if (++attempts == 4) throw new StaleBuildException(carriesMarks);
+                                if (++mismatches == 4) throw new StaleBuildException(carriesMarks);
                             }
-                            return marked.Count > 0 ? request with { Images = marked.Select(picture => picture.Image).ToArray() } : request;
                         }, live, ct);
                     }
                     usage.Add(raw.Usage);
@@ -1667,33 +1669,45 @@ public sealed partial class AgentChatSession : IDisposable
         try
         {
             var marked = await NewMarkImagesAsync(live, turnToken);
-            bool keyApproved;
-            string instruction;
             var attempts = 0;
             // Whether it went to build with a mark: a recheck can drop a mark whose frame was cut.
             var carriesMarks = CarriesMarks(live.Run, marked);
+            RawCompletion answer;
             while (true)
             {
-                // Checked against the project the instruction is built from; an edit in between builds it again.
-                var revision = ProjectRevision;
-                marked = RecheckMarks(live.Run, marked);
-                var learnings = LearningsBlock(live.Run.Turn);
-                lock (gate)
+                // Checked against the project the instruction is built from; an edit in between, or before the connector
+                // gets it, builds it again.
+                bool keyApproved;
+                string instruction;
+                long revision;
+                while (true)
                 {
-                    keyApproved = keyApprovedThreads.Contains(ThreadIdLocked);
-                    var aim = AimContext(live.Run);
-                    instruction = prompt.HarnessInstruction(live.Run.Turn, History(live.Run.Turn.Id), aim, SteeringJson(live.Run),
-                        ReviewLevel, ModeLocked == AgentMode.Claude, NotesBlock(live.Run.Turn.Request, aim), project.StyleKit, learnings);
-                    if (projectRevision == revision) break;
-                    // Still changing after the last allowed rebuild: refused, never sent from a stale project.
-                    if (++attempts == 4) throw new StaleBuildException(carriesMarks);
+                    revision = ProjectRevision;
+                    marked = RecheckMarks(live.Run, marked);
+                    var learnings = LearningsBlock(live.Run.Turn);
+                    lock (gate)
+                    {
+                        keyApproved = keyApprovedThreads.Contains(ThreadIdLocked);
+                        var aim = AimContext(live.Run);
+                        instruction = prompt.HarnessInstruction(live.Run.Turn, History(live.Run.Turn.Id), aim, SteeringJson(live.Run),
+                            ReviewLevel, ModeLocked == AgentMode.Claude, NotesBlock(live.Run.Turn.Request, aim), project.StyleKit, learnings);
+                        if (projectRevision == revision) break;
+                        // Still changing after the last allowed rebuild: refused, never sent from a stale project.
+                        if (++attempts == 4) throw new StaleBuildException(carriesMarks);
+                    }
                 }
+                var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
+                    prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
+                    { AgentChatKeyApproved = keyApproved, HarnessConnection = host.Connection };
+                if (marked.Count > 0) request = request with { Images = marked.Select(picture => picture.Image).ToArray() };
+                try
+                {
+                    answer = await SendWithThoughtsAsync(request, live, turnToken, revision);
+                    break;
+                }
+                catch (ProjectMovedException) when (++attempts < 4) { }
+                catch (ProjectMovedException) { throw new StaleBuildException(carriesMarks); }
             }
-            var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
-                prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
-                { AgentChatKeyApproved = keyApproved, HarnessConnection = host.Connection };
-            if (marked.Count > 0) request = request with { Images = marked.Select(picture => picture.Image).ToArray() };
-            var answer = await SendWithThoughtsAsync(request, live, turnToken);
             if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
             return answer;
         }
@@ -1758,7 +1772,7 @@ public sealed partial class AgentChatSession : IDisposable
 
     /// <summary>Sends the step's request, trying again after a network error or timeout. Each attempt builds the request again,
     /// so a mark whose frame was cut during the wait goes without it.</summary>
-    private async Task<RawCompletion> CompleteAsync(Func<Task<LlmRequest>> build, LiveRun live, CancellationToken ct)
+    private async Task<RawCompletion> CompleteAsync(Func<bool, Task<(LlmRequest Request, long Revision)>> build, LiveRun live, CancellationToken ct)
     {
         lock (gate) live.ActiveStep = new(0, null, "connector", null, now());
         RefreshStatusAndNotify();
@@ -1770,11 +1784,12 @@ public sealed partial class AgentChatSession : IDisposable
         }
     }
 
-    private async Task<RawCompletion> CompleteWithRetriesAsync(Func<Task<LlmRequest>> build, LiveRun live, CancellationToken ct)
+    private async Task<RawCompletion> CompleteWithRetriesAsync(Func<bool, Task<(LlmRequest Request, long Revision)>> build, LiveRun live,
+        CancellationToken ct)
     {
         foreach (var seconds in new[] { 2, 8, 30 })
         {
-            try { return await SendWithThoughtsAsync(await build(), live, ct); }
+            try { return await SendBuiltAsync(build, live, ct); }
             catch (LlmException error) when (error.Error.Kind is LlmErrorKind.Network or LlmErrorKind.Timeout)
             {
                 if (live.Stopping) throw new OperationCanceledException();
@@ -1782,15 +1797,40 @@ public sealed partial class AgentChatSession : IDisposable
                 if (live.Stopping) throw new OperationCanceledException();
             }
         }
-        return await SendWithThoughtsAsync(await build(), live, ct);
+        return await SendBuiltAsync(build, live, ct);
     }
 
-    private async Task<RawCompletion> SendWithThoughtsAsync(LlmRequest request, LiveRun live, CancellationToken ct)
+    /// <summary>Builds the request and hands it to the connector. When the project moved after the build and before the
+    /// handoff, it builds again from the edited project (#112).</summary>
+    private async Task<RawCompletion> SendBuiltAsync(Func<bool, Task<(LlmRequest Request, long Revision)>> build, LiveRun live,
+        CancellationToken ct)
+    {
+        var built = await build(false);
+        while (true)
+        {
+            try { return await SendWithThoughtsAsync(built.Request, live, ct, built.Revision); }
+            catch (ProjectMovedException) { built = await build(true); }
+        }
+    }
+
+    /// <summary>Sends a request built at <paramref name="builtAt"/>. The revision is compared and the connector is invoked
+    /// under one lock, so no project update lands between the check and the dispatch (#112); only the network wait runs
+    /// outside it.</summary>
+    private async Task<RawCompletion> SendWithThoughtsAsync(LlmRequest request, LiveRun live, CancellationToken ct, long builtAt)
     {
         var attempt = new object();
-        lock (gate) live.ThoughtAttempt = attempt;
         var context = SynchronizationContext.Current;
-        try { return await connector.SendAsync(request with { OnThought = PublishAsync }, model, ct); }
+        try
+        {
+            Task<RawCompletion> sending;
+            lock (gate)
+            {
+                if (projectRevision != builtAt) throw new ProjectMovedException();
+                live.ThoughtAttempt = attempt;
+                sending = connector.SendAsync(request with { OnThought = PublishAsync }, model, ct);
+            }
+            return await sending;
+        }
         finally
         {
             bool cleared;
@@ -1923,6 +1963,9 @@ public sealed partial class AgentChatSession : IDisposable
 
     /// <summary>A request the project kept changing under, even after the last allowed rebuild: it is refused, never sent
     /// stale (#112).</summary>
+    /// <summary>The project moved after the request was built and before the connector got it: it is built again.</summary>
+    private sealed class ProjectMovedException() : Exception("The project changed before the request went out.");
+
     private sealed class StaleBuildException(bool carriesMarks) : Exception("The project kept changing while the request was built.")
     {
         internal bool CarriesMarks { get; } = carriesMarks;
