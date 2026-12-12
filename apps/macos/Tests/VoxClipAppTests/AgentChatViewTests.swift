@@ -2530,7 +2530,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.provider?.id == replacement.id)
         #expect(chat.turns.last == asked)
         #expect(chat.reviewQuestion?.text == "Open on the result?")
-        #expect(chat.questionReason == nil)
+        #expect(chat.questionReason(for: asked) == nil)
 
         await chat.answer("Yes")
         #expect(await connector.requests.count == 1)
@@ -2554,7 +2554,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         editor.app.chooseModel(other.id, for: provider)
         #expect(chat.turns.last == asked)
         #expect(chat.reviewQuestion?.text == "Open on the result?")
-        #expect(chat.questionReason == nil)
+        #expect(chat.questionReason(for: asked) == nil)
     }
 
     /// #114 round 8: a question ends its turn, so the editor's project holds it ended at once, with its transcript. Leaving
@@ -2568,7 +2568,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         let asked = try #require(editor.project.agentThread?.turns.last)
         #expect(asked.state != .running)
         #expect(asked.completedAt != nil)
-        #expect(asked.summary == "Before I start:")
+        #expect(asked.summary == "Before I start: Open on the result?")
         #expect(chat.liveTurnID == nil)
     }
 
@@ -2876,7 +2876,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         #endif
         undo.redo()
         #expect(editor.project.agentThread?.turns.last == asked)
-        #expect(chat.questionReason == nil)
+        #expect(chat.questionReason(for: asked) == nil)
         await chat.answer("Yes")
         let requests = await connector.requests
         #expect(requests.count == 2)
@@ -2947,21 +2947,175 @@ private struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         await chat.send("Tighten the opening.")
         let asked = try #require(chat.turns.last)
-        #expect(chat.questionReason == nil)
+        #expect(chat.questionReason(for: asked) == nil)
         let first = Task { await chat.answer("Yes") }
         for await _ in entered { break }
-        #expect(chat.questionReason == "Claude is working on a later request.")
+        #expect(chat.questionReason(for: asked) == "A later request came after this question.")
         await chat.answer("No")
         release.yield()
         release.finish()
         await first.value
         #expect(await connector.requests.count == 2)
-        #expect(chat.question?.turnID == asked.id)
+        #expect(chat.question(for: asked) != nil)
         #expect(chat.reviewQuestion == nil)
-        #expect(chat.questionReason == "A later request came after this question.")
+        #expect(chat.questionReason(for: asked) == "A later request came after this question.")
         await chat.answer("No")
         #expect(await connector.requests.count == 2)
         #expect(chat.status == .finished)
+    }
+
+    /// #114 V3: a question belongs to its turn instance. A snapshot from before it is restored, as Undo or Revert does, then
+    /// an unrelated request becomes the new first turn and finishes: no card, no inbox entry, and nothing goes out with
+    /// the question.
+    @Test func anUndoneQuestionLeavesNoCardOnALaterTurnWithItsID() async throws {
+        let connector = ScriptedConnector(replies: [Self.openingQuestion, Self.doneReply])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let before = editor.project
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a question"); return }
+        let asked = try #require(chat.turns.last)
+        // A real request comes at least a millisecond later; the turn instance is its ID and creation time.
+        try await Task.sleep(for: .milliseconds(3))
+        _ = editor.replace(before, name: "Undo", restoringSnapshot: true)
+        #expect(chat.turns.contains { $0.id == asked.id } == false)
+        #expect(chat.reviewQuestion == nil)
+
+        await chat.send("Add a warm music bed.")
+        let reused = try #require(chat.turns.last)
+        #expect(reused.id == asked.id)
+        #expect(await connector.requests.last?.instruction.contains("You asked:") == false)
+        #expect(chat.question(for: reused) == nil)
+        #expect(chat.reviewQuestion == nil)
+        #expect(chat.needsYouCount == chat.waitingReviewRows.count)
+    }
+
+    /// #114 V4: a card answer is an ordinary send of the option with the composer's aim and attachments; the draft stays.
+    /// Through the key approval, the request that goes out carries all of it and the question.
+    @Test func aCardAnswerCarriesTheAimAndAttachmentsThroughTheKeyApproval() async throws {
+        let connector = ScriptedConnector(replies: [Self.openingQuestion, Self.doneReply])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a question"); return }
+        await connector.setSignIn("api_key")
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        let mark = try #require(AgentAim.mark(editor.renderedActiveClipID, seconds: 1, shape: shape, project: editor.project))
+        let clip = try #require(editor.project.edits.clips.first { $0.id == editor.renderedActiveClipID })
+        let other = try #require(editor.project.edits.clips.first { $0.id != clip.id })
+        let words = AgentTurn.Context(kind: .words, clipId: clip.id, startWordId: clip.startWordId, endWordId: clip.startWordId)
+        let second = AgentTurn.Context(kind: .clip, clipId: other.id)
+        chat.aim = mark
+        chat.attachSelection([words], adding: false)
+        chat.attach(second)
+        chat.draft = "A note I'm still writing"
+        await chat.answer("Yes")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected the approval, got \(chat.status)"); return }
+        #expect(chat.draft == "A note I'm still writing")
+        #expect(chat.attachments.isEmpty)
+        #expect(await connector.requests.count == 1)
+
+        await chat.respond(approval, allow: true)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        let instruction = requests.last?.instruction ?? ""
+        #expect(instruction.contains("You asked: “Open on the result?” My answer: Yes"))
+        #expect(instruction.contains("\"kind\":\"mark\""))
+        #expect(instruction.contains("\"kind\":\"words\""))
+        #expect(instruction.contains(other.id))
+        let sent = chat.turns.last?.request
+        #expect(sent?.text == "Yes")
+        #expect(sent?.context == [words, second])
+        #expect(sent?.aim == mark.resolvingMark(in: editor.project))
+    }
+
+    /// #114 V7: while an answer waits for the key approval, the question can't be answered again: the inbox neither shows
+    /// nor counts it, and its card says why.
+    @Test func anAnswerWaitingForApprovalTakesTheQuestionOutOfTheInbox() async throws {
+        let connector = ScriptedConnector(replies: [Self.openingQuestion, Self.doneReply])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a question"); return }
+        let asked = try #require(chat.turns.last)
+        #expect(chat.needsYouCount == chat.waitingReviewRows.count + 1)
+        await connector.setSignIn("api_key")
+        await chat.answer("Yes")
+        guard case .approvalRequired = chat.status else { Issue.record("Expected the approval, got \(chat.status)"); return }
+        #expect(chat.reviewQuestion == nil)
+        #expect(chat.needsYouCount == chat.waitingReviewRows.count)
+        #expect(chat.questionReason(for: asked) != nil)
+        await chat.answer("No")
+        #expect(await connector.requests.count == 1)
+    }
+
+    #if DEBUG
+    /// #114 V8: a question is announced once when it is asked, not again when another connector's session takes it over.
+    @Test func aQuestionIsAnnouncedOnce() async throws {
+        let editor = try open(ScriptedConnector(replies: [Self.openingQuestion]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a question"); return }
+        let asks: (String) -> Bool = { $0.hasSuffix(" asks: Open on the result?") }
+        #expect(editor.announcements.filter(asks).count == 1)
+        let original = chat.provider?.id
+        let others = chat.providers.filter { $0.id != original && AgentChatViewModel.supports($0) }
+        let replacement = try #require(others.first { chat.providerReason($0) == nil })
+        editor.app.connectorOverride = { _ in ScriptedConnector(replies: [Self.doneReply]) }
+        chat.selectProvider(replacement)
+        chat.syncProject()
+        #expect(chat.reviewQuestion != nil)
+        #expect(editor.announcements.filter(asks).count == 1)
+    }
+    #endif
+
+    /// #114 XM3: setting up or switching the AI never detaches a running turn's session. Both wait with the running-turn
+    /// reason, Stop still stops the turn, and its end reaches the editor.
+    @Test func settingUpTheAIDuringARunKeepsItsSession() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let editor = try open(ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released)]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let selected = chat.provider?.id
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        #expect(chat.setUpReason == "Stop the running turn to switch the AI.")
+        chat.switchToClaudeCode()
+        chat.setUp(.claudeCode)
+        #expect(chat.provider?.id == selected)
+        chat.stop()
+        release.yield()
+        release.finish()
+        await running.value
+        #expect(chat.status == .stopped)
+        #expect(editor.project.agentThread?.turns.first { $0.id == turn.id }?.state == .stopped)
+    }
+
+    /// #114 V6: every question keeps its card under its turn. After a second question, the first card stays, disabled with
+    /// its reason, and only the latest one answers.
+    @Test func everyQuestionKeepsItsCard() async throws {
+        let again: JSONValue = .object([
+            "say": .string("Opened on the result."), "done": .bool(false), "calls": .array([]),
+            "question": .object(["text": .string("Louder?"), "answers": .array([.string("Yes"), .string("No")])])])
+        let editor = try open(ScriptedConnector(replies: [Self.openingQuestion, again]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        let first = try #require(chat.turns.last)
+        await chat.answer("Yes")
+        let second = try #require(chat.turns.last)
+        #expect(second.id != first.id)
+        #expect(chat.question(for: first)?.text == "Open on the result?")
+        #expect(chat.questionReason(for: first) == "A later request came after this question.")
+        #expect(chat.question(for: second)?.text == "Louder?")
+        #expect(chat.questionReason(for: second) == nil)
+        #expect(chat.reviewQuestion?.text == "Louder?")
     }
 
     /// #114 T5, round 8: a typed answer with a picture mark, a word selection and a second clip meets the key approval.

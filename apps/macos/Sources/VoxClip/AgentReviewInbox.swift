@@ -135,7 +135,7 @@ extension AgentChatViewModel {
                     Text("Nothing waits on you.").font(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(chat.waitingReviewRows) { row($0) }
-                if let question = chat.reviewQuestion { AgentChatQuestion(chat: chat, question: question, inbox: true) }
+                if let last = chat.turns.last, let question = chat.reviewQuestion { AgentChatQuestion(chat: chat, turn: last, question: question, inbox: true) }
                 Divider()
                 HStack {
                     heading("Safe · Applied", chat.safeReviewRows.count)
@@ -230,6 +230,7 @@ extension AgentChatViewModel {
 
 @MainActor struct AgentChatQuestion: View {
     let chat: AgentChatViewModel
+    let turn: AgentTurn
     let question: AgentChatSession.Question
     var inbox = false
 
@@ -242,7 +243,7 @@ extension AgentChatViewModel {
             }
             ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
                 // An answer is an ordinary request; the card answers only while its turn is the latest (#114 R2, round 8).
-                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.questionReason) {
+                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.questionReason(for: turn)) {
                     Task { await chat.answer(answer) }
                 }
             }

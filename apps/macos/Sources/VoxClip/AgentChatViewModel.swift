@@ -183,25 +183,32 @@ import VoxClipMedia
     /// The aim of the request the session is checking or working on, queued or resumed, so the card's “Revising…” follows
     /// the request actually going out, not the last saved turn (#114 Z11, R8).
     private(set) var workingAim: AgentAim?
-    /// The question the latest question turn asked. Its card sits under that turn, and a session built for another
-    /// connector or model takes it over, so the answer still carries it (#114 round 8).
-    private(set) var question: AgentChatSession.AskedQuestion?
+    /// The question cards of this chat, by turn instance. Each sits under its turn; a session built for another connector or
+    /// model takes them over, so an answer still carries its question (#114 round 9).
+    private(set) var questions: [AgentChatSession.TurnKey: AgentChatSession.Question] = [:]
     /// The turn the session still runs; a restored snapshot keeps only it running (#114 round 7).
     var liveTurnID: String? { session?.liveTurnID }
 
-    /// The question waiting for the creator: its turn is the thread's latest and nothing runs (#114 round 8).
-    var reviewQuestion: AgentChatSession.Question? {
-        guard let question, !isRunning, turns.last?.id == question.turnID else { return nil }
-        return question.question
+    /// The question a turn ended with in this chat, if any: the card under that turn shows it.
+    func question(for turn: AgentTurn) -> AgentChatSession.Question? { questions[.init(turn)] }
+
+    /// The one rule for answering a question card (#114 round 9). It answers only while its turn is the thread's latest,
+    /// nothing runs or is checked, no request waits (such as an answer behind a key approval) and the chat can send. The
+    /// transcript, the review inbox and its count all read this, so a second answer can't go out.
+    func questionReason(for turn: AgentTurn) -> String? {
+        guard let last = turns.last, AgentChatSession.TurnKey(last) == AgentChatSession.TurnKey(turn) else {
+            return "A later request came after this question."
+        }
+        if let disabledReason { return disabledReason }
+        if turnCanPublish { return "Claude is working on a later request." }
+        if session?.hasWaitingRequests == true { return "A message is waiting to go out." }
+        return nil
     }
 
-    /// Why the question card can't answer now. It answers only while its turn is the thread's latest and nothing runs or
-    /// is checked, so a second answer can't go out (#114 R2, round 8).
-    var questionReason: String? {
-        if let disabledReason { return disabledReason }
-        if isRunning { return "Claude is working on a later request." }
-        guard let question, turns.last?.id == question.turnID else { return "A later request came after this question." }
-        return nil
+    /// The question waiting for the creator: the latest turn's, while its card can answer (#114 V7).
+    var reviewQuestion: AgentChatSession.Question? {
+        guard let last = turns.last, let question = question(for: last), questionReason(for: last) == nil else { return nil }
+        return question
     }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
@@ -685,15 +692,19 @@ import VoxClipMedia
     }
 
     func setUp(_ connector: ConnectorID) {
-        guard editor.app.selectOnboardingConnector(connector.rawValue) else { return }
+        // A running or checked session is never detached: its turn could no longer publish or be stopped (#114 XM3).
+        guard setUpReason == nil, editor.app.selectOnboardingConnector(connector.rawValue) else { return }
         selectedProviderID = connector.rawValue
         detachSession()
         status = .idle
         openVoxClipSettings(pane: "ai")
     }
 
+    /// Why setting up or switching the AI waits: a turn that can still publish keeps its session (#114 XM3).
+    var setUpReason: String? { publishReason(to: "switch the AI") }
+
     func switchToClaudeCode() {
-        guard let claude = providers.first(where: { $0.id == ConnectorID.claudeCode.rawValue }) else { return }
+        guard setUpReason == nil, let claude = providers.first(where: { $0.id == ConnectorID.claudeCode.rawValue }) else { return }
         if providerReason(claude) == nil { selectProvider(claude) }
         else { setUp(.claudeCode) }
     }
@@ -753,10 +764,14 @@ import VoxClipMedia
         }
     }
 
-    /// A question card's answer is an ordinary request: it goes out only while the card can answer (#114 R2, round 8).
+    /// A question card's answer is an ordinary request: the option's text with the composer's aim and attached context, while
+    /// the draft stays. It goes out only while the latest turn's card can answer (#114 R2, V4).
     func answer(_ text: String) async {
-        guard questionReason == nil else { return }
-        await send(text)
+        guard let last = turns.last, question(for: last) != nil, questionReason(for: last) == nil else { return }
+        let context = attachments
+        attachments = []
+        selectionAttachments = []
+        await send(text, context: context)
     }
 
     func submitDraft(steer: Bool = false) async {
@@ -980,7 +995,7 @@ import VoxClipMedia
                 check: { project, clipID, names in
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
                 }, agentWorkers: editor.makeIt.agentWorkers)
-            session.adopt(question)
+            session.adopt(questions)
             session.learnings = editor.app.learnings.store
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
             session.onMarkCut = { [weak self] in self?.notice = Self.markCutNotice }
@@ -999,7 +1014,7 @@ import VoxClipMedia
                 let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
                 self.status = session.status
                 self.workingAim = session.workingAim
-                self.question = session.asked
+                self.questions = session.questions
                 self.refreshActivity()
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")
@@ -1038,6 +1053,8 @@ import VoxClipMedia
                 editor.announce("\(turn.displayAgent) proposed \(change.label), pending. Keep, Undo.")
             } else { editor.announce("\(turn.displayAgent) finished.") }
         case .stopped: editor.announce("\(turn.displayAgent) stopped.")
+        // The question is said once, when the turn ends with it (#114 V8).
+        case .question(let question): editor.announce("\(turn.displayAgent) asks: \(question.text)")
         default: break
         }
     }

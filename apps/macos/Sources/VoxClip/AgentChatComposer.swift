@@ -233,10 +233,13 @@ import VoxClipCore
                 HStack {
                     Button("Set Up Claude Code…") { chat.setUp(.claudeCode) }
                     Button("Set Up Codex…") { chat.setUp(.codex) }
-                }
+                }.disabled(chat.setUpReason != nil).help(chat.setUpReason ?? "")
             } else if chat.connectorDisabledReason != nil {
                 Button("Switch to Claude Code") { chat.switchToClaudeCode() }
+                    .disabled(chat.setUpReason != nil).help(chat.setUpReason ?? "")
             }
+            // A running or checked turn keeps its session, so these wait and say why (#114 XM3).
+            if let wait = chat.setUpReason { Text(wait).font(.caption).foregroundStyle(.secondary) }
         }.controlSize(.small)
     }
 

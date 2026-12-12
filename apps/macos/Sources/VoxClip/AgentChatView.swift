@@ -385,7 +385,7 @@ import VoxClipCore
     let turn: AgentTurn
 
     var body: some View {
-        if let question = chat.question, question.turnID == turn.id { AgentChatQuestion(chat: chat, question: question.question) }
+        if let question = chat.question(for: turn) { AgentChatQuestion(chat: chat, turn: turn, question: question) }
     }
 }
 
