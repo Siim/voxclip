@@ -4,7 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
-- When Claude asks a question, its turn ends there: your answer goes out as a new message with the question, built from the project as it is then and sent to the AI you have selected, and anything you typed while it worked comes back to you quoted.
+- When Claude asks a question, its turn ends there: your answer goes out as a new message with the question, built from the project as it is then and sent to the AI you have selected. Steers you typed while it worked that never went out come back to you quoted; messages you queued still go out in order. Each question keeps its card under its turn, and only the latest one can be answered.
 - While Claude is working, keeping, undoing and picking versions wait and say why (you can still listen to every version); a question Claude asked blocks nothing, steers that never went out are quoted as not sent, and on the Mac a tall change card scrolls with only its buttons pinned.
 - Versions on a chat change are free changes you can hear and keep at once (paid voice and music versions come later), and a new music bed costs the same on Windows as on Mac.
 - Hear up to three versions of a taste-call chat edit on the change card, cycle them with Tab or A/B/C pills without saving, and keep the one you want in a single undo step.
