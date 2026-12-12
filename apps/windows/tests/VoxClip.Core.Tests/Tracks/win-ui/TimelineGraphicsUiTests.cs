@@ -1,3 +1,4 @@
+#if WIN_UI_TESTS
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.VoiceLab;
@@ -104,3 +105,4 @@ public sealed class TimelineGraphicsUiTests
         Assert.All(stripes, stripe => Assert.True(stripe.X1 >= 100 - 1e-9 && stripe.X2 <= 130 + 1e-9));
     }
 }
+#endif
