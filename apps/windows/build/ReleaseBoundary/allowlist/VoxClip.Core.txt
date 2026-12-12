@@ -21013,9 +21013,9 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private ClipLabel(st
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ClipPauseIds(VoxClip.Core.Domain.Editing.ClipRange,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ClipTarget(System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ClipWordIds(VoxClip.Core.Domain.Editing.ClipRange,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>)
-member VoxClip.Core.Services.LLM.AgentChatSession :: method private CompleteAsync(System.Func`2<bool,System.Threading.Tasks.Task`1<System.ValueTuple`2<VoxClip.Core.Services.LLM.LlmRequest,long>>>,VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private CompleteAsync(System.Func`2<System.Nullable`1<long>,System.Threading.Tasks.Task`1<System.ValueTuple`2<VoxClip.Core.Services.LLM.LlmRequest,long>>>,VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private CompleteHarnessAsync(VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,System.Threading.CancellationToken)
-member VoxClip.Core.Services.LLM.AgentChatSession :: method private CompleteWithRetriesAsync(System.Func`2<bool,System.Threading.Tasks.Task`1<System.ValueTuple`2<VoxClip.Core.Services.LLM.LlmRequest,long>>>,VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private CompleteWithRetriesAsync(System.Func`2<System.Nullable`1<long>,System.Threading.Tasks.Task`1<System.ValueTuple`2<VoxClip.Core.Services.LLM.LlmRequest,long>>>,VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private DigestAsync(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private EffectClipId(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private EffectId(System.Text.Json.JsonElement)
@@ -21069,7 +21069,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private RunEntryAsyn
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SameList`1(System.Collections.Generic.IReadOnlyList`1<!!0>,System.Collections.Generic.IReadOnlyList`1<!!0>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SameValue`1(!!0,!!0)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Save(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Domain.Shared.Project,bool)
-member VoxClip.Core.Services.LLM.AgentChatSession :: method private SendBuiltAsync(System.Func`2<bool,System.Threading.Tasks.Task`1<System.ValueTuple`2<VoxClip.Core.Services.LLM.LlmRequest,long>>>,VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private SendBuiltAsync(System.Func`2<System.Nullable`1<long>,System.Threading.Tasks.Task`1<System.ValueTuple`2<VoxClip.Core.Services.LLM.LlmRequest,long>>>,VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SendWithThoughtsAsync(VoxClip.Core.Services.LLM.LlmRequest,VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,System.Threading.CancellationToken,long)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Sendable(VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SetPreflightStatus(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
@@ -21198,7 +21198,8 @@ member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Stop
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal ThoughtAttempt
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal ThoughtSummary
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: method public .ctor(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.DateTimeOffset)
-member VoxClip.Core.Services.LLM.AgentChatSession+ProjectMovedException :: method public .ctor()
+member VoxClip.Core.Services.LLM.AgentChatSession+ProjectMovedException :: method public .ctor(long)
+member VoxClip.Core.Services.LLM.AgentChatSession+ProjectMovedException :: method public get_Revision()
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+Question)
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method private get_EqualityContract()
@@ -21585,6 +21586,31 @@ member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public SendE
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public get_ConnectorId()
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public get_MaximumUsd()
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public get_Recipe()
+member VoxClip.Core.Services.LLM.AgentStaleBuild :: field public MaxBuilds
+member VoxClip.Core.Services.LLM.AgentStaleBuild :: method public Decide(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt>)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method private .ctor(VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method private get_EqualityContract()
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public .ctor(int,long,long,System.Nullable`1<long>)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public Deconstruct(int&,long&,long&,System.Nullable`1<long>&)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public Equals(VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public Equals(object)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public GetHashCode()
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public ToString()
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public get_Before()
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public get_Built()
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public get_Dispatched()
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public get_Number()
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public op_Equality(VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt,VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt,VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public set_Before(long)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public set_Built(long)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public set_Dispatched(System.Nullable`1<long>)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt :: method public set_Number(int)
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Decision :: field public Rebuild
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Decision :: field public Refuse
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Decision :: field public Send
+member VoxClip.Core.Services.LLM.AgentStaleBuild+Decision :: field public value__
 member VoxClip.Core.Services.LLM.AskClaudeResult :: method private .ctor(VoxClip.Core.Services.LLM.AskClaudeResult)
 member VoxClip.Core.Services.LLM.AskClaudeResult :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.AskClaudeResult :: method private get_EqualityContract()
@@ -26900,6 +26926,9 @@ type VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable
 type VoxClip.Core.Services.LLM.AgentSkillDraft
 type VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch
 type VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared
+type VoxClip.Core.Services.LLM.AgentStaleBuild
+type VoxClip.Core.Services.LLM.AgentStaleBuild+Attempt
+type VoxClip.Core.Services.LLM.AgentStaleBuild+Decision
 type VoxClip.Core.Services.LLM.AskClaudeResult
 type VoxClip.Core.Services.LLM.AskClaudeService
 type VoxClip.Core.Services.LLM.CaptionPickClip
