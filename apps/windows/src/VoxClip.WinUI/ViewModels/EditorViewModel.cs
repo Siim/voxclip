@@ -193,8 +193,7 @@ public sealed partial class EditorViewModel : ObservableObject
     private int projectWorkHolds;
     internal bool HasProjectWorkInFlight => projectWorkHolds > 0;
     internal Func<Task>? SaveProjectWork { get; set; }
-    /// <summary>The project's chat: Undo and Redo close a question it waits on first, and a restored snapshot keeps running
-    /// only the turn it still runs (#114 round 7).</summary>
+    /// <summary>The project's chat: a restored snapshot keeps running only the turn it still runs (#114 round 7).</summary>
     internal AgentChatViewModel? Chat { get; set; }
     internal Task SaveProjectWorkAsync() => SaveProjectWork?.Invoke() ?? Task.CompletedTask;
 
@@ -843,9 +842,6 @@ public sealed partial class EditorViewModel : ObservableObject
     {
         if (isLeaving || from.Count == 0 || IsReadOnly && (!ReferenceEquals(from.Peek().State, state) ||
             !ReferenceEquals(from.Peek().Project.VoiceLab, project.VoiceLab))) return;
-        // Undo or Redo while a question waits closes it first, as its Stop does: the transcript stays, the steers that waited
-        // are quoted and it is announced once. Then the snapshot is restored (#114 round 7).
-        Chat?.StopPausedTurn();
         var next = from.Peek();
         AgentThread? thread;
         try { thread = RestoreReview(next, project.AgentThread); }

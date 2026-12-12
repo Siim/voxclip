@@ -1528,15 +1528,13 @@ public sealed partial class EditorPage : Page
     {
         try
         {
-            // A turn paused on a question stops before edits lock, while the project can still save it, so no saved file
-            // holds it running (#114 Z6, R5).
             await leave.BeginAsync(async () =>
             {
                 IsEnabled = false;
                 autosave?.Cancel();
                 await pendingSave;
                 await SaveAsync(CancellationToken.None);
-            }, finish: () => agentChat?.StopPausedTurn());
+            });
             return true;
         }
         catch (ProjectLeaveHeldException held)
