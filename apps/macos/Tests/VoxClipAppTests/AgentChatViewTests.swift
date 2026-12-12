@@ -2511,6 +2511,67 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.last?.request.text == "First request")
     }
 
+    /// #114 round 8: switching provider after a question keeps it. The card stays answerable, the question's turn stays as
+    /// it ended, and the answer goes to the newly selected connector with the question it answers.
+    @Test func switchingProviderKeepsTheQuestionForTheNewConnector() async throws {
+        let connector = ScriptedConnector(replies: [Self.openingQuestion])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a question"); return }
+        let asked = try #require(chat.turns.last)
+        let original = chat.provider?.id
+        let others = chat.providers.filter { $0.id != original && AgentChatViewModel.supports($0) }
+        let replacement = try #require(others.first { chat.providerReason($0) == nil })
+        let next = ScriptedConnector(replies: [Self.doneReply])
+        editor.app.connectorOverride = { _ in next }
+        chat.selectProvider(replacement)
+        #expect(chat.provider?.id == replacement.id)
+        #expect(chat.turns.last == asked)
+        #expect(chat.reviewQuestion?.text == "Open on the result?")
+        #expect(chat.questionReason == nil)
+
+        await chat.answer("Yes")
+        #expect(await connector.requests.count == 1)
+        let sent = await next.requests
+        #expect(sent.count == 1)
+        #expect(sent.first?.instruction.contains("You asked: “Open on the result?” My answer: Yes") == true)
+        #expect(chat.turns.first { $0.id == asked.id } == asked)
+    }
+
+    /// #114 round 8: changing the model after a question keeps it open; nothing about the question's turn changes.
+    @Test func changingTheModelKeepsTheQuestion() async throws {
+        let editor = try open(ScriptedConnector(replies: [Self.openingQuestion]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a question"); return }
+        let asked = try #require(chat.turns.last)
+        let provider = try #require(chat.provider)
+        let current = editor.app.effectiveModel(for: provider)
+        let other = try #require(provider.models.first { $0.id != current && !editor.app.modelUnavailable($0.id, for: provider) })
+        editor.app.chooseModel(other.id, for: provider)
+        #expect(chat.turns.last == asked)
+        #expect(chat.reviewQuestion?.text == "Open on the result?")
+        #expect(chat.questionReason == nil)
+    }
+
+    /// #114 round 8: a question ends its turn, so the editor's project holds it ended at once, with its transcript. Leaving
+    /// or quitting saves it as it is; nothing is left running.
+    @Test func aQuestionTurnIsSavedEnded() async throws {
+        let editor = try open(ScriptedConnector(replies: [Self.openingQuestion]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a question"); return }
+        let asked = try #require(editor.project.agentThread?.turns.last)
+        #expect(asked.state != .running)
+        #expect(asked.completedAt != nil)
+        #expect(asked.summary == "Before I start:")
+        #expect(chat.liveTurnID == nil)
+    }
+
     @Test func transcribingDisablesTheComposerAtTheDisplayedProgress() async throws {
         let connector = ScriptedConnector(replies: [reply([])])
         let editor = try open(connector)
@@ -2555,5 +2616,1055 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(requests.dropFirst().first?.instruction.contains("Change direction") == true)
         #expect(chat.turns.map(\.request.text) == ["Start", "Queued separately"])
         #expect(chat.draft.isEmpty)
+    }
+
+    /// Two openings of the open clip as one `propose_timeline` call with versions A and B.
+    private func twoOpenings() throws -> JSONValue {
+        let probe = try open()
+        defer { probe.close() }
+        let clip = try #require(probe.project.edits.clips.first)
+        let first = try #require(probe.index(clip.startWordId))
+        func cut(_ end: Int) -> JSONValue {
+            .array([.object(["startWord": .number(Double(first)), "endWord": .number(Double(first + end)), "kind": .string("falseStart"),
+                             "reason": .string("Start later.")])])
+        }
+        return .object([
+            "clipId": .string(clip.id), "label": .string("Opening"), "reason": .string("Start on the second word."), "cuts": cut(0),
+            "alternates": .array([.object(["clipId": .string(clip.id), "reason": .string("Start on the third word."), "cuts": cut(1)])]),
+        ])
+    }
+
+    /// A two-version proposal whose turn ended on a question, with its row open on the card.
+    private func askedWithTwoOpenings() async throws -> (editor: EditorModel, row: AgentChatViewModel.ReviewRow, connector: ScriptedConnector) {
+        let args = try twoOpenings()
+        let connector = ScriptedConnector(replies: [
+            .object(["say": .string("Two openings are on the card."), "done": .bool(false),
+                     "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])]),
+                     "question": .object(["text": .string("Add music under the clip?"), "answers": .array([.string("Yes"), .string("No")])])]),
+            .object(["say": .string("No music, then."), "calls": .array([]), "done": .bool(true)]),
+        ])
+        let editor = try open(connector)
+        let chat = editor.agentChat
+        await chat.send("Give me two ways to open this clip.")
+        guard case .question = chat.status else { throw CancellationError() }
+        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
+        chat.openReviewRow(row)
+        return (editor, row, connector)
+    }
+
+    /// #114 round 6, 8: a question ends its turn and blocks nothing. Every decision on its rows is free, with no reason.
+    @Test func aQuestionBlocksNoDecision() async throws {
+        let (editor, row, _) = try await askedWithTwoOpenings()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(!chat.turnCanPublish)
+        #expect(chat.keepCardReason(row) == nil)
+        #expect(chat.undoReason(row.turnID, change: row.change.id) == nil)
+        #expect(chat.reviewEditReason == nil)
+        #expect(chat.proposalKeepReason == nil)
+        #expect(chat.optionReason == nil)
+        #expect(chat.effectUndoReason([]) == "No effects from this turn can be undone.")
+        #expect(chat.handleChangeKey("tab", focusInCard: true))
+        #expect(chat.activeAlternateID(for: row) == "B")
+        chat.keepChangeCard(row)
+        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.state == .kept)
+    }
+
+    /// #114 round 8: an answer after a decision on the question turn's rows is a new request built from the project with
+    /// that decision. Nothing restarts: no notice, and the question's turn keeps the decision and its transcript.
+    @Test func anAnswerAfterADecisionIsANewRequest() async throws {
+        let (editor, row, connector) = try await askedWithTwoOpenings()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let asked = try #require(chat.turns.last)
+        chat.keepChangeCard(row)
+
+        await chat.send("No")
+        #expect(chat.status == .finished)
+        #expect(chat.notice == nil)
+        #expect(chat.turns.first { $0.id == asked.id }?.state == .kept)
+        #expect(chat.turns.first { $0.id == asked.id }?.summary == asked.summary)
+        #expect(chat.turns.last?.id != asked.id)
+        #expect(chat.turns.last?.request.text == "No")
+        let requests = await connector.requests
+        #expect(requests.last?.instruction.contains("You asked: “Add music under the clip?” My answer: No") == true)
+    }
+
+    /// #114 round 8 (control): with nothing changed, the answer is a new request too, carrying the question.
+    @Test func anAnswerWithNothingChangedIsANewRequest() async throws {
+        let (editor, _, connector) = try await askedWithTwoOpenings()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let asked = try #require(chat.turns.last)
+
+        await chat.send("No")
+        #expect(chat.status == .finished)
+        #expect(chat.notice == nil)
+        #expect(chat.turns.first { $0.id == asked.id } == asked)
+        #expect(chat.turns.last?.id != asked.id)
+        let requests = await connector.requests
+        #expect(requests.last?.instruction.contains("You asked: “Add music under the clip?” My answer: No") == true)
+    }
+
+    /// #114: while a Revise runs, its rows wait with main's running-turn reasons; Tab still auditions the other version.
+    @Test func aRunningReviseBlocksDecisionsButNotAuditioning() async throws {
+        let args = try twoOpenings()
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let versions: JSONValue = .object(["say": .string("Two openings are on the card."), "done": .bool(true),
+                                           "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])])])
+        let thinking: JSONValue = .object(["say": .string("Looking at the opening."), "done": .bool(true), "calls": .array([])])
+        let connector = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: versions, model: model, stop: .complete) },
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return RawCompletion(object: thinking, model: model, stop: .complete)
+            },
+        ])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Give me two ways to open this clip.")
+        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
+        chat.openReviewRow(row)
+        chat.reviseChangeCard(row)
+        let revising = Task { await chat.send("Make the opening tighter.") }
+        for await _ in entered { break }
+        let aimed = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
+        #expect(aimed.displayState == .revising)
+        #expect(chat.keepCardReason(aimed) == "Stop the running turn to change this proposal.")
+        #expect(chat.proposalExportReason == "Stop the running turn to export.")
+        #expect(chat.undoReason(aimed.turnID, change: aimed.change.id) == "Stop the running turn to undo a change.")
+        #expect(chat.proposalKeepReason == "Stop the running turn to keep these changes.")
+        #expect(chat.handleChangeKey("tab", focusInCard: true))
+        #expect(chat.activeAlternateID(for: aimed) == "B")
+        chat.keepChangeCard(aimed)
+        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.state == .needsYou)
+        release.yield(())
+        await revising.value
+        #expect(!chat.turnCanPublish)
+        #expect(chat.keepCardReason(try #require(chat.reviewRows.first { $0.change.id == row.change.id })) == nil)
+    }
+
+    /// A row with two versions, opened on its card, whose Revise turn ended on a question.
+    private func askingRevise() async throws -> (editor: EditorModel, row: AgentChatViewModel.ReviewRow) {
+        let args = try twoOpenings()
+        let connector = ScriptedConnector(replies: [
+            .object(["say": .string("Two openings are on the card."), "done": .bool(true),
+                     "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])])]),
+            .object(["say": .string("Before I revise it:"), "done": .bool(false), "calls": .array([]),
+                     "question": .object(["text": .string("Keep the false start?"), "answers": .array([.string("Yes"), .string("No")])])]),
+        ])
+        let editor = try open(connector)
+        let chat = editor.agentChat
+        await chat.send("Give me two ways to open this clip.")
+        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
+        chat.openReviewRow(row)
+        chat.reviseChangeCard(row)
+        await chat.send("Make the opening tighter.")
+        guard case .question = chat.status else { throw CancellationError() }
+        return (editor, try #require(chat.reviewRows.first { $0.change.id == row.change.id }))
+    }
+
+    /// #114 round 6, 8: after a Revise asks, the card's K keeps the row like its button; nothing waits for the question.
+    @Test func cardKeysActAfterAReviseAsks() async throws {
+        let (editor, row) = try await askingRevise()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(chat.handleChangeKey("tab", focusInCard: true))
+        #expect(chat.handleChangeKey("k"))
+        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.state == .kept)
+    }
+
+    /// #114 round 6, 8: the proposal bar's Keep works after a Revise asks.
+    @Test func theProposalBarKeepsAfterAReviseAsks() async throws {
+        let (editor, row) = try await askingRevise()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(chat.proposalKeepReason == nil)
+        chat.keepProposal()
+        #expect(chat.turns.first { $0.id == row.turnID }?.isPending == false)
+    }
+
+    /// #114 Z11: “Revising…” follows the request going out. While a Revise is checked before it starts, its own row says so;
+    /// while a clip-only request is checked, the row the earlier Revise aimed at doesn't.
+    @Test func revisingFollowsTheRequestBeingChecked() async throws {
+        let args = try twoOpenings()
+        let versions: JSONValue = .object(["say": .string("Two openings are on the card."), "done": .bool(true),
+                                           "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])])])
+        let done: JSONValue = .object(["say": .string("Looked at it."), "done": .bool(true), "calls": .array([])])
+        let hold = CheckHold()
+        let (checks, entered) = AsyncStream<Void>.makeStream()
+        let (releases, release) = AsyncStream<Void>.makeStream()
+        defer { entered.finish(); release.finish() }
+        let connector = ScriptedConnector(script: [versions, done, done].map { reply in { _, model in RawCompletion(object: reply, model: model, stop: .complete) } },
+                                          availability: {
+            guard await hold.take() else { return .ready }
+            entered.yield()
+            var wait = releases.makeAsyncIterator()
+            _ = await wait.next()
+            return .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Give me two ways to open this clip.")
+        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
+        var checking = checks.makeAsyncIterator()
+
+        chat.openReviewRow(row)
+        chat.reviseChangeCard(row)
+        await hold.arm()
+        let revising = Task { await chat.send("Make the opening tighter.") }
+        _ = await checking.next()
+        #expect(chat.revisingChange == row.cursor)
+        release.yield()
+        await revising.value
+
+        let clip = try #require(editor.project.edits.clips.first?.id)
+        await hold.arm()
+        let tidying = Task { await chat.send("Tidy the ending.", aim: .clip(clip)) }
+        _ = await checking.next()
+        #expect(chat.isRunning)
+        #expect(chat.revisingChange == nil)
+        release.yield()
+        await tidying.value
+    }
+
+    /// Holds the next status check once it is armed.
+    nonisolated private static let openingQuestion: JSONValue = .object([
+        "say": .string("Before I start:"), "done": .bool(false), "calls": .array([]),
+        "question": .object(["text": .string("Open on the result?"), "answers": .array([.string("Yes"), .string("No")])])])
+    nonisolated private static let doneReply: JSONValue = .object(["say": .string("Opened on the result."), "done": .bool(true), "calls": .array([])])
+
+    /// A reply that signals `entered`, then waits for one `release`.
+    private func held(_ reply: JSONValue, entered: AsyncStream<Void>.Continuation, released: AsyncStream<Void>) -> ScriptedConnector.Reply {
+        { _, model in
+            entered.yield()
+            var wait = released.makeAsyncIterator()
+            _ = await wait.next()
+            return RawCompletion(object: reply, model: model, stop: .complete)
+        }
+    }
+
+    /// #114 round 8: Undo and Redo after a question leave it as it ended. Nothing closes or stops it, and once Redo brings
+    /// its turn back as the latest, the card answers it again.
+    @Test func undoAndRedoLeaveTheQuestionAsItEnded() async throws {
+        let connector = ScriptedConnector(replies: [Self.openingQuestion, Self.doneReply])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a question"); return }
+        let asked = try #require(chat.turns.last)
+
+        undo.undo()
+        #expect(!editor.project.edits.cutWordIds.contains(word))
+        #expect(chat.status != .stopped)
+        #if DEBUG
+        #expect(editor.announcements.contains { $0.hasSuffix("stopped.") } == false)
+        #endif
+        undo.redo()
+        #expect(editor.project.agentThread?.turns.last == asked)
+        #expect(chat.questionReason == nil)
+        await chat.answer("Yes")
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("You asked: “Open on the result?” My answer: Yes") == true)
+    }
+
+    /// #114 round 7 (control): a snapshot taken while a turn ran, restored after it finished, never brings the turn back
+    /// running: no session runs it any more.
+    @Test func undoToASnapshotTakenWhileATurnRanStopsIt() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let editor = try open(ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released)]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        #expect(turn.state == .running)
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        release.yield()
+        release.finish()
+        await running.value
+
+        undo.undo()
+        #expect(!editor.project.edits.cutWordIds.contains(word))
+        #expect(editor.project.agentThread?.turns.first { $0.id == turn.id }.map { $0.state != .running } ?? true)
+    }
+
+    /// #114 round 7: steers live only in the session. While one waits behind a running request, what the autosave writes
+    /// holds none of it.
+    @Test func autosaveNeverHoldsAQueuedSteer() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let editor = try open(ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
+                                                         { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        let steer = "Keep the false start out of it."
+        chat.draft = steer
+        await chat.submitDraft(steer: true)
+        let saved = try JSONProjectStore.encodeForSave(editor.project)
+        #expect(String(decoding: saved, as: UTF8.self).contains(steer) == false)
+        release.yield()
+        release.finish()
+        await running.value
+    }
+
+    /// #114 R2, round 8: the question card answers only while its turn is the latest and nothing runs. While the answer is
+    /// out, and after it, the card stays under its turn with its buttons disabled and a reason, so a second answer can't go
+    /// out.
+    @Test func theQuestionCardIsDisabledAfterALaterRequest() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(Self.doneReply, entered: started, released: released)])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        #expect(chat.questionReason == nil)
+        let first = Task { await chat.answer("Yes") }
+        for await _ in entered { break }
+        #expect(chat.questionReason == "Claude is working on a later request.")
+        await chat.answer("No")
+        release.yield()
+        release.finish()
+        await first.value
+        #expect(await connector.requests.count == 2)
+        #expect(chat.question?.turnID == asked.id)
+        #expect(chat.reviewQuestion == nil)
+        #expect(chat.questionReason == "A later request came after this question.")
+        await chat.answer("No")
+        #expect(await connector.requests.count == 2)
+        #expect(chat.status == .finished)
+    }
+
+    /// #114 T5, round 8: a typed answer with a picture mark, a word selection and a second clip meets the key approval.
+    /// The composer clears as for any send, the request waits in the queue as it was sent, and after Allow it goes out
+    /// carrying all three and the question.
+    @Test func anAnswersMarkWordsAndClipGoOutAfterTheKeyApproval() async throws {
+        let connector = ScriptedConnector(replies: [Self.openingQuestion, Self.doneReply])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a question"); return }
+        await connector.setSignIn("api_key")
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        let mark = try #require(AgentAim.mark(editor.renderedActiveClipID, seconds: 1, shape: shape, project: editor.project))
+        let clip = try #require(editor.project.edits.clips.first { $0.id == editor.renderedActiveClipID })
+        let other = try #require(editor.project.edits.clips.first { $0.id != clip.id })
+        let words = AgentTurn.Context(kind: .words, clipId: clip.id, startWordId: clip.startWordId, endWordId: clip.startWordId)
+        let second = AgentTurn.Context(kind: .clip, clipId: other.id)
+        chat.aim = mark
+        chat.attachSelection([words], adding: false)
+        chat.attach(second)
+        chat.draft = "Yes, open on the result."
+        await chat.submitDraft()
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected the approval, got \(chat.status)"); return }
+        #expect(chat.draft.isEmpty)
+        #expect(chat.attachments.isEmpty)
+        #expect(await connector.requests.count == 1)
+
+        await chat.respond(approval, allow: true)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        let instruction = requests.last?.instruction ?? ""
+        #expect(instruction.contains("You asked: “Open on the result?” My answer: Yes, open on the result."))
+        #expect(instruction.contains("\"kind\":\"mark\""))
+        #expect(instruction.contains("\"kind\":\"words\""))
+        #expect(instruction.contains(other.id))
+        let sent = chat.turns.last?.request
+        #expect(sent?.context == [words, second])
+        #expect(sent?.aim == mark.resolvingMark(in: editor.project))
+        #expect(chat.status == .finished)
+    }
+
+    /// #114 round 8: the model changed while the request was out. The question it then asks stays answerable, and the
+    /// answer goes out on the model selected now, carrying the question.
+    @Test func aModelChangeDuringARequestKeepsTheQuestionItAsks() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.openingQuestion, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let asking = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        let provider = try #require(chat.provider)
+        let current = editor.app.effectiveModel(for: provider)
+        let other = try #require(provider.models.first { $0.id != current && !editor.app.modelUnavailable($0.id, for: provider) })
+        editor.app.chooseModel(other.id, for: provider)
+        release.yield()
+        release.finish()
+        await asking.value
+        let asked = try #require(chat.turns.last)
+        #expect(asked.state != .stopped)
+        #expect(chat.reviewQuestion?.text == "Open on the result?")
+        await chat.answer("Yes")
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(chat.turns.last?.model == other.id)
+        #expect(requests.last?.instruction.contains("You asked: “Open on the result?” My answer: Yes") == true)
+    }
+
+    /// #114 R8: “Revising…” follows the request actually being checked. A clip-only request queued behind a Revise doesn't
+    /// keep the Revise's row revising while its own check runs.
+    @Test func revisingFollowsTheQueuedRequestBeingChecked() async throws {
+        let args = try twoOpenings()
+        let versions: JSONValue = .object(["say": .string("Two openings are on the card."), "done": .bool(true),
+                                           "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])])])
+        let hold = CheckHold()
+        let (checks, checked) = AsyncStream<Void>.makeStream()
+        let (releases, releaseCheck) = AsyncStream<Void>.makeStream()
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        defer { checked.finish(); releaseCheck.finish(); release.finish() }
+        let connector = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: versions, model: model, stop: .complete) },
+            held(Self.doneReply, entered: started, released: released),
+            { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) },
+        ], availability: {
+            guard await hold.take() else { return .ready }
+            checked.yield()
+            var wait = releases.makeAsyncIterator()
+            _ = await wait.next()
+            return .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Give me two ways to open this clip.")
+        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
+        chat.openReviewRow(row)
+        chat.reviseChangeCard(row)
+        let revising = Task { await chat.send("Make the opening tighter.") }
+        for await _ in entered { break }
+        #expect(chat.revisingChange == row.cursor)
+        let clip = try #require(editor.project.edits.clips.first?.id)
+        await chat.send("Tidy the ending.", aim: .clip(clip))
+        await hold.arm()
+        release.yield()
+        var checking = checks.makeAsyncIterator()
+        _ = await checking.next()
+        #expect(chat.isRunning)
+        #expect(chat.revisingChange == nil)
+        releaseCheck.yield()
+        await revising.value
+    }
+
+    #if DEBUG
+    /// #114 round 8: switching projects after a question saves the outgoing project with the question's turn as it ended.
+    /// The bytes on disk are read back, not the source order.
+    @Test func switchingProjectsSavesTheQuestionTurnAsItEnded() async throws {
+        _ = NSApplication.shared
+        let connector = ScriptedConnector(replies: [Self.openingQuestion])
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        app.set("llm.connector", .string(connector.id.rawValue))
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        let project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/clip-from-long-take.voxclip")))
+        let folder = dataRoot.resolvingSymlinksInPath().appendingPathComponent("switch-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let first = folder.appendingPathComponent("first.voxclip"), second = folder.appendingPathComponent("second.voxclip")
+        var other = project
+        other.id = UUID().uuidString.lowercased()
+        try await JSONProjectStore().save(project, to: first)
+        try await JSONProjectStore().save(other, to: second)
+        func document(_ url: URL) throws -> VoxClipDocument {
+            let document = VoxClipDocument()
+            try document.read(from: url, ofType: "com.voxconvo.voxclip.project")
+            document.fileURL = url
+            return document
+        }
+        await app.shell.attachForTesting(try document(first))
+        let editor = try #require(app.shell.editor)
+        editor.mediaResolved = true
+        editor.refresh()
+        await editor.agentChat.send("Tighten the opening.")
+        guard case .question = editor.agentChat.status else { Issue.record("Expected a question"); return }
+        let asked = try #require(editor.agentChat.turns.last)
+        #expect(asked.state != .running)
+
+        #expect(await app.shell.replaceProject(with: try document(second)))
+        let saved = try JSONProjectStore.decode(Data(contentsOf: first))
+        #expect(saved.agentThread?.turns.first { $0.id == asked.id }?.state == asked.state)
+        _ = await app.shell.closeProject()
+    }
+    #endif
+
+    private actor CheckHold {
+        private var armed = false
+        func arm() { armed = true }
+        func take() -> Bool { defer { armed = false }; return armed }
+    }
+
+    #if DEBUG
+    /// #114 W4: a three-version card with wrapping labels, in the narrowest Stage with the timeline at its floor while a card
+    /// is open, keeps its action row inside the space it is given; its body scrolls instead, and the canvas keeps room.
+    @Test func aTallCardKeepsItsActionsInsideTheMinimumStage() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-card-fit-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        let shared = try SharedResources.locate()
+        let basis = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/clip-from-long-take.voxclip")))
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = basis.transcript?.words.filter { $0.kind == .word } ?? []
+        try #require(words.count >= 3)
+        var patches: [[AgentPatch]] = []
+        for index in 0..<3 {
+            var cut = basis
+            cut.edits.cutWordIds = [words[index].id]
+            patches.append(try #require(AgentTurns.change(from: basis, to: cut, id: "v\(index)", label: "V", undoName: "Cut")?.patch))
+        }
+        let labels = ["Open on the moment the client finally signed after three long weeks of calls",
+                      "Open on the partner who sells the work before anyone asks them for it",
+                      "Open on the simple takeaway that every small studio should hear first"]
+        var change = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patches[0],
+                                 review: .needsYou, version: 1,
+                                 alternates: [.init(id: "A", label: labels[0], patch: patches[0],
+                                                    check: "The opening runs long before the first word lands on the beat."),
+                                              .init(id: "B", label: labels[1], patch: patches[1]),
+                                              .init(id: "C", label: labels[2], patch: patches[2])],
+                                 chosenAlternate: "A")
+        change.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Three hooks"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        var applied = basis
+        applied.edits.cutWordIds = [words[0].id]
+        let proposed = try AgentTurns.record(turn, in: applied, threadId: "fixture")
+        await app.shell.attachForTesting(VoxClipDocument(project: proposed, demo: true), selection: .clip(clipID), preview: DemoPreviewEngine())
+        let editor = try #require(app.shell.editor)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+
+        let stage = CGSize(width: WorkspaceLayout.rightRange.lowerBound, height: ShellMetrics.timelineWithCard)
+        let panel = NSHostingView(rootView: TimelinePanel(model: editor, shell: app.shell).frame(width: stage.width, height: stage.height))
+        panel.frame = CGRect(origin: .zero, size: stage)
+        let window = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = panel
+        defer { window.close() }
+        panel.layoutSubtreeIfNeeded()
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let host = try #require(views(panel).first { $0.identifier == ChangeCardHost.identifier })
+        let visible = host.convert(host.bounds, to: nil).intersection(panel.convert(panel.bounds, to: nil))
+        let natural = NSHostingController(rootView: AgentEditCard(chat: chat, row: row))
+            .sizeThatFits(in: CGSize(width: stage.width, height: .greatestFiniteMagnitude))
+        // The card doesn't fit whole here, so this is the case where it must scroll.
+        #expect(visible.height < natural.height)
+        let canvas = try #require(views(panel).first { $0 is TimelineCanvasView })
+        #expect(canvas.convert(canvas.bounds, to: nil).intersection(panel.convert(panel.bounds, to: nil)).height > 0)
+
+        // The card stays inside the pane's height and scrolls its body. (The timeline toolbar is wider than this Stage and
+        // shifts every row sideways alike; that isn't the card's doing.)
+        let panelFrame = panel.convert(panel.bounds, to: nil)
+        let hostFrame = host.convert(host.bounds, to: nil)
+        #expect(hostFrame.minY >= panelFrame.minY - 0.5 && hostFrame.maxY <= panelFrame.maxY + 0.5, "\(hostFrame) in \(panelFrame)")
+        #expect(views(host).contains { $0 is NSScrollView })
+        // The card's controls outside its scrolling body are its action row: Compare, Next version, Revise, Undo and Keep.
+        let actions = host.subviews.filter { view in !views(view).contains { $0 is NSScrollView } && !view.frame.isEmpty }
+        #expect(actions.count >= 3)
+        for action in actions {
+            #expect(host.bounds.insetBy(dx: -0.5, dy: -0.5).contains(action.frame), "\(action.frame) outside \(host.bounds)")
+        }
+    }
+
+    /// #114 X9: at the minimum timeline height only the card's action row is pinned. A three-conflict undo confirmation and
+    /// its current values scroll with the body, and the action row stays inside the card, never left of its edge.
+    @Test func anUndoConfirmationScrollsWithTheCardBodyAtTheMinimumStage() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-card-undo-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        let shared = try SharedResources.locate()
+        let basis = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/clip-from-long-take.voxclip")))
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = basis.transcript?.words.filter { $0.kind == .word } ?? []
+        try #require(words.count >= 3)
+        var agent = basis
+        agent.edits.cutWordIds = [words[0].id]
+        agent.edits.clips[0].title = "The opening the agent picked after a long look at the take"
+        agent.edits.pauseKeepSeconds = 0.25
+        let change = try #require(try AgentTurns.change(from: basis, to: agent, id: "t1-c1", label: "Tighten", undoName: "Agent edit"))
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Tighten it"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        var live = try AgentTurns.record(turn, in: agent, threadId: "fixture")
+        // The creator changed every path afterwards, so Undo conflicts on all three.
+        live.edits.cutWordIds = [words[2].id]
+        live.edits.clips[0].title = "The creator's own title for this clip, long enough to wrap more than once in a narrow Stage"
+        live.edits.pauseKeepSeconds = 0.4
+        await app.shell.attachForTesting(VoxClipDocument(project: live, demo: true), selection: .clip(clipID), preview: DemoPreviewEngine())
+        let editor = try #require(app.shell.editor)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let row = try #require(chat.reviewRows.first { $0.change.id == "t1-c1" })
+        chat.openReviewRow(row)
+
+        let stage = CGSize(width: WorkspaceLayout.rightRange.lowerBound, height: ShellMetrics.timelineWithCard)
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        var windows: [NSWindow] = []
+        defer { windows.forEach { $0.close() } }
+        /// The card as the minimum Stage lays it out now: its host, its scrolling body and the views pinned outside it.
+        func render() throws -> (host: NSView, scroll: NSScrollView, pinned: [NSView], fits: Bool) {
+            let panel = NSHostingView(rootView: TimelinePanel(model: editor, shell: app.shell).frame(width: stage.width, height: stage.height))
+            panel.frame = CGRect(origin: .zero, size: stage)
+            let window = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = panel
+            windows.append(window)
+            panel.layoutSubtreeIfNeeded()
+            let host = try #require(views(panel).first { $0.identifier == ChangeCardHost.identifier })
+            let scroll = try #require(views(host).compactMap { $0 as? NSScrollView }.first)
+            let pinned = host.subviews.filter { view in !views(view).contains { $0 is NSScrollView } && !view.frame.isEmpty }
+            let panelFrame = panel.convert(panel.bounds, to: nil)
+            let hostFrame = host.convert(host.bounds, to: nil)
+            let fits = hostFrame.minY >= panelFrame.minY - 0.5 && hostFrame.maxY <= panelFrame.maxY + 0.5
+            return (host, scroll, pinned, fits)
+        }
+        let plain = try render()
+        chat.undo(row.turnID, change: row.change.id)
+        let plan = try #require(chat.undoConfirmation)
+        #expect(plan.conflictingPaths.count == 3)
+        let confirming = try render()
+
+        #expect(confirming.fits)
+        // The confirmation, its explanation and its three current values are in the scrolling body; nothing of it is pinned.
+        let plainBody: CGFloat = plain.scroll.documentView?.frame.height ?? 0
+        let confirmingBody: CGFloat = confirming.scroll.documentView?.frame.height ?? 0
+        #expect(confirmingBody > plainBody)
+        #expect(confirming.pinned.count == plain.pinned.count)
+        #expect(confirming.pinned.count >= 2)
+        for view in confirming.pinned {
+            #expect(confirming.host.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame), "\(view.frame) outside \(confirming.host.bounds)")
+        }
+    }
+    #endif
+
+    /// #114 S8: a Rewrite purchase that settles after its offer was declined is recorded by the offer's ID, and the asset
+    /// is kept.
+    @Test func lateReceiptForADeclinedOfferIsRecorded() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = editor.words
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let voiceOffer = AgentTurn.Offer(id: "t1-o1", kind: .revoice, label: "Revoice in Rewrite", quoteUSD: "0.05",
+                                         state: .declined, target: clipID, brief: "Spoken line", words: [words[0].id])
+        var change = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                 review: .needsYou, version: 1)
+        change.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Cut the first word"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change], offers: [voiceOffer])
+        editor.replace(try AgentTurns.record(turn, in: projectA, threadId: "fixture"), name: "Chat proposal", fromAgentChat: true)
+        let chat = editor.agentChat
+
+        chat.recordPurchase(offerID: voiceOffer.id, assetID: "take-b", title: voiceOffer.label, usd: Decimal(string: "0.04")!, continuing: true)
+        let after = try #require(editor.project.agentThread?.turns.first)
+        #expect(after.offers.first?.state == .bought)
+        #expect(after.offers.first?.assetId == "take-b")
+        #expect(after.events.contains { $0.kind == .bought })
+    }
+
+    @Test func alternateVersionsCardTabCompareKeepAndDoneRow() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = editor.words
+        try #require(words.count >= 6)
+
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        var projectB = basis
+        projectB.edits.cutWordIds = [words[1].id]
+        var projectC = basis
+        projectC.edits.cutWordIds = [words[2].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
+        let patchC = try #require(AgentTurns.change(from: basis, to: projectC, id: "c", label: "C", undoName: "Cut")?.patch)
+
+        var change = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                 review: .needsYou, version: 1,
+                                 alternates: [.init(id: "A", label: "First opening line", patch: patchA),
+                                              .init(id: "B", label: "Second opening line", patch: patchB),
+                                              .init(id: "C", label: "Third opening line", patch: patchC)],
+                                 chosenAlternate: "A")
+        change.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Three hooks"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        let proposed = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
+        editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        #expect(chat.reviewMarker(row) == "3 versions")
+        chat.openReviewRow(row)
+        #expect(chat.openChange?.change.id == change.id)
+        #expect(chat.activeAlternateID(for: row) == "A")
+        #expect(chat.keepCardTitle(for: row) == "Keep A  K")
+        #expect(chat.keepCardAccessibilityLabel(for: row) == "Keep A, K")
+
+        // Tab cycles A -> B -> C -> A only when focus is inside the card, without mutating the saved project.
+        #expect(!chat.handleChangeKey("tab"))
+        #expect(chat.activeAlternateID(for: row) == "A")
+        let tab1 = chat.handleChangeKey("tab", focusInCard: true)
+        #expect(tab1)
+        #expect(chat.activeAlternateID(for: row) == "B")
+        #expect(chat.keepCardTitle(for: row) == "Keep B  K")
+        #expect(chat.keepCardAccessibilityLabel(for: row) == "Keep B, K")
+        #expect(editor.project.edits.cutWordIds == projectA.edits.cutWordIds)
+
+        // Before/After on B previews B's temporary snapshot against Before (basis).
+        let altSnapB = try editor.agentAlternateSnapshot(cursor: row.cursor, alternateID: "B")
+        #expect(altSnapB.project.edits.cutWordIds == projectB.edits.cutWordIds)
+        let beforeSnap = try editor.agentBeforeSnapshot()
+        #expect(beforeSnap.project.edits.cutWordIds == basis.edits.cutWordIds)
+        let toggleToBefore = chat.handleChangeKey("\\")
+        #expect(toggleToBefore)
+        #expect(editor.agentPreviewMode == .before)
+        let toggleToAfterB = chat.handleChangeKey("\\")
+        #expect(toggleToAfterB)
+        #expect(editor.agentPreviewMode == .proposed)
+        #expect(editor.changePreviewAlternateID == "B")
+
+        // Pill click jumps directly to C, then back to B.
+        chat.selectChangeAlternate(row, id: "C")
+        #expect(chat.activeAlternateID(for: row) == "C")
+        #expect(chat.keepCardTitle(for: row) == "Keep C  K")
+        let cardHost = NSHostingView(rootView: AgentEditCard(chat: chat, row: row).frame(width: 560))
+        cardHost.layoutSubtreeIfNeeded()
+        #expect(cardHost.fittingSize.height > 0)
+        chat.selectChangeAlternate(row, id: "B")
+        #expect(chat.activeAlternateID(for: row) == "B")
+
+        // Keep B applies B, keeps it, and withdraws the others in one undo step.
+        undo.beginUndoGrouping()
+        let keptHandled = chat.handleChangeKey("k")
+        undo.endUndoGrouping()
+        #expect(keptHandled)
+        #expect(editor.project.edits.cutWordIds == projectB.edits.cutWordIds)
+        #expect(editor.project.agentThread?.turns.first?.changes.first?.alternates == nil)
+
+        // Editor Undo restores A and all 3 alternates in one undo step.
+        undo.undo()
+        #expect(editor.project.edits.cutWordIds == projectA.edits.cutWordIds)
+        #expect(editor.project.agentThread?.turns.first?.changes.first?.alternates?.count == 3)
+
+        // Keep B again, then Undo X removes the change cleanly with B applied.
+        let reopenedRow = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(reopenedRow)
+        chat.selectChangeAlternate(reopenedRow, id: "B")
+        undo.beginUndoGrouping()
+        let keptAgain = chat.handleChangeKey("k")
+        undo.endUndoGrouping()
+        #expect(keptAgain)
+        let doneAfterKeep = try #require(chat.doneReviewRows.first)
+        chat.openReviewRow(doneAfterKeep)
+        // Non-alternate card does not steal Tab, even when focus is inside the card or held.
+        let tabIgnored = chat.handleChangeKey("tab", focusInCard: true)
+        #expect(!tabIgnored)
+        #expect(!chat.handleChangeKey("tab", focusInCard: true, isRepeat: true))
+        undo.beginUndoGrouping()
+        let undoneHandled = chat.handleChangeKey("x")
+        undo.endUndoGrouping()
+        #expect(undoneHandled)
+        #expect(editor.project.edits.cutWordIds == basis.edits.cutWordIds)
+    }
+
+    @Test func claudeModeDoneRowShowsOtherVersions() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = editor.words
+        try #require(words.count >= 4)
+
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        var projectB = basis
+        projectB.edits.cutWordIds = [words[1].id]
+        var projectC = basis
+        projectC.edits.cutWordIds = [words[2].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
+        let patchC = try #require(AgentTurns.change(from: basis, to: projectC, id: "c", label: "C", undoName: "Cut")?.patch)
+        var claudeChange = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                       review: .kept, version: 1,
+                                       alternates: [.init(id: "A", label: "First hook", patch: patchA),
+                                                    .init(id: "B", label: "Second hook", patch: patchB),
+                                                    .init(id: "C", label: "Third hook", patch: patchC)],
+                                       chosenAlternate: "A")
+        claudeChange.clipId = clipID
+        var turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Pick a hook"),
+                             connector: "fixture", model: "fixture", state: .kept, changes: [claudeChange])
+        turn.wasKept = true
+        let saved = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
+        editor.replace(saved, name: "Claude pick", fromAgentChat: true)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+
+        let chat = editor.agentChat
+        #expect(chat.waitingReviewRows.isEmpty)
+        let doneRow = try #require(chat.doneReviewRows.first)
+        #expect(chat.reviewMarker(doneRow) == "2 other versions")
+        #expect(doneRow.accessibilityLabel(time: "0:00", marker: chat.reviewMarker(doneRow)) == "0:00, Hook, Kept, 2 other versions")
+
+        chat.openReviewRow(doneRow)
+        let host = NSHostingView(rootView: AgentEditCard(chat: chat, row: doneRow).frame(width: 560))
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height > 0)
+
+        // Switching to free version B from Done enables Keep B as one undo step.
+        chat.selectChangeAlternate(doneRow, id: "B")
+        #expect(chat.keepCardReason(doneRow) == nil)
+        undo.beginUndoGrouping()
+        let keptFromDone = chat.handleChangeKey("k")
+        undo.endUndoGrouping()
+        #expect(keptFromDone)
+        #expect(editor.project.edits.cutWordIds == projectB.edits.cutWordIds)
+        #expect(chat.reviewMarker(try #require(chat.doneReviewRows.first)) == "Kept")
+        undo.undo()
+        #expect(editor.project.edits.cutWordIds == projectA.edits.cutWordIds)
+        #expect(chat.reviewMarker(try #require(chat.doneReviewRows.first)) == "2 other versions")
+    }
+
+    #if DEBUG
+    /// #114 A1: Tab cycles versions only while focus is inside a card with versions; outside the card or with Shift-Tab,
+    /// ordinary focus traversal stays untouched.
+    @Test func tabCyclesVersionsOnlyWhenFocusIsInsideAVersionedCard() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-tab-a1-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        let shared = try SharedResources.locate()
+        let basis = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/clip-from-long-take.voxclip")))
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = basis.transcript?.words.filter { $0.kind == .word } ?? []
+        try #require(words.count >= 3)
+
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        var projectB = basis
+        projectB.edits.cutWordIds = [words[1].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
+        var multiChange = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                      review: .needsYou, version: 1,
+                                      alternates: [.init(id: "A", label: "Hook A", patch: patchA),
+                                                   .init(id: "B", label: "Hook B", patch: patchB)],
+                                      chosenAlternate: "A")
+        multiChange.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Two hooks"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [multiChange])
+        let proposed = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
+        await app.shell.attachForTesting(VoxClipDocument(project: proposed, demo: true), selection: .clip(clipID), preview: DemoPreviewEngine())
+        let controller = MainWindowController(shell: app.shell)
+        defer { controller.window?.close(); app.shell.editor?.close() }
+        let editor = try #require(app.shell.editor)
+        let delegate = AppDelegate(model: app)
+        delegate.commandWindowForTesting = controller.window
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+
+        func tabEvent(shift: Bool = false, repeating: Bool = false) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? .shift : [],
+                                          timestamp: 0, windowNumber: 0, context: nil,
+                                          characters: shift ? "\u{19}" : "\t", charactersIgnoringModifiers: "\t",
+                                          isARepeat: repeating, keyCode: 48))
+        }
+
+        // Focus on a non-text control outside the card (e.g. Viewer's Play button): Tab must not hijack focus traversal.
+        let playButton = NSButton(title: "Play", target: nil, action: nil)
+        controller.window?.contentView?.addSubview(playButton)
+        controller.window?.makeFirstResponder(playButton)
+        #expect(!delegate.handleCompareKey(try tabEvent()))
+        #expect(chat.activeAlternateID(for: row) == "A")
+        #expect(!delegate.handleCompareKey(try tabEvent(repeating: true)))
+        #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
+        #expect(chat.activeAlternateID(for: row) == "A")
+
+        // #114 B2: focus inside the open card's own AppKit host in the real window. Plain Tab cycles versions, Shift-Tab
+        // stays ordinary focus traversal. (SwiftUI keyboard focus needs Full Keyboard Access, so the responder here is an
+        // AppKit control placed in the card's host; with it on, SwiftUI's focused control lives in that same host.)
+        let window = try #require(controller.window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let cardHost = try #require(window.contentView.map(views)?.first { $0.identifier == ChangeCardHost.identifier })
+        let cardButton = NSButton(title: "Keep A", target: nil, action: nil)
+        cardHost.addSubview(cardButton)
+        #expect(window.makeFirstResponder(cardButton))
+        #expect(window.firstResponder === cardButton)
+        #expect(delegate.handleCompareKey(try tabEvent()))
+        #expect(chat.activeAlternateID(for: row) == "B")
+        #expect(delegate.handleCompareKey(try tabEvent(repeating: true)))
+        #expect(chat.activeAlternateID(for: row) == "B")
+        #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
+        #expect(chat.activeAlternateID(for: row) == "B")
+
+        // Moving focus back to the viewer control restores ordinary Tab traversal.
+        controller.window?.makeFirstResponder(playButton)
+        #expect(!delegate.handleCompareKey(try tabEvent()))
+        #expect(chat.activeAlternateID(for: row) == "B")
+
+        // Back inside the card, Tab cycles again.
+        #expect(window.makeFirstResponder(cardButton))
+        #expect(delegate.handleCompareKey(try tabEvent()))
+        #expect(chat.activeAlternateID(for: row) == "A")
+        #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
+
+        // On a single-version card, Tab is never taken even with focus inside the card or held.
+        chat.keepChangeCard(row)
+        let keptRow = try #require(chat.doneReviewRows.first)
+        chat.openReviewRow(keptRow)
+        controller.window?.makeFirstResponder(cardButton)
+        #expect(!delegate.handleCompareKey(try tabEvent()))
+        #expect(!delegate.handleCompareKey(try tabEvent(repeating: true)))
+        #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
+    }
+    #endif
+
+    /// #114 A6: each version shows only its own check reason; a clean alternate never inherits the applied version's warning.
+    @Test func cleanAlternateShowsNoWarningFromFlaggedAppliedVersion() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = editor.words
+        try #require(words.count >= 4)
+
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        var projectB = basis
+        projectB.edits.cutWordIds = [words[1].id]
+        var projectC = basis
+        projectC.edits.cutWordIds = [words[2].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
+        let patchC = try #require(AgentTurns.change(from: basis, to: projectC, id: "c", label: "C", undoName: "Cut")?.patch)
+
+        var change = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                 check: "Ends mid-breath.", review: .needsYou, version: 1,
+                                 alternates: [.init(id: "A", label: "Flagged A", patch: patchA, check: "Ends mid-breath."),
+                                              .init(id: "B", label: "Clean B", patch: patchB, check: nil),
+                                              .init(id: "C", label: "Own check C", patch: patchC, check: "Slightly rushed.")],
+                                 chosenAlternate: "A")
+        change.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Three hooks"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        let proposed = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
+        editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
+
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+
+        #expect(chat.cardCheckReason(for: row) == "Ends mid-breath.")
+        chat.selectChangeAlternate(row, id: "B")
+        #expect(chat.cardCheckReason(for: row) == nil)
+        chat.selectChangeAlternate(row, id: "C")
+        #expect(chat.cardCheckReason(for: row) == "Slightly rushed.")
+
+        let host = NSHostingView(rootView: AgentEditCard(chat: chat, row: row).frame(width: 560))
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height > 0)
+
+        // A single-version card still shows its own row check reason.
+        chat.selectChangeAlternate(row, id: "A")
+        chat.keepChangeCard(row)
+        let single = try #require(chat.doneReviewRows.first)
+        #expect(chat.cardCheckReason(for: single) == "Ends mid-breath.")
+    }
+
+    /// #114 A8: reopening the same card resets any temporary alternate or Before preview back to the applied version.
+    @Test func reopeningSameCardResetsTemporaryPreviewToAppliedVersion() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = editor.words
+        try #require(words.count >= 3)
+
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        var projectB = basis
+        projectB.edits.cutWordIds = [words[1].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
+
+        var claudeChange = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                       review: .kept, version: 1,
+                                       alternates: [.init(id: "A", label: "First hook", patch: patchA),
+                                                    .init(id: "B", label: "Second hook", patch: patchB)],
+                                       chosenAlternate: "A")
+        claudeChange.clipId = clipID
+        var turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Pick a hook"),
+                             connector: "fixture", model: "fixture", state: .kept, changes: [claudeChange])
+        turn.wasKept = true
+        let saved = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
+        editor.replace(saved, name: "Claude pick", fromAgentChat: true)
+
+        let chat = editor.agentChat
+        let doneRow = try #require(chat.doneReviewRows.first)
+        chat.openReviewRow(doneRow)
+        chat.selectChangeAlternate(doneRow, id: "B")
+        #expect(chat.activeAlternateID(for: doneRow) == "B")
+        #expect(editor.changePreviewCursor == doneRow.cursor)
+        #expect(editor.changePreviewAlternateID == "B")
+
+        // Reopening the same Done row resets both the visible version and the preview back to applied A.
+        chat.openReviewRow(doneRow)
+        #expect(chat.activeAlternateID(for: doneRow) == "A")
+        #expect(editor.changePreviewCursor == nil)
+        #expect(editor.changePreviewAlternateID == nil)
+        #expect(editor.agentPreviewMode == .proposed)
+
+        // Reopening after toggling Before also restores applied A.
+        #expect(chat.handleChangeKey("\\"))
+        #expect(editor.agentPreviewMode == .before)
+        chat.openReviewRow(doneRow)
+        #expect(editor.changePreviewCursor == nil)
+        #expect(editor.agentPreviewMode == .proposed)
     }
 }

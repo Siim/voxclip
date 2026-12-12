@@ -47,6 +47,10 @@ enum AgentAimContext {
             result["changeId"] = aim.changeId.map(JSONValue.string)
             if let change = project.agentThread?.turns.first(where: { $0.id == aim.turnId })?.changes.first(where: { $0.id == aim.changeId }) {
                 result["changes"] = .array(change.patch.map { .object(["path": .string($0.path), "before": $0.before, "after": $0.after]) })
+                if let alternates = change.alternates, alternates.count > 1 {
+                    result["alternates"] = .array(alternates.map { .object(["id": .string($0.id), "label": .string($0.label)]) })
+                    if let chosen = change.chosenAlternate { result["chosenAlternate"] = .string(chosen) }
+                }
             }
         }
         return .object(result)

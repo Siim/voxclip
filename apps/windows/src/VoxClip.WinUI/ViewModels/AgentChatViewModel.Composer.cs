@@ -197,7 +197,7 @@ internal sealed partial class AgentChatViewModel
     internal string? DraftReason => SendReason ?? (SkillPickerOpen ? "Choose a skill or enter a message." :
         ChosenSkill is null && ChosenStyleKit is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
-        dispatching ? "Stop the running turn to change this setting." : editReason();
+        PublishReason("change this setting") ?? editReason();
     internal bool CanStop => IsRunning && !stopRequested;
     internal bool StopAvailable => IsRunning;
     internal AgentChatActivity Activity => session?.GetActivity(workerActivity) ??
@@ -278,10 +278,12 @@ internal sealed partial class AgentChatViewModel
         {
             session.OnChange = null;
             session.SaveProposal = null;
+            session.Notice = null;
         }
         session = null;
         lastRequest = null;
-        localNotice = null;
+        // The quote of steers that never went out stays until it has been seen, also across a provider change (#114 R14).
+        localNotice = ReferenceEquals(localNotice, quoted) ? localNotice : null;
         aimResetNotice = null;
     }
 

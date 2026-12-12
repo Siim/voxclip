@@ -37,8 +37,8 @@ public enum HarnessTools {
                             postableCap: Decimal? = nil, chat: Bool = true, styleKit: StyleKit? = nil,
                             revisionIDs: (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? = nil)
         async throws -> HarnessResult {
-        let input = chat && tool == .proposeTimeline ? try HarnessChatTools.timeline(arguments) : (arguments, nil, [], [])
-        let (arguments, revises, labels, reviewChecks) = input
+        let input = chat && tool == .proposeTimeline ? try HarnessChatTools.timeline(arguments) : (arguments, nil, [], [], [])
+        let (arguments, revises, labels, reviewChecks, rawAlternates) = input
         let fields = try HarnessTimeline.requireObject(arguments, keys: tool.keys)
         switch tool {
         case .readTranscript:
@@ -120,8 +120,23 @@ public enum HarnessTools {
                       let transcript = HarnessRecording.cachedTranscript(key, cache: cache ?? DataLocations().cache) else { return timeline }
                 return try timeline.pinningRecordingTranscript(transcript)
             }
+            var validatedAlternates: [[AgentAlternates.ValidatedAlternate]] = []
+            for index in timelines.indices {
+                let items = rawAlternates.indices.contains(index) ? rawAlternates[index] : []
+                let parsed: [AgentAlternates.ValidatedAlternate] = try items.map { item in
+                    var parsedTimeline = try HarnessTimeline.read(item.timeline)
+                    if let key = parsedTimeline.recordingKey,
+                       let transcript = HarnessRecording.cachedTranscript(key, cache: cache ?? DataLocations().cache) {
+                        parsedTimeline = try parsedTimeline.pinningRecordingTranscript(transcript)
+                    }
+                    return AgentAlternates.ValidatedAlternate(timeline: parsedTimeline, label: item.label, checks: item.checks)
+                }
+                validatedAlternates.append(parsed)
+            }
             let shared = try shared ?? SharedResources.locate()
-            let requestedTracks = Set(timelines.compactMap(\.musicTrackId)).subtracting(project.music.map(\.id))
+            let allTrackIDs = timelines.compactMap(\.musicTrackId) +
+                validatedAlternates.flatMap { $0.compactMap(\.timeline.musicTrackId) }
+            let requestedTracks = Set(allTrackIDs).subtracting(project.music.map(\.id))
             let imported = try await music?.prepare(requestedTracks.sorted(), projectID: project.id) ?? []
             let proposal = try HarnessProposal(timelines: timelines, project: project)
             var actions: [JSONValue] = []
@@ -137,8 +152,31 @@ public enum HarnessTools {
                     refusals.append(.object(["timelineIndex": .number(Double(index)), "reason": .string(refusal.copy)]))
                     continue
                 }
-                guard recording != nil || review.project != project || !review.pending.isEmpty else {
+                // A version set judges its own no-op, so the reason doesn't depend on which slot holds it (#114 V4).
+                guard recording != nil || review.project != project || !review.pending.isEmpty || !validatedAlternates[index].isEmpty else {
                     throw HarnessError.invalid("The timeline doesn't change the project.")
+                }
+                if !validatedAlternates[index].isEmpty {
+                    let targetClipID = try proposal.clipID(at: index)
+                    let mainLabel = labels.indices.contains(index) ? labels[index].aiString : nil
+                    let mainChecks = reviewChecks.indices.contains(index) ? reviewChecks[index] : [:]
+                    var versions: [AgentAlternates.VersionInput] = [
+                        .init(timeline: timelines[index], project: review.project, pending: review.pending, label: mainLabel, checks: mainChecks)
+                    ]
+                    for alt in validatedAlternates[index] {
+                        let altProposal = try HarnessProposal(timelines: [alt.timeline], project: project)
+                        let altTranscript = alt.timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: cache ?? DataLocations().cache) }
+                        let altReview: (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation])
+                        do {
+                            altReview = try altProposal.reviewForClip(project, shared: shared, clipIDOverride: targetClipID, at: 0,
+                                                                      recordingTranscript: altTranscript, preview: true,
+                                                                      preparedMusic: imported, styleKit: chat ? styleKit : nil, ids: revisionIDs)
+                        } catch let error as HarnessError { throw error }
+                        catch { throw HarnessError.invalid("An alternate version isn't valid on its own.") }
+                        versions.append(.init(timeline: alt.timeline, project: altReview.project, pending: altReview.pending,
+                                              label: alt.label, checks: alt.checks))
+                    }
+                    _ = try AgentAlternates.validate(versions, basis: project, clipID: targetClipID)
                 }
                 let approval: JSONValue = .string("In VoxClip only; the app confirms the price for the open clip.")
                 let position: JSONValue = .number(Double(index))
@@ -171,7 +209,9 @@ public enum HarnessTools {
             if !refusals.isEmpty { response["refusals"] = .array(refusals) }
             if let revises { response["revises"] = .string(revises) }
             if labels.contains(where: { $0 != .null }) { response["labels"] = .array(labels) }
-            return .init(response, proposal: proposal, preparedMusic: imported, reviewChecks: reviewChecks)
+            let hasAlternates = validatedAlternates.contains { !$0.isEmpty }
+            return .init(response, proposal: proposal, preparedMusic: imported, reviewChecks: reviewChecks,
+                         alternates: hasAlternates ? validatedAlternates : [])
         case .check:
             let clipID = try HarnessChatTools.text(fields["clipId"], max: 200)
             let targets = try HarnessChatTools.strings(fields["targets"], maxCount: 8, maxLength: 32)
@@ -328,14 +368,16 @@ public struct HarnessResult: Sendable {
     public let proposal: HarnessProposal?
     public let preparedMusic: [ProjectMusic]
     let reviewChecks: [[String: String]]
+    let alternates: [[AgentAlternates.ValidatedAlternate]]
 
     init(_ fields: [String: JSONValue], images: [Frame] = [], proposal: HarnessProposal? = nil, preparedMusic: [ProjectMusic] = [],
-         reviewChecks: [[String: String]] = []) {
+         reviewChecks: [[String: String]] = [], alternates: [[AgentAlternates.ValidatedAlternate]] = []) {
         self.fields = fields
         self.images = images
         self.proposal = proposal
         self.preparedMusic = preparedMusic
         self.reviewChecks = reviewChecks
+        self.alternates = alternates
     }
 
 }

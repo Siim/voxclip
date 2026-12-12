@@ -123,6 +123,42 @@ enum AgentOfferCatalog {
         }
     }
 
+    /// Records a chat purchase's receipt on its offer, found by its stable ID: the spend as a bought event, and the asset
+    /// on the offer. Returns nil when the offer can't take it. A Rewrite that goes on (`continuing`) may record more spend
+    /// on an offer it already bought.
+    public static func recordPurchase(_ project: Project, offerID: String, assetID: String?, title: String, usd: Decimal,
+                                      at: Date, continuing: Bool = false) -> Project? {
+        guard var thread = project.agentThread,
+              let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
+              let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offerID && takesReceipt($0, continuing: continuing) })
+        else { return nil }
+        if !continuing || assetID != nil { thread.turns[index].offers[offerIndex].state = .bought }
+        if let assetID { thread.turns[index].offers[offerIndex].assetId = assetID }
+        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: at))
+        var next = project
+        next.agentThread = thread
+        return next
+    }
+
+    /// Attaches a purchase's asset to its offer, found by its stable ID.
+    public static func attachPurchase(_ project: Project, offerID: String, assetID: String) -> Project? {
+        guard var thread = project.agentThread,
+              let turn = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
+              let offer = thread.turns[turn].offers.firstIndex(where: { $0.id == offerID && takesReceipt($0, continuing: true) })
+        else { return nil }
+        thread.turns[turn].offers[offer].state = .bought
+        thread.turns[turn].offers[offer].assetId = assetID
+        var next = project
+        next.agentThread = thread
+        return next
+    }
+
+    /// A purchase still running when its version was withdrawn (its offer declined) keeps its receipt: the spend is
+    /// recorded and the asset kept, and the withdrawn version stays withdrawn (#114 S8).
+    private static func takesReceipt(_ offer: AgentTurn.Offer, continuing: Bool) -> Bool {
+        offer.state == .offered || offer.state == .declined || continuing && offer.state == .bought
+    }
+
     private static func find(_ id: String, in project: Project) -> (String, AgentTurn.Offer)? {
         for turn in project.agentThread?.turns.reversed() ?? [].reversed() {
             if let offer = turn.offers.first(where: { $0.id == id }) { return (turn.id, offer) }

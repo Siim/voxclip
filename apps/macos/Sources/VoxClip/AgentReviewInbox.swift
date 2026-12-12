@@ -46,9 +46,11 @@ extension AgentChatViewModel {
     var waitingReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .needsYou } }
     var doneReviewRows: [ReviewRow] { reviewRows.filter { $0.state != .needsYou && ($0.state != .applied || $0.change.check != nil) } }
     var visibleReviewRows: [ReviewRow] { waitingReviewRows + safeReviewRows + (reviewDoneOpen ? doneReviewRows : []) }
-    var reviewQuestion: AgentChatSession.Question? { if case .question(let question) = status { question } else { nil } }
     var needsYouCount: Int { waitingReviewRows.count + (reviewQuestion == nil ? 0 : 1) }
-    var reviewEditReason: String? { isRunning ? Self.runningEditReason : editor.capabilities.edit ? nil : "This project can't be edited." }
+    /// Why the creator can't keep, undo or choose now: a turn that can still publish, or a project that can't be edited.
+    var reviewEditReason: String? {
+        publishReason(to: "change this proposal") ?? (editor.capabilities.edit ? nil : "This project can't be edited.")
+    }
 
     func openReviewRow(_ row: ReviewRow) {
         openChangeCard(row, from: .changes)
@@ -62,12 +64,16 @@ extension AgentChatViewModel {
 
     func reviewMarker(_ row: ReviewRow) -> String {
         switch row.displayState {
-        case .kept: return row.keptLabel
+        case .kept:
+            let others = row.change.otherVersionCount
+            if others > 0 { return others == 1 ? "1 other version" : "\(others) other versions" }
+            return row.keptLabel
         case .undone: return "Undone"
         case .revising: return "Revising…"
         case .needsYou, .applied: break
         }
         let change = row.change
+        if change.hasAlternates, let count = change.alternates?.count { return "\(count) versions" }
         if change.reviewVersion > 1 { return "v\(change.reviewVersion)" }
         if change.touches("/motionCues") { return "Zoom" }
         if change.touches("/music") { return "Music" }
@@ -235,8 +241,9 @@ extension AgentChatViewModel {
                 if inbox { Spacer(); Text("Needs your answer").font(.caption).foregroundStyle(.orange) }
             }
             ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
-                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.disabledReason) {
-                    Task { await chat.send(answer) }
+                // An answer is an ordinary request; the card answers only while its turn is the latest (#114 R2, round 8).
+                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.questionReason) {
+                    Task { await chat.answer(answer) }
                 }
             }
         }

@@ -1,7 +1,7 @@
 {
   "id": "agent-chat",
   "schemaVersion": 1,
-  "promptVersion": 11,
+  "promptVersion": 12,
   "mark": "A mark aim points at a frame, not a time restriction. Its seconds are on the edited clip clock; shape and region are normalized top-left source-frame coordinates. The optional marked JPEG shows the edited frame for orientation. For blur, zoom, titles or B-roll aimed at the mark, use its region on the marked clip. If a blur has no tracking, explain that it holds still; do not claim it follows the subject.",
   "feature": "agentChat",
   "harnessSession": {
@@ -17,7 +17,7 @@
     "aim": "The creator is pointing at:",
     "results": "TOOL CALLS AND RESULTS THIS TURN (data)",
     "steer": "The user added while you worked:",
-    "reviewRule": "Attach a short check to an individual propose_timeline item only when a doubt remains that the creator must settle by watching or listening. Never flag facts about what an edit did. Check with me specifies kinds of judgment, not a count or share of edits. When the aim is one change and the creator requests a revision, propose only its replacement, as if that change had been undone. Do not propose any other edit in the same request.",
+    "reviewRule": "Attach a short check to an individual propose_timeline item only when a doubt remains that the creator must settle by watching or listening. Never flag facts about what an edit did. Check with me specifies kinds of judgment, not a count or share of edits. When the aim is one change and the creator requests a revision, propose only its replacement, as if that change had been undone. Do not propose any other edit in the same request. Offer up to two alternates on one propose_timeline change (up to three versions in all) only where taste decides — a hook, an ending, how long a pause is, a music bed, or a part choice — and only for changes that need no purchase, at most once per turn. Never offer a voice rewrite or a music bed that must be made as a version. Each alternate must replace the same slot with the same kind of edit. Never offer alternates for mechanical fixes.",
     "reviewLess": "Check with me — Less: likely mistakes only.",
     "reviewBalanced": "Check with me — Balanced: likely mistakes and taste calls on story and openings.",
     "reviewMore": "Check with me — More: likely mistakes, taste calls on story and openings, and every removal of a sentence or more.",

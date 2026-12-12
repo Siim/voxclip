@@ -77,16 +77,24 @@ public sealed record AgentContext(AgentContextKind Kind,
 public sealed record AgentStep(string Tool, bool Ok, string Digest, int Ms);
 public sealed record AgentLink(string Panel, string Label,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Target = null);
+public sealed record AgentChangeAlternate(string Id, string Label, IReadOnlyList<AgentPatch> Patch,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Check = null);
 public sealed record AgentChange(string Id, string Label, string UndoName, AgentChangeState State, IReadOnlyList<AgentPatch> Patch,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Check = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentReviewState? Review = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Version = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PreviousLabel = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ClipId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<AgentChangeAlternate>? Alternates = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ChosenAlternate = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? DecidedAt = null)
 {
     [JsonIgnore]
     public int ReviewVersion => Version ?? 1;
+    [JsonIgnore]
+    public bool HasAlternates => Alternates is { Count: > 1 };
+    [JsonIgnore]
+    public int OtherVersionCount => Alternates is { Count: > 1 } list ? list.Count - 1 : 0;
 
     internal static bool IsValidCheck(string reason) => !string.IsNullOrWhiteSpace(reason) && reason.EnumerateRunes().Count() <= 140 &&
         !reason.Any(character => character < ' ' || character is '\u0085' or '\u2028' or '\u2029');

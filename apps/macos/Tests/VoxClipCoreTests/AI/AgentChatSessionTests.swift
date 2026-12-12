@@ -236,6 +236,144 @@ import VoxClipTestSupport
         #expect(steered.contains("\"kind\":\"mark\""))
     }
 
+    /// #114 Y5: a marked steer counts as sent only when its request goes out. Stopped while its picture is being prepared, it
+    /// is dropped and quoted once, and no request carries it.
+    @Test func aMarkedSteerStoppedWhileItsPictureIsPreparedIsQuoted() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let readStep = reply("Reading the clip.", done: false, calls: [read])
+        let doneStep = reply("Blurred the marked screen.")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: doneStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        var notices: [String] = []
+        session.onNotice = { notices.append($0) }
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return image
+        }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.request.aim?.clipId))) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        release.yield(())
+        for await _ in framing { break }
+        session.stop()
+        finishFrame.yield(())
+        await sending.value
+        #expect(session.status == .stopped)
+        #expect(await connector.requests.count == 1)
+        #expect(notices == [AgentChatSession.notSentNotice([replay.request.text])])
+    }
+
+    /// #114 Z7: a marked steer that arrived during the last step becomes its own follow-up turn. It counts as sent only when
+    /// that turn's request goes out: stopped while its picture is prepared, it is dropped and quoted once, leaves no turn
+    /// behind, and never reaches a later request as the creator's message.
+    @Test func aPromotedMarkedSteerStoppedWhileItsPictureIsPreparedIsQuotedAndNeverSent() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let doneStep = reply("Tidied the clip.")
+        let laterStep = reply("The ending is already tight.")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: doneStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: laterStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector, budget: 1)
+        var notices: [String] = []
+        session.onNotice = { notices.append($0) }
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return image
+        }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.request.aim?.clipId))) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        release.yield(())
+        for await _ in framing { break }
+        session.stop()
+        finishFrame.yield(())
+        await sending.value
+        #expect(session.status == .stopped)
+        #expect(await connector.requests.count == 1)
+        #expect(notices == [AgentChatSession.notSentNotice([replay.request.text])])
+        #expect(session.project.agentThread?.turns.contains { $0.request.text == replay.request.text } == false)
+
+        await session.send(.init(text: "Tighten the ending."))
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains(replay.request.text) == false)
+        #expect(notices.count == 1)
+    }
+
+    /// #114 R11: a promoted steer's turn reaches the project only when its request goes out, so no save or undo snapshot
+    /// taken while its picture is prepared holds the unsent steer.
+    @Test func aPromotedSteerStaysOutOfTheProjectUntilItGoesOut() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let doneStep = reply("Tidied the clip.")
+        let laterStep = reply("Blurred the marked screen.")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: doneStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: laterStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector, budget: 1)
+        var published: [Project] = []
+        session.onChange = { published.append(session.project) }
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return image
+        }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.request.aim?.clipId))) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        release.yield(())
+        for await _ in framing { break }
+        let holdsSteer = { (project: Project) in project.agentThread?.turns.contains { $0.request.text == replay.request.text } == true }
+        #expect(!holdsSteer(session.project))
+        #expect(!published.contains(where: holdsSteer))
+
+        finishFrame.yield(())
+        finishFrame.finish()
+        await sending.value
+        #expect(await connector.requests.count == 2)
+        #expect(session.project.agentThread?.turns.last?.request.text == replay.request.text)
+    }
+
     @Test func markOnASpedUpClipNamesOneFrameAndItsEditedTime() throws {
         struct Vector: Decodable {
             let project: String, clipId: String, speed: Double, seconds: Double, shape: FrameMark
@@ -709,13 +847,15 @@ import VoxClipTestSupport
         let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         let turns = try #require(saved.agentThread?.turns)
         #expect(turns.map(\.request.text) == [replay.firstMessage, replay.skillMessage])
-        #expect(turns.first?.state == .stopped)
+        // The question ended its turn; a skill starts something else, so it carries no question (#114 round 8).
+        #expect(turns.first?.state == .kept)
         #expect(turns.last?.request.skill == skill)
         let instruction = try #require(await connector.requests.last?.instruction)
         let lines = instruction.components(separatedBy: "\n")
         let messageLine = try #require(lines.firstIndex(of: "CURRENT USER MESSAGE AND CONTEXT (data)")) + 1
         #expect(try JSONDecoder().decode(AgentTurn.Request.self, from: Data(lines[messageLine].utf8)).skill == skill)
         #expect(!instruction.contains("The user added while you worked:"))
+        #expect(!instruction.contains("You asked:"))
     }
 
     @Test func carriesSavedRecordingNotesInTheRequest() async throws {
@@ -845,9 +985,9 @@ import VoxClipTestSupport
                                     model: "fixture", stepBudget: budget, delay: delay)
     }
 
-    private func syntheticSession(_ connector: ScriptedConnector,
+    private func syntheticSession(_ connector: ScriptedConnector, budget: Int = 8,
                                   delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws -> AgentChatSession {
-        let session = try session(connector, delay: delay)
+        let session = try session(connector, budget: budget, delay: delay)
         var project = session.project
         for index in project.transcript?.words.indices ?? 0..<0 {
             project.transcript?.words[index].text = "moon"

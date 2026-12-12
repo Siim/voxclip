@@ -1,7 +1,7 @@
 import Foundation
 
 extension AgentChatSession {
-    static func proposalInputsMatch(_ snapshot: Project, _ current: Project) -> Bool {
+    nonisolated static func proposalInputsMatch(_ snapshot: Project, _ current: Project) -> Bool {
         var snapshotEdits = snapshot.edits, currentEdits = current.edits
         snapshotEdits.activeClipId = current.edits.activeClipId
         // The editor rebuilds cuts from sets, so their order carries no meaning.
@@ -35,6 +35,16 @@ extension AgentChatSession {
             if let timeline {
                 try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0,
                                            revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
+                for list in timeline.4 {
+                    for alt in list {
+                        try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: alt.timeline,
+                                                   revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
+                    }
+                }
+                let hasAlternates = timeline.4.contains { !$0.isEmpty }
+                if hasAlternates, turn.request.aim?.kind != .change, turn.changes.contains(where: \.hasAlternates) {
+                    throw HarnessError.invalid("Offer alternates on at most one change per turn.")
+                }
             }
             let aim = turn.request.aim.flatMap { $0.kind == .change && timeline != nil ? $0 : nil }
             let revision = aim?.turnId ?? timeline?.1
@@ -65,6 +75,7 @@ extension AgentChatSession {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
                 }
             }
+            try Self.requireAimedChange(run.aimedChange, aim: aim, in: snapshot)
             /// The revision's new effects and cues take the aimed change's ids; others get ids outside it.
             func revisionIDs(_ applied: Project, basis: Project) -> (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? {
                 guard let revision, let changeID = aim?.changeId,
@@ -88,9 +99,16 @@ extension AgentChatSession {
             guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
+            try Self.requireAimedChange(run.aimedChange, aim: aim, in: live)
             if let timeline {
                 try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0,
                                            revision: revision, appliesStyleKit: turn.request.styleKit != nil)
+                for list in timeline.4 {
+                    for alt in list {
+                        try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: alt.timeline,
+                                                   revision: revision, appliesStyleKit: turn.request.styleKit != nil)
+                    }
+                }
             }
             candidate = live
             let firstOffer = turn.offers.count
@@ -161,6 +179,13 @@ extension AgentChatSession {
             return Self.proposalInputsMatch(snapshot, candidate) ? saved : snapshot
         }
         return appliedProposal ? saved : nil
+    }
+
+    /// A revision replaces its aimed row, so the row must still be as it was when the turn took aim: one kept, chosen or
+    /// undone meanwhile is the creator's decision, and the revision is refused with no change (#114 T4).
+    nonisolated static func requireAimedChange(_ expected: AgentChange?, aim: AgentAim?, in project: Project) throws {
+        guard aim?.changeId != nil else { return }
+        guard let expected, aimedChange(aim, in: project) == expected else { throw HarnessError.invalid(AgentTurns.staleRevision) }
     }
 
     private func appendReviewChange(from before: Project, to after: Project, label: String, check: String?, turn: inout AgentTurn) throws {
@@ -262,6 +287,8 @@ extension AgentChatSession {
         var edited = basis
         var clipIDs: [String] = []
         var revisionCheck: String?
+        var revisionAlternates: [AgentChange.Alternate]?
+        var revisionChosenAlternate: String?
         var revisionRanges: [(clipID: String, checks: [String: String])] = []
         let firstChange = turn.changes.count
         let labels = result.fields["labels"]?.aiArray ?? []
@@ -271,6 +298,62 @@ extension AgentChatSession {
             let transcript = timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: DataLocations().cache) }
             let target = try pinned.clipID(at: index)
             let checks = result.reviewChecks.indices.contains(index) ? result.reviewChecks[index] : [:]
+            let alternates = result.alternates.indices.contains(index) ? result.alternates[index] : []
+            if !alternates.isEmpty {
+                let mainReview = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript,
+                                                   preparedMusic: result.preparedMusic, styleKit: turn.request.styleKit, ids: ids)
+                let mainLabel = labels.indices.contains(index) ? labels[index].aiString : nil
+                var versions: [AgentAlternates.VersionInput] = [
+                    .init(timeline: timeline, project: mainReview.project, pending: mainReview.pending, label: mainLabel, checks: checks)
+                ]
+                for alt in alternates {
+                    let altProposal = try HarnessProposal(timelines: [alt.timeline], project: edited)
+                    let altTranscript = alt.timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: DataLocations().cache) }
+                    let altReview = try altProposal.reviewForClip(edited, shared: shared, clipIDOverride: target, at: 0,
+                                                                  recordingTranscript: altTranscript, preparedMusic: result.preparedMusic,
+                                                                  styleKit: turn.request.styleKit, ids: ids)
+                    versions.append(.init(timeline: alt.timeline, project: altReview.project, pending: altReview.pending,
+                                          label: alt.label, checks: alt.checks))
+                }
+                let slot = try AgentAlternates.validate(versions, basis: edited, clipID: target)
+                let cardLabel = mainLabel ?? AgentAlternates.defaultCardLabel(slot)
+                var built: [AgentChange.Alternate] = []
+                var claudeCandidates: [AgentAlternates.ClaudeCandidate] = []
+                for (vIndex, version) in versions.enumerated() {
+                    let letter = AgentAlternates.letters[vIndex]
+                    let versionLabel = AgentAlternates.versionLabel(for: version, all: versions, slot: slot, basis: edited,
+                                                                    clipID: target, isMain: vIndex == 0)
+                    let versionPatch = try AgentTurns.change(from: edited, to: version.project, id: "alt", label: versionLabel, undoName: "Agent edit")?.patch ?? []
+                    let versionCheck = version.checks.keys.sorted().first.flatMap { version.checks[$0] }
+                    // A version that needs a purchase has nothing to play until it is bought (#129).
+                    guard version.pending.isEmpty, !versionPatch.isEmpty else { throw HarnessError.invalid(AgentAlternates.freeOnly) }
+                    built.append(.init(id: letter, label: versionLabel, patch: versionPatch, check: versionCheck))
+                    claudeCandidates.append(.init(project: version.project, check: versionCheck))
+                }
+                let chosenIndex = mode == .claude
+                    ? AgentAlternates.pickForClaudeMode(claudeCandidates, basis: edited, clipID: target, shared: shared, projectURL: projectURL)
+                    : 0
+                let chosen = built[chosenIndex]
+                if revision == nil {
+                    let changeID = "\(turn.id)-c\(turn.changes.count + 1)"
+                    var row = try AgentTurns.change(from: edited, to: versions[chosenIndex].project, id: changeID, label: cardLabel, undoName: "Agent edit")
+                        ?? AgentChange(id: changeID, label: cardLabel, undoName: "Agent edit", state: .applied, patch: [])
+                    row.check = chosen.check
+                    row.review = mode == .claude ? .kept : .needsYou
+                    row.version = 1
+                    row.clipId = target
+                    row.alternates = built
+                    row.chosenAlternate = chosen.id
+                    turn.changes.append(row)
+                } else {
+                    revisionAlternates = built
+                    revisionChosenAlternate = chosen.id
+                    revisionCheck = chosen.check
+                }
+                clipIDs.append(target)
+                edited = versions[chosenIndex].project
+                continue
+            }
             if revision != nil, !checks.isEmpty { revisionRanges.append((target, checks)) }
             var checkpoints: [(ClipAutopilotOperation, Project)] = []
             let capture: ((ClipAutopilotOperation, Project) -> Void)? = checks.isEmpty ? nil : {
@@ -344,11 +427,19 @@ extension AgentChatSession {
                 }
             }
             return revisionCheck
-        }, reviewIfChecked: mode == .claude ? .applied : .needsYou, replacingChangeID: replacingChangeID)
+        }, reviewIfChecked: mode == .claude ? .applied : .needsYou, replacingChangeID: replacingChangeID,
+           alternates: revisionAlternates, chosenAlternate: revisionChosenAlternate)
         let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
         if let replacingChangeID {
-            return (mode == .claude ? try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID, at: nil) : revised,
-                    clipIDs, changes.filter { $0.id == replacingChangeID })
+            let keptProject: Project
+            if mode == .claude {
+                keptProject = (revisionAlternates?.count ?? 0) > 1
+                    ? try AgentTurns.keepVersions(revised, turnId: revision, changeId: replacingChangeID)
+                    : try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID, at: nil)
+            } else {
+                keptProject = revised
+            }
+            return (keptProject, clipIDs, changes.filter { $0.id == replacingChangeID })
         }
         return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision, at: nil) : revised, clipIDs, changes)
     }

@@ -86,6 +86,10 @@ public sealed partial class AgentChatSession
     /// <summary>Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
     /// positions, and the composer says so.</summary>
     public Action? PicturesCapped { get; set; }
+    /// <summary>Called with a notice for the composer: one quoting accepted steers that never went out because their turn's
+    /// preflight failed or the turn was stopped (they are dropped, never sent with a later turn, #114 X1), or one saying an
+    /// answer started again because the project changed while the turn waited (#114 round 6).</summary>
+    public Action<string>? Notice { get; set; }
     /// <summary>The most marked pictures one request carries (ADR-R48).</summary>
     public const int MaxMarkPictures = 3;
     private readonly HarnessMusicLibrary? music;
@@ -95,11 +99,36 @@ public sealed partial class AgentChatSession
     private readonly AgentChatPrompt prompt;
     private readonly (decimal Minimum, decimal Maximum)? estimatedUSD;
     private readonly HashSet<string> keyApprovedThreads = [];
-    private Queue<(AgentRequest Request, bool StartsNewTurn)> queue = [];
-    private readonly List<AgentRequest> steering = [];
+    /// <summary>Requests waiting for a turn. A steer that didn't go out before its run ended waits here with the aimed row it
+    /// recorded when it was accepted, for the steered revision's stale check.</summary>
+    private Queue<(AgentRequest Request, bool StartsNewTurn, Steer? Steer)> queue = [];
+    private readonly List<Steer> steering = [];
+    /// <summary>The steers taken for the request being prepared. They count as sent only when that request goes out
+    /// (#114 Y5).</summary>
+    private readonly List<Steer> preparing = [];
     private bool active;
     private bool stopping;
+    /// <summary>The retry snapshot of a turn that ran out of steps, was blocked or failed. A question ends its turn, so
+    /// nothing is kept for one (#114 round 8).</summary>
     private Run? suspended;
+    /// <summary>A steer that waited in the queue and now opens its own turn. Like any steer, it counts as sent only when that
+    /// turn's request goes out (#114 Z7).</summary>
+    private AgentRequest? promoted;
+
+    /// <summary>A question a turn ended with. The turn is finished: the answer is the next request, built from the project
+    /// as it is then and sent to the connector selected then (#114 round 8).</summary>
+    /// <param name="TurnId">The turn that asked.</param>
+    /// <param name="Question">What it asked.</param>
+    public sealed record AskedQuestion(string TurnId, Question Question);
+
+    /// <summary>An accepted steer and its aimed row as it was then. The steered revision is checked against it: a row kept,
+    /// chosen or undone meanwhile makes the revision stale (#114 V3).</summary>
+    private sealed record Steer(AgentRequest Request, AgentChange? Row);
+
+    internal static AgentChange? AimedChange(AgentAim? aim, ClipProject project) =>
+        aim is { Kind: AgentAimKind.Change, TurnId: { } turnId, ChangeId: { } changeId }
+            ? project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == turnId)?.Changes.FirstOrDefault(change => change.Id == changeId)
+            : null;
 
     private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range)
     {
@@ -120,6 +149,11 @@ public sealed partial class AgentChatSession
         internal List<AgentAim> SentMarks { get; } = [];
         /// <summary>The marks on the messages going out with the next request, in order: the turn's own, then each steer's.</summary>
         internal List<AgentAim> OutgoingMarks { get; } = [];
+        /// <summary>The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen
+        /// or undone since then is stale (#114 T4).</summary>
+        internal AgentChange? AimedChange;
+        /// <summary>The question this turn's request answers: it goes out with the answer (#114 round 8).</summary>
+        internal string? Question;
     }
 
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
@@ -151,40 +185,84 @@ public sealed partial class AgentChatSession
 
     public void UpdateProject(ClipProject live)
     {
-        if (live.Id == Project.Id) Project = live;
+        if (live.Id != Project.Id) return;
+        Project = live;
     }
+
+    /// <summary>The question the latest question turn ended with (#114 round 8).</summary>
+    public AskedQuestion? Asked { get; private set; }
+
+    /// <summary>The asked question while its turn is still the thread's latest: the next request answers it (#114 round 8).</summary>
+    internal AskedQuestion? OpenQuestion => Asked is { } asked && Project.AgentThread?.Turns.LastOrDefault()?.Id == asked.TurnId ? asked : null;
+
+    /// <summary>A session built for another connector or model takes over the asked question, so the answer still carries
+    /// it (#114 round 8).</summary>
+    public void Adopt(AskedQuestion? question) => Asked = question;
+
+    /// <summary>The turn this session still runs: a restored snapshot keeps it, and any other running turn is stopped
+    /// (#114 round 7).</summary>
+    public string? LiveTurnId => active ? activityTurnId : null;
+
+    /// <summary>The aim of the request being checked or worked on: the queued request a preflight checks or the running turn
+    /// as its steers retarget it. Null when nothing is in flight (#114 R8).</summary>
+    public AgentAim? WorkingAim { get; private set; }
 
     public async Task SendAsync(AgentRequest request, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null)
     {
         if (ct.IsCancellationRequested) return;
-        if (!active && Status is SessionStatus.Waiting)
-        {
-            if (startsNewTurn || request.Skill is not null || request.StyleKit is not null) StopWaitingTurn();
-            else if (suspended is not null)
-            {
-                await ResumeAsync(request, ct);
-                return;
-            }
-        }
-        queue.Enqueue((request, startsNewTurn));
+        queue.Enqueue((request, startsNewTurn, null));
         onAccepted?.Invoke();
         if (!active && Status is not SessionStatus.ApprovalRequired) await DrainAsync(ct);
     }
 
-    private void StopWaitingTurn()
+    /// <summary>The steers waiting in the queue to open their own turns, taken out of it in order (#114 Z3).</summary>
+    private AgentRequest[] TakeWaitingSteers()
     {
-        if (Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } last && last.Id == suspended?.Turn.Id)
-            Save(last with { State = AgentTurnState.Stopped });
-        suspended = null;
-        SetStatus(new SessionStatus.Idle());
+        var waiting = queue.Where(item => item.Steer is not null).Select(item => item.Request).ToArray();
+        queue = new(queue.Where(item => item.Steer is null));
+        return waiting;
+    }
+
+    /// <summary>The preflight's outcome, where cancellation (Stop, or the caller's token, even when the check then says
+    /// ready) is Stopped, so the caller drops what was waiting instead of keeping it for a later send (#114 Y4). An HTTP
+    /// connector reports a cancelled check as its own cancellation, which is Stopped too (#114 Z9).</summary>
+    private async Task<SessionStatus?> PreflightOrStoppedAsync(CancellationToken ct)
+    {
+        try
+        {
+            var blocker = await PreflightAsync(ct);
+            return stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : blocker;
+        }
+        catch (OperationCanceledException) { return new SessionStatus.Stopped(); }
+        catch (LlmException exception) when (exception.Error.Kind == LlmErrorKind.Cancelled) { return new SessionStatus.Stopped(); }
     }
 
     public Task SteerAsync(AgentRequest request, CancellationToken ct = default)
     {
         if (!active || stopping) return SendAsync(request, ct);
-        steering.Add(request);
+        Accept(request);
         return Task.CompletedTask;
     }
+
+    /// <summary>Records the steer's aimed row now, while the creator can still act on it, not when the steer goes out
+    /// (#114 V3).</summary>
+    private void Accept(AgentRequest steer) => steering.Add(new(steer, AimedChange(steer.Aim, Project)));
+
+    /// <summary>Drops the accepted steers that never went out, because their turn's preflight failed or the turn was stopped,
+    /// and quotes them once. They never go out with a later turn (#114 X1).</summary>
+    private void DropUnsent(IEnumerable<AgentRequest>? waiting = null)
+    {
+        var texts = (waiting ?? []).Concat(preparing.Concat(steering).Select(steer => steer.Request)).Select(request => request.Text).ToArray();
+        preparing.Clear();
+        steering.Clear();
+        if (texts.Length > 0) Notice?.Invoke(NotSentNotice(texts));
+    }
+
+    /// <summary>The notice for dropped steers: “Not sent: “…””, quoting each in order (#114 X1).</summary>
+    public static string NotSentNotice(IEnumerable<string> texts) => "Not sent: " + string.Join(", ", texts.Select(text => $"“{text}”"));
+
+    /// <summary>The answer as it goes out: it carries the question it answers (#114 round 8).</summary>
+    internal static string AnswerMessage(string question, string answer) => $"You asked: “{question}” My answer: {answer}";
 
     public void Stop()
     {
@@ -200,34 +278,69 @@ public sealed partial class AgentChatSession
         SetStatus(new SessionStatus.Idle());
         if (!allow)
         {
+            var waiting = queue.Where(item => item.Steer is not null).Select(item => item.Request).ToArray();
             queue.Clear();
-            steering.Clear();
+            DropUnsent(waiting);
             suspended = null;
             return;
         }
         keyApprovedThreads.Add(approval.ThreadId);
-        if (suspended is not null) await ResumeAsync(ct: ct);
+        if (suspended is not null) await ResumeAsync(ct);
         else await DrainAsync(ct);
     }
 
-    public async Task ResumeAsync(AgentRequest? answer = null, CancellationToken ct = default)
+    /// <summary>Continues a turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the thread
+    /// (#114 Z13).</summary>
+    public async Task ResumeAsync(CancellationToken ct = default)
     {
-        if (active || suspended is not { } run || Project.AgentThread?.Turns.LastOrDefault() is not { } last || last.Id != run.Turn.Id ||
-            (Status is SessionStatus.Waiting && answer is null)) return;
-        if (answer is not null) steering.Add(answer);
+        if (active || suspended is not { } run || Project.AgentThread?.Turns.Any(turn => turn.Id == run.Turn.Id) != true) return;
         active = true;
         stopping = false;
+        WorkingAim = run.Turn.Request.Aim;
+        OnChange?.Invoke();
         try
         {
-            if (await PreflightAsync(ct) is { } blocker) { SetStatus(blocker); return; }
-            if (Project.AgentThread is not { } thread || thread.Turns.LastOrDefault() is not { } current || current.Id != last.Id) return;
+            // Nothing is sent: the steers accepted meanwhile are dropped and quoted once (#114 X1, Y4).
+            if (await PreflightOrStoppedAsync(ct) is { } blocker)
+            {
+                DropUnsent();
+                if (blocker is SessionStatus.Stopped) suspended = null;
+                SetStatus(blocker);
+                return;
+            }
+            // The live thread after the preflight: nothing read before it is written back (#114 X2).
+            var index = Project.AgentThread?.Turns.ToList().FindIndex(turn => turn.Id == run.Turn.Id) ?? -1;
+            if (Project.AgentThread is not { } thread || index < 0)
+            {
+                DropUnsent();
+                suspended = null;
+                SetStatus(new SessionStatus.Idle());
+                return;
+            }
             suspended = null;
-            run.Turn = current with { State = AgentTurnState.Running };
-            Project = Project with { AgentThread = thread with { Turns = [.. thread.Turns.SkipLast(1), run.Turn] } };
+            run.Turn = thread.Turns[index] with { State = AgentTurnState.Running };
+            Project = Project with { AgentThread = thread with { Turns = [.. thread.Turns.Select((turn, at) => at == index ? run.Turn : turn)] } };
             await ExecuteAsync(run, ct);
         }
-        finally { active = false; }
+        finally
+        {
+            active = false;
+            WorkingAim = null;
+        }
         await DrainAsync(ct);
+    }
+
+    private string AgentName => connector.Id is ConnectorId.Codex or ConnectorId.OpenAI ? "Codex" : "Claude";
+
+    /// <summary>A new turn for a request. A steer that waited keeps the row it took when it was accepted (#114 V3).</summary>
+    private Run NewRun(AgentRequest next, Steer? steer)
+    {
+        var request = Outgoing(next);
+        if (request.Aim is null) request = request with { Aim = AgentAim.Clip(OpenClipId) };
+        var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
+        var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
+            AgentTurnState.Running, [], [], []);
+        return new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)) { AimedChange = steer is { } waiting ? waiting.Row : AimedChange(request.Aim, Project) };
     }
 
     private async Task DrainAsync(CancellationToken ct)
@@ -238,37 +351,47 @@ public sealed partial class AgentChatSession
         {
             while (queue.Count > 0 && Status is not SessionStatus.ApprovalRequired && !ct.IsCancellationRequested)
             {
-                if (Status is SessionStatus.Waiting)
-                {
-                    if (!queue.Any(item => item.StartsNewTurn)) break;
-                    StopWaitingTurn();
-                }
                 suspended = null;
                 stopping = false;
-                var blocker = await PreflightAsync(ct);
-                if (stopping)
+                WorkingAim = queue.Peek().Request.Aim;
+                OnChange?.Invoke();
+                var blocker = await PreflightOrStoppedAsync(ct);
+                if (blocker is SessionStatus.Stopped)
                 {
-                    queue.Dequeue();
-                    steering.Clear();
+                    var head = queue.Dequeue();
+                    DropUnsent(head.Steer is null ? null : [head.Request]);
                     SetPreflightStatus(new SessionStatus.Stopped());
                     break;
                 }
                 if (blocker is not null)
                 {
-                    if (blocker is not SessionStatus.ApprovalRequired) queue.Dequeue();
+                    // A turn that can't start sends none of the steers accepted for it (#114 X1).
+                    if (blocker is SessionStatus.ApprovalRequired) DropUnsent();
+                    else
+                    {
+                        var head = queue.Dequeue();
+                        DropUnsent(head.Steer is null ? null : [head.Request]);
+                    }
                     SetPreflightStatus(blocker);
                     break;
                 }
-                if (ct.IsCancellationRequested) break;
-                var request = Outgoing(queue.Dequeue().Request);
-                if (request.Aim is null) request = request with { Aim = AgentAim.Clip(OpenClipId) };
-                var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
-                var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
-                    AgentTurnState.Running, [], [], []);
-                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)), ct);
+                var next = queue.Dequeue();
+                // A steer that waited here opens its own turn; it counts as sent only when that turn's request goes out
+                // (#114 Z7).
+                promoted = next.Steer is null ? null : next.Request;
+                var run = NewRun(next.Request, next.Steer);
+                // The first request after a question answers it, from the project as it is now: it carries the question. A
+                // skill, a style kit or a new turn starts something else (#114 round 8).
+                if (next.Steer is null && !next.StartsNewTurn && next.Request.Skill is null && next.Request.StyleKit is null && OpenQuestion is { } open)
+                    run.Question = open.Question.Text;
+                await ExecuteAsync(run, ct);
             }
         }
-        finally { active = false; }
+        finally
+        {
+            active = false;
+            WorkingAim = null;
+        }
     }
 
     private async Task ExecuteAsync(Run run, CancellationToken ct)
@@ -278,6 +401,7 @@ public sealed partial class AgentChatSession
         var harnessName = connector.Id == ConnectorId.Codex ? "Codex" : "Claude Code";
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var usage = new List<LlmUsage?>();
+        var dropsUnsent = false;
         LastRequestMetrics = null;
         Next = [];
         if (activityTurnId != run.Turn.Id)
@@ -287,17 +411,29 @@ public sealed partial class AgentChatSession
             activityEndedAt = null;
             finishedSteps = [];
         }
+        WorkingAim = run.Turn.Request.Aim;
         try
         {
-            if (!harness) Save(run.Turn);
+            // A promoted steer's turn is published only when its request goes out, so no snapshot or save holds an unsent
+            // steer (#114 R11).
+            if (!harness && promoted is null) Save(run.Turn);
             var index = 0;
             var badReply = false;
             while (index < stepBudget || run.Feedback is not null && run.DidMatchRetry)
             {
                 if (stopping || ct.IsCancellationRequested) break;
-                if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
-                Retarget(run);
-                var steers = steering.Select(Outgoing).ToArray();
+                if (index > 0 && await PreflightAsync(ct) is { } blocker)
+                {
+                    dropsUnsent = true;
+                    Finish(run, blocker, resumable: true);
+                    return;
+                }
+                // Stopped while that check waited: nothing more goes out, even when it said ready (#114 Y5).
+                if (stopping || ct.IsCancellationRequested) break;
+                Retarget(run, publish: promoted is null);
+                WorkingAim = run.Turn.Request.Aim;
+                preparing.AddRange(steering);
+                var steers = steering.Select(steer => Outgoing(steer.Request)).ToArray();
                 steering.Clear();
                 run.Steering.AddRange(steers);
                 run.OutgoingMarks.AddRange(steers.Select(addition => addition.Aim).OfType<AgentAim>().Where(aim => aim.Kind == AgentAimKind.Mark));
@@ -317,6 +453,14 @@ public sealed partial class AgentChatSession
                         {
                             marked = RecheckMarks(run, marked);
                             var request = await MakeRequestAsync(run, ct);
+                            // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
+                            if (stopping || ct.IsCancellationRequested) throw new OperationCanceledException();
+                            preparing.Clear();
+                            if (promoted is not null)
+                            {
+                                promoted = null;
+                                Save(run.Turn);
+                            }
                             return marked.Count > 0 ? request with { Images = marked.Select(picture => picture.Image).ToArray() } : request;
                         }, ct);
                     }
@@ -348,7 +492,7 @@ public sealed partial class AgentChatSession
                 if (reply.Question is { } question && !run.Asked && Mode != AgentMode.Claude)
                 {
                     run.Asked = true;
-                    Finish(run, new SessionStatus.Waiting(question), resumable: true);
+                    Finish(run, new SessionStatus.Waiting(question));
                     return;
                 }
                 if (!reply.Done)
@@ -412,8 +556,31 @@ public sealed partial class AgentChatSession
                 Total(item => item.Input), Total(item => item.Output),
                 Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true),
                 InputIncludesCache: connector.Id == ConnectorId.Codex);
-            if (steering.Count > 0) queue = new(steering.Select(request => (request, false)).Concat(queue));
-            steering.Clear();
+            // A stopped turn, or one whose preflight failed, sends none of its waiting steers on (#114 X1).
+            // Stopped is read from the outcome too: a connector can report its own cancellation without Stop or a cancelled
+            // token (#114 Y4). Stopped, it also drops a promoted steer that never went out and the steers still waiting in the
+            // queue; requests the creator queued stay (#114 Z3, Z7). A turn that ends with a question ends there: everything
+            // typed before the question that hasn't gone out goes back to the composer, quoted, and nothing sends later on its
+            // own; the next request is the answer (#114 round 8).
+            var stopped = stopping || ct.IsCancellationRequested || Status is SessionStatus.Stopped;
+            var unsentPromoted = promoted;
+            promoted = null;
+            AgentRequest[] promotedUnsent = unsentPromoted is null ? [] : [unsentPromoted];
+            if (Status is SessionStatus.Waiting)
+            {
+                AgentRequest[] waiting = [.. queue.Select(item => item.Request)];
+                queue.Clear();
+                DropUnsent([.. promotedUnsent, .. waiting]);
+            }
+            else if (dropsUnsent || stopped) DropUnsent([.. promotedUnsent, .. stopped ? TakeWaitingSteers() : []]);
+            else
+            {
+                if (unsentPromoted is not null) Notice?.Invoke(NotSentNotice([unsentPromoted.Text]));
+                if (preparing.Count + steering.Count > 0)
+                    queue = new(preparing.Concat(steering).Select(steer => (steer.Request, false, (Steer?)steer)).Concat(queue));
+                preparing.Clear();
+                steering.Clear();
+            }
         }
     }
 
@@ -437,12 +604,16 @@ public sealed partial class AgentChatSession
         {
             var marked = RecheckMarks(run, await NewMarkImagesAsync(run, turnToken));
             var aim = AimContext(run);
-            var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id), aim, SteeringJson(run),
+            var instruction = prompt.HarnessInstruction(OutgoingTurn(run), History(run.Turn.Id), aim, SteeringJson(run),
                 ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim), Project.StyleKit, LearningsBlock(run.Turn));
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
             if (marked.Count > 0) request = request with { Images = marked.Select(picture => picture.Image).ToArray() };
+            // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
+            if (stopping || turnToken.IsCancellationRequested) throw new OperationCanceledException();
+            preparing.Clear();
+            promoted = null;
             var answer = await SendWithThoughtsAsync(request, turnToken);
             if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
             return answer;
@@ -585,16 +756,27 @@ public sealed partial class AgentChatSession
 
     private void Finish(Run run, SessionStatus outcome, bool resumable = false)
     {
+        // A promoted steer whose request never went out leaves no turn behind: it is quoted instead, and no later
+        // request carries it as the creator's message (#114 Z7).
+        if (promoted is not null && run.Turn.Changes.Count == 0 && Project.AgentThread is { } thread)
+        {
+            Project = Project with { AgentThread = thread with { Turns = [.. thread.Turns.Where(turn => turn.Id != run.Turn.Id)] } };
+            SetStatus(outcome);
+            return;
+        }
         var state = outcome switch
         {
             SessionStatus.Finished => Mode == AgentMode.Claude || (run.Turn.Changes.Count == 0 && run.Turn.Offers.Count == 0) ? AgentTurnState.Kept : AgentTurnState.Pending,
-            SessionStatus.Waiting => run.Turn.Changes.Count == 0 ? AgentTurnState.Running : AgentTurnState.Pending,
+            // A question ends its turn: it is finished, and its rows wait for review as usual (#114 round 8).
+            SessionStatus.Waiting => run.Turn.Changes.Count == 0 && run.Turn.Offers.Count == 0 ? AgentTurnState.Kept : AgentTurnState.Pending,
             SessionStatus.Failed or SessionStatus.ModelUnavailable => run.Turn.Changes.Count == 0 ? AgentTurnState.Failed : AgentTurnState.Partial,
             _ => AgentTurnState.Stopped
         };
-        run.Turn = run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
+        run.Turn = run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished or SessionStatus.Waiting ? now() : null };
         Save(run.Turn);
         if (resumable) suspended = run;
+        // Recorded with the status, so whoever it tells sees the asked question (#114 round 8).
+        if (outcome is SessionStatus.Waiting question) Asked = new(run.Turn.Id, question.Question);
         SetStatus(outcome);
     }
 
@@ -667,11 +849,13 @@ public sealed partial class AgentChatSession
 
     private void Retarget(Run run, bool publish = true)
     {
-        if (steering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } steered) return;
-        var aim = Sendable(steered);
+        if (steering.LastOrDefault(steer => steer.Request.Aim is not null) is not { Request.Aim: { } requested } steered) return;
+        var aim = Sendable(requested);
         if (aim == run.Turn.Request.Aim) return;
         run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
         run.Range = AgentAimBounds.ResolveRange(aim, Project);
+        // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
+        run.AimedChange = steered.Row;
         if (publish) Save(run.Turn);
     }
 
@@ -787,9 +971,16 @@ public sealed partial class AgentChatSession
         catch (UnauthorizedAccessException) { }
     }
 
+    /// <summary>The turn as its request goes out. An answer that started again after the project changed carries the question
+    /// it answers; the transcript keeps the answer alone (#114 round 6).</summary>
+    private static AgentTurn OutgoingTurn(Run run) => run.Question is { } question
+        ? run.Turn with { Request = run.Turn.Request with { Text = AnswerMessage(question, run.Turn.Request.Text) } }
+        : run.Turn;
+
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var message = run.Turn.Request with { StyleKit = run.Turn.Request.StyleKit ?? Project.StyleKit };
+        var outgoing = OutgoingTurn(run).Request;
+        var message = outgoing with { StyleKit = outgoing.StyleKit ?? Project.StyleKit };
         var digest = await DigestAsync(ct);
         var aim = AimContext(run);
         var instruction = prompt.Instruction(digest, History(run.Turn.Id), message,

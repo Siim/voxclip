@@ -5,7 +5,6 @@ import VoxClipCore
 import VoxClipMedia
 
 @MainActor @Observable final class AgentChatViewModel {
-    static let runningEditReason = "Stop the running turn to change this proposal."
 
     enum ReviewTab: Hashable { case chat, changes }
     var reviewTab: ReviewTab = .chat
@@ -42,6 +41,7 @@ import VoxClipMedia
     var proposalCursor: ProposalCursor?
     var proposalFocus: ProposalFocus?
     var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
+    var showingAlternateID: String?
     var reviewDoneOpen = false
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
@@ -170,6 +170,39 @@ import VoxClipMedia
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
     var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
     var stopAvailable: Bool { isRunning }
+    /// A turn can still publish: it is running or being checked before it starts. Every decision on the project (Keep,
+    /// Undo, choosing a version, Redo, effects, offers, settings, export) waits for it. A question ends its turn, so it
+    /// blocks nothing (#114 round 8).
+    var turnCanPublish: Bool { isRunning }
+
+    /// Why a decision waits for a running or checked turn (#114): “Stop the running turn to …”. Nil when no turn can publish.
+    func publishReason(to action: String) -> String? {
+        turnCanPublish ? "Stop the running turn to \(action)." : nil
+    }
+
+    /// The aim of the request the session is checking or working on, queued or resumed, so the card's “Revising…” follows
+    /// the request actually going out, not the last saved turn (#114 Z11, R8).
+    private(set) var workingAim: AgentAim?
+    /// The question the latest question turn asked. Its card sits under that turn, and a session built for another
+    /// connector or model takes it over, so the answer still carries it (#114 round 8).
+    private(set) var question: AgentChatSession.AskedQuestion?
+    /// The turn the session still runs; a restored snapshot keeps only it running (#114 round 7).
+    var liveTurnID: String? { session?.liveTurnID }
+
+    /// The question waiting for the creator: its turn is the thread's latest and nothing runs (#114 round 8).
+    var reviewQuestion: AgentChatSession.Question? {
+        guard let question, !isRunning, turns.last?.id == question.turnID else { return nil }
+        return question.question
+    }
+
+    /// Why the question card can't answer now. It answers only while its turn is the thread's latest and nothing runs or
+    /// is checked, so a second answer can't go out (#114 R2, round 8).
+    var questionReason: String? {
+        if let disabledReason { return disabledReason }
+        if isRunning { return "Claude is working on a later request." }
+        guard let question, turns.last?.id == question.turnID else { return "A later request came after this question." }
+        return nil
+    }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
@@ -471,7 +504,7 @@ import VoxClipMedia
         return SkillLibrary.load(shared: shared, data: editor.app.locations.root)
     }
     var optionReason: String? {
-        if isRunning { return "Stop the running turn to change this setting." }
+        if let reason = publishReason(to: "change this setting") { return reason }
         if status.isApprovalRequired { return "Answer the key approval first." }
         return nil
     }
@@ -654,7 +687,7 @@ import VoxClipMedia
     func setUp(_ connector: ConnectorID) {
         guard editor.app.selectOnboardingConnector(connector.rawValue) else { return }
         selectedProviderID = connector.rawValue
-        sessionKey = nil
+        detachSession()
         status = .idle
         openVoxClipSettings(pane: "ai")
     }
@@ -708,9 +741,9 @@ import VoxClipMedia
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
         if !aimNotice { notice = nil }
+        let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
         sending += 1
         defer { sending -= 1 }
-        let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
         if steer { await session.steer(request) }
         else {
             await session.send(request, startsNewTurn: startsNewTurn) {
@@ -718,6 +751,12 @@ import VoxClipMedia
                 syncProject()
             }
         }
+    }
+
+    /// A question card's answer is an ordinary request: it goes out only while the card can answer (#114 R2, round 8).
+    func answer(_ text: String) async {
+        guard questionReason == nil else { return }
+        await send(text)
     }
 
     func submitDraft(steer: Bool = false) async {
@@ -885,6 +924,13 @@ import VoxClipMedia
 
     func stop() { session?.stop() }
 
+    /// What a session is built for: the provider, its model, CLI path and server address.
+    private var connectorKey: String? {
+        guard let provider else { return nil }
+        return [provider.id, editor.app.effectiveModel(for: provider), editor.app.string("llm.cliPath.\(provider.id)"),
+                editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
+    }
+
     func respond(_ approval: AgentChatApproval, allow: Bool) async {
         guard let session else { return }
         if allow { sending += 1 }
@@ -903,16 +949,27 @@ import VoxClipMedia
     func selectProvider(_ provider: ProviderChoice) {
         guard provider.id != self.provider?.id, providerReason(provider) == nil, Self.supports(provider) else { return }
         selectedProviderID = provider.id
-        sessionKey = nil
+        detachSession()
         status = .idle
+    }
+
+    /// The old connector's session is detached so it can't publish later, as on Windows (#114 X12). The question stays:
+    /// the next session takes it over (#114 round 8).
+    private func detachSession() {
+        session?.onChange = nil
+        session?.saveProposal = nil
+        session?.onNotice = nil
+        session = nil
+        sessionKey = nil
+        workingAim = nil
     }
 
     private func currentSession() -> AgentChatSession? {
         if isRunning || status.isApprovalRequired { return session }
-        guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil else { return nil }
+        guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil, let key = connectorKey else { return nil }
         let model = editor.app.effectiveModel(for: provider)
-        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)"), editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
         if sessionKey == key { return session }
+        detachSession()
         do {
             let connector = editor.app.connector(provider.id)
             let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
@@ -923,10 +980,15 @@ import VoxClipMedia
                 check: { project, clipID, names in
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
                 }, agentWorkers: editor.makeIt.agentWorkers)
+            session.adopt(question)
             session.learnings = editor.app.learnings.store
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
             session.onMarkCut = { [weak self] in self?.notice = Self.markCutNotice }
             session.onPicturesCapped = { [weak self] in self?.notice = Self.picturesCappedNotice }
+            session.onNotice = { [weak self] notSent in
+                self?.notice = notSent
+                self?.editor.announce(notSent)
+            }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")
@@ -936,6 +998,8 @@ import VoxClipMedia
                 let previousStatus = self.status
                 let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
                 self.status = session.status
+                self.workingAim = session.workingAim
+                self.question = session.asked
                 self.refreshActivity()
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")
@@ -989,6 +1053,7 @@ import VoxClipMedia
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
+
     func keepSafeReviewRows() {
         let count = safeReviewRows.count
         if change("Keep safe changes", { try AgentTurns.keepSafe($0) }) { editor.announce("You kept \(count) changes.") }
@@ -1000,12 +1065,18 @@ import VoxClipMedia
         }
     }
 
+    func keepAlternateRow(_ row: ReviewRow, alternateID: String) {
+        if change("Keep version \(alternateID)", { try AgentTurns.chooseAlternate($0, turnId: row.turnID, changeId: row.change.id, alternateId: alternateID) }) {
+            editor.announce("You kept version \(alternateID) of \(row.change.label).")
+        }
+    }
+
     func redo(_ id: String, change changeID: String) {
         change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
     }
 
     func redoReason(_ id: String, change changeID: String) -> String? {
-        if isRunning { return Self.runningEditReason }
+        if let reason = publishReason(to: "change this proposal") { return reason }
         guard editor.capabilities.edit else { return "This project can't be edited." }
         do { _ = try AgentTurns.redo(editor.project, turnId: id, changeId: changeID); return nil }
         catch AgentTurns.Refusal.conflict { return "You changed this since undoing it. Redo would replace your change." }
@@ -1014,7 +1085,7 @@ import VoxClipMedia
     }
 
     func undoReason(_ id: String, change: String? = nil) -> String? {
-        if isRunning { return "Stop the running turn to undo a change." }
+        if let reason = publishReason(to: "undo a change") { return reason }
         if let reason = reviewEditReason { return reason }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }
         catch { return reason(for: error) }
@@ -1037,7 +1108,7 @@ import VoxClipMedia
     }
 
     func handEditUndoReason(_ id: String, at index: Int, event: AgentTurn.Event) -> String? {
-        if isRunning { return "Stop the running turn to undo a change." }
+        if let reason = publishReason(to: "undo a change") { return reason }
         guard editor.capabilities.edit else { return "This project can't be edited." }
         do { _ = try AgentTurns.undoHandEdit(editor.project, turnId: id, at: index, event: event); return nil }
         catch { return reason(for: error) }
@@ -1065,8 +1136,10 @@ import VoxClipMedia
         }
     }
 
-    @discardableResult private func change(_ name: String, resolvesProposal: Bool = false, _ apply: (Project) throws -> Project) -> Bool {
-        guard !isRunning, editor.capabilities.edit else { return false }
+    /// Every proposal edit, Keep, Undo and choosing a version included, waits while a turn can still publish (#114).
+    @discardableResult private func change(_ name: String, resolvesProposal: Bool = false,
+                                           _ apply: (Project) throws -> Project) -> Bool {
+        guard !turnCanPublish, editor.capabilities.edit else { return false }
         do {
             let project = try apply(editor.project)
             if resolvesProposal { editor.resetAgentPreviewMode() }
@@ -1106,7 +1179,8 @@ import VoxClipMedia
     }
 
     var proposalExportReason: String? {
-        if isRunning { return "Wait for the turn to finish before exporting." }
+        // Export keeps every pending turn, so it waits like Keep All (#114).
+        if let reason = publishReason(to: "export") { return reason }
         if editor.exporting { return "An export is already running." }
         guard let target = proposalExportTarget else { return "The export needs one clip." }
         if let blocker = editor.exportBlockers([target], aspects: Self.proposalExportAspects).first { return blocker.reason }
@@ -1154,7 +1228,7 @@ import VoxClipMedia
     }
 
     func effectUndoReason(_ cards: [AgentEffectCard]) -> String? {
-        if isRunning { return Self.runningEditReason }
+        if let reason = publishReason(to: "change this proposal") { return reason }
         if !editor.capabilities.edit { return "This project can't be edited." }
         if cards.isEmpty { return "No effects from this turn can be undone." }
         if let blocked = cards.compactMap(\.actionReason).first { return blocked }
@@ -1197,7 +1271,7 @@ import VoxClipMedia
 
     var canRedoEffectUndo: Bool {
         _ = editor.projectRevision
-        guard !isRunning, editor.capabilities.edit, let redo = effectEditRedo else { return false }
+        guard !turnCanPublish, editor.capabilities.edit, let redo = effectEditRedo else { return false }
         return Self.sameProjectIgnoringScope(redo.from, editor.project)
     }
 
@@ -1301,7 +1375,7 @@ import VoxClipMedia
     func offerReason(_ offer: AgentTurn.Offer, ignoringCap: Bool = false) -> String? {
         if offer.state != .offered { return offer.state.rawValue.capitalized }
         if !editor.capabilities.edit { return "This project can't be edited." }
-        if isRunning { return "Stop the running turn to open this offer." }
+        if let reason = publishReason(to: "open this offer") { return reason }
         if !editor.project.edits.clips.contains(where: { $0.id == offer.target }) { return "The clip for this offer isn't here anymore." }
         if offer.kind == .generateMusic, hasMusicKey == false { return "Add an ElevenLabs key to make an original track." }
         if offer.kind == .generateMusic, editor.musicPanel.isBusy { return "Finish the current music task first." }
@@ -1414,16 +1488,11 @@ import VoxClipMedia
     }
 
     func recordPurchase(offerID: String, assetID: String?, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false) {
-        guard var thread = editor.project.agentThread,
-              let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
-              let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || continuing && $0.state == .bought) }) else { return }
-        if !continuing || assetID != nil { thread.turns[index].offers[offerIndex].state = .bought }
-        if let assetID { thread.turns[index].offers[offerIndex].assetId = assetID }
-        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: Date()))
+        // Matched by the offer's stable ID, also after its version was withdrawn (#114 S8).
+        guard let project = AgentOffers.recordPurchase(editor.project, offerID: offerID, assetID: assetID, title: title, usd: usd,
+                                                       at: Date(), continuing: continuing) else { return }
         let extra = allowedTopUps[offerID] ?? 0
         allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
-        var project = editor.project
-        project.agentThread = thread
         update(project, name: "Record chat purchase")
     }
 
@@ -1440,13 +1509,7 @@ import VoxClipMedia
     }
 
     private func attachPurchase(offerID: String, assetID: String) {
-        var project = editor.project
-        guard var thread = project.agentThread,
-              let turn = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
-              let offer = thread.turns[turn].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || $0.state == .bought) }) else { return }
-        thread.turns[turn].offers[offer].state = .bought
-        thread.turns[turn].offers[offer].assetId = assetID
-        project.agentThread = thread
+        guard let project = AgentOffers.attachPurchase(editor.project, offerID: offerID, assetID: assetID) else { return }
         update(project, name: "Attach chat purchase")
     }
 }

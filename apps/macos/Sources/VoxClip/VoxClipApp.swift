@@ -239,12 +239,15 @@ import VoxClipCore
         guard mainWindowIsKey, !model.shell.showsHome else { return nil }
         return model.shell.editor
     }
+    private var activeKeyWindow: NSWindow? {
+        #if DEBUG
+        if let commandWindowForTesting { return commandWindowForTesting }
+        #endif
+        return NSApp.keyWindow
+    }
     /// The key window's shell: the main window's or a Versions window's. The tab commands act on it.
     private var keyShell: WorkspaceShell? {
-        #if DEBUG
-        if let commandWindowForTesting { return (commandWindowForTesting.windowController as? ShellWindowController)?.shell }
-        #endif
-        return (NSApp.keyWindow?.windowController as? ShellWindowController)?.shell
+        (activeKeyWindow?.windowController as? ShellWindowController)?.shell
     }
     /// The editor showing in the key window, the main window's or a Versions window's.
     /// View settings that never write the project (Show Cuts) act on it.
@@ -486,13 +489,15 @@ import VoxClipCore
     }
     /// True when `event` was the backslash key's press or release and went to Compare.
     func handleCompareKey(_ event: NSEvent) -> Bool {
+        let responder = activeKeyWindow?.firstResponder
         if let editor = keyEditor, editor.agentChat.openChange != nil, editor.recordingNotesMode == nil,
-           editor.correctionID == nil, Self.compareKeyAllowed(NSApp.keyWindow?.firstResponder),
+           editor.correctionID == nil, Self.compareKeyAllowed(responder),
            event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
            let key = event.charactersIgnoringModifiers {
-            let action = switch event.keyCode { case 126: "up"; case 125: "down"; case 53: "escape"; default: key.lowercased() }
-            if event.type == .keyDown, !event.isARepeat || action == "up" || action == "down",
-               editor.agentChat.handleChangeKey(action) { return true }
+            let action = switch event.keyCode { case 126: "up"; case 125: "down"; case 53: "escape"; case 48: "tab"; default: key.lowercased() }
+            let focusInCard = Self.changeCardHasFocus(responder)
+            if event.type == .keyDown,
+               editor.agentChat.handleChangeKey(action, focusInCard: focusInCard, isRepeat: event.isARepeat) { return true }
             if action == "\\" {
                 if event.type == .keyUp { editor.setLookCompare(false) }
                 return true
@@ -500,9 +505,19 @@ import VoxClipCore
         }
         guard event.type == .keyDown || event.type == .keyUp, event.charactersIgnoringModifiers == "\\",
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]), let editor = keyEditor, editor.correctionID == nil,
-              Self.compareKeyAllowed(NSApp.keyWindow?.firstResponder) else { return false }
+              Self.compareKeyAllowed(responder) else { return false }
         if event.type == .keyUp { editor.setLookCompare(false) } else if !event.isARepeat { editor.setLookCompare(true) }
         return true
+    }
+    /// Tab cycles versions only while focus is inside the open change card; everywhere else Tab stays focus traversal. Only
+    /// the current first responder decides: its view is the card's host or inside it (#114 B2).
+    static func changeCardHasFocus(_ responder: NSResponder?) -> Bool {
+        var current = responder as? NSView
+        while let candidate = current {
+            if candidate.identifier == ChangeCardHost.identifier { return true }
+            current = candidate.superview
+        }
+        return false
     }
     /// Text fields, other text views and an input method's composition keep the key.
     static func compareKeyAllowed(_ responder: NSResponder?) -> Bool {

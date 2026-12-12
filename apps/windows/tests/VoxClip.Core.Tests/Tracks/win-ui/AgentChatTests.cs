@@ -2815,6 +2815,1134 @@ public sealed class AgentChatTests
         Assert.Contains("AgentEffect-{row.Turn.Id}-", chatView);
     }
 
+    /// <summary>#114 S8: a purchase still running when its offer is declined settles by the offer's ID, and the asset is
+    /// kept.</summary>
+    [Fact]
+    public async Task LateReceiptForADeclinedOfferIsRecorded()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var section = replay["lateReceiptOnDeclinedOffer"]!;
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()), FixtureLoader.SharedRoot,
+            new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(section["request"]!.GetValue<string>(), []), cancellation);
+        var project = session.Project;
+        var turn = Assert.Single(project.AgentThread!.Turns);
+        var offered = Assert.Single(turn.Offers);
+        var budget = new MakeItBudget(2m);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; }, cap: () => budget);
+        var quote = decimal.Parse(offered.QuoteUSD, System.Globalization.CultureInfo.InvariantCulture);
+        var gate = new TaskCompletionSource<AgentOffers.Receipt?>();
+        var buying = chat.PurchaseOfferAsync(offered, quote, _ => gate.Task, cancellation);
+        project = project with { AgentThread = project.AgentThread! with
+            { Turns = [turn with { Offers = [offered with { State = AgentOfferState.Declined }] }] } };
+        var assetId = section["receipt"]!["assetId"]!.GetValue<string>();
+        gate.SetResult(new(assetId, quote));
+        Assert.True(await buying);
+        var offer = project.AgentThread!.Turns[0].Offers.Single(item => item.Id == offered.Id);
+        Assert.Equal(AgentOfferState.Bought, offer.State);
+        Assert.Equal(assetId, offer.AssetId);
+    }
+
+    /// <summary>A two-version proposal whose turn ended on a question, its row open on the card; the chat edits a live
+    /// project and records what it announces.</summary>
+    private static async Task<(AgentChatViewModel Chat, AgentChatSession Session, AgentChatViewModel.ReviewRow Row, List<string> Said,
+        Func<Project> Live, ScriptedConnector Connector)> AskedWithTwoVersionsAsync()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["parkedVersions"]!;
+        var connector = new ScriptedConnector(section["replies"]!.AsArray());
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var live = session.Project;
+        var chat = new AgentChatViewModel(() => live, (next, _) => { live = next; return true; });
+        chat.AttachSession(session);
+        var said = new List<string>();
+        chat.Announced += (_, announcement) => said.Add(announcement.Text);
+        var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
+        chat.OpenReviewRow(row);
+        return (chat, session, row, said, () => live, connector);
+    }
+
+    /// <summary>#114 round 6, 8: a question ends its turn and blocks nothing. Every decision on its rows is free, with no
+    /// reason.</summary>
+    [Fact]
+    public async Task AQuestionBlocksNoDecision()
+    {
+        var (chat, _, row, _, _, _) = await AskedWithTwoVersionsAsync();
+        Assert.NotNull(chat.Question);
+        Assert.False(chat.TurnCanPublish);
+        Assert.Null(chat.EditReason);
+        Assert.Null(chat.KeepCardReason(row));
+        Assert.Null(chat.UndoAction(row.Entry.Turn.Id, row.Change.Id).Reason);
+        Assert.Null(chat.OptionReason);
+        Assert.Equal("No effects from this turn can be undone.", chat.EffectUndoReason([]));
+        Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
+        Assert.Equal("B", chat.ActiveAlternateId(row));
+        chat.KeepChangeCard(row);
+        Assert.Equal(AgentReviewState.Kept, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).State);
+    }
+
+    /// <summary>#114 round 8: an answer after a decision on the question turn's rows is a new request built from the project
+    /// with that decision. Nothing restarts: no notice, and the question's turn keeps the decision and its transcript.</summary>
+    [Fact]
+    public async Task AnAnswerAfterADecisionIsANewRequest()
+    {
+        var (chat, session, row, _, live, connector) = await AskedWithTwoVersionsAsync();
+        var asked = live().AgentThread!.Turns[^1];
+        chat.KeepChangeCard(row);
+
+        await chat.SendAsync(new AgentRequest("No", []), ct: TestContext.Current.CancellationToken);
+        chat.UpdateProject();
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        Assert.Null(chat.Notice);
+        var turns = live().AgentThread!.Turns;
+        Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Id == asked.Id).State);
+        Assert.Equal(asked.Summary, turns.Single(turn => turn.Id == asked.Id).Summary);
+        Assert.NotEqual(asked.Id, turns[^1].Id);
+        Assert.Equal("No", turns[^1].Request.Text);
+        Assert.Contains("You asked: “Add music under the clip?” My answer: No", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+    }
+
+    /// <summary>#114 round 8 (control): with nothing changed, the answer is a new request too, carrying the question.</summary>
+    [Fact]
+    public async Task AnAnswerWithNothingChangedIsANewRequest()
+    {
+        var (chat, session, _, _, live, connector) = await AskedWithTwoVersionsAsync();
+        var asked = live().AgentThread!.Turns[^1];
+
+        await chat.SendAsync(new AgentRequest("No", []), ct: TestContext.Current.CancellationToken);
+        chat.UpdateProject();
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        Assert.Equal(asked.State, live().AgentThread!.Turns.Single(turn => turn.Id == asked.Id).State);
+        Assert.NotEqual(asked.Id, live().AgentThread!.Turns[^1].Id);
+        Assert.Null(chat.Notice);
+        Assert.Contains("You asked: “Add music under the clip?” My answer: No", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+    }
+
+    private static string AppSource(string directory, string name) =>
+        File.ReadAllText(Path.Combine(Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "..")), "apps", "windows", "src", "VoxClip.WinUI", directory, name));
+
+    /// <summary>#114: while a Revise runs, its rows wait with main's running-turn reason; Tab still auditions the other
+    /// version.</summary>
+    [Fact]
+    public async Task ARunningReviseBlocksDecisionsButNotAuditioning()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["reviseAfterKeep"]!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var versions = section["initialReplies"]![0]!;
+        var thinking = replay["steerAfterKeep"]!["reviseReplies"]![0]!.DeepClone();
+        thinking["done"] = true;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(new RawCompletion(null, versions.DeepClone(), model, new StopKind.Complete(), null, null)),
+            async (_, model, token) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(token);
+                return new RawCompletion(null, thinking.DeepClone(), model, new StopKind.Complete(), null, null);
+            },
+        });
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, connector, "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        var live = session.Project;
+        var chat = new AgentChatViewModel(() => live, (next, _) => { live = next; return true; });
+        chat.AttachSession(session);
+        var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
+        var revising = session.SendAsync(new(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(row.Entry.Turn.Id, row.Change.Id)),
+            cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            chat.UpdateProject();
+            var aimed = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
+            chat.OpenReviewRow(aimed);
+            Assert.True(chat.IsRunning);
+            Assert.Equal("Stop the running turn to change this proposal.", chat.KeepCardReason(aimed));
+            Assert.Equal("Stop the running turn to change this proposal.", chat.UndoAction(aimed.Entry.Turn.Id, aimed.Change.Id).Reason);
+            Assert.Equal("Stop the running turn to change this setting.", chat.OptionReason);
+            Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
+            Assert.Equal("B", chat.ActiveAlternateId(aimed));
+            chat.KeepChangeCard(aimed);
+            Assert.Equal(AgentReviewState.NeedsYou, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).State);
+        }
+        finally { release.TrySetResult(); }
+        await revising.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        chat.UpdateProject();
+        Assert.False(chat.TurnCanPublish);
+        Assert.Null(chat.KeepCardReason(Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id)));
+    }
+
+    /// <summary>A row with two versions whose Revise turn ended on a question, its card open; the chat edits a live project
+    /// and records what it announces.</summary>
+    private static async Task<(AgentChatViewModel Chat, AgentChatViewModel.ReviewRow Row, List<string> Said, Func<Project> Live)>
+        AskingReviseAsync()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["reviseAfterKeep"]!;
+        var replies = new JsonArray(section["initialReplies"]![0]!.DeepClone(), section["reviseQuestion"]!.DeepClone());
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        var live = session.Project;
+        var chat = new AgentChatViewModel(() => live, (next, _) => { live = next; return true; });
+        chat.AttachSession(session);
+        var said = new List<string>();
+        chat.Announced += (_, announcement) => said.Add(announcement.Text);
+        var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
+        await session.SendAsync(new(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(row.Entry.Turn.Id, row.Change.Id)),
+            cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        chat.UpdateProject();
+        var waiting = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
+        chat.OpenReviewRow(waiting);
+        return (chat, waiting, said, () => live);
+    }
+
+    /// <summary>#114 round 6, 8: after a Revise asks, the card's K keeps the row like its button; nothing waits for the
+    /// question.</summary>
+    [Fact]
+    public async Task CardKeysActAfterAReviseAsks()
+    {
+        var (chat, row, _, _) = await AskingReviseAsync();
+        Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
+        Assert.True(chat.HandleChangeKey("k"));
+        Assert.Equal(AgentReviewState.Kept, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).State);
+    }
+
+    /// <summary>#114 round 6, 8: the proposal bar's Keep works after a Revise asks.</summary>
+    [Fact]
+    public async Task TheProposalBarKeepsAfterAReviseAsks()
+    {
+        var (chat, row, _, live) = await AskingReviseAsync();
+        Assert.Null(chat.EditReason);
+        chat.KeepPending();
+        Assert.False(live().AgentThread!.Turns.Single(turn => turn.Id == row.Entry.Turn.Id).IsPending);
+    }
+
+    /// <summary>#114 Z11: “Revising…” follows the request going out. While a Revise is checked before it starts, its own row
+    /// says so; while a clip-only request is checked, the row the earlier Revise aimed at doesn't.</summary>
+    [Fact]
+    public async Task RevisingFollowsTheRequestBeingChecked()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["reviseAfterKeep"]!;
+        var done = replay["steerAfterKeep"]!["reviseReplies"]![0]!.DeepClone();
+        done["done"] = true;
+        var entered = new[] { new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var release = new[] { new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var connector = new ScriptedConnector(new JsonArray(section["initialReplies"]![0]!.DeepClone(), done.DeepClone(), done.DeepClone()))
+        {
+            StatusProbe = async (index, token) =>
+            {
+                if (index is 2 or 3)
+                {
+                    entered[index - 2].SetResult();
+                    await release[index - 2].Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, connector, "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        var live = session.Project;
+        var chat = new AgentChatViewModel(() => live, (next, _) => { live = next; return true; });
+        chat.AttachSession(session);
+        var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
+        try
+        {
+            var revising = chat.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], AgentAim.Change(row.Entry.Turn.Id, row.Change.Id)),
+                ct: cancellation);
+            await entered[0].Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.Equal(AgentReviewState.Revising, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).DisplayState);
+            release[0].SetResult();
+            await revising.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+
+            var clip = live.Edits.Clips[0].Id;
+            var tidying = chat.SendAsync(new AgentRequest("Tidy the ending.", [], AgentAim.Clip(clip)), ct: cancellation);
+            await entered[1].Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.True(chat.TurnCanPublish);
+            Assert.NotEqual(AgentReviewState.Revising, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).DisplayState);
+            release[1].SetResult();
+            await tidying.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        }
+        finally
+        {
+            release[0].TrySetResult();
+            release[1].TrySetResult();
+        }
+    }
+
+    /// <summary>#114 round 8: detaching the session on a provider switch leaves the question as it ended. Nothing stops, and
+    /// the next session takes the question over.</summary>
+    [Fact]
+    public async Task DetachingTheSessionKeepsTheQuestion()
+    {
+        var (chat, _, said, live) = await AskingReviseAsync();
+        var asked = live().AgentThread!.Turns[^1];
+        chat.DetachSession();
+        Assert.Equal(asked.State, live().AgentThread!.Turns.Single(turn => turn.Id == asked.Id).State);
+        Assert.DoesNotContain("Claude stopped.", said);
+        Assert.Equal(asked.Id, chat.Asked?.TurnId);
+        Assert.NotNull(chat.Question);
+    }
+
+    /// <summary>An editor and its chat wired as the page wires them, with a turn that ended on <c>answerAfterChange</c>'s
+    /// question and has no rows; with <paramref name="steer"/> a steer was typed while it ran.</summary>
+    private static async Task<(EditorViewModel Editor, AgentChatViewModel Chat, AgentChatSession Session, ScriptedConnector Connector,
+        List<string> Said)> EditorAskedAsync(bool steer = false, ScriptedConnector.Reply? answer = null)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var section = replay["answerAfterChange"]!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replies = new[] { section["question"] }.Concat(section["answerReplies"]!.AsArray()).Select(reply => reply!.DeepClone()).ToArray();
+        var script = replies.Select((reply, index) => index > 0
+            ? answer ?? (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply, model)))
+            : async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(reply, model);
+            }).ToArray();
+        var connector = new ScriptedConnector(script);
+        var editor = new EditorViewModel(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()));
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        chat.AttachSession(session);
+        var said = new List<string>();
+        chat.Announced += (_, announcement) => said.Add(announcement.Text);
+        var cancellation = TestContext.Current.CancellationToken;
+        var asking = chat.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), ct: cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try { if (steer) await chat.SendAsync(new AgentRequest(section["steerRequest"]!.GetValue<string>(), []), steer: true, ct: cancellation); }
+        finally { release.TrySetResult(); }
+        await asking.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        chat.UpdateProject();
+        Assert.NotNull(chat.Question);
+        return (editor, chat, session, connector, said);
+    }
+
+    private static string Steer() => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!["answerAfterChange"]!["steerRequest"]!.GetValue<string>();
+
+    /// <summary>#114 round 8: editor Undo and Redo after a question leave it as it ended: nothing closes or stops it, and while
+    /// its turn is the latest the card answers it.</summary>
+    [Fact]
+    public async Task UndoAndRedoLeaveTheQuestionAsItEnded()
+    {
+        var (editor, chat, _, connector, said) = await EditorAskedAsync();
+        var asked = editor.Project.AgentThread!.Turns[^1];
+        var cuts = editor.Project.Edits.CutWordIds;
+        Assert.True(editor.ReplaceProject(editor.Project with { Edits = editor.Project.Edits with { CutWordIds = [.. cuts, "w3"] } }, "Cut word"));
+
+        editor.Undo();
+        chat.UpdateProject();
+        Assert.Equal(cuts, editor.Project.Edits.CutWordIds);
+        Assert.Equal(asked.State, editor.Project.AgentThread!.Turns.Single(turn => turn.Id == asked.Id).State);
+        Assert.DoesNotContain("Claude stopped.", said);
+        editor.Redo();
+        chat.UpdateProject();
+        Assert.Null(chat.QuestionReason);
+        await chat.SendAsync(new AgentRequest("Takeaway", []), ct: TestContext.Current.CancellationToken);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("You asked: “Open on the takeaway or the result?” My answer: Takeaway", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+    }
+
+    /// <summary>#114 round 7 (control): a snapshot taken while a turn ran, restored after it finished, never brings the turn
+    /// back running: no session runs it any more.</summary>
+    [Fact]
+    public async Task UndoToASnapshotTakenWhileATurnRanStopsIt()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(done, model);
+            },
+        });
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var editor = new EditorViewModel(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var running = chat.SendAsync(new AgentRequest("Tighten the opening.", []), ct: cancellation);
+        string turnId;
+        IReadOnlyList<string> cuts;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            chat.UpdateProject();
+            var turn = editor.Project.AgentThread!.Turns[^1];
+            Assert.Equal(AgentTurnState.Running, turn.State);
+            turnId = turn.Id;
+            cuts = editor.Project.Edits.CutWordIds;
+            Assert.True(editor.ReplaceProject(editor.Project with { Edits = editor.Project.Edits with { CutWordIds = [.. cuts, "w3"] } }, "Cut word"));
+        }
+        finally { release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+
+        editor.Undo();
+        Assert.Equal(cuts, editor.Project.Edits.CutWordIds);
+        Assert.NotEqual(AgentTurnState.Running, editor.Project.AgentThread!.Turns.Single(turn => turn.Id == turnId).State);
+    }
+
+    /// <summary>#114 round 7, 8: steers live only in the session; one typed while the turn ran is quoted when it ends with a
+    /// question, and what a save writes holds none of it.</summary>
+    [Fact]
+    public async Task AutosaveNeverHoldsAWaitingSteer()
+    {
+        var (editor, chat, _, _, _) = await EditorAskedAsync(steer: true);
+        Assert.Equal(AgentChatSession.NotSentNotice([Steer()]), chat.Notice?.Text);
+        Assert.DoesNotContain(Steer(), ProjectSerialization.Serialize(editor.Project), StringComparison.Ordinal);
+    }
+
+    /// <summary>#114 round 8: a question ends its turn, so leaving saves it as it ended; nothing is left running and nothing
+    /// stops it first.</summary>
+    [Fact]
+    public async Task LeavingSavesTheQuestionTurnAsItEnded()
+    {
+        var (editor, _, _, _, said) = await EditorAskedAsync();
+        var asked = editor.Project.AgentThread!.Turns[^1];
+        Assert.Equal(AgentTurnState.Kept, asked.State);
+        string? saved = null;
+        await new ProjectLeaveBoundary(editor).BeginAsync(() =>
+        {
+            saved = ProjectSerialization.Serialize(editor.Project);
+            return Task.CompletedTask;
+        });
+        Assert.Equal(AgentTurnState.Kept, ProjectSerialization.Deserialize(saved!).AgentThread!.Turns.Single(turn => turn.Id == asked.Id).State);
+        Assert.DoesNotContain("Claude stopped.", said);
+    }
+
+    /// <summary>#114 R4: a post caption written in Export reaches the chat's copy of the project, so the answer is built from
+    /// it and no chat update writes the old caption back; the steer quoted when the question ended never leaves.</summary>
+    [Fact]
+    public async Task APostCaptionWrittenInExportReachesTheAnswer()
+    {
+        var (editor, chat, session, connector, _) = await EditorAskedAsync(steer: true);
+        editor.SetShareCaption("full", "A post caption the creator wrote.");
+        Assert.Equal("A post caption the creator wrote.", session.Project.Share.Captions["full"]);
+
+        await chat.SendAsync(new AgentRequest("Takeaway", []), ct: TestContext.Current.CancellationToken);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("You asked:", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(connector.Requests, sent => sent.Instruction.Contains(Steer(), StringComparison.Ordinal));
+        Assert.Equal("A post caption the creator wrote.", editor.Project.Share.Captions["full"]);
+    }
+
+    /// <summary>#114 R14: the notice that quotes a steer dropped when the question ended stays through a provider change, so
+    /// it is still shown after the chat refreshes.</summary>
+    [Fact]
+    public async Task AProviderChangeKeepsTheDroppedSteerNotice()
+    {
+        var (_, chat, _, _, said) = await EditorAskedAsync(steer: true);
+        chat.DetachSession();
+        chat.Refresh();
+        var quoted = AgentChatSession.NotSentNotice([Steer()]);
+        Assert.Equal(quoted, chat.Notice?.Text);
+        Assert.Single(said, text => text == quoted);
+    }
+
+    /// <summary>#114 round 8: a session built for another connector or model takes the question over, so the answer goes to
+    /// the connector selected now and still carries the question; the page builds that session for any send.</summary>
+    [Fact]
+    public async Task ANewSessionTakesOverTheQuestion()
+    {
+        var (editor, chat, _, connector, _) = await EditorAskedAsync();
+        var next = new ScriptedConnector(new JsonNode?[] { JsonNode.Parse("""{"say":"Opening on the takeaway.","calls":[],"done":true}""") });
+        chat.DetachSession();
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, next, "fixture"));
+        chat.UpdateProject();
+        Assert.NotNull(chat.Question);
+        Assert.Null(chat.QuestionReason);
+
+        await chat.SendAsync(new AgentRequest("Takeaway", []), ct: TestContext.Current.CancellationToken);
+        Assert.Single(connector.Requests);
+        var sent = Assert.Single(next.Requests);
+        Assert.Contains("You asked: “Open on the takeaway or the result?” My answer: Takeaway", sent.Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("if (current.Question is null)", AppSource("Pages", "EditorPage.AgentChat.cs"), StringComparison.Ordinal);
+    }
+
+    /// <summary>#114 R2, round 8: the question card answers only while its turn is the latest and nothing runs. While the
+    /// answer is out, and after it, the card stays under its turn with its buttons disabled and a reason.</summary>
+    [Fact]
+    public async Task TheQuestionCardIsDisabledAfterALaterRequest()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = JsonNode.Parse("""{"say":"Opening on the takeaway.","calls":[],"done":true}""")!;
+        var (_, chat, session, connector, _) = await EditorAskedAsync(answer: async (_, model, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return Completion(done, model);
+        });
+        var asked = session.Project.AgentThread!.Turns[^1];
+        Assert.Null(chat.QuestionReason);
+        var cancellation = TestContext.Current.CancellationToken;
+        var answering = chat.SendAsync(new AgentRequest("Takeaway", []), ct: cancellation);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.Equal("Claude is working on a later request.", chat.QuestionReason);
+        }
+        finally { release.TrySetResult(); }
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        chat.UpdateProject();
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Equal(asked.Id, chat.Asked?.TurnId);
+        Assert.Null(chat.Question);
+        Assert.Equal("A later request came after this question.", chat.QuestionReason);
+    }
+
+    /// <summary>#114 T5, round 8: a typed answer with a picture mark, a word selection and a second clip meets the key
+    /// approval. The composer clears as for any send, the request waits in the queue as it was sent, and after Allow it goes
+    /// out carrying all three and the question.</summary>
+    [Fact]
+    public async Task AnAnswersMarkWordsAndClipGoOutAfterTheKeyApproval()
+    {
+        var (editor, chat, session, connector, _) = await EditorAskedAsync();
+        connector.AuthMethod = "api_key";
+        var project = editor.Project;
+        var clip = project.Edits.Clips[0];
+        var other = project.Edits.Clips.First(candidate => candidate.Id != clip.Id);
+        var words = new AgentContext(AgentContextKind.Words, ClipId: clip.Id, StartWordId: clip.StartWordId, EndWordId: clip.StartWordId);
+        var second = new AgentContext(AgentContextKind.Clip, ClipId: other.Id);
+        var word = ProjectClock.Build(project).Words.First(item => item.Id == clip.StartWordId);
+        var mark = new AgentAim(AgentAimKind.Mark, ClipId: clip.Id, Seconds: 0, RecordingKey: project.Media.Source.FootageKey,
+            Shape: new FrameMark(FrameMarkKind.Box, X: 0.25, Y: 0.25, W: 0.5, H: 0.5), SourceSeconds: word.Start + 0.05);
+        chat.SetAim(mark);
+        chat.AttachSelection([words], adding: false);
+        chat.Attach(second);
+        chat.Draft = "Takeaway";
+        var request = chat.TakeDraft()!;
+        await chat.SendAsync(request, ct: TestContext.Current.CancellationToken);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
+        Assert.True(string.IsNullOrEmpty(chat.Draft));
+        Assert.Empty(chat.Attachments);
+        Assert.Single(connector.Requests);
+
+        await chat.RespondAsync(approval, allow: true, TestContext.Current.CancellationToken);
+        Assert.Equal(2, connector.Requests.Count);
+        var sent = connector.Requests[^1].Instruction;
+        Assert.Contains("You asked: “Open on the takeaway or the result?” My answer: Takeaway", sent, StringComparison.Ordinal);
+        Assert.Contains("\"kind\":\"mark\"", sent, StringComparison.Ordinal);
+        Assert.Contains("\"kind\":\"words\"", sent, StringComparison.Ordinal);
+        var saved = session.Project.AgentThread!.Turns[^1].Request;
+        Assert.Equal([words, second], saved.Context);
+        Assert.Equal(mark.ResolvingMark(session.Project), saved.Aim);
+    }
+
+    /// <summary>#114 R8: “Revising…” follows the request actually being checked: a clip-only request queued behind a Revise
+    /// doesn't keep the Revise's row revising while its own check runs.</summary>
+    [Fact]
+    public async Task RevisingFollowsTheQueuedRequestBeingChecked()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["reviseAfterKeep"]!;
+        var done = replay["steerAfterKeep"]!["reviseReplies"]![0]!.DeepClone();
+        done["done"] = true;
+        var replying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedStatus = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = section["initialReplies"]![0]!.DeepClone();
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(first, model)),
+            async (_, model, token) =>
+            {
+                replying.TrySetResult();
+                await replied.Task.WaitAsync(token);
+                return Completion(done.DeepClone(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(done.DeepClone(), model)),
+        })
+        {
+            StatusProbe = async (index, token) =>
+            {
+                if (index == 3)
+                {
+                    checking.TrySetResult();
+                    await checkedStatus.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, connector, "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        var live = session.Project;
+        var chat = new AgentChatViewModel(() => live, (next, _) => { live = next; return true; });
+        chat.AttachSession(session);
+        var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
+        try
+        {
+            var revising = chat.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], AgentAim.Change(row.Entry.Turn.Id, row.Change.Id)),
+                ct: cancellation);
+            await replying.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.Equal(AgentReviewState.Revising, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).DisplayState);
+            await chat.SendAsync(new AgentRequest("Tidy the ending.", [], AgentAim.Clip(live.Edits.Clips[0].Id)), ct: cancellation);
+            replied.SetResult();
+            await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.NotEqual(AgentReviewState.Revising, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).DisplayState);
+            checkedStatus.SetResult();
+            await revising.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        }
+        finally
+        {
+            replied.TrySetResult();
+            checkedStatus.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public void AlternateVersionsCardTabCompareKeepAndDoneRow()
+    {
+        var basis = Basis();
+        var clipId = basis.Edits.Clips[0].Id;
+        var words = basis.Transcript!.Words.Where(word => word.Kind == WordKind.Word).ToArray();
+        Assert.True(words.Length >= 4);
+
+        var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
+        var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var projectC = basis with { Edits = basis.Edits with { CutWordIds = [words[2].Id] } };
+        var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
+        var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
+        var patchC = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectC, "c", "C", "Cut")).Patch;
+
+        var change = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
+            Review: AgentReviewState.NeedsYou, Version: 1, ClipId: clipId,
+            Alternates: [
+                new("A", "First opening line", patchA),
+                new("B", "Second opening line", patchB),
+                new("C", "Third opening line", patchC),
+            ],
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Three hooks", []),
+            "fixture", "fixture", "Three hooks", [], AgentTurnState.Pending, [change], [], []);
+        var proposed = AgentTurns.Record(turn, projectA, "fixture");
+
+        var editor = new EditorViewModel(proposed);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var announcements = new List<string>();
+        chat.Announced += (_, announcement) => announcements.Add(announcement.Text);
+
+        var row = Assert.Single(chat.ReviewRows);
+        Assert.Equal("3 versions", chat.ReviewRowDetails(row).Marker);
+        Assert.Equal("Version A of 3, First opening line", AgentChatViewModel.VersionSpoken(change.Alternates![0], 3));
+        chat.OpenReviewRow(row);
+        Assert.Equal("A", chat.ActiveAlternateId(row));
+        Assert.Equal("Keep A  K", chat.KeepCardTitle(row));
+        Assert.Equal("Keep A, K", chat.KeepCardSpoken(row));
+
+        // Tab cycles A -> B only while focus is inside the card, without mutating the saved project.
+        Assert.False(chat.HandleChangeKey("tab"));
+        Assert.Equal("A", chat.ActiveAlternateId(row));
+        Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
+        Assert.Equal("B", chat.ActiveAlternateId(row));
+        Assert.Equal("Keep B  K", chat.KeepCardTitle(row));
+        Assert.Equal("Keep B, K", chat.KeepCardSpoken(row));
+        Assert.Contains("Version B of 3, Second opening line", announcements);
+        Assert.Equal(projectA.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.True(chat.UsesTemporaryPreview);
+        var previewB = chat.PreviewProject();
+        Assert.Equal(projectB.Edits.CutWordIds, previewB.Edits.CutWordIds);
+        Assert.True(chat.IsSelectedPreview(previewB));
+        Assert.False(chat.ShowsAfter(previewB));
+        var spanB = chat.ChangePreviewSpan(row.Entry, RenderCallerInputs.Timeline(previewB, clipId), clipId);
+        Assert.True(spanB.End > spanB.Start);
+
+        // Before/After on B toggles between Before (basis) and B's temporary preview.
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.True(chat.ComparingBefore);
+        Assert.Equal(basis.Edits.CutWordIds, chat.PreviewProject().Edits.CutWordIds);
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.False(chat.ComparingBefore);
+        Assert.Equal("B", chat.PreviewAlternateId);
+        Assert.Equal(projectB.Edits.CutWordIds, chat.PreviewProject().Edits.CutWordIds);
+
+        // Pill click jumps directly to C, then back to B.
+        chat.SelectChangeAlternate(row, "C");
+        Assert.Equal("C", chat.ActiveAlternateId(row));
+        Assert.Equal("Keep C  K", chat.KeepCardTitle(row));
+        chat.SelectChangeAlternate(row, "B");
+        Assert.Equal("B", chat.ActiveAlternateId(row));
+
+        // Keep B applies B, keeps it, and withdraws the others in one undo step.
+        Assert.True(chat.HandleChangeKey("k"));
+        Assert.Equal(projectB.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.Null(editor.Project.AgentThread!.Turns[0].Changes[0].Alternates);
+        Assert.Contains("You kept version B of Hook.", announcements);
+
+        // Editor Undo restores A and all 3 alternates in one undo step.
+        editor.Undo();
+        Assert.Equal(projectA.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.Equal(3, editor.Project.AgentThread!.Turns[0].Changes[0].Alternates?.Count);
+
+        // Keep B again, then non-alternate card does not steal Tab, and Undo X removes B cleanly.
+        var reopened = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(reopened);
+        chat.SelectChangeAlternate(reopened, "B");
+        Assert.True(chat.HandleChangeKey("k"));
+        var doneRow = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(doneRow);
+        Assert.False(chat.HandleChangeKey("tab", focusInCard: true));
+        Assert.False(chat.HandleChangeKey("tab", focusInCard: true, isRepeat: true));
+        Assert.True(chat.HandleChangeKey("x"));
+        Assert.Equal(basis.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+
+        // Verify WinUI page wiring for pills, Tab and temporary preview override.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("VirtualKey.Tab => \"tab\"", editCard);
+        Assert.Contains("ChangeCardPresentation.PillAutomationId", editCard);
+        Assert.Contains("ChangeCardPresentation.VersionRowAutomationId", editCard);
+        Assert.Contains("Next version, Tab", editCard);
+        Assert.Contains("chat.KeepCardTitle(row)", editCard);
+        var editorPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.xaml.cs"));
+        Assert.Contains("UsesTemporaryPreview", editorPage);
+    }
+
+    [Fact]
+    public void ClaudeModeDoneRowShowsOtherVersions()
+    {
+        var basis = Basis();
+        var clipId = basis.Edits.Clips[0].Id;
+        var words = basis.Transcript!.Words.Where(word => word.Kind == WordKind.Word).ToArray();
+        Assert.True(words.Length >= 4);
+
+        var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
+        var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var projectC = basis with { Edits = basis.Edits with { CutWordIds = [words[2].Id] } };
+        var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
+        var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
+        var patchC = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectC, "c", "C", "Cut")).Patch;
+        var claudeChange = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
+            Review: AgentReviewState.Kept, Version: 1, ClipId: clipId,
+            Alternates: [
+                new("A", "First hook", patchA),
+                new("B", "Second hook", patchB),
+                new("C", "Third hook", patchC),
+            ],
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Pick a hook", []),
+            "fixture", "fixture", "Picked A", [], AgentTurnState.Kept, [claudeChange], [], [], WasKept: true);
+        var saved = AgentTurns.Record(turn, projectA, "fixture");
+
+        var editor = new EditorViewModel(saved);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, openOffer: (_, _) => Task.CompletedTask);
+        editor.Changed += (_, _) => chat.UpdateProject();
+
+        var doneRow = Assert.Single(chat.ReviewRows);
+        Assert.Equal(AgentReviewState.Kept, doneRow.State);
+        var (time, marker) = chat.ReviewRowDetails(doneRow);
+        Assert.Equal("2 other versions", marker);
+        Assert.Equal($"{time}, Hook, Kept, 2 other versions", doneRow.AccessibilityName(time, marker));
+
+        // Previewing B then going back to the applied A ends B's temporary preview.
+        chat.OpenReviewRow(doneRow);
+        chat.SelectChangeAlternate(doneRow, "B");
+        Assert.True(chat.UsesTemporaryPreview);
+        chat.SelectChangeAlternate(doneRow, "A");
+        Assert.False(chat.UsesTemporaryPreview);
+
+        // Switching to free B from Done enables Keep B in one undo step.
+        chat.SelectChangeAlternate(doneRow, "B");
+        Assert.Null(chat.KeepCardReason(doneRow));
+        Assert.True(chat.HandleChangeKey("k"));
+        Assert.Equal(projectB.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.Equal("Kept", chat.ReviewRowDetails(Assert.Single(chat.ReviewRows)).Marker);
+        editor.Undo();
+        Assert.Equal(projectA.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.Equal("2 other versions", chat.ReviewRowDetails(Assert.Single(chat.ReviewRows)).Marker);
+    }
+
+    /// <summary>#114 A1: Tab cycles versions only while focus is inside a versioned card; outside the card or on a
+    /// single-version card, including held Tab, it stays ordinary focus traversal.</summary>
+    [Fact]
+    public void TabCyclesVersionsOnlyWhileFocusIsInsideAVersionedCard()
+    {
+        var basis = Basis();
+        var clipId = basis.Edits.Clips[0].Id;
+        var words = basis.Transcript!.Words.Where(word => word.Kind == WordKind.Word).ToArray();
+        Assert.True(words.Length >= 3);
+
+        var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
+        var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
+        var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
+
+        var multiChange = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
+            Review: AgentReviewState.NeedsYou, Version: 1, ClipId: clipId,
+            Alternates: [new("A", "Hook A", patchA), new("B", "Hook B", patchB)],
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Two hooks", []),
+            "fixture", "fixture", "Two hooks", [], AgentTurnState.Pending, [multiChange], [], []);
+        var proposed = AgentTurns.Record(turn, projectA, "fixture");
+
+        var editor = new EditorViewModel(proposed);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+
+        var row = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(row);
+
+        // Outside the card: plain Tab and held Tab must not cycle or swallow focus traversal.
+        var playButton = new Microsoft.UI.Xaml.DependencyObject();
+        Assert.False(chat.HandleChangeKey("tab", focusedElement: playButton));
+        Assert.Equal("A", chat.ActiveAlternateId(row));
+        Assert.False(chat.HandleChangeKey("tab", focusedElement: playButton, isRepeat: true));
+        Assert.Equal("A", chat.ActiveAlternateId(row));
+
+        // Inside the versioned card: plain Tab cycles A -> B, held Tab stays absorbed on B.
+        Assert.True(chat.HandleChangeKey("tab", focusedElement: playButton, focusInCard: true));
+        Assert.Equal("B", chat.ActiveAlternateId(row));
+        Assert.True(chat.HandleChangeKey("tab", focusedElement: playButton, isRepeat: true, focusInCard: true));
+        Assert.Equal("B", chat.ActiveAlternateId(row));
+
+        // On a single-version card, plain and held Tab never return handled, even with focus inside the card.
+        chat.KeepChangeCard(row);
+        var single = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(single);
+        Assert.False(chat.HandleChangeKey("tab", isRepeat: true, focusInCard: true));
+        Assert.False(chat.HandleChangeKey("tab", focusInCard: true));
+        Assert.False(chat.HandleChangeKey("tab", isRepeat: true));
+        Assert.False(chat.HandleChangeKey("tab"));
+
+        // Verify WinUI page checks ChangeCardHost ancestry, excludes Shift, and intercepts Tab on ChangeCardHost.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("InputState.DescendsFrom(element, ChangeCardHost)", editCard);
+        Assert.Contains("InputState.Down(VirtualKey.Shift)", editCard);
+        Assert.Contains("ChangeCardPreviewKeyDown", editCard);
+        var integration = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.Integration.cs"));
+        Assert.Contains("ChangeCardHost.PreviewKeyDown += ChangeCardPreviewKeyDown;", integration);
+    }
+
+    /// <summary>#114 A6: each version shows only its own check reason; a clean alternate never inherits the applied
+    /// version's warning.</summary>
+    [Fact]
+    public void CleanAlternateShowsNoWarningFromFlaggedAppliedVersion()
+    {
+        var basis = Basis();
+        var clipId = basis.Edits.Clips[0].Id;
+        var words = basis.Transcript!.Words.Where(word => word.Kind == WordKind.Word).ToArray();
+        Assert.True(words.Length >= 4);
+
+        var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
+        var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var projectC = basis with { Edits = basis.Edits with { CutWordIds = [words[2].Id] } };
+        var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
+        var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
+        var patchC = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectC, "c", "C", "Cut")).Patch;
+
+        var change = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
+            Check: "Ends mid-breath.", Review: AgentReviewState.NeedsYou, Version: 1, ClipId: clipId,
+            Alternates: [
+                new("A", "Flagged A", patchA, Check: "Ends mid-breath."),
+                new("B", "Clean B", patchB, Check: null),
+                new("C", "Own check C", patchC, Check: "Slightly rushed."),
+            ],
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Three hooks", []),
+            "fixture", "fixture", "Three hooks", [], AgentTurnState.Pending, [change], [], []);
+        var proposed = AgentTurns.Record(turn, projectA, "fixture");
+
+        var editor = new EditorViewModel(proposed);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+
+        var row = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(row);
+        Assert.Equal("Ends mid-breath.", chat.CardCheckReason(row));
+
+        chat.SelectChangeAlternate(row, "B");
+        Assert.Null(chat.CardCheckReason(row));
+
+        chat.SelectChangeAlternate(row, "C");
+        Assert.Equal("Slightly rushed.", chat.CardCheckReason(row));
+
+        // Single-version row still displays its own check reason.
+        chat.SelectChangeAlternate(row, "A");
+        chat.KeepChangeCard(row);
+        var single = Assert.Single(chat.ReviewRows);
+        Assert.Equal("Ends mid-breath.", chat.CardCheckReason(single));
+
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("chat.CardCheckReason(row)", editCard);
+    }
+
+    /// <summary>#114 A8: reopening the same card resets any temporary alternate or Before preview back to the applied
+    /// version so the card label and playback agree.</summary>
+    [Fact]
+    public void ReopeningSameCardResetsTemporaryPreviewToAppliedVersion()
+    {
+        var basis = Basis();
+        var clipId = basis.Edits.Clips[0].Id;
+        var words = basis.Transcript!.Words.Where(word => word.Kind == WordKind.Word).ToArray();
+        Assert.True(words.Length >= 3);
+
+        var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
+        var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
+        var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
+
+        var claudeChange = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
+            Review: AgentReviewState.Kept, Version: 1, ClipId: clipId,
+            Alternates: [new("A", "First hook", patchA), new("B", "Second hook", patchB)],
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Pick a hook", []),
+            "fixture", "fixture", "Picked A", [], AgentTurnState.Kept, [claudeChange], [], [], WasKept: true);
+        var saved = AgentTurns.Record(turn, projectA, "fixture");
+
+        var editor = new EditorViewModel(saved);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var previewEnded = 0;
+        chat.ChangePreviewEnded += () => previewEnded++;
+
+        var doneRow = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(doneRow);
+        chat.SelectChangeAlternate(doneRow, "B");
+        var previewB = chat.PreviewProject();
+        Assert.Equal("B", chat.ActiveAlternateId(doneRow));
+        Assert.True(chat.UsesTemporaryPreview);
+        Assert.Equal("B", chat.PreviewAlternateId);
+        Assert.True(chat.IsSelectedPreview(previewB));
+
+        // Clicking the same Done row again resets both the card selection and the installed preview to applied A.
+        chat.OpenReviewRow(doneRow);
+        Assert.Equal("A", chat.ActiveAlternateId(doneRow));
+        Assert.False(chat.UsesTemporaryPreview);
+        Assert.Null(chat.PreviewAlternateId);
+        Assert.Equal(1, previewEnded);
+        Assert.False(chat.IsSelectedPreview(previewB));
+        Assert.True(chat.IsSelectedPreview(editor.Project));
+
+        // Reopening after toggling Before also clears the Before preview.
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.True(chat.ComparingBefore);
+        chat.OpenReviewRow(doneRow);
+        Assert.False(chat.ComparingBefore);
+        Assert.False(chat.UsesTemporaryPreview);
+        Assert.Equal(2, previewEnded);
+    }
+
+    /// <summary>#114 A4: cycling versions updates keyed card parts in place and moves focus to the selected version pill
+    /// (falling back to Next version) when the previously focused action becomes disabled.</summary>
+    [Fact]
+    public void ChangeCardUpdatesPartsInPlaceAndFallsBackFocusWhenCyclingDisablesAction()
+    {
+        // Reconciling card sections and buttons keeps identical instances across version cycles.
+        var sections = new List<object>();
+        var sectionParts = new Dictionary<string, object>(StringComparer.Ordinal);
+        KeyedParts.Reconcile(sections, sectionParts,
+            ChangeCardPresentation.SectionKeys(hasAlternates: true,
+                hasCheck: false, hasDisabled: false, hasUndoConfirmation: false),
+            _ => new object(), (_, _) => { });
+        var headerInstance = sectionParts["header"];
+        var versionsInstance = sectionParts["versions"];
+        var controlsInstance = sectionParts["controls"];
+
+        // Cycling from A to a flagged B that a later edit overlaps inserts the check and the disabled reason without
+        // recreating header, versions, or controls.
+        KeyedParts.Reconcile(sections, sectionParts,
+            ChangeCardPresentation.SectionKeys(hasAlternates: true,
+                hasCheck: true, hasDisabled: true, hasUndoConfirmation: false),
+            _ => new object(), (_, _) => { });
+        Assert.Same(headerInstance, sectionParts["header"]);
+        Assert.Same(versionsInstance, sectionParts["versions"]);
+        Assert.Same(controlsInstance, sectionParts["controls"]);
+        Assert.True(sectionParts.ContainsKey("check"));
+        Assert.True(sectionParts.ContainsKey("disabled"));
+
+        // Focused Compare or Keep on A -> cycle to B where Compare & Keep are disabled: focus moves to the selected
+        // version pill B.
+        var blockedBEnabled = new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            [ChangeCardPresentation.PillAutomationId("A")] = true,
+            [ChangeCardPresentation.PillAutomationId("B")] = true,
+            [ChangeCardPresentation.ControlAutomationId("Compare")] = false,
+            [ChangeCardPresentation.NextVersionAutomationId] = true,
+            [ChangeCardPresentation.ControlAutomationId("Revise")] = true,
+            [ChangeCardPresentation.ControlAutomationId("Undo")] = true,
+            [ChangeCardPresentation.ControlAutomationId("Keep")] = false,
+        };
+        Assert.Equal(ChangeCardPresentation.PillAutomationId("B"),
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Compare"), blockedBEnabled, "B"));
+        Assert.Equal(ChangeCardPresentation.PillAutomationId("B"),
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Keep"), blockedBEnabled, "B"));
+
+        // When the selected pill is also disabled (e.g. turn still publishing), focus falls back to Next version.
+        var waitingEnabled = new Dictionary<string, bool>(blockedBEnabled, StringComparer.Ordinal)
+        {
+            [ChangeCardPresentation.PillAutomationId("A")] = false,
+            [ChangeCardPresentation.PillAutomationId("B")] = false,
+        };
+        Assert.Equal(ChangeCardPresentation.NextVersionAutomationId,
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Keep"), waitingEnabled, "B"));
+
+        // An enabled focused control stays focused; focus outside the card is never stolen.
+        Assert.Equal(ChangeCardPresentation.ControlAutomationId("Revise"),
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Revise"), blockedBEnabled, "B"));
+        Assert.Null(ChangeCardPresentation.ResolveFocusTarget(null, blockedBEnabled, "B"));
+
+        // EditorPage.EditCard.cs updates in place via KeyedParts rather than replacing ChangeCardHost.Child every refresh.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("KeyedParts.Reconcile", editCard);
+        Assert.Contains("ChangeCardPresentation.ResolveFocusTarget", editCard);
+        Assert.DoesNotContain("ChangeCardHost.Child = layout;", editCard);
+    }
+
+    /// <summary>#114 A5: at a 220 px narrow stage (640 px window in Two-Pane Focus) and below 360 px, the change card's
+    /// action row wraps with zero overlap or overflow, and version text wraps inside a star-column Grid.</summary>
+    [Fact]
+    public void NarrowStageChangeCardWrapsActionsAndVersionTextAt220Px()
+    {
+        // Five padded actions on a two-version card: Before·After, Tab next version, Revise, Undo, Keep A.
+        (double Width, double Height)[] items = [(112, 26), (116, 26), (76, 26), (68, 26), (76, 26)];
+
+        static void AssertNoOverlapOrOverflow(ChangeCardPresentation.CardItemRect[] rects, double maxWidth)
+        {
+            foreach (var rect in rects)
+            {
+                Assert.True(rect.X >= 0, $"Rect X={rect.X} is negative");
+                Assert.True(rect.X + rect.Width <= maxWidth + 0.01, $"Rect right edge {rect.X + rect.Width} exceeds {maxWidth}");
+            }
+            for (var i = 0; i < rects.Length; i++)
+                for (var j = i + 1; j < rects.Length; j++)
+                {
+                    var a = rects[i];
+                    var b = rects[j];
+                    var overlaps = a.X < b.X + b.Width && a.X + a.Width > b.X && a.Y < b.Y + b.Height && a.Y + a.Height > b.Y;
+                    Assert.False(overlaps, $"Items {i} and {j} overlap");
+                }
+        }
+
+        // At 220 px stage width (204 px inside ChangeCardHost's 8 px horizontal padding), actions wrap into rows without clipping.
+        const double narrow220Inner = 220 - 16;
+        var narrow = ChangeCardPresentation.WrapControls(items, narrow220Inner, spacing: 6, trailingStart: 2);
+        Assert.True(narrow.Width <= narrow220Inner + 0.01);
+        Assert.True(narrow.Rects.Select(rect => rect.Y).Distinct().Count() >= 3);
+        AssertNoOverlapOrOverflow(narrow.Rects, narrow220Inner);
+
+        // Below 360 px stage width (344 px inner), the compare/cycle cluster and Revise/Undo/Keep wrap onto two clean rows.
+        const double compact360Inner = 360 - 16;
+        var compact = ChangeCardPresentation.WrapControls(items, compact360Inner, spacing: 6, trailingStart: 2);
+        Assert.True(compact.Width <= compact360Inner + 0.01);
+        Assert.Equal(2, compact.Rects.Select(rect => rect.Y).Distinct().Count());
+        Assert.Equal(compact.Rects[0].Y, compact.Rects[1].Y);
+        Assert.True(compact.Rects[2].Y > compact.Rects[0].Y);
+        Assert.Equal(compact.Rects[2].Y, compact.Rects[4].Y);
+        AssertNoOverlapOrOverflow(compact.Rects, compact360Inner);
+
+        // On a wide stage (600 px), all five fit on one row with Revise/Undo/Keep aligned to the trailing edge.
+        const double wideInner = 600 - 16;
+        var wide = ChangeCardPresentation.WrapControls(items, wideInner, spacing: 6, trailingStart: 2);
+        Assert.Single(wide.Rects.Select(rect => rect.Y).Distinct());
+        Assert.Equal(wideInner, wide.Rects[^1].X + wide.Rects[^1].Width, 2);
+        AssertNoOverlapOrOverflow(wide.Rects, wideInner);
+
+        // Verify EditorPage.EditCard.cs uses the wrapping panel for actions and a Star-column Grid for version text.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("CardActionsPanel", editCard);
+        Assert.Contains("FlowPanel UndoButtonsPanel", editCard);
+        Assert.DoesNotContain("LeftControlsPanel", editCard);
+        Assert.Contains("HorizontalContentAlignment = HorizontalAlignment.Stretch", editCard);
+        Assert.Contains("lineGrid.ColumnDefinitions", editCard);
+    }
+
+    /// <summary>#114 A7: both version pills and version rows expose UI Automation SelectionItem (IsSelected) inside a
+    /// single-selection container so Narrator reads "selected" on open and after cycling.</summary>
+    [Fact]
+    public void VersionPillsAndRowsExposeSelectionItemToUiAutomation()
+    {
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var controlPath = Path.Combine(winui, "Controls", "VersionOptionButton.cs");
+        Assert.True(File.Exists(controlPath), "VersionOptionButton.cs must define the UIA SelectionItem control.");
+        var control = File.ReadAllText(controlPath);
+        Assert.Contains("ButtonAutomationPeer(owner), ISelectionItemProvider", control);
+        Assert.Contains("PatternInterface.SelectionItem", control);
+        Assert.Contains("public bool IsSelected => owner.Selected;", control);
+        Assert.Contains("SelectionItemPatternIdentifiers.IsSelectedProperty", control);
+        Assert.Contains("AutomationEvents.SelectionItemPatternOnElementSelected", control);
+        Assert.Contains("ISelectionProvider", control);
+        Assert.Contains("public bool CanSelectMultiple => false;", control);
+        Assert.Contains("public bool IsSelectionRequired => true;", control);
+
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("VersionSelectionPanel PillsPanel", editCard);
+        Assert.Contains("VersionSelectionPanel VersionsPanel", editCard);
+        Assert.Contains("card.PillsPanel.SelectOption(activeId);", editCard);
+        Assert.Contains("card.VersionsPanel.SelectOption(activeId);", editCard);
+        // #114 B4: the peer follows the single-selection, selection-required contract in VersionSelection.
+        Assert.Contains("VersionSelection.Add(owner.Selected, owner.Container?.HasSelection == true)", control);
+        Assert.Contains("VersionSelection.Remove(owner.Selected)", control);
+        Assert.Contains("VersionSelection.Apply(", control);
+    }
+
+    private sealed class FakeVersion(string id, bool selected)
+    {
+        public string Id { get; } = id;
+        public bool Selected { get; set; } = selected;
+    }
+
+    /// <summary>#114 B4: UIA single selection. Select replaces the selection with every state set before any event goes
+    /// out; adding another version or removing the selected one is refused.</summary>
+    [Fact]
+    public void VersionSelectionKeepsExactlyOneVersionSelected()
+    {
+        FakeVersion[] versions = [new("A", true), new("B", false), new("C", false)];
+        var selectedAtEvents = new List<int>();
+        var changed = VersionSelection.Apply(versions, item => item.Id == "B", item => item.Selected,
+            (item, selected) => item.Selected = selected);
+        foreach (var _ in changed) selectedAtEvents.Add(versions.Count(item => item.Selected));
+        Assert.Equal(["A", "B"], changed.Select(item => item.Id));
+        Assert.Equal([1, 1], selectedAtEvents);
+        Assert.Equal(["B"], versions.Where(item => item.Selected).Select(item => item.Id));
+        Assert.Empty(VersionSelection.Apply(versions, item => item.Id == "B", item => item.Selected, (item, selected) => item.Selected = selected));
+
+        Assert.Throws<InvalidOperationException>(() => VersionSelection.Add(itemSelected: false, anySelected: true));
+        Assert.False(VersionSelection.Add(itemSelected: true, anySelected: true));
+        Assert.True(VersionSelection.Add(itemSelected: false, anySelected: false));
+        Assert.Throws<InvalidOperationException>(() => VersionSelection.Remove(itemSelected: true));
+        VersionSelection.Remove(itemSelected: false);
+    }
+
+    /// <summary>#114 V5: Apply changes nothing unless exactly one version matches; none or several is refused.</summary>
+    [Fact]
+    public void VersionSelectionRefusesNoneOrSeveralMatchesAndChangesNothing()
+    {
+        FakeVersion[] versions = [new("A", true), new("B", false), new("C", false)];
+        Assert.Throws<InvalidOperationException>(() => VersionSelection.Apply(versions, item => item.Id == "D", item => item.Selected,
+            (item, selected) => item.Selected = selected));
+        Assert.Equal(["A"], versions.Where(item => item.Selected).Select(item => item.Id));
+        Assert.Throws<InvalidOperationException>(() => VersionSelection.Apply(versions, item => item.Id != "A", item => item.Selected,
+            (item, selected) => item.Selected = selected));
+        Assert.Equal(["A"], versions.Where(item => item.Selected).Select(item => item.Id));
+    }
+
     [Fact]
     public void AgentToolDefinitionsInlineEffectSchemasAndIncludeBlurGuidance()
     {
@@ -2850,6 +3978,8 @@ public sealed class AgentChatTests
     }
 
     private static Project Basis() => ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+
+    private static RawCompletion Completion(JsonNode reply, string model) => new(null, reply.DeepClone(), model, new StopKind.Complete(), null, null);
 
     private static RawCompletion Completion(string model, bool done = true) => new(null,
         new JsonObject { ["say"] = "Ready", ["done"] = done, ["calls"] = new JsonArray() }, model, new StopKind.Complete(), null, null);

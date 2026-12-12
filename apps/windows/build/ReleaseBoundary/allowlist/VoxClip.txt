@@ -311,6 +311,34 @@ member VoxClip.App.Controls.CaptionsPanel+Tile :: method public get_Selected()
 member VoxClip.App.Controls.CaptionsPanel+Tile :: method public remove_PropertyChanged(System.ComponentModel.PropertyChangedEventHandler)
 member VoxClip.App.Controls.CaptionsPanel+Tile :: method public set_Bitmap(Microsoft.UI.Xaml.Media.ImageSource)
 member VoxClip.App.Controls.CaptionsPanel+Tile :: method public set_Selected(Microsoft.UI.Xaml.Visibility)
+member VoxClip.App.Controls.ChangeCardPresentation :: field internal NextVersionAutomationId
+member VoxClip.App.Controls.ChangeCardPresentation :: method internal ControlAutomationId(string)
+member VoxClip.App.Controls.ChangeCardPresentation :: method internal ControlKeys(bool)
+member VoxClip.App.Controls.ChangeCardPresentation :: method internal ControlTrailingStart(bool)
+member VoxClip.App.Controls.ChangeCardPresentation :: method internal HeaderTrailingKeys(bool)
+member VoxClip.App.Controls.ChangeCardPresentation :: method internal PillAutomationId(string)
+member VoxClip.App.Controls.ChangeCardPresentation :: method internal ResolveFocusTarget(string,System.Collections.Generic.IReadOnlyDictionary`2<string,bool>,string)
+member VoxClip.App.Controls.ChangeCardPresentation :: method internal SectionKeys(bool,bool,bool,bool)
+member VoxClip.App.Controls.ChangeCardPresentation :: method internal UndoConfirmationKeys()
+member VoxClip.App.Controls.ChangeCardPresentation :: method internal VersionRowAutomationId(string)
+member VoxClip.App.Controls.ChangeCardPresentation :: method internal WrapControls(System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<double,double>>,double,double,int)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public .ctor(double,double,double,double)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public Deconstruct(double&,double&,double&,double&)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public Equals(VoxClip.App.Controls.ChangeCardPresentation+CardItemRect)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public Equals(object)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public GetHashCode()
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public ToString()
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public get_Height()
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public get_Width()
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public get_X()
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public get_Y()
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public op_Equality(VoxClip.App.Controls.ChangeCardPresentation+CardItemRect,VoxClip.App.Controls.ChangeCardPresentation+CardItemRect)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public op_Inequality(VoxClip.App.Controls.ChangeCardPresentation+CardItemRect,VoxClip.App.Controls.ChangeCardPresentation+CardItemRect)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public set_Height(double)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public set_Width(double)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public set_X(double)
+member VoxClip.App.Controls.ChangeCardPresentation+CardItemRect :: method public set_Y(double)
 member VoxClip.App.Controls.ChatChipStrip :: method internal Reconcile`1(System.Collections.Generic.IList`1<!!0>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Chip>,System.Func`2<!!0,string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentSuggestions+Chip,!!0>,System.Action`2<!!0,VoxClip.Core.Domain.Editing.AgentSuggestions+Chip>,!!0)
 member VoxClip.App.Controls.ClaudeModeCard :: method internal .ctor()
 member VoxClip.App.Controls.ClaudeModeCard :: method internal Show(VoxClip.App.ViewModels.EditorViewModel)
@@ -2458,6 +2486,41 @@ member VoxClip.App.Controls.Ui :: method internal get_HighContrastScheme()
 member VoxClip.App.Controls.Ui :: method internal get_TransparencyEnabled()
 member VoxClip.App.Controls.Ui :: method internal remove_EffectsChanged(System.EventHandler)
 member VoxClip.App.Controls.Ui :: method private .cctor()
+member VoxClip.App.Controls.VersionOptionButton :: method internal RaiseSelectionChanged()
+member VoxClip.App.Controls.VersionOptionButton :: method internal SetSelected(bool)
+member VoxClip.App.Controls.VersionOptionButton :: method internal get_Container()
+member VoxClip.App.Controls.VersionOptionButton :: method internal get_OptionId()
+member VoxClip.App.Controls.VersionOptionButton :: method internal get_SelectAction()
+member VoxClip.App.Controls.VersionOptionButton :: method internal get_Selected()
+member VoxClip.App.Controls.VersionOptionButton :: method internal set_Container(VoxClip.App.Controls.VersionSelectionPanel)
+member VoxClip.App.Controls.VersionOptionButton :: method internal set_OptionId(string)
+member VoxClip.App.Controls.VersionOptionButton :: method internal set_SelectAction(System.Action)
+member VoxClip.App.Controls.VersionOptionButton :: method private set_Selected(bool)
+member VoxClip.App.Controls.VersionOptionButton :: method protected OnCreateAutomationPeer()
+member VoxClip.App.Controls.VersionOptionButton :: method public .ctor()
+member VoxClip.App.Controls.VersionOptionButton+OptionPeer :: method protected GetPatternCore(Microsoft.UI.Xaml.Automation.Peers.PatternInterface)
+member VoxClip.App.Controls.VersionOptionButton+OptionPeer :: method public .ctor(VoxClip.App.Controls.VersionOptionButton)
+member VoxClip.App.Controls.VersionOptionButton+OptionPeer :: method public AddToSelection()
+member VoxClip.App.Controls.VersionOptionButton+OptionPeer :: method public RemoveFromSelection()
+member VoxClip.App.Controls.VersionOptionButton+OptionPeer :: method public Select()
+member VoxClip.App.Controls.VersionOptionButton+OptionPeer :: method public get_IsSelected()
+member VoxClip.App.Controls.VersionOptionButton+OptionPeer :: method public get_SelectionContainer()
+member VoxClip.App.Controls.VersionSelection :: field internal AddRefusal
+member VoxClip.App.Controls.VersionSelection :: field internal MatchRefusal
+member VoxClip.App.Controls.VersionSelection :: field internal RemoveRefusal
+member VoxClip.App.Controls.VersionSelection :: method internal Add(bool,bool)
+member VoxClip.App.Controls.VersionSelection :: method internal Apply`1(System.Collections.Generic.IEnumerable`1<!!0>,System.Func`2<!!0,bool>,System.Func`2<!!0,bool>,System.Action`2<!!0,bool>)
+member VoxClip.App.Controls.VersionSelection :: method internal Remove(bool)
+member VoxClip.App.Controls.VersionSelectionPanel :: method internal SelectOption(string)
+member VoxClip.App.Controls.VersionSelectionPanel :: method internal get_HasSelection()
+member VoxClip.App.Controls.VersionSelectionPanel :: method protected OnCreateAutomationPeer()
+member VoxClip.App.Controls.VersionSelectionPanel :: method public .ctor()
+member VoxClip.App.Controls.VersionSelectionPanel+SelectionPeer :: method protected GetAutomationControlTypeCore()
+member VoxClip.App.Controls.VersionSelectionPanel+SelectionPeer :: method protected GetPatternCore(Microsoft.UI.Xaml.Automation.Peers.PatternInterface)
+member VoxClip.App.Controls.VersionSelectionPanel+SelectionPeer :: method public .ctor(VoxClip.App.Controls.VersionSelectionPanel)
+member VoxClip.App.Controls.VersionSelectionPanel+SelectionPeer :: method public GetSelection()
+member VoxClip.App.Controls.VersionSelectionPanel+SelectionPeer :: method public get_CanSelectMultiple()
+member VoxClip.App.Controls.VersionSelectionPanel+SelectionPeer :: method public get_IsSelectionRequired()
 member VoxClip.App.Controls.VoiceLabDialogs :: method internal ConfirmCreationAsync(Microsoft.UI.Xaml.XamlRoot,VoxClip.App.ViewModels.VoiceCreationDialog,System.Threading.CancellationToken)
 member VoxClip.App.Controls.VoiceLabDialogs :: method internal TurnOnAsync(Microsoft.UI.Xaml.XamlRoot,System.Threading.CancellationToken)
 member VoxClip.App.Controls.VoiceLabSettingsPane :: field private accountCheck
@@ -2825,6 +2888,7 @@ member VoxClip.App.Pages.EditorPage :: field private canvasTimelineMaximized
 member VoxClip.App.Pages.EditorPage :: field private canvasTimelineVisible
 member VoxClip.App.Pages.EditorPage :: field private canvasViewerVisible
 member VoxClip.App.Pages.EditorPage :: field private captions
+member VoxClip.App.Pages.EditorPage :: field private changeCardView
 member VoxClip.App.Pages.EditorPage :: field private chatAvailability
 member VoxClip.App.Pages.EditorPage :: field private chatProbeKey
 member VoxClip.App.Pages.EditorPage :: field private chatProbeRevision
@@ -3035,6 +3099,7 @@ member VoxClip.App.Pages.EditorPage :: method private CanOpenExport(string)
 member VoxClip.App.Pages.EditorPage :: method private CancelPaidSpotRetryClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private CanvasTabClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private ChangeCardKey(Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
+member VoxClip.App.Pages.EditorPage :: method private ChangeCardPreviewKeyDown(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private ChatActionAsync(string)
 member VoxClip.App.Pages.EditorPage :: method private ChatConnectorReason()
 member VoxClip.App.Pages.EditorPage :: method private ChatExportStatesChanged(object,System.EventArgs)
@@ -3053,9 +3118,12 @@ member VoxClip.App.Pages.EditorPage :: method private ConfigureRewriteGeneration
 member VoxClip.App.Pages.EditorPage :: method private ConfigureRewriteMicrophone(VoxClip.App.ViewModels.RewriteSession)
 member VoxClip.App.Pages.EditorPage :: method private ConfigureWholeClip(VoxClip.App.ViewModels.RewriteSession)
 member VoxClip.App.Pages.EditorPage :: method private ConfirmPaidSpotRetryClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
-member VoxClip.App.Pages.EditorPage :: method private ContextLine(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChangeContext+Segment>)
 member VoxClip.App.Pages.EditorPage :: method private CorrectClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.Pages.EditorPage :: method private CreateCardButton(VoxClip.App.Pages.EditorPage+ChangeCardView,string,double,System.Nullable`1<Microsoft.UI.Xaml.Thickness>)
+member VoxClip.App.Pages.EditorPage :: method private CreateCompareButton(VoxClip.App.Pages.EditorPage+ChangeCardView)
 member VoxClip.App.Pages.EditorPage :: method private CreateRewriteGeneration(VoxClip.App.ViewModels.RewriteSession,int)
+member VoxClip.App.Pages.EditorPage :: method private CreateVersionPillButton(VoxClip.App.Pages.EditorPage+ChangeCardView,string)
+member VoxClip.App.Pages.EditorPage :: method private CreateVersionRowButton(VoxClip.App.Pages.EditorPage+ChangeCardView,string)
 member VoxClip.App.Pages.EditorPage :: method private CutEdgeLevelsUnreadable(string,System.Threading.CancellationTokenSource)
 member VoxClip.App.Pages.EditorPage :: method private CutEdgesChanged(object,System.EventArgs)
 member VoxClip.App.Pages.EditorPage :: method private CutMatchesClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -3210,6 +3278,7 @@ member VoxClip.App.Pages.EditorPage :: method private RefreshRecordingPlayback()
 member VoxClip.App.Pages.EditorPage :: method private RefreshRecordingSelection()
 member VoxClip.App.Pages.EditorPage :: method private RefreshSelectorBar()
 member VoxClip.App.Pages.EditorPage :: method private RefreshUnappliedRewrites()
+member VoxClip.App.Pages.EditorPage :: method private RegisterButton(VoxClip.App.Pages.EditorPage+ChangeCardView,Microsoft.UI.Xaml.Controls.Button,string,string,string,string,System.Action,System.Collections.Generic.Dictionary`2<string,bool>,System.Collections.Generic.List`1<System.ValueTuple`2<Microsoft.UI.Xaml.Controls.Button,bool>>)
 member VoxClip.App.Pages.EditorPage :: method private ReloadPreviewAsync()
 member VoxClip.App.Pages.EditorPage :: method private ReloadPreviewClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private RememberRightWidth()
@@ -3311,7 +3380,9 @@ member VoxClip.App.Pages.EditorPage :: method private UndoSpokenRetakesClicked(o
 member VoxClip.App.Pages.EditorPage :: method private Unhook(VoxClip.Core.Services.Media.IPreviewEngine)
 member VoxClip.App.Pages.EditorPage :: method private UpdateAiTag()
 member VoxClip.App.Pages.EditorPage :: method private UpdateCanvasPresentation()
+member VoxClip.App.Pages.EditorPage :: method private UpdateCardButton(VoxClip.App.Pages.EditorPage+ChangeCardView,Microsoft.UI.Xaml.Controls.Button,string,string,string,string,string,System.Action,System.Collections.Generic.Dictionary`2<string,bool>,System.Collections.Generic.List`1<System.ValueTuple`2<Microsoft.UI.Xaml.Controls.Button,bool>>)
 member VoxClip.App.Pages.EditorPage :: method private UpdateChatContext(VoxClip.App.ViewModels.AgentChatViewModel)
+member VoxClip.App.Pages.EditorPage :: method private UpdateContextLine(Microsoft.UI.Xaml.Controls.TextBlock,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChangeContext+Segment>)
 member VoxClip.App.Pages.EditorPage :: method private UpdateExport()
 member VoxClip.App.Pages.EditorPage :: method private UpdateFindClips()
 member VoxClip.App.Pages.EditorPage :: method private UpdateFixCutEdgesCommand()
@@ -3350,6 +3421,40 @@ member VoxClip.App.Pages.EditorPage :: method public ConfigureTimelineShell(Syst
 member VoxClip.App.Pages.EditorPage :: method public HasText(string)
 member VoxClip.App.Pages.EditorPage :: method public RefreshShellPresentation()
 member VoxClip.App.Pages.EditorPage :: method public get_ViewModel()
+member VoxClip.App.Pages.EditorPage+CardActionsPanel :: method internal get_Spacing()
+member VoxClip.App.Pages.EditorPage+CardActionsPanel :: method internal get_TrailingStart()
+member VoxClip.App.Pages.EditorPage+CardActionsPanel :: method internal set_Spacing(double)
+member VoxClip.App.Pages.EditorPage+CardActionsPanel :: method internal set_TrailingStart(int)
+member VoxClip.App.Pages.EditorPage+CardActionsPanel :: method protected ArrangeOverride(Windows.Foundation.Size)
+member VoxClip.App.Pages.EditorPage+CardActionsPanel :: method protected MeasureOverride(Windows.Foundation.Size)
+member VoxClip.App.Pages.EditorPage+CardActionsPanel :: method public .ctor()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal .ctor()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal Invoke(string)
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_Actions()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_AfterText()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_BeforeText()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_ButtonsById()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_CheckText()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_CompareAfterRun()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_CompareBeforeRun()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_ControlParts()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_ControlsPanel()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_DisabledText()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_Header()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_HeaderTrailing()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_HeaderTrailingParts()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_Heading()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_HintText()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_PillParts()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_PillsPanel()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_Root()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_Sections()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_UndoButtonParts()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_UndoButtonsPanel()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_UndoExplanationText()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_VersionRowParts()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_VersionRowTexts()
+member VoxClip.App.Pages.EditorPage+ChangeCardView :: method internal get_VersionsPanel()
 member VoxClip.App.Pages.EditorPage+CueSpeaker :: method public .ctor()
 member VoxClip.App.Pages.EditorPage+CueSpeaker :: method public PlayAsync(float[],int,System.Threading.CancellationToken)
 member VoxClip.App.Pages.EditorPage+ImportPreviewDecoder :: method public .ctor(string)
@@ -4388,7 +4493,6 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field internal MarkCutNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal PictureUnavailableNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal PicturesCappedNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal PurchaseCapRefusalCopy
-member VoxClip.App.ViewModels.AgentChatViewModel :: field internal RunningEditReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private Announced
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private ChangeComposerRequested
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private ChangePreviewEnded
@@ -4417,6 +4521,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private buying
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private cap
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private changeCard
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private changePreview
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private changePreviewAlternateId
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatVisible
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chosenMode
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private cliUsesApiKey
@@ -4441,16 +4546,19 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private offerReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private openOffer
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private originalScopes
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private presentedProject
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private previewKey
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private project
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private projectClock
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private provider
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private purchasing
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private quoted
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private replaceProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private retargetedEffectKeys
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private saveProposal
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private selectionAttachments
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private sendReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private session
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private showingAlternateId
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private skillDraftBusy
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private skillDraftError
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private skillDraftQuote
@@ -4466,6 +4574,8 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private transcribing
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private workerActivity
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private workerActivityTurnId
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Func`3<VoxClip.Core.Domain.Shared.Project,string,bool>,System.Func`1<string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentOffer,string>,System.Func`3<VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`1<int>,System.Func`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Transcription>,System.Func`1<VoxClip.App.ViewModels.MakeItBudget>,System.Func`1<string>,System.Func`2<System.Decimal,bool>,System.Func`2<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project>,VoxClip.Core.Services.Project.DataLocations)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ActiveAlternate(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ActiveAlternateId(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AimLabel(VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ApplyEffectText(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AskAboutClip(string)
@@ -4479,12 +4589,14 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal BeginEffectA
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal BuyAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal CanRedoEffectUndoFor(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal CancelSkillQuote()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal CardCheckReason(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChangeCompareReason(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChangePreviewSpan(VoxClip.App.ViewModels.AgentProposalChange,VoxClip.Core.Domain.VoiceLab.RenderTimeline,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChipReason(VoxClip.Core.Domain.Editing.AgentSuggestions+Chip)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChipTitle(VoxClip.Core.Domain.Editing.AgentSuggestions+Chip)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChooseBundledEffectSound(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChooseEffectTargetAsync(string,System.Threading.CancellationToken)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ClearTemporaryPreview()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ClearUnavailableSessionIfReady(VoxClip.Core.Services.LLM.ConnectorStatus)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal CloseChangeCard()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal CompareChangeCard(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
@@ -4494,6 +4606,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ConnectorRea
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ContextFor(VoxClip.Core.Domain.Editing.TimelineItemId,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ContinueAsync(System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ContinueOfferAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Threading.CancellationToken)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal CycleChangeAlternate(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal DeclineLearning(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal DetachLearnings()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal DetachSession()
@@ -4511,13 +4624,16 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal EndEffectAdj
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal FindEffectCard(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal FirstAppliedChange(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal HandUndoReason(string,int,VoxClip.Core.Domain.Editing.AgentEvent)
-member VoxClip.App.ViewModels.AgentChatViewModel :: method internal HandleChangeKey(string,object,bool)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal HandleChangeKey(string,object,bool,bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal HasRetargetedEffect(VoxClip.Core.Domain.Editing.AgentEffectCard)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal IsOpenReviewRow(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal IsSelectedPreview(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Keep(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal KeepAll()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal KeepAlternateRow(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal KeepCardReason(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal KeepCardSpoken(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal KeepCardTitle(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal KeepChangeCard(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal KeepClip(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal KeepEffect(VoxClip.Core.Domain.Editing.AgentEffectCard)
@@ -4547,6 +4663,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PointAt(VoxC
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PointAtPause(string,double)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PrepareSkillAsync(VoxClip.Core.Domain.Editing.AgentTurn,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PreviewProject()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PublishReason(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PurchaseOfferAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.AgentOffers+Receipt>>,System.Threading.CancellationToken,bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PurchaseOfferAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Func`3<System.Threading.CancellationToken,System.Action`1<System.Decimal>,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.AgentOffers+Receipt>>,System.Threading.CancellationToken,bool,System.Action`1<string>,System.Action)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RangeAim(string,double,double)
@@ -4566,6 +4683,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ReviewRowDet
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ReviseCardReason(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ReviseChangeCard(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SaveToStyleKit(VoxClip.Core.Domain.Editing.AgentEffectCard)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SelectChangeAlternate(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SendAsync(VoxClip.Core.Domain.Editing.AgentRequest,bool,System.Threading.CancellationToken,bool,System.Action)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SendAsync(string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SetAim(VoxClip.Core.Domain.Editing.AgentAim)
@@ -4598,6 +4716,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal UndoReviewed
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal UpdateProject()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal UpdateWorkerActivity(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatActivity+Worker>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal UseChipAsync(VoxClip.Core.Domain.Editing.AgentSuggestions+Chip,System.Func`3<VoxClip.Core.Domain.Editing.AgentRequest,bool,System.Threading.Tasks.Task>)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal VersionSpoken(VoxClip.Core.Domain.Editing.AgentChangeAlternate,int)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal VoiceOfferSelection(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentOffer)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal WordAim(System.Collections.Generic.IEnumerable`1<string>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal WorkerLabel(VoxClip.Core.Services.LLM.AgentChatActivity+Worker)
@@ -4618,6 +4737,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Activity
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_AdjustingEffectCard()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Aim()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Approval()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Asked()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Attachments()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_CanRedoEffectUndo()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_CanStop()
@@ -4644,6 +4764,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Highligh
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_HighlightedStyleKit()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_IsRunning()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Learnings()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_LiveTurnId()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_MentionQuery()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Mode()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_NeedsYouCount()
@@ -4656,8 +4777,10 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_PendingC
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Placeholder()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_PlaybackReason()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_PrepareSkill()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_PreviewAlternateId()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Provider()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Question()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_QuestionReason()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ReadReviewLevel()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ReviewChanges()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ReviewClipTitle()
@@ -4674,8 +4797,10 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_SkillPic
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Steps()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_StopAvailable()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_StyleKitSaved()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_TurnCanPublish()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Turns()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_UndoPictureMark()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_UsesTemporaryPreview()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_VisibleReviewRows()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_WorkspaceEditor()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_WorkspaceJobReason()
@@ -4720,6 +4845,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClipCardsFor(
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClipLabel(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Clock(double)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClockForProject()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private CurrentPreviewKey()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private DetectEffectFacesAsync(VoxClip.Core.Domain.Editing.AgentEffectCard,VoxClip.Core.Domain.Autopilot.IAskClaudeVision,System.Threading.CancellationTokenSource)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private DispatchAsync(System.Func`1<System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Dollars(System.Decimal)
@@ -4745,6 +4871,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private SameProjectIg
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Seconds(System.TimeSpan)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SessionChanged()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShapeReason(VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdeas,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShowNotice(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShownRect(VoxClip.Core.Domain.Effects.ClipEffect,double)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SkillDraftRow(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SkillReasonFor(VoxClip.Core.Domain.Editing.AgentTurn)
@@ -4772,6 +4899,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private get_SkillPric
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private get_SkillQuery()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private get_SkillReason()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private set_Aim(VoxClip.Core.Domain.Editing.AgentAim)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private set_Asked(VoxClip.Core.Services.LLM.AgentChatSession+AskedQuestion)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private set_ChangeUndoConfirmation(VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private set_Chips(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Chip>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private set_ChosenSkill(VoxClip.Core.Domain.Editing.ResolvedSkill)
@@ -5852,7 +5980,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private TimelineEffectOpe
 member VoxClip.App.ViewModels.EditorViewModel :: field private TimelineNotReady
 member VoxClip.App.ViewModels.EditorViewModel :: field private TimelineRangePlayRequested
 member VoxClip.App.ViewModels.EditorViewModel :: field private Transcribed
-member VoxClip.App.ViewModels.EditorViewModel :: field private agentChatRunning
+member VoxClip.App.ViewModels.EditorViewModel :: field private agentChatPublishReason
 member VoxClip.App.ViewModels.EditorViewModel :: field private applyingVoiceLab
 member VoxClip.App.ViewModels.EditorViewModel :: field private awaitsImportedRetakes
 member VoxClip.App.ViewModels.EditorViewModel :: field private busy
@@ -6150,12 +6278,13 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ActiveClip(
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ActiveClipLabel()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_AddPartHelp()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_AddRecordingReason()
-member VoxClip.App.ViewModels.EditorViewModel :: method internal get_AgentChatRunning()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_AgentChatPublishReason()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_AskClaudeWordSelectionReason()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanAddPart()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanEditParts()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanRemovePart()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CaptionDrag()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_Chat()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeAllowsThinTranscript()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeReviewTarget()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeReviewUnavailable()
@@ -6240,7 +6369,8 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_ExportSt
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_MakeItWorkerActivityChanged(System.EventHandler`1<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatActivity+Worker>>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_RewriteRestoredByUndo(System.Action`1<VoxClip.App.ViewModels.RewriteSession>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_TimelineRangePlayRequested(System.EventHandler`1<VoxClip.Core.Domain.Shared.TimeRange>)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal set_AgentChatRunning(bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal set_AgentChatPublishReason(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal set_Chat(VoxClip.App.ViewModels.AgentChatViewModel)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_EffectAssets(VoxClip.App.ViewModels.PlanAssetServices)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_EffectPrices(VoxClip.Core.Domain.VoiceLab.VoiceLabPriceCatalog)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_EffectVision(VoxClip.Core.Domain.Autopilot.IAskClaudeVision)
@@ -13488,6 +13618,8 @@ type VoxClip.App.Controls.CaptionPositionOverlay
 type VoxClip.App.Controls.CaptionsPanel
 type VoxClip.App.Controls.CaptionsPanel+Group
 type VoxClip.App.Controls.CaptionsPanel+Tile
+type VoxClip.App.Controls.ChangeCardPresentation
+type VoxClip.App.Controls.ChangeCardPresentation+CardItemRect
 type VoxClip.App.Controls.ChatChipStrip
 type VoxClip.App.Controls.ClaudeModeCard
 type VoxClip.App.Controls.ClipBar
@@ -13556,6 +13688,11 @@ type VoxClip.App.Controls.TranscriptView+TranscriptPeer
 type VoxClip.App.Controls.TranscriptView+WordRun
 type VoxClip.App.Controls.TranscriptionDialog
 type VoxClip.App.Controls.Ui
+type VoxClip.App.Controls.VersionOptionButton
+type VoxClip.App.Controls.VersionOptionButton+OptionPeer
+type VoxClip.App.Controls.VersionSelection
+type VoxClip.App.Controls.VersionSelectionPanel
+type VoxClip.App.Controls.VersionSelectionPanel+SelectionPeer
 type VoxClip.App.Controls.VoiceLabDialogs
 type VoxClip.App.Controls.VoiceLabSettingsPane
 type VoxClip.App.Controls.WindowsRuntimeTermsDialog
@@ -13565,6 +13702,8 @@ type VoxClip.App.MainWindow+GroupCalendarWindowProc
 type VoxClip.App.MainWindow+GroupDrag
 type VoxClip.App.MainWindow+GroupOfferView
 type VoxClip.App.Pages.EditorPage
+type VoxClip.App.Pages.EditorPage+CardActionsPanel
+type VoxClip.App.Pages.EditorPage+ChangeCardView
 type VoxClip.App.Pages.EditorPage+CueSpeaker
 type VoxClip.App.Pages.EditorPage+ImportPreviewDecoder
 type VoxClip.App.Pages.EditorPage+ImportPreviewDecoder+Reader

@@ -201,6 +201,16 @@ import Testing
         #expect(try ProjectJSON.decode(ProjectJSON.encode(redone)).schemaVersion == 10)
     }
 
+    /// #114 round 7: a restored snapshot or a loaded file never brings back a live turn. A running turn is stopped unless a
+    /// session still runs it.
+    @Test func aRestoredSnapshotKeepsOnlyTheLiveTurnRunning() throws {
+        var project = try Self.record("t2", [], in: Self.record("t1", [], in: Self.base()))
+        for index in project.agentThread?.turns.indices ?? 0..<0 { project.agentThread?.turns[index].state = .running }
+        let kept = AgentTurns.recoveringAfterRelaunch(project, keeping: "t2")
+        #expect(kept.agentThread?.turns.map(\.state) == [.stopped, .running])
+        #expect(AgentTurns.recoveringAfterRelaunch(project).agentThread?.turns.map(\.state) == [.stopped, .stopped])
+    }
+
     private static func record(_ id: String, _ changes: [AgentChange], in project: Project) throws -> Project {
         try AgentTurns.record(.init(id: id, createdAt: at, request: .init(text: "Edit this"), connector: "claude-code", model: "default",
                                     summary: "Changed the edit", state: .pending, changes: changes), in: project, threadId: "th-test")

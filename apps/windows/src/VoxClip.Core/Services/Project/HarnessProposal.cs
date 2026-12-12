@@ -289,6 +289,7 @@ public sealed class HarnessProposal
 
     /// <summary>The validated canonical intent for each timeline.</summary>
     public IReadOnlyList<ClipProposal> Timelines => timelines.Select(timeline => timeline.Proposal).ToArray();
+    internal HarnessTimeline ParsedTimelineAt(int index) => timelines[index];
 
     /// <summary>The existing clip ID, or a stable ID for the clip to be created.</summary>
     public string ClipIdAt(int index)
@@ -374,7 +375,22 @@ public sealed class HarnessProposal
     public (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
         Review(Domain.Shared.Project snapshot, string sharedRoot, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
             IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null,
-            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null)
+            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null,
+            bool asVersion = false) =>
+        ReviewCore(snapshot, sharedRoot, index, recordingTranscript, preview, preparedMusic, styleKit, checkpoint, ids, null, asVersion);
+
+    internal (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
+        ReviewForClip(Domain.Shared.Project snapshot, string sharedRoot, string clipIdOverride, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
+            IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null,
+            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null,
+            bool asVersion = false) =>
+        ReviewCore(snapshot, sharedRoot, index, recordingTranscript, preview, preparedMusic, styleKit, checkpoint, ids, clipIdOverride, asVersion);
+
+    private (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
+        ReviewCore(Domain.Shared.Project snapshot, string sharedRoot, int index, Transcript? recordingTranscript, bool preview,
+            IReadOnlyList<ProjectMusic>? preparedMusic, StyleKit? styleKit, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint,
+            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids, string? clipIdOverride,
+            bool asVersion)
     {
         ValidateRevision(snapshot);
         var original = snapshot;
@@ -394,7 +410,7 @@ public sealed class HarnessProposal
             }
         }
         var proposal = timelines[index].Proposal;
-        var clipId = ClipIdAt(index);
+        var clipId = clipIdOverride ?? ClipIdAt(index);
         if (proposal.CaptionStyle is { } style && style != "off" && CaptionStyleLibrary.Load(sharedRoot).Find(style) is null)
             throw new HarnessException("Choose a bundled caption style or off.");
         var fonts = proposal.Font is null ? new Dictionary<ClipAutopilotFont, string>() : ClipAutopilotFonts.Load(sharedRoot);
@@ -421,7 +437,8 @@ public sealed class HarnessProposal
         _ = ProjectSerialization.Serialize(candidate);
         if (BaseRevision == Revision(candidate, timelines, version) && Equals(candidate.StyleKit, original.StyleKit))
         {
-            if (result.Pending.Count == 0 && !awaitingRecording) throw new HarnessException("The timeline doesn't change the project.");
+            // A version that changes nothing is refused with the version set's own reason, whichever slot holds it (#114 V4).
+            if (result.Pending.Count == 0 && !awaitingRecording && !asVersion) throw new HarnessException("The timeline doesn't change the project.");
             return (original, operations, result.Pending);
         }
         return (candidate, operations, result.Pending);
@@ -440,15 +457,10 @@ public sealed class HarnessProposal
 
     internal static double? RenderedSeconds(Domain.Shared.Project candidate, string clipId)
     {
-        if (EditingEngine.FromProject(candidate) is not { } state) return null;
-        var source = candidate.Media.Source;
-        state = state with { ActiveClipId = clipId };
-        var rate = source.Audio?.SampleRate ?? 48_000;
-        var edit = EditingEngine.BuildEditPlan(EditingEngine.BuildSegments(state, source.DurationSeconds), source.DurationSeconds, rate, state.PauseKeepSeconds);
+        if (EditingEngine.FromProject(candidate) is null || candidate.Edits.Clips.All(clip => clip.Id != clipId)) return null;
+        // The clip as it renders (Mac `RenderCallerInputs.timeline`): a story clip's parts only, or its rewritten voice.
+        var rendered = RenderCallerInputs.Timeline(candidate, clipId);
         var speed = ClipControlsProject.Controls(clipId, candidate)?.Speed ?? 1;
-        RenderTimeline rendered = new RenderTimeline.Legacy(edit);
-        if (candidate.SchemaVersion >= 3 && VoiceLabOutputPlanner.Build(candidate, VoiceLabOutputScope.Clip(clipId)) is
-            { RequiresSyntheticRendering: true } reviewed) rendered = new RenderTimeline.VoiceLab(reviewed);
         var timing = ClipSpeedTiming.ForEffects(speed, rendered.MapTime, ClipEffects.Rendered(candidate, clipId));
         return timing.Rendered(rendered.Duration);
     }

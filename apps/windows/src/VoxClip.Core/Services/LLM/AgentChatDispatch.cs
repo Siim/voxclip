@@ -5,9 +5,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
+using VoxClip.Core.Services.VoiceLab;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
 
 namespace VoxClip.Core.Services.LLM;
@@ -32,6 +35,15 @@ public sealed partial class AgentChatSession
         CutWordIds = [.. edits.CutWordIds.Order(StringComparer.Ordinal)],
         CutPauseIds = [.. edits.CutPauseIds.Order(StringComparer.Ordinal)],
     };
+
+    /// <summary>A revision replaces its aimed row, so the row must still be as it was when the turn took aim: one kept,
+    /// chosen or undone meanwhile is the creator's decision, and the revision is refused with no change (#114 T4).</summary>
+    private static void RequireAimedChange(AgentChange? expected, AgentAim? aim, ClipProject project)
+    {
+        if (aim?.ChangeId is null) return;
+        if (expected is null || AimedChange(aim, project) is not { } current || !SameValue(expected, current))
+            throw new HarnessException(AgentTurns.StaleRevision);
+    }
 
     private static bool SameValue<T>(T snapshot, T current) =>
         ReferenceEquals(snapshot, current) || JsonElement.DeepEquals(
@@ -58,7 +70,15 @@ public sealed partial class AgentChatSession
             var arguments = JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject);
             var timeline = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments) : default;
             if (tool == HarnessTool.ProposeTimeline)
+            {
                 AgentAimBounds.Require(turn.Request.Aim, run.Range, snapshot, timeline.Arguments, timeline.Revises, turn.Request.StyleKit is not null);
+                foreach (var list in timeline.Alternates)
+                    foreach (var alt in list)
+                        AgentAimBounds.Require(turn.Request.Aim, run.Range, snapshot, alt.Timeline, timeline.Revises, turn.Request.StyleKit is not null);
+                var hasAlternates = timeline.Alternates.Any(list => list.Count > 0);
+                if (hasAlternates && turn.Request.Aim?.Kind != AgentAimKind.Change && turn.Changes.Any(item => item.HasAlternates))
+                    throw new HarnessException("Offer alternates on at most one change per turn.");
+            }
             var aim = tool == HarnessTool.ProposeTimeline && turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
             var revision = aim?.TurnId ?? timeline.Revises;
             // The project without the revised turn or change, where its revision is proposed. The tool runs on the snapshot's
@@ -98,6 +118,7 @@ public sealed partial class AgentChatSession
                 if (aim is null && original?.IsPending != true)
                     throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
             }
+            RequireAimedChange(run.AimedChange, aim, snapshot);
             // The revision's new effects and cues take the aimed change's ids; others get ids outside it.
             Func<IReadOnlyList<ClipAutopilotOperation>, ClipProject, IReadOnlyList<ClipAutopilotOperation>>? RevisionIds(ClipProject applied, ClipProject without) =>
                 revision is not null && aim?.ChangeId is { } changeId && applied.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?
@@ -115,11 +136,15 @@ public sealed partial class AgentChatSession
             var live = Project;
             if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, live))
                 throw new HarnessException("stale: the words changed");
+            RequireAimedChange(run.AimedChange, aim, live);
             if (tool == HarnessTool.ProposeTimeline)
             {
                 var currentAim = turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
                 if (currentAim != aim) throw new HarnessException("The aimed change moved. Try the proposal again.");
                 AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision, turn.Request.StyleKit is not null);
+                foreach (var list in timeline.Alternates)
+                    foreach (var alt in list)
+                        AgentAimBounds.Require(turn.Request.Aim, run.Range, live, alt.Timeline, revision, turn.Request.StyleKit is not null);
             }
             candidate = live;
             if (tool == HarnessTool.ProposeTimeline) basis = RevisionBasis(live);
@@ -296,6 +321,8 @@ public sealed partial class AgentChatSession
         var priorChanges = turn.Changes.Count;
         var edited = basis;
         string? revisionCheck = null;
+        IReadOnlyList<AgentChangeAlternate>? revisionAlternates = null;
+        string? revisionChosenAlternate = null;
         var revisionRanges = new List<(string ClipId, IReadOnlyDictionary<string, string> Checks)>();
         var intents = proposal.Timelines;
         for (var index = 0; index < intents.Count; index++)
@@ -306,6 +333,71 @@ public sealed partial class AgentChatSession
             var transcript = proposal.RecordingKeyAt(index) is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
             var target = proposal.ClipIdAt(index);
             var checks = result.ReviewChecks is { } allChecks && index < allChecks.Count ? allChecks[index] : null;
+            var alternates = result.Alternates is { } allAlternates && index < allAlternates.Count ? allAlternates[index] : null;
+            if (alternates is { Count: > 0 })
+            {
+                var mainReview = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic,
+                    styleKit: turn.Request.StyleKit, ids: ids);
+                var mainLabel = index < labels.Count ? AgentChatPrompt.String(labels[index]) : null;
+                var mainChecks = checks ?? new Dictionary<string, string>();
+                var versions = new List<AgentAlternates.VersionInput>
+                {
+                    new(proposal.ParsedTimelineAt(index), mainReview.Project, mainReview.Pending, mainLabel, mainChecks)
+                };
+                foreach (var alt in alternates)
+                {
+                    var altProposal = new HarnessProposal([alt.Timeline], edited);
+                    var altTranscript = alt.Timeline.RecordingKey is { } altKey
+                        ? HarnessRecording.CachedTranscript(altKey, cache ?? DataLocations.Resolve().Cache) : null;
+                    var altReview = altProposal.ReviewForClip(edited, sharedRoot, target, 0, altTranscript, preparedMusic: result.PreparedMusic,
+                        styleKit: turn.Request.StyleKit, ids: ids);
+                    versions.Add(new(alt.Timeline, altReview.Project, altReview.Pending, alt.Label, alt.Checks));
+                }
+                var slot = AgentAlternates.Validate(versions, edited, target);
+                var cardLabel = mainLabel ?? AgentAlternates.DefaultCardLabel(slot);
+                var built = new List<AgentChangeAlternate>();
+                var claudeCandidates = new List<AgentAlternates.ClaudeCandidate>();
+                for (var vIndex = 0; vIndex < versions.Count; vIndex++)
+                {
+                    var version = versions[vIndex];
+                    var letter = AgentAlternates.Letters[vIndex];
+                    var versionLabel = AgentAlternates.VersionLabel(version, versions, slot, edited, target, isMain: vIndex == 0);
+                    var versionPatch = AgentTurns.Change(edited, version.Project, "alt", versionLabel, "Agent edit")?.Patch ?? [];
+                    var versionCheck = version.Checks.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Value).FirstOrDefault();
+                    // A version that needs a purchase has nothing to play until it is bought (#129).
+                    if (version.Pending.Count > 0 || versionPatch.Count == 0) throw new HarnessException(AgentAlternates.FreeOnly);
+                    built.Add(new(letter, versionLabel, versionPatch, versionCheck));
+                    claudeCandidates.Add(new(version.Project, versionCheck));
+                }
+                var chosenIndex = Mode == AgentMode.Claude
+                    ? AgentAlternates.PickForClaudeMode(claudeCandidates, edited, target, sharedRoot, projectPath)
+                    : 0;
+                var chosen = built[chosenIndex];
+                if (revision is null)
+                {
+                    var changeId = $"{turn.Id}-c{turn.Changes.Count + 1}";
+                    var baseChange = AgentTurns.Change(edited, versions[chosenIndex].Project, changeId, cardLabel, "Agent edit");
+                    var row = (baseChange ?? new AgentChange(changeId, cardLabel, "Agent edit", AgentChangeState.Applied, [])) with
+                    {
+                        Check = chosen.Check,
+                        Review = Mode == AgentMode.Claude ? AgentReviewState.Kept : AgentReviewState.NeedsYou,
+                        Version = 1,
+                        ClipId = target,
+                        Alternates = built,
+                        ChosenAlternate = chosen.Id,
+                    };
+                    turn = turn with { Changes = [.. turn.Changes, row] };
+                }
+                else
+                {
+                    revisionAlternates = built;
+                    revisionChosenAlternate = chosen.Id;
+                    revisionCheck = chosen.Check;
+                }
+                targets.Add(target);
+                edited = versions[chosenIndex].Project;
+                continue;
+            }
             if (revision is not null && checks is { Count: > 0 }) revisionRanges.Add((target, checks));
             var checkpoints = new List<(ClipAutopilotOperation Operation, ClipProject Project)>();
             Action<ClipAutopilotOperation, ClipProject>? capture = checks is { Count: > 0 }
@@ -369,7 +461,8 @@ public sealed partial class AgentChatSession
         if (edited == basis) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
             AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit", ReviewCheck,
-            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou, replacingChangeId);
+            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou, replacingChangeId,
+            revisionAlternates, revisionChosenAlternate);
         if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)
@@ -380,8 +473,9 @@ public sealed partial class AgentChatSession
         var changes = revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [];
         if (replacingChangeId is not null) changes = changes.Where(change => change.Id == replacingChangeId).ToArray();
         fields["changes"] = ChangeList(changes);
-        if (Mode == AgentMode.Claude) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision, automatic: true) :
-            AgentTurns.KeepChange(revised, revision, replacingChangeId, automatic: true), turn);
+        if (Mode == AgentMode.Claude) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision, automatic: true)
+            : revisionAlternates is { Count: > 1 } ? AgentTurns.KeepVersions(revised, revision, replacingChangeId)
+            : AgentTurns.KeepChange(revised, revision, replacingChangeId, automatic: true), turn);
         run.Claims.AddRange(AgentChatMatch.Kinds(changes));
         return (revised, turn);
 

@@ -81,6 +81,9 @@ import Foundation
     /// Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
     /// positions, and the composer says so.
     public var onPicturesCapped: (@MainActor () -> Void)?
+    /// Called with the notice quoting accepted steers that never went out because their turn's preflight failed or the turn
+    /// was stopped. They are dropped, never sent with a later turn (#114 X1).
+    public var onNotice: (@MainActor (String) -> Void)?
     /// The most marked pictures one request carries (ADR-R48).
     public static let maxMarkPictures = 3
     private let model: String
@@ -98,9 +101,33 @@ import Foundation
     private let prompt: AgentChatPrompt
     var active = false
     var stopping = false
-    private var queue: [(request: AgentTurn.Request, startsNewTurn: Bool)] = []
-    private var steering: [AgentTurn.Request] = []
+    /// Requests waiting for a turn. A steer that didn't go out before its run finished waits here with its aimed row.
+    private var queue: [(request: AgentTurn.Request, startsNewTurn: Bool, steer: Steer?)] = []
+    private var steering: [Steer] = []
+    /// The steers taken for the request being prepared. They count as sent only when that request goes out (#114 Y5).
+    private var preparing: [Steer] = []
+    /// The retry snapshot of a turn that ran out of steps, was blocked or failed. A question ends its turn, so nothing is
+    /// kept for one (#114 round 8).
     private var suspended: Run?
+    /// A steer that waited in the queue and now opens its own turn. Like any steer, it counts as sent only when that turn's
+    /// request goes out (#114 Z7).
+    private var promoted: AgentTurn.Request?
+    /// The question the latest question turn ended with (#114 round 8).
+    public private(set) var asked: AskedQuestion?
+
+    /// A question a turn ended with. The turn is finished: the answer is the next request, built from the project as it is
+    /// then and sent to the connector selected then (#114 round 8).
+    public struct AskedQuestion: Sendable, Equatable {
+        public let turnID: String
+        public let question: Question
+    }
+
+    /// An accepted steer and its aimed row as it was then. The steered revision is checked against it: a row kept, chosen
+    /// or undone meanwhile makes the revision stale (#114 V3).
+    struct Steer {
+        var request: AgentTurn.Request
+        var row: AgentChange?
+    }
 
     struct CheckInput: Equatable {
         private let project: Project
@@ -134,6 +161,16 @@ import Foundation
         var sentMarks: [AgentAim] = []
         /// The marks on the messages going out with the next request, in order: the turn's own, then each steer's.
         var outgoingMarks: [AgentAim] = []
+        /// The question this turn's request answers: it goes out with the answer (#114 round 8).
+        var question: String?
+        /// The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen or
+        /// undone since then is stale (#114 T4).
+        var aimedChange: AgentChange?
+    }
+
+    nonisolated static func aimedChange(_ aim: AgentAim?, in project: Project) -> AgentChange? {
+        guard let aim, aim.kind == .change, let turnID = aim.turnId, let changeID = aim.changeId else { return nil }
+        return project.agentThread?.turns.first { $0.id == turnID }?.changes.first { $0.id == changeID }
     }
 
     public init(project: Project, shared: SharedResources, connector: any LLMConnector, model: String,
@@ -160,35 +197,65 @@ import Foundation
         project = live
     }
 
+    /// The asked question while its turn is still the thread's latest: the next request answers it (#114 round 8).
+    var openQuestion: AskedQuestion? {
+        guard let asked, project.agentThread?.turns.last?.id == asked.turnID else { return nil }
+        return asked
+    }
+
+    /// A session built for another connector or model takes over the open question, so the answer still carries it
+    /// (#114 round 8).
+    public func adopt(_ question: AskedQuestion?) { asked = question }
+
+    /// The turn this session still runs: a restored snapshot keeps only it running (#114 round 7).
+    public var liveTurnID: String? { active ? activityTurnID : nil }
+
+    /// The aim of the request being checked or worked on: the queued request a preflight checks or the running turn as its
+    /// steers retarget it. Nil when nothing is in flight (#114 R8).
+    public private(set) var workingAim: AgentAim?
+
     public func send(_ request: AgentTurn.Request, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async {
         guard !Task.isCancelled else { return }
-        if !active, case .question = status {
-            if startsNewTurn || request.skill != nil || request.styleKit != nil {
-                guard stopWaitingTurn() else { return }
-            } else if suspended != nil {
-                await resume(with: request)
-                return
-            }
-        }
-        queue.append((request, startsNewTurn))
+        queue.append((request, startsNewTurn, nil))
         onAccepted()
         await drain()
     }
 
-    private func stopWaitingTurn() -> Bool {
-        if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
-            last.state = .stopped
-            do { try save(last) }
-            catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")); return false }
-        }
-        suspended = nil
-        setStatus(.idle)
-        return true
+    /// The steers waiting in the queue to open their own turns, taken out of it in order (#114 Z3).
+    private func takeWaitingSteers() -> [AgentTurn.Request] {
+        let waiting = queue.compactMap { $0.steer?.request }
+        queue.removeAll { $0.steer != nil }
+        return waiting
     }
 
     public func steer(_ request: AgentTurn.Request) async {
-        if active && !stopping { steering.append(request) }
+        if active && !stopping { accept(steer: request) }
         else { await send(request) }
+    }
+
+    /// Records the steer's aimed row now, while the creator can still act on it, not when the steer goes out (#114 V3).
+    private func accept(steer request: AgentTurn.Request) {
+        steering.append(.init(request: request, row: Self.aimedChange(request.aim, in: project)))
+    }
+
+    /// Drops the accepted steers that never went out, because their turn's preflight failed or the turn was stopped, and
+    /// quotes them once. They never go out with a later turn (#114 X1).
+    private func dropUnsent(_ waiting: [AgentTurn.Request] = []) {
+        let texts = (waiting + (preparing + steering).map(\.request)).map(\.text)
+        preparing.removeAll()
+        steering.removeAll()
+        guard !texts.isEmpty else { return }
+        onNotice?(Self.notSentNotice(texts))
+    }
+
+    /// The notice for dropped steers: “Not sent: “…””, quoting each in order (#114 X1).
+    public nonisolated static func notSentNotice(_ texts: [String]) -> String {
+        "Not sent: " + texts.map { "“\($0)”" }.joined(separator: ", ")
+    }
+
+    /// The answer as it goes out: it carries the question it answers (#114 round 8).
+    nonisolated static func answerMessage(question: String, answer: String) -> String {
+        "You asked: “\(question)” My answer: \(answer)"
     }
 
     public func stop() {
@@ -201,56 +268,107 @@ import Foundation
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
         guard !active, status == .approvalRequired(approval), approval.threadID == threadID else { return }
         setStatus(.idle)
-        guard allow else { queue.removeAll(); steering.removeAll(); suspended = nil; return }
+        guard allow else {
+            let waiting = queue.compactMap { $0.steer?.request }
+            queue.removeAll()
+            dropUnsent(waiting)
+            suspended = nil
+            return
+        }
         keyApprovedThreads.insert(approval.threadID)
         if suspended != nil { await resume() } else { await drain() }
     }
 
-    public func resume(with answer: AgentTurn.Request? = nil) async {
-        guard !active, var run = suspended, var thread = project.agentThread,
-              let last = thread.turns.last, last.id == run.turn.id else { return }
-        if case .question = status, answer == nil { return }
-        run.turn = last
-        if let answer { steering.append(answer) }
+    /// Continues a turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the thread (#114 Z13).
+    public func resume() async {
+        guard !active, let paused = suspended, project.agentThread?.turns.contains(where: { $0.id == paused.turn.id }) == true else { return }
         active = true; stopping = false
-        if let blocker = await preflight() { setStatus(blocker); active = false; return }
+        defer { workingAim = nil }
+        workingAim = paused.turn.request.aim
+        onChange?()
+        let blocker = await preflight()
+        // Nothing is sent: the steers accepted meanwhile are dropped and quoted once (#114 X1).
+        if stopping || Task.isCancelled {
+            dropUnsent()
+            suspended = nil
+            active = false
+            setStatus(.stopped)
+            return
+        }
+        if let blocker {
+            dropUnsent()
+            active = false
+            setStatus(blocker)
+            return
+        }
+        // The live thread after the preflight: nothing read before it is written back (#114 X2).
+        guard var thread = project.agentThread, let index = thread.turns.firstIndex(where: { $0.id == paused.turn.id }) else {
+            dropUnsent()
+            suspended = nil
+            active = false
+            setStatus(.idle)
+            return
+        }
+        var run = paused
         suspended = nil
+        run.turn = thread.turns[index]
         run.turn.state = .running
-        thread.turns[thread.turns.count - 1].state = .running
+        thread.turns[index].state = .running
         project.agentThread = thread
         await execute(run)
         active = false
         await drain()
     }
 
+    private var agentName: String { connector.id == .codex || connector.id == .openai ? "Codex" : "Claude" }
+
+    /// A new turn for a request. A steer that waited keeps the row it took when it was accepted (#114 V3).
+    private func newRun(_ next: AgentTurn.Request, steer: Steer?) -> Run {
+        var request = outgoing(next)
+        if request.aim == nil { request.aim = .clip(openClipID) }
+        let turns = project.agentThread?.turns ?? []
+        let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
+        let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
+        var run = Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project))
+        run.aimedChange = steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
+        return run
+    }
+
     private func drain() async {
         guard !active else { return }
         active = true
-        defer { active = false }
+        defer { active = false; workingAim = nil }
         while !queue.isEmpty {
-            if case .question = status {
-                guard queue.contains(where: { $0.startsNewTurn }), stopWaitingTurn() else { break }
-            }
             if case .approvalRequired = status { break }
             suspended = nil; stopping = false
+            workingAim = queue.first?.request.aim
+            onChange?()
             let blocker = await preflight()
             if stopping || Task.isCancelled {
-                queue.removeFirst()
-                steering.removeAll()
+                let head = queue.removeFirst()
+                dropUnsent(head.steer == nil ? [] : [head.request])
                 setPreflightStatus(.stopped)
                 break
             }
             if let blocker {
-                if case .approvalRequired = blocker {} else { queue.removeFirst() }
+                // A turn that can't start sends none of the steers accepted for it (#114 X1).
+                if case .approvalRequired = blocker { dropUnsent() } else {
+                    let head = queue.removeFirst()
+                    dropUnsent(head.steer == nil ? [] : [head.request])
+                }
                 setPreflightStatus(blocker)
                 break
             }
-            var request = outgoing(queue.removeFirst().request)
-            if request.aim == nil { request.aim = .clip(openClipID) }
-            let turns = project.agentThread?.turns ?? []
-            let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
-            let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
-            await execute(Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project)))
+            let next = queue.removeFirst()
+            // A steer that waited here opens its own turn; it counts as sent only when that turn's request goes out (#114 Z7).
+            promoted = next.steer == nil ? nil : next.request
+            var run = newRun(next.request, steer: next.steer)
+            // The first request after a question answers it, from the project as it is now: it carries the question.
+            // A skill, a style kit or a new turn starts something else (#114 round 8).
+            if next.steer == nil, !next.startsNewTurn, next.request.skill == nil, next.request.styleKit == nil, let open = openQuestion {
+                run.question = open.question.text
+            }
+            await execute(run)
         }
     }
 
@@ -260,6 +378,7 @@ import Foundation
         let started = ContinuousClock.now
         var usage: [LLMUsage?] = []
         lastRequestMetrics = nil
+        var dropsUnsent = false
         defer {
             func total(_ key: KeyPath<LLMUsage, Int?>, missingAsZero: Bool = false) -> Int? {
                 // A plain loop: hosted Xcode 26 rejects a closure capturing the key path as a data race.
@@ -276,8 +395,30 @@ import Foundation
                                        cacheReadTokens: total(\.cacheRead, missingAsZero: true),
                                        cacheWriteTokens: total(\.cacheWrite, missingAsZero: true),
                                        inputIncludesCache: connector.id == .codex)
-            if !steering.isEmpty { queue.insert(contentsOf: steering.map { ($0, false) }, at: 0) }
-            steering.removeAll()
+            // A stopped turn, or one whose preflight failed, sends none of its waiting steers on (#114 X1). Stopped is read
+            // from the outcome too: a connector can report its own cancellation without Stop or a cancelled task (#114 Y4).
+            // Stopped, it also drops a promoted steer that never went out and the steers still waiting in the queue; requests
+            // the creator queued stay (#114 Z3, Z7). A turn that ends with a question ends there: everything typed before the
+            // question that hasn't gone out goes back to the composer, quoted, and nothing sends later on its own; the next
+            // request is the answer (#114 round 8).
+            let stopped = stopping || Task.isCancelled || status == .stopped
+            let asked: Bool = if case .question = status { true } else { false }
+            let unsentPromoted = promoted
+            promoted = nil
+            if asked {
+                let waiting: [AgentTurn.Request] = queue.map(\.request)
+                queue.removeAll()
+                dropUnsent([unsentPromoted].compactMap { $0 } + waiting)
+            } else if dropsUnsent || stopped {
+                dropUnsent([unsentPromoted].compactMap { $0 } + (stopped ? takeWaitingSteers() : []))
+            } else {
+                if let unsentPromoted { onNotice?(Self.notSentNotice([unsentPromoted.text])) }
+                if !(preparing + steering).isEmpty {
+                    queue.insert(contentsOf: (preparing + steering).map { ($0.request, false, $0) }, at: 0)
+                }
+                preparing.removeAll()
+                steering.removeAll()
+            }
         }
         var run = initial
         if run.sentMarks.isEmpty, run.outgoingMarks.isEmpty, let aim = run.turn.request.aim, aim.kind == .mark { run.outgoingMarks = [aim] }
@@ -288,18 +429,26 @@ import Foundation
             activityEndedAt = nil
             finishedSteps.removeAll()
         }
+        workingAim = run.turn.request.aim
         do {
-            if !harness { try save(run.turn) }
+            // A promoted steer's turn is published only when its request goes out, so no snapshot or save holds an unsent
+            // steer (#114 R11).
+            if !harness, promoted == nil { try save(run.turn) }
             var index = 0
             var badReply = false
             while index < stepBudget || run.feedback != nil && run.didMatchRetry {
                 if stopping || Task.isCancelled { break }
                 if index > 0, let blocker = await preflight() {
+                    dropsUnsent = true
                     try finish(&run, status: blocker, resumable: true)
                     return
                 }
-                try retarget(&run)
-                let steers = steering.map(outgoing)
+                // Stopped while that check waited: nothing more goes out, even when it said ready (#114 Y5).
+                if stopping || Task.isCancelled { break }
+                try retarget(&run, publish: promoted == nil)
+                workingAim = run.turn.request.aim
+                preparing += steering
+                let steers = steering.map { outgoing($0.request) }
                 steering.removeAll()
                 run.steering += steers
                 run.outgoingMarks += steers.compactMap(\.aim).filter { $0.kind == .mark }
@@ -318,6 +467,13 @@ import Foundation
                             self.recheckMarks(&run, pictures: &marked)
                             var request = await self.makeRequest(run)
                             if !marked.isEmpty { request.images = marked.map(\.image) }
+                            // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
+                            guard !self.stopping, !Task.isCancelled else { throw CancellationError() }
+                            self.preparing.removeAll()
+                            if self.promoted != nil {
+                                self.promoted = nil
+                                try self.save(run.turn)
+                            }
                             return request
                         }
                     }
@@ -348,7 +504,7 @@ import Foundation
                 try retarget(&run)
                 if let question = reply.question, !run.asked, mode != .claude {
                     run.asked = true
-                    try finish(&run, status: .question(question), resumable: true)
+                    try finish(&run, status: .question(question))
                     return
                 }
                 guard reply.done else {
@@ -453,7 +609,7 @@ import Foundation
         guard !stopping else { throw LLMError.cancelled }
         let aim = aimContext(run)
         var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
-            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aim, steering: run.steering.map(AgentChatPrompt.json),
+            instruction: prompt.harnessInstruction(turn: outgoingTurn(run), thread: history(excluding: run.turn.id), aim: aim, steering: run.steering.map(AgentChatPrompt.json),
                                                    reviewLevel: reviewLevel, claude: mode == .claude, recordingNotes: notesBlock(run.turn.request, aim: aim),
                                                    projectKit: project.styleKit, learnings: learningsBlock(run.turn)),
             schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
@@ -461,6 +617,10 @@ import Foundation
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         request.harnessConnection = host.connection
         if !marked.isEmpty { request.images = marked.map(\.image) }
+        // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
+        guard !stopping, !Task.isCancelled else { throw LLMError.cancelled }
+        preparing.removeAll()
+        promoted = nil
         let finalRequest = request
         let task = Task { try await self.sendWithThoughts(finalRequest) }
         harnessTask = task
@@ -477,20 +637,20 @@ import Foundation
 
     /// Sends the step's request, trying again after a network error or timeout. Each attempt builds the request again, so
     /// a mark whose frame was cut during the wait goes without it.
-    private func complete(_ build: () async -> LLMRequest) async throws -> RawCompletion {
+    private func complete(_ build: () async throws -> LLMRequest) async throws -> RawCompletion {
         activeStep = .init(ordinal: 0, kind: nil, labelKey: "connector", targetClipID: nil, startedAt: now())
         onChange?()
         defer { activeStep = nil; onChange?() }
         let retries = [2, 8, 30]
         for seconds in retries {
-            do { return try await sendWithThoughts(await build()) }
+            do { return try await sendWithThoughts(try await build()) }
             catch let error as LLMError where error == .network || error == .timeout {
                 guard !stopping, !Task.isCancelled else { throw CancellationError() }
                 try await delay(.seconds(seconds))
                 guard !stopping, !Task.isCancelled else { throw CancellationError() }
             }
         }
-        return try await sendWithThoughts(await build())
+        return try await sendWithThoughts(try await build())
     }
 
     private func sendWithThoughts(_ original: LLMRequest) async throws -> RawCompletion {
@@ -553,12 +713,22 @@ import Foundation
     }
 
     private func finish(_ run: inout Run, status outcome: Status, resumable: Bool = false) throws {
+        // A promoted steer whose request never went out leaves no turn behind: it is quoted instead, and no later
+        // request carries it as the creator's message (#114 Z7).
+        if promoted != nil, run.turn.changes.isEmpty, var thread = project.agentThread {
+            thread.turns.removeAll { $0.id == run.turn.id }
+            project.agentThread = thread
+            setStatus(outcome)
+            return
+        }
         switch outcome {
         case .finished:
             run.turn.completedAt = now()
             run.turn.state = mode == .claude || run.turn.changes.isEmpty && run.turn.offers.isEmpty ? .kept : .pending
         case .question:
-            run.turn.state = run.turn.changes.isEmpty ? .running : .pending
+            // A question ends its turn: it is finished, and its rows wait for review as usual (#114 round 8).
+            run.turn.completedAt = now()
+            run.turn.state = run.turn.changes.isEmpty && run.turn.offers.isEmpty ? .kept : .pending
         case .failed, .modelUnavailable:
             run.turn.state = run.turn.changes.isEmpty ? .failed : .partial
         default:
@@ -566,6 +736,8 @@ import Foundation
         }
         try save(run.turn)
         if resumable { suspended = run }
+        // Recorded with the status, so whoever it tells sees the open question (#114 round 8).
+        if case .question(let question) = outcome { asked = .init(turnID: run.turn.id, question: question) }
         setStatus(outcome)
     }
 
@@ -639,11 +811,13 @@ import Foundation
     }
 
     func retarget(_ run: inout Run, publish: Bool = true) throws {
-        guard let steered = steering.reversed().compactMap(\.aim).first else { return }
-        let aim = sendable(steered)
+        guard let steered = steering.last(where: { $0.request.aim != nil }), let requested = steered.request.aim else { return }
+        let aim = sendable(requested)
         guard aim != run.turn.request.aim else { return }
         run.turn.request.aim = aim
         run.range = AgentAimBounds.resolveRange(aim, project: project)
+        // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
+        run.aimedChange = steered.row
         if publish { try save(run.turn) }
     }
 
@@ -756,8 +930,16 @@ import Foundation
         _ = try? learnings.add(offer, projectId: project.id, turnId: turn.id, connector: turn.connector, model: turn.model, at: now())
     }
 
+    /// The turn as its request goes out. An answer that started again after the project changed carries the question it
+    /// answers; the transcript keeps the answer alone (#114 round 6).
+    private func outgoingTurn(_ run: Run) -> AgentTurn {
+        var turn = run.turn
+        if let question = run.question { turn.request.text = Self.answerMessage(question: question, answer: turn.request.text) }
+        return turn
+    }
+
     private func makeRequest(_ run: Run) async -> LLMRequest {
-        var message = run.turn.request
+        var message = outgoingTurn(run).request
         if message.styleKit == nil { message.styleKit = project.styleKit }
         let projectDigest = await digest()
         let aim = aimContext(run)

@@ -37,6 +37,7 @@ extension EditorModel {
 
     func resetAgentPreviewMode() {
         changePreviewCursor = nil
+        changePreviewAlternateID = nil
         agentPreviewChoice = .proposed
         agentPreviewNote = nil
     }
@@ -77,6 +78,18 @@ extension EditorModel {
         let plan = try RenderCallerInputs.editPlan(project: before, clipID: scope)
         guard plan.outputSamples > 0 else { throw VoxClipError.everythingCut }
         return EditorRenderSnapshot(project: before, state: editState(in: before), plan: plan,
+                                    reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
+    }
+
+    func agentAlternateSnapshot(cursor: ProposalCursor, alternateID: String) throws -> EditorRenderSnapshot {
+        let current = project
+        var preview = try AgentTurns.previewAlternate(current, turnId: cursor.turnID, changeId: cursor.changeID, alternateId: alternateID)
+        let clipIDs = Set(preview.edits.clips.map(\.id))
+        let scope = current.edits.activeClipId.flatMap { clipIDs.contains($0) ? $0 : nil } ?? preview.edits.activeClipId
+        preview = preview.scoped(to: scope)
+        let plan = try RenderCallerInputs.editPlan(project: preview, clipID: scope)
+        guard plan.outputSamples > 0 else { throw VoxClipError.everythingCut }
+        return EditorRenderSnapshot(project: preview, state: editState(in: preview), plan: plan,
                                     reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
     }
 

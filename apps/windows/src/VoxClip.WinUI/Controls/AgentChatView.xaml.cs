@@ -67,7 +67,13 @@ public sealed partial class AgentChatView : UserControl
         List<object> next = [.. model.Turns];
         if (next.Count == 0 && model.Notice is null)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
-        if (model.Question is { } question) next.Add(question);
+        // The question a turn ended with sits under that turn. It stays in the transcript and answers only while its turn is
+        // the latest and nothing runs (#114 round 8).
+        if (model.Asked is { } asked)
+        {
+            var askedAt = next.FindIndex(item => item is AgentChatTurnRow turnRow && turnRow.Turn.Id == asked.TurnId);
+            if (askedAt >= 0) next.Insert(askedAt + 1, asked.Question);
+        }
         if (model.Notice is { } notice) next.Add(notice);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
@@ -394,7 +400,8 @@ public sealed partial class AgentChatView : UserControl
             card.Children.Add(DetailLine($"{row.Agent} offered this. It runs only if you click it."));
         var actions = Ui.Stack(4);
         if (turn.Changes.Count > 0) actions.Children.Add(ActionRow("▶ Play", row.TurnPlaybackReason, () => model.PlayTurn(turn), actionId: IdFor("play")));
-        actions.Children.Add(ActionRow("Keep", row.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."), () => model.Keep(turn.Id), actionId: IdFor("keep")));
+        actions.Children.Add(ActionRow("Keep", row.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."),
+            () => model.Keep(turn.Id), actionId: IdFor("keep")));
         var undo = row.UndoActions[0];
         actions.Children.Add(ActionRow(undo.Label, undo.Reason, () => { if (undo.Plan is { } plan) model.UndoReviewed(plan); }, undo.Explanation, IdFor("undo")));
         card.Children.Add(actions);

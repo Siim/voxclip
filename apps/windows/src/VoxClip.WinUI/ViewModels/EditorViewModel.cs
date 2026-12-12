@@ -193,6 +193,8 @@ public sealed partial class EditorViewModel : ObservableObject
     private int projectWorkHolds;
     internal bool HasProjectWorkInFlight => projectWorkHolds > 0;
     internal Func<Task>? SaveProjectWork { get; set; }
+    /// <summary>The project's chat: a restored snapshot keeps running only the turn it still runs (#114 round 7).</summary>
+    internal AgentChatViewModel? Chat { get; set; }
     internal Task SaveProjectWorkAsync() => SaveProjectWork?.Invoke() ?? Task.CompletedTask;
 
     internal IDisposable? TryHoldProjectWork()
@@ -704,11 +706,13 @@ public sealed partial class EditorViewModel : ObservableObject
         return Announce(ApplyBatch([new EditOperation.AddClip(new(id, start, end, title, ClipOrigin.Manual, null, null, true)), new EditOperation.SetActiveClip(id)],
             range is null ? null : "Make clip"), () => $"Clip {Number(id)} made.") ? id : null;
     }
-    private bool agentChatRunning;
-    internal bool AgentChatRunning { get => agentChatRunning; set => SetProperty(ref agentChatRunning, value); }
+    private string? agentChatPublishReason;
+    /// <summary>Why the chat's proposals wait: a chat turn that can still publish (#114), or null.</summary>
+    internal string? AgentChatPublishReason { get => agentChatPublishReason; set => SetProperty(ref agentChatPublishReason, value); }
 
-    // A running turn holds only its own proposals; other suggestions stay keepable (Rewrite and Export keep first).
-    internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatRunning && AgentClipReference.IsPendingChatClip(project, clip.Id) ? AgentChatViewModel.RunningEditReason
+    // A turn that can still publish holds only the chat's proposals; other suggestions stay keepable (Rewrite and Export keep
+    // first) (#114).
+    internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatPublishReason is { } waiting && AgentClipReference.IsPendingChatClip(project, clip.Id) ? waiting
         : IsReadOnly ? "This project can't be edited."
         : AgentClipReference.IsPending(project, clip) ? null : "This clip is already kept.";
 
@@ -825,6 +829,9 @@ public sealed partial class EditorViewModel : ObservableObject
         if (isLeaving) return;
         var captions = new Dictionary<string, string>(project.Share.Captions) { [targetId] = text };
         project = project with { Share = new(captions), ModifiedAt = DateTimeOffset.UtcNow };
+        // A post caption changes the project without a model change: the chat's copy follows it, so an answer sees it and a
+        // chat update never writes the old caption back (#114 R4).
+        Chat?.UpdateProject();
         SaveRequested?.Invoke(this, EventArgs.Empty);
     }
 
@@ -843,6 +850,9 @@ public sealed partial class EditorViewModel : ObservableObject
             Notice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
             return;
         }
+        // A restored snapshot never brings back a live turn: one it holds running is stopped unless the chat still runs it.
+        if (Chat is { } chat && thread?.Turns.Any(turn => turn.State == AgentTurnState.Running && turn.Id != chat.LiveTurnId) == true)
+            thread = AgentTurns.RecoveringAfterRelaunch(project with { AgentThread = thread }, chat.LiveTurnId).AgentThread;
         CaptionDrag.Cancel();
         if (undoGroup is not null) undoGroup.Interrupted = true;
         from.Pop();

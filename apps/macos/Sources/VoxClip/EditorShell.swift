@@ -26,6 +26,8 @@ enum ShellMetrics {
     static let topMinimum: CGFloat = 240
     /// Today's timeline strip; the timeline panel is never shorter.
     static let timelineMinimum: CGFloat = VCTokens.sizeTimelineHeight
+    /// The timeline panel's floor while a change card is open; the card fits inside it (#114 W4).
+    static let timelineWithCard: CGFloat = 230
     static let clipStrip: CGFloat = 40
 }
 
@@ -910,7 +912,7 @@ struct EditorShellState: Equatable {
     private var timelineShown = true
     private var changeCardVisible = false
     private var displayedTimelineHeight: CGFloat {
-        max(CGFloat(shell.layout.timelineHeight), changeCardVisible ? 230 : 0)
+        max(CGFloat(shell.layout.timelineHeight), changeCardVisible ? ShellMetrics.timelineWithCard : 0)
     }
     private var observations: [ShellObservation] = []
     private lazy var commandLauncher = CommandPaletteLauncher(shell: shell)

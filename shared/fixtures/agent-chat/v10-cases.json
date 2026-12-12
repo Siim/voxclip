@@ -7,6 +7,8 @@
     "footageRegion": "/media/footage/0/region",
     "motionCueRegion": "/motionCues/0/region",
     "changeClip": "/agentThread/turns/0/changes/0/clipId",
+    "changeAlternates": "/agentThread/turns/0/changes/0/alternates",
+    "changeChosenAlternate": "/agentThread/turns/0/changes/0/chosenAlternate",
     "changeDecided": "/agentThread/turns/0/changes/0/decidedAt",
     "notes": "/notes"
   },
@@ -18,6 +20,8 @@
         "footageRegion",
         "motionCueRegion",
         "changeClip",
+        "changeAlternates",
+        "changeChosenAlternate",
         "changeDecided",
         "notes"
       ],
@@ -67,6 +71,14 @@
       "writes": 10
     },
     {
+      "name": "a change row's alternates",
+      "keep": [
+        "changeAlternates",
+        "changeChosenAlternate"
+      ],
+      "writes": 10
+    },
+    {
       "name": "a change row's decidedAt only",
       "keep": [
         "changeDecided"
@@ -99,6 +111,61 @@
           "shape"
         ],
         "writes": 10
+      }
+    ]
+  },
+  "malformed": {
+    "project": "agent-chat/v10-project.voxclip",
+    "cases": [
+      {
+        "name": "versions without a chosen one",
+        "remove": [
+          "/agentThread/turns/0/changes/0/chosenAlternate"
+        ],
+        "set": {}
+      },
+      {
+        "name": "a chosen version without versions",
+        "remove": [
+          "/agentThread/turns/0/changes/0/alternates"
+        ],
+        "set": {}
+      },
+      {
+        "name": "a chosen version that is not in the set",
+        "remove": [],
+        "set": {
+          "/agentThread/turns/0/changes/0/chosenAlternate": "C"
+        }
+      },
+      {
+        "name": "versions out of order",
+        "remove": [],
+        "set": {
+          "/agentThread/turns/0/changes/0/alternates/0/id": "B",
+          "/agentThread/turns/0/changes/0/alternates/1/id": "A"
+        }
+      },
+      {
+        "name": "a skipped version letter",
+        "remove": [],
+        "set": {
+          "/agentThread/turns/0/changes/0/alternates/1/id": "C"
+        }
+      },
+      {
+        "name": "an empty version",
+        "remove": [],
+        "set": {
+          "/agentThread/turns/0/changes/0/alternates/1/patch": []
+        }
+      },
+      {
+        "name": "an empty chosen version",
+        "remove": [],
+        "set": {
+          "/agentThread/turns/0/changes/0/alternates/0/patch": []
+        }
       }
     ]
   }
