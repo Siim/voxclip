@@ -1424,6 +1424,45 @@ import VoxClipTestSupport
         #expect(session.takeRefusedRequests().isEmpty)
     }
 
+    @Test func aPlanCheckThatReturnsAfterTheThreadNeedsApprovalStartsNothing() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let gate = StatusGate()
+        let log = CallLog()
+        let done = reply("Done.")
+        let connector = ScriptedConnector(script: (0..<4).map { _ in
+            { request, model in
+                log.add(Self.currentMessage(in: request.instruction))
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        }, availability: {
+            await gate.check()
+            return .ready
+        })
+        await connector.setAuthMethod("plan")
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        // Clip two's check parks while it reads the connector; clip one's check then finds key billing and holds the thread.
+        gate.arm()
+        let slow = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2))) }
+        await gate.entered.wait()
+        await connector.setAuthMethod("api_key")
+        await session.send(.init(text: "Plan clip one", aim: .clip(fixture.clip1)))
+        // Clip one's check runs beside the parked one; wait until it has put up the banner.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while session.approvalBanner == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(session.approvalBanner != nil)
+
+        // Clip two's check comes back with plan billing before Allow, say after a CLI sign-in change: nothing starts.
+        await connector.setAuthMethod("plan")
+        gate.release.open()
+        await slow.value
+        await session.waitUntilIdle()
+        #expect(log.all.isEmpty)
+        #expect(Set(session.queuedRequests.map(\.request.text)) == ["Plan clip one", "Tighten clip two"])
+        #expect(session.approvalBanner != nil)
+        session.close()
+    }
+
     @Test func sendWithCancellationAlreadyRequestedNeverStartsAParallelTurn() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

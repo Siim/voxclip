@@ -338,6 +338,15 @@ import Foundation
         return false
     }
 
+    /// A check's result read together with the thread's approval hold, on the actor, as admission, promotion and each step
+    /// boundary see it (#112). While the thread needs approval nothing new starts, even when this request's own check found
+    /// plan billing; an approval Allow already answered starts it.
+    private func heldBlocker(_ blocker: Status?) -> Status? {
+        if let blocker, isAnswered(blocker) { return nil }
+        if blocker == nil, let held = approvalNeeded, !keyApprovedThreads.contains(threadID) { return .approvalRequired(held) }
+        return blocker
+    }
+
     /// An answer's check failed, was cancelled or needs spending approval: the turn goes back to its open question, in the
     /// slot it kept, with the answer back in the question's field. Nothing is left running or saved for later.
     private func reopenQuestion(_ live: LiveRun, id: String) {
@@ -826,8 +835,7 @@ import Foundation
     }
 
     private func runEntry(_ entry: AgentChatScheduler.Entry) async {
-        var blocker = await preflight()
-        if let found = blocker, isAnswered(found) { blocker = nil }
+        let blocker = heldBlocker(await preflight())
         let wasStopping = preflightStoppingIDs.remove(entry.id) != nil
         preflightingIDs.remove(entry.id)
         let runningTask = preflightTasks.removeValue(forKey: entry.id)
@@ -1090,7 +1098,7 @@ import Foundation
             var badReply = false
             while index < stepBudget || live.run.feedback != nil && live.run.didMatchRetry {
                 if live.stopping || Task.isCancelled { break }
-                if index > 0, let blocker = await preflight(), !isAnswered(blocker) {
+                if index > 0, let blocker = heldBlocker(await preflight()) {
                     if case .approvalRequired(let approval) = blocker {
                         // The thread needs spending approval: the turn stops at this step boundary, as main stops it, and
                         // Allow resumes it (#112).

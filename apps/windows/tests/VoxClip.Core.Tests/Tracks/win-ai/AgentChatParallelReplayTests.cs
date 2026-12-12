@@ -1005,6 +1005,52 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task APlanCheckThatReturnsAfterTheThreadNeedsApprovalStartsNothing()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new List<string>();
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            lock (calls) calls.Add(request.Instruction);
+            return Task.FromResult(new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null));
+        })
+        {
+            StatusProbe = async (callIndex, ct) =>
+            {
+                if (callIndex == 1)
+                {
+                    entered.TrySetResult();
+                    await release.Task.WaitAsync(ct);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        // Clip two's check parks while it reads the connector; clip one's check then finds key billing and holds the thread.
+        var slow = session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        connector.AuthMethod = "api_key";
+        await session.SendAsync(new("Plan clip one", [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), Cancellation)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (session.ApprovalBanner is null && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
+        Assert.NotNull(session.ApprovalBanner);
+
+        // Clip two's check comes back with plan billing before Allow, say after a CLI sign-in change: nothing starts.
+        connector.AuthMethod = "plan";
+        release.TrySetResult();
+        await slow.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        lock (calls) Assert.Empty(calls);
+        Assert.Equal(["Plan clip one", "Tighten clip two"], session.QueuedRequests.Select(item => item.Request.Text).Order(StringComparer.Ordinal));
+        Assert.NotNull(session.ApprovalBanner);
+        session.Close();
+    }
+
+    [Fact]
     public async Task CancellingDuringCliAuthProbePreflightMarksStopped()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
@@ -2207,12 +2253,7 @@ public sealed class AgentChatParallelReplayTests
         await holderChecking.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         var later = session.SendAsync(new("Tighten clip four", [], AgentAim.Clip(clip4)), Cancellation);
         await laterChecking.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        connector.AuthMethod = "api_key";
-        await session.SendAsync(new("Tighten clip three", [], AgentAim.Clip(clip3)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await WaitUntilAsync(() => session.Status is AgentChatSession.SessionStatus.ApprovalRequired, Cancellation);
-        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
-
-        connector.AuthMethod = "plan";
+        // Clip 1's plan check returns before the thread needs approval, so it starts and saves its proposal.
         releaseHolderCheck.SetResult();
         await saveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         connector.AuthMethod = "api_key";
@@ -2223,7 +2264,11 @@ public sealed class AgentChatParallelReplayTests
         await WaitUntilAsync(() => session.QueuedRequests.Any(item => item.Request.Text == "Tighten clip four") &&
             session.NeededApproval is not null && !session.IsRunning, Cancellation);
         Assert.Contains(session.QueuedRequests, item => item.Request.Text == "Tighten clip four");
-        var allowing = session.RespondAsync(approval.Approval, true, Cancellation);
+        // A request sent while the thread needs approval waits too, and one Allow runs both.
+        await session.SendAsync(new("Tighten clip three", [], AgentAim.Clip(clip3)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Contains(session.QueuedRequests, item => item.Request.Text == "Tighten clip three");
+        var approval = Assert.IsType<AgentChatApproval>(session.NeededApproval);
+        var allowing = session.RespondAsync(approval, true, Cancellation);
         await Task.WhenAll(holder, later, allowing).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
 

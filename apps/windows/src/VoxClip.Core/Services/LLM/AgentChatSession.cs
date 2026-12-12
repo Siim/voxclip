@@ -1152,35 +1152,9 @@ public sealed partial class AgentChatSession : IDisposable
                         }
                         else
                         {
-                            // The thread needs spending approval: nothing new starts until Allow (#112).
-                            AwaitApprovalLocked(approval.Approval);
                             shown = null;
                             requeuedSaved = true;
-                            if (resumingRuns.TryGetValue(entry.Id, out var answering) && answering.AnsweredQuestion is not null)
-                            {
-                                // An answer goes back to its open question, in the slot it kept, with the answer in its field.
-                                ReopenQuestionLocked(answering, entry.Id);
-                            }
-                            else if (resumingRuns.Remove(entry.Id, out var resuming))
-                            {
-                                // A Resume stays stopped and resumable, as main does, and Allow resumes it.
-                                scheduler.StopWithoutScheduling(entry.Id);
-                                approvalStoppedRuns.Add(resuming);
-                                resumableRun = resuming;
-                            }
-                            else
-                            {
-                                scheduler.RequeueFront(entry.Id);
-                                if (!PersistQueuedLocked(entry.Id))
-                                {
-                                    // The chat can't hold it while it waits; drop it rather than keep it only in memory, and
-                                    // refuse it on its own line so another turn's status can't hide the reason.
-                                    scheduler.RemoveQueuedWithoutScheduling(entry.Id);
-                                    if (pendingRequests.Remove(entry.Id, out var dropped)) refusedRequests.Add(new(dropped.Request, ChatFullReason));
-                                }
-                            }
-                            ClearApprovalIfIdleLocked();
-                            nextEntries = scheduler.Schedule();
+                            nextEntries = HoldForApprovalLocked(entry.Id, approval.Approval);
                         }
                     }
                     else if (resumingRuns.TryGetValue(entry.Id, out var answering) && answering.AnsweredQuestion is not null)
@@ -1225,6 +1199,7 @@ public sealed partial class AgentChatSession : IDisposable
             var staleResume = false;
             var fullAtStart = false;
             var reservedRow = false;
+            var heldAtStart = false;
             string? refusedTurnId = null;
             // The commit gate keeps a save that is publishing a proposal from overwriting the row reserved here.
             lock (commitGate)
@@ -1240,6 +1215,14 @@ public sealed partial class AgentChatSession : IDisposable
                         scheduler.StopWithoutScheduling(entry.Id);
                     if (pendingRequests.Remove(entry.Id, out var refused)) refusedTurnId = refused.TurnId;
                     resumingRuns.Remove(entry.Id);
+                    entryCancellations.Remove(entry.Id);
+                }
+                else if (approvalNeeded is { } held && !keyApprovedThreads.Contains(ThreadIdLocked))
+                {
+                    // Read under the start's own locks: while the thread needs approval nothing starts, even when this
+                    // request's own check found plan billing (#112).
+                    fallbackNext = HoldForApprovalLocked(entry.Id, held);
+                    heldAtStart = true;
                     entryCancellations.Remove(entry.Id);
                 }
                 else if (resumingRuns.Remove(entry.Id, out var resuming))
@@ -1323,7 +1306,8 @@ public sealed partial class AgentChatSession : IDisposable
                 if (refusedTurnId is not null) RemovePersistedQueuedTurn(refusedTurnId);
                 SetPreflightStatus(new SessionStatus.Stopped());
             }
-            if (staleResume || fullAtStart) RefreshStatusAndNotify();
+            if (heldAtStart) OnChange?.Invoke();
+            if (staleResume || fullAtStart || heldAtStart) RefreshStatusAndNotify();
 
             if (live is null)
             {
@@ -1370,7 +1354,7 @@ public sealed partial class AgentChatSession : IDisposable
             while (index < stepBudget || live.Run.Feedback is not null && live.Run.DidMatchRetry)
             {
                 if (live.Stopping || ct.IsCancellationRequested) break;
-                if (index > 0 && await PreflightAsync(ct) is { } blocker)
+                if (index > 0 && HeldBlocker(await PreflightAsync(ct)) is { } blocker)
                 {
                     var approvedMeanwhile = false;
                     if (blocker is SessionStatus.ApprovalRequired approval)
@@ -1875,6 +1859,48 @@ public sealed partial class AgentChatSession : IDisposable
         LlmErrorKind.Cancelled => new SessionStatus.Stopped(),
         _ => new SessionStatus.Failed("The chat step failed. The project and paid output are intact.")
     };
+
+    /// <summary>The thread needs spending approval (#112): nothing new starts until Allow. An answer goes back to its open
+    /// question with the answer in its field, a Resume stays stopped for Allow to resume, and a request is requeued at the
+    /// front and saved as an ordinary queued row, or refused when the chat can't hold it. Returns what starts instead.</summary>
+    private IReadOnlyList<AgentChatScheduler.Entry> HoldForApprovalLocked(string entryId, AgentChatApproval approval)
+    {
+        AwaitApprovalLocked(approval);
+        if (resumingRuns.TryGetValue(entryId, out var answering) && answering.AnsweredQuestion is not null)
+        {
+            // An answer goes back to its open question, in the slot it kept, with the answer in its field.
+            ReopenQuestionLocked(answering, entryId);
+        }
+        else if (resumingRuns.Remove(entryId, out var resuming))
+        {
+            // A Resume stays stopped and resumable, as main does, and Allow resumes it.
+            scheduler.StopWithoutScheduling(entryId);
+            approvalStoppedRuns.Add(resuming);
+            resumableRun = resuming;
+        }
+        else
+        {
+            scheduler.RequeueFront(entryId);
+            if (!PersistQueuedLocked(entryId))
+            {
+                // The chat can't hold it while it waits; drop it rather than keep it only in memory, and refuse it on its
+                // own line so another turn's status can't hide the reason.
+                scheduler.RemoveQueuedWithoutScheduling(entryId);
+                if (pendingRequests.Remove(entryId, out var dropped)) refusedRequests.Add(new(dropped.Request, ChatFullReason));
+            }
+        }
+        ClearApprovalIfIdleLocked();
+        return scheduler.Schedule();
+    }
+
+    /// <summary>A step's check read together with the thread's approval hold (#112): while the thread needs approval the
+    /// next step doesn't start, even when this run's own check found plan billing.</summary>
+    private SessionStatus? HeldBlocker(SessionStatus? blocker)
+    {
+        if (blocker is not null) return blocker;
+        lock (gate)
+            return approvalNeeded is { } held && !keyApprovedThreads.Contains(ThreadIdLocked) ? new SessionStatus.ApprovalRequired(held) : null;
+    }
 
     private async Task<SessionStatus?> PreflightAsync(CancellationToken ct)
     {
