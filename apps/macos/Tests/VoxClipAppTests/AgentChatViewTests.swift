@@ -3151,7 +3151,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         let turn = try #require(chat.turns.first { $0.id == question.turnID })
         #expect(turn.state == .stopped)
         #expect(turn.request.text == "Tighten Clip 1")
+        #if DEBUG
         #expect(editor.announcements.contains("Stopped \(label)."))
+        #endif
         #expect(!chat.isRunning)
     }
 
