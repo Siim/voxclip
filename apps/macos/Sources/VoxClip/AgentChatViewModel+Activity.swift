@@ -38,8 +38,6 @@ extension AgentChatViewModel {
         let workingRowLabel: String
         let skillName: String?
         let styleKitName: String?
-        /// Waiting for the thread's spending approval (#112); after Not Now the row offers its own Allow.
-        var approval: AgentChatActivity.QueuedTurn.Approval? = nil
     }
 
     func scopeLabel(_ scope: AgentChatScope) -> String {
@@ -84,7 +82,7 @@ extension AgentChatViewModel {
             }.map { turn in
                 let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: clipID)
                 let scopeLabel = self.scopeLabel(scope)
-                return QueuedBubble(id: turn.id, text: turn.continuation?.answer?.text ?? turn.request.text, scopeLabel: scopeLabel,
+                return QueuedBubble(id: turn.id, text: turn.request.text, scopeLabel: scopeLabel,
                                     statusLabel: "Queued",
                                     workingRowLabel: "Queued · \(scopeLabel)",
                                     skillName: turn.request.skill?.name,
@@ -93,20 +91,21 @@ extension AgentChatViewModel {
         }
         return inClipTabOrder(activity.queuedTurns, scope: \.scope).map { item in
             let scope = scopeLabel(item.scope)
-            let statusLabel = switch (item.approval, item.placement) {
-            case (.waiting?, _): "Waiting for approval"
-            case (.notNow?, _): "Needs API approval"
-            case (nil, .upNext): "Up next"
-            case (nil, .queued): "Queued"
+            let statusLabel = switch item.placement {
+            case .upNext: "Up next"
+            case .queued: "Queued"
             }
             return QueuedBubble(id: item.id, text: item.request.text, scopeLabel: scope,
                                 statusLabel: statusLabel,
-                                workingRowLabel: item.approval == nil ? "Queued · \(scope)" : "\(statusLabel) · \(scope)",
+                                workingRowLabel: "Queued · \(scope)",
                                 skillName: item.request.skill?.name,
-                                styleKitName: item.request.styleKit?.mentionName,
-                                approval: item.approval)
+                                styleKitName: item.request.styleKit?.mentionName)
         }
     }
+
+    /// After Not Now the queue still waits for the thread's spending approval: its header reads "Waiting for API approval"
+    /// and offers Allow (#112).
+    var queueWaitsForApproval: Bool { approvalBanner == nil && neededApproval != nil && !queuedBubbles.isEmpty }
 
     var openQuestions: [AgentChatActivity.PausedQuestion] { inClipTabOrder(activity.pausedQuestions, scope: \.scope) }
 

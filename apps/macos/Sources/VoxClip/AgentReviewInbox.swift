@@ -184,6 +184,9 @@ extension AgentChatViewModel {
             ForEach(running) { item in
                 AgentWorkingTurnRowView(chat: chat, row: item, reduceMotion: reduceMotion)
             }
+            if chat.queueWaitsForApproval {
+                AgentQueueApprovalHeader(chat: chat)
+            }
             ForEach(queued) { item in
                 AgentQueuedWorkingRowView(chat: chat, item: item)
             }
@@ -291,6 +294,23 @@ extension AgentChatViewModel {
     }
 }
 
+/// After Not Now the queue still waits for the thread's spending approval (#112): one line above the queued rows, with the
+/// thread's Allow.
+@MainActor struct AgentQueueApprovalHeader: View {
+    let chat: AgentChatViewModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Waiting for API approval").font(.caption.weight(.medium))
+            Text("·").font(.caption).foregroundStyle(.secondary)
+            ChatAction(title: "Allow", reason: chat.disabledReason) { Task { await chat.allowWaitingRequests() } }
+                .accessibilityIdentifier("voxclip.chat.queue.allow")
+            Spacer(minLength: 4)
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 @MainActor struct AgentQueuedWorkingRowView: View {
     let chat: AgentChatViewModel
     let item: AgentChatViewModel.QueuedBubble
@@ -302,9 +322,6 @@ extension AgentChatViewModel {
                     .foregroundStyle(.secondary)
                 Text(item.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 4)
-                if item.approval == .notNow {
-                    ChatAction(title: "Allow", reason: chat.disabledReason) { Task { await chat.allowWaitingRequests() } }
-                }
                 Button {
                     _ = chat.removeQueued(id: item.id)
                 } label: {

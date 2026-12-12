@@ -2426,12 +2426,13 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.isEmpty)
         await chat.respond(approval, allow: false)
         #expect(await connector.requests.isEmpty)
-        // Not Now closes the banner and drops nothing; a request sent now waits for the same approval.
+        // Not Now closes the banner and drops nothing; the queue header offers Allow. A request sent now waits behind the
+        // queue for the same approval, and the banner asks again.
         #expect(chat.approvalBanner == nil)
+        #expect(chat.queueWaitsForApproval)
         await chat.send("First approved request")
-        #expect(chat.approvalBanner == nil)
+        #expect(chat.approvalBanner != nil)
         #expect(chat.queuedBubbles.map(\.text) == ["First attempt", "First approved request"])
-        #expect(chat.queuedBubbles.map(\.statusLabel) == ["Needs API approval", "Needs API approval"])
         await chat.allowWaitingRequests()
         await chat.waitUntilIdle()
         #expect(chat.skillDraftReason(for: finished) == nil)
@@ -2440,21 +2441,82 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.map(\.request.text) == ["First attempt", "First approved request", "Second approved request"])
     }
 
-    @Test func theApprovalBannerShowsWhileRequestsWaitAndGoesWithTheLastOne() async throws {
+    @Test func theApprovalBannerShowsWhileRequestsWaitAndNotNowMovesAllowToTheQueueHeader() async throws {
         let connector = ScriptedConnector(id: .anthropic, replies: [])
         let editor = try open(connector)
         defer { editor.close() }
         let chat = editor.agentChat
         await chat.send("First attempt")
+        // The waiting request is an ordinary queued row; the banner carries the approval.
         #expect(chat.approvalBanner != nil)
-        #expect(chat.queuedBubbles.map(\.statusLabel) == ["Waiting for approval"])
-        #expect(chat.queuedBubbles.map(\.workingRowLabel) == ["Waiting for approval · \(chat.queuedBubbles.first?.scopeLabel ?? "")"])
+        #expect(!chat.queueWaitsForApproval)
+        let scope = chat.queuedBubbles.first?.scopeLabel ?? ""
+        #expect(chat.queuedBubbles.map(\.statusLabel) == ["Up next"])
+        #expect(chat.queuedBubbles.map(\.workingRowLabel) == ["Queued · \(scope)"])
+
+        // Not Now closes the banner; the queue header offers Allow.
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: false)
+        #expect(chat.approvalBanner == nil)
+        #expect(chat.queueWaitsForApproval)
+        #expect(chat.queuedBubbles.map(\.text) == ["First attempt"])
 
         let waiting = try #require(chat.queuedBubbles.first)
         #expect(chat.removeQueued(id: waiting.id))
         #expect(chat.approvalBanner == nil)
+        #expect(!chat.queueWaitsForApproval)
         #expect(chat.queuedBubbles.isEmpty)
         #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func choosingAnotherConnectorAfterNotNowRebindsTheQueueAndNeverSendsToTheOldOne() async throws {
+        let keyed = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
+        let seat = ScriptedConnector(id: .codex, replies: [reply([]), reply([])])
+        let editor = try open(keyed)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? seat : keyed }
+        let chat = editor.agentChat
+        await chat.send("First attempt")
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: false)
+        let replacement = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
+        #expect(chat.providerReason(replacement) == nil)
+
+        // The old session goes with the old choice: its queue header's Allow can't reach the key it billed.
+        chat.selectProvider(replacement)
+        #expect(chat.neededApproval == nil)
+        #expect(!chat.queueWaitsForApproval)
+        await chat.allowWaitingRequests()
+        await chat.send("Second attempt")
+        #expect(await keyed.requests.isEmpty)
+        #expect(chat.queuedBubbles.map(\.text) == ["First attempt", "Second attempt"])
+
+        // Resume runs the saved queue on the new connector, each request checked there before it goes out.
+        #expect(chat.needsResumeQueued)
+        chat.resumeQueued()
+        await chat.waitUntilIdle()
+        #expect(await keyed.requests.isEmpty)
+        #expect(await seat.requests.count == 2)
+        #expect(chat.turns.map(\.request.text) == ["First attempt", "Second attempt"])
+    }
+
+    @Test func anOpenQuestionKeepsItsConnectorUntilItIsAnsweredOrStopped() async throws {
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let editor = try open(ScriptedConnector(replies: [asking]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        let question = try #require(chat.openQuestions.first)
+        let replacement = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
+        #expect(chat.providerReason(replacement) == "Answer or stop the open question first.")
+        chat.selectProvider(replacement)
+        #expect(chat.provider?.id == ConnectorID.claudeCode.rawValue)
+
+        chat.stopQuestion(turnID: question.turnID, scopeLabel: chat.scopeLabel(question.scope))
+        #expect(chat.providerReason(replacement) == nil)
     }
 
     @Test func declinedKeyKeepsTheReopenedSkillDraftDisabled() async throws {
@@ -2755,18 +2817,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         let clip = try #require(editor.project.edits.clips.first { $0.title == "Result" })
         let wordID = try #require(clip.parts?.first?.startWordId)
         #expect(editor.setScope(clip.id))
-        // A turn waiting for spending approval keeps its steps through every save; the chat is a hand edit short of full.
+        // A queued request keeps its whole text through every save; the chat is a hand edit short of full.
         var project = editor.project
         var thread = try #require(project.agentThread)
         for index in thread.turns.indices { thread.turns[index].steps = [] }
-        var waiting = AgentTurn(id: "waiting", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Plan clip two"),
-                                connector: "claude-code", model: "fixture", state: .running)
-        waiting.continuation = .init()
-        waiting.steps = (0..<24).map { .init(tool: "read_clips", ok: true, digest: "\($0) " + String(repeating: "Checked the pacing. ", count: 4_000), ms: 5) }
-        thread.turns.insert(waiting, at: 0)
+        let waiting = AgentTurn(id: "waiting", createdAt: Date(timeIntervalSince1970: 1_795_790_000),
+                                request: .init(text: "Plan clip two. " + String(repeating: "Check the pacing. ", count: 96_000)),
+                                connector: "claude-code", model: "fixture", state: .queued)
+        thread.turns.append(waiting)
         let room = AgentThreadWire.maxBytes - 120 - (try AgentThreadWire.size(thread))
         try #require(room >= 0)
-        thread.turns[0].steps[23].digest += String(repeating: "x", count: room)
+        thread.turns[thread.turns.count - 1].request.text += String(repeating: "x", count: room)
         project.agentThread = thread
         #expect(editor.replace(project, name: "Fill the chat", fromAgentChat: true) != nil)
 

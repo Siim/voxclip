@@ -168,12 +168,10 @@ import VoxClipMedia
     }
 
     var turns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state != .queued } }
-    /// Saved requests waiting to start or resume when no chat session is open: turns waiting for spending approval, then
-    /// queued requests (#112).
-    var persistedQueuedTurns: [AgentTurn] { _ = editor.projectRevision; return AgentTurns.waitingTurns(in: editor.project) }
+    var persistedQueuedTurns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state == .queued } }
     /// The one inline spending-approval banner, derived from the session's state (#112).
     var approvalBanner: AgentChatApproval? { hasLiveSession ? activity.approvalBanner : nil }
-    /// The approval waiting requests need, banner shown or not; each waiting row's Allow answers it.
+    /// The approval waiting work needs, banner shown or not; the queue header's Allow answers it.
     var neededApproval: AgentChatApproval? { hasLiveSession ? activity.neededApproval : nil }
     var hasLiveSession: Bool { session != nil }
     var needsResumeQueued: Bool { session?.needsResume ?? !persistedQueuedTurns.isEmpty }
@@ -494,7 +492,9 @@ import VoxClipMedia
     }
 
     func providerReason(_ provider: ProviderChoice) -> String? {
-        optionReason ?? localChatReason(provider) ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+        // An open question belongs to the connector that asked it: switching would send its answer elsewhere (#112).
+        let question: String? = openQuestions.isEmpty ? nil : "Answer or stop the open question first."
+        return optionReason ?? question ?? localChatReason(provider) ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
     }
 
     func billing(_ provider: ProviderChoice) -> String {
@@ -671,7 +671,7 @@ import VoxClipMedia
     func setUp(_ connector: ConnectorID) {
         guard editor.app.selectOnboardingConnector(connector.rawValue) else { return }
         selectedProviderID = connector.rawValue
-        sessionKey = nil
+        rebindForNewConnector()
         status = .idle
         openVoxClipSettings(pane: "ai")
     }
@@ -966,7 +966,7 @@ import VoxClipMedia
         editor.announce("Stopped \(scopeLabel).")
     }
 
-    /// A waiting row's Allow: it approves the thread, as the banner's Allow does (#112).
+    /// The queue header's Allow after Not Now: it approves the thread, as the banner's Allow does (#112).
     func allowWaitingRequests() async {
         guard let approval = neededApproval else { return }
         await respond(approval, allow: true)
@@ -983,7 +983,7 @@ import VoxClipMedia
             return removed
         }
         guard persistedQueuedTurns.contains(where: { $0.id == id }),
-              let updated = try? AgentTurns.removeWaiting(editor.project, turnId: id, pinned: pinnedTurnIDs) else { return false }
+              let updated = try? AgentTurns.removeQueued(editor.project, turnId: id, pinned: pinnedTurnIDs) else { return false }
         update(updated, name: "Remove queued request")
         return true
     }
@@ -1028,12 +1028,23 @@ import VoxClipMedia
     func selectProvider(_ provider: ProviderChoice) {
         guard provider.id != self.provider?.id, providerReason(provider) == nil, Self.supports(provider) else { return }
         selectedProviderID = provider.id
-        sessionKey = nil
+        rebindForNewConnector()
         status = .idle
     }
 
+    /// Another connector was chosen (#112): the old session closes at once, so nothing it holds (its queue, its approval
+    /// banner or the header's Allow) can send to the connector the creator left. Its queued rows stay saved and wait for
+    /// Resume, which checks each request's billing on the new connector before it goes out.
+    private func rebindForNewConnector() {
+        sessionKey = nil
+        guard let session, !session.isRunning else { return }
+        session.close()
+        self.session = nil
+        refreshActivity()
+    }
+
     private func currentSession() -> AgentChatSession? {
-        if isRunning || status.isApprovalRequired || neededApproval != nil || !openQuestions.isEmpty { return session }
+        if isRunning || status.isApprovalRequired { return session }
         guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil else { return nil }
         let model = editor.app.effectiveModel(for: provider)
         let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)"), editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
