@@ -148,11 +148,19 @@ public sealed class RoundFourTests(ITestOutputHelper output)
             checksum += frame.BracketScale + frame.BracketTranslation + frame.LeftDim + frame.RightDim;
             for (var badge = 0; badge < frame.BadgeCount; badge++) checksum += frame.Badges[badge].Left;
         }
-        // Warm every input the measured loop reaches (pointer index % 960 is the widest), so no first use lands in the window.
-        for (var index = 0; index < 960; index++) Tick(index);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var index = 0; index < 4096; index++) Tick(index);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long Run(int count)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var index = 0; index < count; index++) Tick(index);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+        // Warm every input the measured run reaches (pointer index % 960 is the widest) until a whole pass allocates nothing,
+        // so no first use lands in the window. Instrumented and on-stack-replaced JIT code can allocate while the runtime
+        // still tiers the loop up (A3: 3592 bytes on a hosted arm64 runner); that is not the frame path's steady cost, and
+        // the measured run is the same code. A path that allocates every tick never warms and fails below.
+        var warm = System.Diagnostics.Stopwatch.StartNew();
+        while (Run(960) != 0 && warm.Elapsed < TimeSpan.FromSeconds(10)) { }
+        var allocated = Run(4096);
         output.WriteLine($"4096 production TimelineFrame.Compute zoom/playhead/trim/pointer ticks: {allocated} allocated bytes; bound 1024 bytes.");
         Assert.InRange(allocated, 0, 1024);
         Assert.True(checksum > 0);

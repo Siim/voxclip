@@ -47,7 +47,8 @@ public sealed partial class TimelineView : UserControl
     private readonly TimelineRangeControl slider = new("Playhead") { Height = TrackHeight, Margin = new Thickness(0, TrackTop, 0, 0), VerticalAlignment = VerticalAlignment.Top };
     private readonly TimelineRangeControl startHandle = new("Clip start") { Width = 32, Height = 32, Visibility = Visibility.Collapsed };
     private readonly TimelineRangeControl endHandle = new("Clip end") { Width = 32, Height = 32, Visibility = Visibility.Collapsed };
-    private readonly Rectangle playhead = new() { Width = 2, Height = TrackHeight + 2, IsHitTestVisible = false };
+    // A 2 epx needle inside a 1 epx window-coloured halo, so it stays 3:1 over the waveform (G14).
+    private readonly Rectangle playhead = new() { Width = 4, Height = TrackHeight + 2, StrokeThickness = 1, IsHitTestVisible = false };
     private readonly Polygon head = new() { Points = [new(0, 0), new(10.5, 0), new(10.5, 5.3), new(5.25, 10.6), new(0, 5.3)], IsHitTestVisible = false };
     private readonly StackPanel transport = new() { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
     private readonly SymbolIcon playGlyph = new(Symbol.Play);
@@ -185,6 +186,16 @@ public sealed partial class TimelineView : UserControl
     private MediaReference? attachedSource;
     private readonly CancellationTokenSource?[] thumbnailLoading = new CancellationTokenSource?[TimelineFilmstrip.Limit];
     private readonly Microsoft.UI.Xaml.Shapes.Path videoSeams = new();
+    /// <summary>A1's zero line under a measured piece and its kept-word capsules with no waveform (G2), the 1 epx rules either
+    /// side of each coral seam on A1 and V1 (G14), and V1's seams above the thumbnails (G7).</summary>
+    private readonly Microsoft.UI.Xaml.Shapes.Path audioBaseline = new();
+    private readonly Microsoft.UI.Xaml.Shapes.Path wordCapsules = new();
+    private readonly Microsoft.UI.Xaml.Shapes.Path audioSeamEdges = new();
+    private readonly Microsoft.UI.Xaml.Shapes.Path videoSeamEdges = new();
+    private readonly Canvas videoSeamDrawing = new() { IsHitTestVisible = false };
+    private readonly CompositeTransform videoSeamTransform = new();
+    private (object? Clock, IReadOnlyList<TimeRange>? Gaps) guardGapCache;
+    private (object? State, IReadOnlyList<TimeRange>? Words) keptWordCache;
     private readonly Rectangle scrollThumb = new() { Height = 4, RadiusX = 2, RadiusY = 2 };
     private readonly TimelineRangeControl scrollRange = new("Timeline horizontal scroll") { Height = 10, VerticalAlignment = VerticalAlignment.Bottom };
     private readonly CompositeTransform rulerTransform = new();
@@ -243,6 +254,7 @@ public sealed partial class TimelineView : UserControl
         playhead.RenderTransform = playheadTransform;
         head.RenderTransform = headTransform;
         Canvas.SetTop(playhead, TrackTop - 1);
+        Canvas.SetLeft(playhead, -1);
         Canvas.SetTop(head, TrackTop - 7);
         IsTabStop = false;
         var layout = new Grid();
@@ -318,9 +330,17 @@ public sealed partial class TimelineView : UserControl
         laneDrawing.RenderTransform = laneTransform;
         audioDrawing.RenderTransform = audioTransform; videoDrawing.RenderTransform = videoTransform;
         foreach (var path in mediaPaths.Take(8)) audioDrawing.Children.Add(path);
-        videoDrawing.Children.Add(mediaPaths[8]); videoDrawing.Children.Add(mediaPaths[9]); videoDrawing.Children.Add(videoSeams);
-        laneDrawing.Children.Add(videoDrawing); laneDrawing.Children.Add(filmstrip); laneDrawing.Children.Add(audioDrawing);
-        laneDrawing.Children.Add(videoName); laneDrawing.Children.Add(storyLane); laneDrawing.Children.Add(wordTicks);
+        audioDrawing.Children.Insert(1, audioBaseline); audioDrawing.Children.Add(wordCapsules); audioDrawing.Children.Add(audioSeamEdges);
+        videoDrawing.Children.Add(mediaPaths[8]); videoDrawing.Children.Add(mediaPaths[9]);
+        videoSeamDrawing.RenderTransform = videoSeamTransform;
+        videoSeamDrawing.Children.Add(videoSeamEdges); videoSeamDrawing.Children.Add(videoSeams);
+        // V1's seams over the thumbnails, as on the Mac, so a cut stays visible across the picture (G7, K11).
+        var laneLayers = new Dictionary<string, UIElement>
+        {
+            ["video"] = videoDrawing, ["filmstrip"] = filmstrip, ["videoSeams"] = videoSeamDrawing, ["audio"] = audioDrawing,
+            ["videoName"] = videoName, ["story"] = storyLane, ["wordTicks"] = wordTicks
+        };
+        foreach (var layer in TimelineMarksLayout.LaneLayers) laneDrawing.Children.Add(laneLayers[layer]);
         foreach (var image in thumbnails) filmstrip.Children.Add(image);
         foreach (var label in ticks) { label.FontFamily = time.FontFamily; rulerLabels.Children.Add(label); }
         foreach (var cue in cueBlocks) captions.Children.Add(cue);
@@ -344,6 +364,7 @@ public sealed partial class TimelineView : UserControl
         handles.Children.Add(startHandle); handles.Children.Add(endHandle);
         InitializeItemEditing(layout);
         InitializeStoryJoinControls(layout);
+        InitializeTimelineGraphics();
         Content = layout;
         for (var index = 0; index < headerNames.Length; index++)
         {
@@ -394,8 +415,15 @@ public sealed partial class TimelineView : UserControl
             UpdateViewport();
             if (fraction >= 1) { animation.Stop(); Draw(); }
         };
-        Loaded += (_, _) => { if (!disposed) { Ui.EffectsChanged -= EffectsChanged; Ui.EffectsChanged += EffectsChanged; Draw(); } };
-        Unloaded += (_, _) => { animation.Stop(); StopWorkerShimmer(); CancelTrim(); EndTimelineCapture(); ResetItemAudio(); ClearFilmstrip(); Ui.EffectsChanged -= EffectsChanged; };
+        Loaded += (_, _) =>
+        {
+            if (disposed) return;
+            Ui.EffectsChanged -= EffectsChanged; Ui.EffectsChanged += EffectsChanged;
+            // A move to a display with another scale redraws, so seams stay on whole device pixels (K6).
+            if (XamlRoot is { } root) { root.Changed -= XamlRootChanged; root.Changed += XamlRootChanged; }
+            Draw();
+        };
+        Unloaded += (_, _) => { animation.Stop(); StopWorkerShimmer(); CancelTrim(); EndTimelineCapture(); ResetItemAudio(); ClearFilmstrip(); Ui.EffectsChanged -= EffectsChanged; if (XamlRoot is { } root) root.Changed -= XamlRootChanged; };
         ApplyBrushes();
     }
 
@@ -558,7 +586,9 @@ public sealed partial class TimelineView : UserControl
     {
         total.Foreground = Brush("VcTextSecondaryBrush");
         clockPrefix.Foreground = Brush("VcTextTertiaryBrush");
-        playhead.Fill = head.Fill = Brush("VcTintDefaultBrush");
+        // The needle is ink, so it never reads as a coral cut seam (issue #136).
+        playhead.Fill = head.Fill = Brush("VcTimelinePlayheadBrush");
+        playhead.Stroke = Brush("VcBgWindowBrush");
         sourceClock.Foreground = selectionLength.Foreground = Brush("VcTextSecondaryBrush");
         rangeSpan.Foreground = Brush("VcTextTertiaryBrush");
         stateMessage.Foreground = videoName.Foreground = Brush("VcTextTertiaryBrush");
@@ -817,9 +847,10 @@ public sealed partial class TimelineView : UserControl
         handle.PointerPressed += (_, args) =>
         {
             if (model?.State?.ActiveClipId is not { } id || model.IsStoryClip || model.IsReadOnly || model.Busy || renderingBlocked || !args.GetCurrentPoint(handle).Properties.IsLeftButtonPressed) return;
+            InterruptScopeAnimation();
             var clip = model.Clips.First(clip => clip.Id == id);
             trimId = id; trimFirst = model.Index(clip.Clip.StartWordId); trimLast = model.Index(clip.Clip.EndWordId);
-            trimSession = new(model, id); trimming = true; trimStart = start; animation.Stop();
+            trimSession = new(model, id); trimming = true; trimStart = start;
             trimOriginX = args.GetCurrentPoint(track).Position.X; trimMoved = false;
             handle.Focus(FocusState.Pointer); handle.CapturePointer(args.Pointer); args.Handled = true;
         };
@@ -904,7 +935,8 @@ public sealed partial class TimelineView : UserControl
             if (model.Project.Media.Source.Audio is not null) occupied.Add(TimelineLane.A1);
             if (captionCues.Count > 0) occupied.Add(TimelineLane.CC);
         }
-        metrics = TimelineLayout.Tracks(heightPicker.SelectedIndex, itemLayout?.RowCounts, occupied);
+        PlanStoryJoins(animation.IsEnabled ? new TimelineWindow(Math.Min(view.Start, animationEnd.Start), Math.Max(view.End, animationEnd.End)) : view, width);
+        metrics = TimelineLayout.Tracks(heightPicker.SelectedIndex, itemLayout?.RowCounts, occupied, CollapsedLanes(), JoinRowHeight);
         RefreshItemBar();
         track.Height = canvas.Height = handles.Height = metrics.Height;
         // WinUI geometry is single-owner, including identical clips on separate layers.
@@ -922,7 +954,8 @@ public sealed partial class TimelineView : UserControl
         viewportTransform.ScaleY = (metrics.MusicTop + metrics.MusicHeight - metrics.VideoTop) / 30;
         Canvas.SetTop(audioDrawing, metrics.AudioTop); audioTransform.ScaleY = metrics.AudioHeight / 30;
         Canvas.SetTop(videoDrawing, metrics.VideoTop); videoTransform.ScaleY = metrics.VideoHeight / 30;
-        videoDrawing.Visibility = filmstrip.Visibility = videoName.Visibility = model.Project.Media.Source.Video is not null ? Visibility.Visible : Visibility.Collapsed;
+        Canvas.SetTop(videoSeamDrawing, metrics.VideoTop); videoSeamTransform.ScaleY = metrics.VideoHeight / 30;
+        videoDrawing.Visibility = filmstrip.Visibility = videoSeamDrawing.Visibility = videoName.Visibility = model.Project.Media.Source.Video is not null ? Visibility.Visible : Visibility.Collapsed;
         Canvas.SetTop(filmstrip, metrics.VideoTop + 11); filmstrip.Height = Math.Max(0, metrics.VideoHeight - 11);
         Canvas.SetTop(videoName, metrics.VideoTop); Canvas.SetLeft(videoName, 4); videoName.Width = Math.Max(0, width - 8);
         videoName.Text = System.IO.Path.GetFileNameWithoutExtension(model.Project.Media.Source.AbsolutePath);
@@ -935,8 +968,11 @@ public sealed partial class TimelineView : UserControl
         laneDrawing.Visibility = renderingBlocked || model.IsReadOnly ? Visibility.Collapsed : Visibility.Visible;
         rendered = animation.IsEnabled ? new(Math.Min(view.Start, animationEnd.Start), Math.Max(view.End, animationEnd.End)) : view;
         scene.Build(model, plan, rendered, [], width, Edited, story);
-        var tile = scene.Tiles.Get(plan, envelope, rendered, width, Edited, story);
+        var tile = scene.Tiles.Get(plan, envelope, rendered, width, Edited, story, KeptWords(), GuardGaps(), DevicePixels());
         var data = MediaGeometry(tile);
+        // While a scope change animates, the tile spans both windows under a moving transform, so its seams would be spaced and
+        // snapped for the wrong view: they wait for the final draw, picked and snapped for the view it ends on (L11).
+        var seamsShown = !animation.IsEnabled;
         var namedPiece = tile.Video.FirstOrDefault(piece => piece.Width >= 60);
         videoName.Visibility = namedPiece.Width >= 60 && metrics.VideoHeight > 0 ? Visibility.Visible : Visibility.Collapsed;
         Canvas.SetLeft(videoName, namedPiece.X + 4); videoName.Width = Math.Max(0, namedPiece.Width - 8);
@@ -945,10 +981,18 @@ public sealed partial class TimelineView : UserControl
         mediaPaths[1].Fill = mediaPaths[2].Fill = Brush("VcTimelineWaveBrush"); mediaPaths[1].Opacity = .62;
         mediaPaths[3].Fill = mediaPaths[4].Fill = Brush("VcTimelineGhostWaveBrush");
         mediaPaths[5].Stroke = Brush("VcTimelineCutOutlineBrush"); mediaPaths[5].StrokeThickness = 1; mediaPaths[5].StrokeDashArray = [3, 3];
-        mediaPaths[6].Fill = Brush("VcTimelineSeamBrush");
+        mediaPaths[6].Fill = Brush("VcCutStrokeBrush");
         mediaPaths[7].Stroke = mediaPaths[9].Stroke = Brush("VcTimelinePieceBrush"); mediaPaths[7].StrokeThickness = mediaPaths[9].StrokeThickness = 1;
         mediaPaths[8].Fill = Brush("VcTimelineVideoPieceBrush");
-        videoSeams.Data = data.VideoSeams; videoSeams.Fill = Brush("VcTimelineSeamBrush");
+        videoSeams.Data = data.VideoSeams; videoSeams.Fill = Brush("VcCutStrokeBrush");
+        audioBaseline.Data = data.Baseline; audioBaseline.Fill = Brush("VcTimelineTickBrush");
+        wordCapsules.Data = data.Capsules; wordCapsules.Fill = Brush("VcTimelineWaveBrush");
+        audioSeamEdges.Data = data.SeamEdges; videoSeamEdges.Data = data.VideoSeamEdges;
+        audioSeamEdges.Fill = videoSeamEdges.Fill = Brush("VcTimelineSeamBrush");
+        mediaPaths[6].Visibility = videoSeams.Visibility = audioSeamEdges.Visibility = videoSeamEdges.Visibility =
+            seamsShown ? Visibility.Visible : Visibility.Collapsed;
+        // A contrast theme gives the ghosted waveform and the hatch the same GrayText, so the ghost gives way to the hatch (G14).
+        mediaPaths[3].Visibility = mediaPaths[4].Visibility = Ui.HighContrast && !Edited ? Visibility.Collapsed : Visibility.Visible;
         scrollThumb.Fill = Brush("VcTimelineScrollerBrush"); Canvas.SetTop(scrollThumb, metrics.Height - 6);
         scrollRange.Visibility = scrollThumb.Visibility = view.Duration + .001 < AxisDuration ? Visibility.Visible : Visibility.Collapsed;
         for (var index = 0; index < scene.Layers.Length; index++)
@@ -961,6 +1005,7 @@ public sealed partial class TimelineView : UserControl
             path.Opacity = index == 8 ? .07 : .1;
         }
         DrawHeaders(); DrawOverview(width); DrawRuler(width); DrawCaptions(width); DrawAskRange(width); DrawStory(width); DrawWordTicks(width);
+        DrawGraphics(width, tile);
         DrawSelectionReadout();
         RefreshCutEdgeRow();
         updatingControls = true;
@@ -979,6 +1024,38 @@ public sealed partial class TimelineView : UserControl
         preferredHeight = height;
         PreferredPanelHeightChanged?.Invoke(this, height);
     }
+    /// <summary>The kept words in take time while there is no waveform, for A1's capsules (G2); kept per edit state.</summary>
+    private void XamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => Draw();
+
+    /// <summary>Where the lanes land in device pixels (K6, L4): the display's scale and the canvas origin's signed device position,
+    /// so the tiles snap seams and the zero line in device space by the shared rule.</summary>
+    private TimelinePixels DevicePixels()
+    {
+        if (canvas.XamlRoot is not { } root) return TimelinePixels.Logical;
+        var scale = root.RasterizationScale;
+        var origin = canvas.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+        return TimelinePixels.At(scale, origin.X * scale, origin.Y * scale, metrics.AudioTop, metrics.AudioHeight);
+    }
+
+    private IReadOnlyList<TimeRange>? KeptWords()
+    {
+        if (envelope is not null || model?.State is not { } state) return null;
+        if (ReferenceEquals(keptWordCache.State, state)) return keptWordCache.Words;
+        var words = model.Words.Where(word => !state.CutWordIds.Contains(word.Id)).Select(word => new TimeRange(word.Start, word.End)).ToArray();
+        keptWordCache = (state, words);
+        return words;
+    }
+
+    /// <summary>The gaps between recordings in take time on Source, which hold no take, so they are never hatched (G12).</summary>
+    private IReadOnlyList<TimeRange>? GuardGaps()
+    {
+        if (Edited || story is not null || model?.HasSeveralRecordings != true || model.RecordingClock is not { } clock) return null;
+        if (ReferenceEquals(guardGapCache.Clock, clock)) return guardGapCache.Gaps;
+        var gaps = clock.GuardGaps.Select(gap => new TimeRange((double)gap.Start / clock.SampleRate, (double)gap.End / clock.SampleRate)).ToArray();
+        guardGapCache = (clock, gaps);
+        return gaps;
+    }
+
     private TimelineMediaGeometry<PathGeometry> MediaGeometry(TimelineMediaTile tile)
     {
         for (var node = geometryCache.First; node is not null; node = node.Next)
@@ -1101,12 +1178,12 @@ public sealed partial class TimelineView : UserControl
         storyLane.Children.Clear(); storyOverview.Children.Clear(); recordingOverview.Children.Clear();
         joinMarkers.Width = width;
         joinMarkers.Height = metrics.Height;
-        var visibleJoins = new HashSet<int>();
+        visibleJoins.Clear();
         RefreshStoryJoinRow();
         recordingOverview.Height = RecordingOverviewHeight;
         if (story is null || model is null)
         {
-            foreach (var button in joinButtons.Values) button.Visibility = Visibility.Collapsed;
+            foreach (var number in shownJoins.Leaving(visibleJoins)) joinButtons[number].Visibility = Visibility.Collapsed;
             AutomationProperties.SetHelpText(slider, GestureHelp);
             DrawRecordingSource(width);
             return;
@@ -1150,14 +1227,25 @@ public sealed partial class TimelineView : UserControl
             var label = StoryLabel(seam.Label, left + 3, metrics.AudioTop + height - 15, Math.Max(0, width - left - 3));
             AutomationProperties.SetName(label, seam.Description);
             storyLane.Children.Add(label);
-            visibleJoins.Add(seam.PartNumber);
-            var button = StoryJoinButton(seam.PartNumber);
-            AutomationProperties.SetName(button, $"Join into part {seam.PartNumber}");
-            ToolTipService.SetToolTip(button, seam.Description);
-            Canvas.SetLeft(button, Math.Clamp(left - 12, 0, Math.Max(0, width - 24)));
-            Canvas.SetTop(button, metrics.AudioTop + 2);
         }
-        foreach (var (number, button) in joinButtons) button.Visibility = visibleJoins.Contains(number) ? Visibility.Visible : Visibility.Collapsed;
+        // Each join in view in the join row (issue #136): centred on its edit on the first line it clears, 32 epx at least,
+        // never over another (G3), sized from its text rather than a collapsed button (G8), naming its incoming part (G9).
+        foreach (var place in joinPlaces)
+        {
+            var number = place.Join.Position + 1;
+            visibleJoins.Add(number);
+            var button = StoryJoinButton(number);
+            button.Visibility = Visibility.Visible;
+            SetJoinContent(button, place.Join, place.Text);
+            AutomationProperties.SetName(button, place.Spoken);
+            ToolTipService.SetToolTip(button, place.Spoken);
+            button.Width = place.Slot.Width;
+            button.Height = TimelineGraphics.MinimumHitTarget;
+            Canvas.SetLeft(button, place.Slot.Left);
+            Canvas.SetTop(button, metrics.JoinTop + 1 + place.Slot.Line * (TimelineGraphics.MinimumHitTarget + 1));
+        }
+        // Only the controls that left the view since the last draw (L7); those in view were shown above, a returning one too.
+        foreach (var number in shownJoins.Leaving(visibleJoins)) joinButtons[number].Visibility = Visibility.Collapsed;
         foreach (var position in story.RecordingOverview.Count == 0 ? story.Overview : [])
             Paint(storyOverview, StoryPartStyle.Brush(this, position.Part.Number), position.Range.Start / take * width, 7,
                 Math.Max(1, (position.Range.End - position.Range.Start) / take * width), 10, .9);
@@ -1259,11 +1347,19 @@ public sealed partial class TimelineView : UserControl
             : ((double Start, double End)?)(ToDisplay(span.Item1), ToDisplay(span.Item2));
         if (shown is { } bar)
         {
-            var left = Math.Clamp(view.X(bar.Start, width), 0, width);
-            var right = Math.Clamp(view.X(bar.End, width), 0, width);
+            var start = view.X(bar.Start, width);
+            var end = view.X(bar.End, width);
+            var left = Math.Clamp(start, 0, width);
+            var right = Math.Clamp(end, 0, width);
             Canvas.SetLeft(selectionBar, left); selectionBar.Width = Math.Max(0, right - left);
+            // The brackets at the range's true ends, so an end out of view draws none (G4).
+            DrawRangeBrackets(start, end, width);
         }
-        else selectionBar.Width = 0;
+        else
+        {
+            selectionBar.Width = 0;
+            DrawRangeBrackets(null, null, width);
+        }
     }
     /// <summary>From 100 epx per second, A1 ticks each word's start from its top and each end from its bottom, 1 epx wide and
     /// 5 tall in <c>timeline.tick</c>: what a word drag grabs (issue #41).</summary>
@@ -1369,6 +1465,14 @@ public sealed partial class TimelineView : UserControl
         AutomationProperties.SetName(selectionLength, rangeLength.Text);
     }
 
+    /// <summary>Stops a scope animation that a press interrupts and draws once at the view it stopped on, as
+    /// <see cref="ChangeWindow"/> does, before the drag starts: the animation hid the seams, and nothing else draws them again
+    /// until the drag ends (M4).</summary>
+    private void InterruptScopeAnimation()
+    {
+        if (!animation.IsEnabled) return;
+        animation.Stop(); Draw();
+    }
     private void ChangeWindow(TimelineWindow next)
     {
         animation.Stop(); CancelTrim();
