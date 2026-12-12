@@ -1057,12 +1057,14 @@ import VoxClipMedia
 
     func answerQuestion(turnID: String, answer: String) async {
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !closed, !text.isEmpty, let session, session.openQuestions.contains(where: { $0.turnID == turnID }) else { return }
+        guard !closed, !text.isEmpty, let session else { return }
         let pausedScope = session.openQuestions.first(where: { $0.turnID == turnID })?.scope
         let answerAim: AgentAim = pausedScope?.clipID.map(AgentAim.clip) ?? currentAim
+        let request = AgentTurn.Request(text: text, aim: answerAim)
         sending += 1
         defer { sending -= 1 }
-        await session.answer(turnID: turnID, answer: AgentTurn.Request(text: text, aim: answerAim))
+        // Refused at once when its question closed meanwhile: the answer comes back on the composer line (#112).
+        if let refusal = await session.answer(turnID: turnID, answer: request) { showRefusal(request, reason: refusal) }
     }
 
     func waitUntilIdle() async {

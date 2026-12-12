@@ -2632,6 +2632,59 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.agentChangeReason == nil)
     }
 
+    @Test func anAnswerToAQuestionThatClosedComesBackWithItsReason() async throws {
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let connector = ScriptedConnector(replies: [asking])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        let question = try #require(chat.openQuestions.first)
+        chat.stopQuestion(turnID: question.turnID, scopeLabel: chat.scopeLabel(question.scope))
+
+        // The question closed before the answer arrived (#112): nothing is sent and the answer comes back with why.
+        await chat.answerQuestion(turnID: question.turnID, answer: "Crisp")
+        #expect(chat.notice == AgentChatSession.questionClosedReason)
+        #expect(chat.draft == "Crisp")
+        #expect(await connector.requests.count == 1)
+    }
+
+    @Test func oneStopReachesIdleSoThePickerIsFreeAndTheFollowerWaitsForRunOn() async throws {
+        actor Gate {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+            func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+        }
+        let gate = Gate()
+        let done = reply([])
+        let a = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await a.requests.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        await chat.send("Trim the pause")
+        #expect(chat.agentChangeReason == AgentChatViewModel.agentRunningReason)
+
+        // One Stop (#112): the running request stops, its follower waits saved behind Run on, and the picker is free.
+        chat.stop()
+        await gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(await a.requests.count == 1)
+        #expect(chat.agentChangeReason == nil)
+        #expect(chat.queueRunOn != nil)
+        #expect(chat.queuedBubbles.map(\.text) == ["Trim the pause"])
+    }
+
     @Test func aModeChosenBeforeTheThreadExistsIsTheNewThreadsMode() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([])]))
         defer { editor.close() }
