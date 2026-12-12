@@ -596,6 +596,45 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.agentChat.disabledReason != "Choose a model for LM Studio in Settings › AI.")
     }
 
+    @Test func blankLocalModelBlocksSendBeforeTheFirstProbeAnswers() async throws {
+        let connector = ScriptedConnector(id: .lmstudio, replies: [.object(["say": .string("Ready"), "calls": .array([]), "done": .bool(true)])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        #expect(editor.app.detectedConnectorStatus[ConnectorID.lmstudio.rawValue] == nil)
+        editor.agentChat.draft = "Tighten the opening"
+        #expect(editor.agentChat.disabledReason == "Choose a model for LM Studio in Settings › AI.")
+
+        await editor.agentChat.submitDraft()
+
+        #expect(editor.agentChat.draft == "Tighten the opening")
+        #expect(await connector.requests.isEmpty)
+        #expect(editor.project.agentThread?.turns.isEmpty ?? true)
+    }
+
+    @Test func choosingAModelAfterANoModelsRefusalReenablesSend() async throws {
+        let server = ChatServerStatus(.noModels)
+        let connector = ScriptedConnector(id: .lmstudio, script: [], availability: { await server.value })
+        await connector.append(.object(["say": .string("Ready"), "calls": .array([]), "done": .bool(true)]))
+        let editor = try open(connector)
+        defer { editor.close() }
+        editor.app.set("llm.model.lmstudio", .string("first-chat"))
+        editor.agentChat.draft = "Tighten the opening"
+        await editor.agentChat.submitDraft()
+        #expect(editor.agentChat.status == .unavailable(.noModels))
+        #expect(editor.agentChat.disabledReason == "Choose a model for LM Studio in Settings › AI.")
+
+        await server.set(.ready)
+        editor.app.set("llm.model.lmstudio", .string("second-chat"))
+
+        #expect(editor.agentChat.disabledReason == nil)
+        editor.agentChat.draft = "Tighten the opening"
+        #expect(editor.agentChat.draftReason == nil)
+        await editor.agentChat.submitDraft()
+        let sent = await connector.requests
+        #expect(sent.count == 1)
+        #expect(editor.project.agentThread?.turns.last?.model == "second-chat")
+    }
+
     @Test func localConnectorAskClaudeFocusesChatWithWordsClipAndRange() throws {
         let editor = try open(ScriptedConnector(id: .ollama, replies: []))
         defer { editor.close() }
@@ -2573,4 +2612,11 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.map(\.request.text) == ["Start", "Queued separately"])
         #expect(chat.draft.isEmpty)
     }
+}
+
+/// A local server whose status the test changes, as when a model finishes loading.
+private actor ChatServerStatus {
+    private(set) var value: ConnectorStatus
+    init(_ value: ConnectorStatus) { self.value = value }
+    func set(_ value: ConnectorStatus) { self.value = value }
 }
