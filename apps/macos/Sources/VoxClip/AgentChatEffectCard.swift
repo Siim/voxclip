@@ -216,7 +216,7 @@ extension AgentChatViewModel {
 
     @ViewBuilder private var actions: some View {
         let blocked = card.actionReason
-        let unavailable = chat.publishReason(to: "edit effects")
+        let unavailable: String? = chat.publishReason(to: "edit effects")
             ?? (!chat.editor.capabilities.edit ? "This project can't be edited." : nil)
         let scope: ExportTarget = card.clipID.map(ExportTarget.clip) ?? .fullEdit
         let playReason = blocked ?? chat.editor.recordingRenderReason(for: scope) ?? chat.editor.playbackRecordingHold ??

@@ -38,7 +38,7 @@ extension AgentChatViewModel {
                 let excerpt = words[start...min(end, start + 7)].map(\.text).joined(separator: " ")
                 return "Part \(offset + 1) · \(durationLabel(words[start].start))–\(durationLabel(words[end].end)) · \(part.takeReason ?? excerpt)"
             }
-            let editReason = publishReason(to: "change this proposal") ?? (editor.capabilities.edit ? nil : "This project can't be edited.")
+            let editReason: String? = publishReason(to: "change this proposal") ?? (editor.capabilities.edit ? nil : "This project can't be edited.")
             return .init(id: clip.id, title: title, meta: "\(durationLabel(duration)) · \(aspect) · \(parts) · \(state)",
                          verdict: verdict, outline: outline,
                          spokenLabel: "Clip \(number), \(clip.title ?? "Untitled clip"), \(SidebarStyle.spokenDuration(duration)), \(aspect), \(parts), \(state), \(verdict)",
