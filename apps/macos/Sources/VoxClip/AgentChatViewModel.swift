@@ -477,8 +477,7 @@ import VoxClipMedia
     }
 
     func providerReason(_ provider: ProviderChoice) -> String? {
-        optionReason ?? localChatReason(provider) ?? modelReason(provider)
-            ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+        optionReason ?? localChatReason(provider) ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
     }
 
     func billing(_ provider: ProviderChoice) -> String {
@@ -525,30 +524,17 @@ import VoxClipMedia
             return "Choose a chat connector in Settings › AI. Find Clips still uses \(editor.app.harnessModelName(provider))."
         }
         if let reason = localChatReason(provider) { return reason }
-        if let reason = modelReason(provider) { return reason }
-        if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
-        if case .unavailable(let refusal) = self.status, !(refusal == .noModels && session?.model != editor.app.effectiveModel(for: provider)) {
-            // A model change clears only the model-specific refusal; an endpoint failure stays until a fresh probe answers.
-            return connectorReason(refusal, provider: provider)
+        if let id = ConnectorID(rawValue: provider.id), AgentChatSession.needsModel(id, model: editor.app.effectiveModel(for: provider)) {
+            // A local server with no model selected can't chat, whatever its probe says; Send stays off and the draft stays.
+            return connectorReason(.noModels, provider: provider)
         }
+        if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
+        if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
         return nil
-    }
-
-    /// What the composer's status probe answers for: the provider, its model and its effective endpoint, so choosing a
-    /// model or a server re-probes, and committing the address already in use does not.
-    var statusRefreshKey: String? {
-        provider.map { editor.app.connectorEndpoint($0) + "\n" + editor.app.effectiveModel(for: $0) }
     }
 
     static func supports(_ provider: ProviderChoice) -> Bool {
         [ConnectorID.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains { $0.rawValue == provider.id }
-    }
-
-    /// A local server with no model selected can't chat, whatever its probe says; the session's preflight refuses it the
-    /// same way. Showing it on Send keeps the draft.
-    private func modelReason(_ provider: ProviderChoice) -> String? {
-        guard let id = ConnectorID(rawValue: provider.id), AgentChatSession.needsModel(id, model: editor.app.effectiveModel(for: provider)) else { return nil }
-        return connectorReason(.noModels, provider: provider)
     }
 
     private func localChatReason(_ provider: ProviderChoice) -> String? {

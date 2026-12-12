@@ -198,25 +198,14 @@ extension ProviderChoice {
         guard provider.privacy == "localServer" else { return nil }
         return LocalServerAddress.remoteHost(string("llm.baseUrl.\(provider.id)", fallback: provider.baseUrl ?? ""))
     }
-    /// The endpoint a connector probe answers for: the provider, its CLI path and its server address, an unset address
-    /// read as the catalog default exactly as `connector(_:)` reads it.
-    func connectorEndpoint(_ provider: ProviderChoice) -> String {
-        [provider.id, string("llm.cliPath.\(provider.id)"), string("llm.baseUrl.\(provider.id)", fallback: provider.baseUrl ?? "")]
-            .joined(separator: "\n")
-    }
-
     func connectorStatus(_ provider: ProviderChoice, using supplied: (any LLMConnector)? = nil) async -> ConnectorStatus? {
         guard supplied != nil || !Self.isTestSession || connectorOverride != nil else { return nil }
         let path = string("llm.cliPath.\(provider.id)")
-        let endpoint = connectorEndpoint(provider)
         let connector = supplied ?? connector(provider.id)
         var result = await connector.status()
-        var method: String?
-        if provider.group == "cli" { method = await connector.knownCLIAuthMethod() }
-        // A cancelled probe, or one whose endpoint changed while it ran, answers for nothing current: it never reaches
-        // the cache, so an older probe finishing last can't overwrite a newer one.
-        guard !Task.isCancelled, endpoint == connectorEndpoint(provider) else { return nil }
         if provider.group == "cli" {
+            let method = await connector.knownCLIAuthMethod()
+            guard !Task.isCancelled, path == string("llm.cliPath.\(provider.id)") else { return nil }
             knownCLIAuthMethods[provider.id + ":" + path] = result == .ready ? provider.detectedBillingMethod(method) : nil
             if result == .ready && knownCLIAuthMethods[provider.id + ":" + path] == nil { result = .cliSignedOut }
         }
