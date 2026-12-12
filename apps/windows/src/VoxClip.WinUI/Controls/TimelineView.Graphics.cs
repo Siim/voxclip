@@ -35,12 +35,15 @@ public sealed partial class TimelineView
     private readonly Dictionary<string, double> joinTextWidths = [];
     private readonly Dictionary<string, bool> allTracksByProject = [];
     /// <summary>Each drawn closed cut's Narrator target by the cut it names (G17), so focus survives a redraw.</summary>
-    private readonly Dictionary<double, TextBlock> seamTargets = [];
-    private IReadOnlyList<TimelineJoinGraphic> storyJoins = [];
+    private readonly TimelineKeyedTargets<double, TextBlock> seamTargets = new();
+    /// <summary>The story's joins and their ink, kept while the story, axis and parts stay the same (K4).</summary>
+    private readonly TimelineJoinCache joinCache = new();
     private IReadOnlyList<TimelineJoinPlace> joinPlaces = [];
     private int joinLines = 1;
     private object? hatchKey;
-    private object? inkKey;
+
+    /// <summary>The story's joins on this axis.</summary>
+    private TimelineJoinIndex StoryJoins => joinCache.Index;
 
     private void InitializeTimelineGraphics()
     {
@@ -101,7 +104,7 @@ public sealed partial class TimelineView
     }
 
     /// <summary>The join row while the story has a join on this axis, with a line for each row of controls (G3, G11).</summary>
-    private double JoinRowHeight => storyJoins.Count > 0 ? TimelineMarksLayout.JoinRowHeightFor(joinLines) : 0;
+    private double JoinRowHeight => StoryJoins.Joins.Count > 0 ? TimelineMarksLayout.JoinRowHeightFor(joinLines) : 0;
 
     /// <summary>The story's joins on the axis, from the parts the edit keeps (G11), and their controls in
     /// <paramref name="window"/> (G3, G9, G16). Runs before the lanes are measured, since the row's lines set its height.</summary>
@@ -109,16 +112,20 @@ public sealed partial class TimelineView
     {
         if (story is null || model?.ActiveClip?.Parts is not { Count: > 1 } parts)
         {
-            storyJoins = []; joinPlaces = []; joinLines = 1;
+            joinCache.Clear(); joinPlaces = []; joinLines = 1;
             return;
         }
-        var kept = new HashSet<int>();
-        foreach (var band in story.Bands(true)) kept.Add(band.Part.Number);
-        var bands = new List<(int, double)>();
-        foreach (var band in story.Bands(Edited)) bands.Add((band.Part.Number, band.Range.Start));
-        storyJoins = TimelineMarksLayout.Joins(parts, bands, kept);
+        var active = story;
+        var joins = joinCache.Joins(active, Edited, parts, () =>
+        {
+            var kept = new HashSet<int>();
+            foreach (var band in active.Bands(true)) kept.Add(band.Part.Number);
+            var bands = new List<(int, double)>();
+            foreach (var band in active.Bands(Edited)) bands.Add((band.Part.Number, band.Range.Start));
+            return TimelineMarksLayout.Joins(parts, bands, kept);
+        });
         var speech = TimelineMarksLayout.Speech(CultureInfo.CurrentCulture);
-        (joinPlaces, joinLines) = TimelineMarksLayout.PlanJoins(storyJoins, window, width, speech, MeasureJoinText);
+        (joinPlaces, joinLines) = TimelineMarksLayout.PlanJoins(joins, window, width, speech, MeasureJoinText);
     }
 
     /// <summary>A join label's width at the button's font, measured once per text and never from a collapsed button (G8).</summary>
@@ -141,7 +148,7 @@ public sealed partial class TimelineView
         Canvas.SetTop(joinHeaderName, metrics.JoinTop + 8);
         joinHeaderId.Foreground = Brush("VcTextSecondaryBrush");
         joinHeaderName.Foreground = Brush("VcTextTertiaryBrush");
-        var marks = TimelineMarksLayout.Build(storyJoins, rendered, width, Edited ? [] : tile.Gaps);
+        var marks = TimelineMarksLayout.Build(StoryJoins, rendered, width, Edited ? [] : tile.Gaps);
         var theme = ThemeKey;
         var hatches = (tile, metrics.VideoTop, metrics.VideoHeight, metrics.AudioTop, metrics.AudioHeight, theme);
         if (!Equals(hatchKey, hatches))
@@ -149,10 +156,9 @@ public sealed partial class TimelineView
             hatchKey = hatches;
             DrawHatches(marks.Hatches);
         }
-        var inks = (rendered, width, metrics.VideoTop, metrics.AudioTop, metrics.AudioHeight, storyJoins, theme);
-        if (!Equals(inkKey, inks))
+        // The same view of the same joins keeps its ink (K4).
+        if (joinCache.NeedsInk((rendered, width, metrics.VideoTop, metrics.AudioTop, metrics.AudioHeight, StoryJoins, theme)))
         {
-            inkKey = inks;
             var lines = new List<(double X, double Y)[]>();
             foreach (var ramp in marks.Ramps) lines.AddRange(TimelineMarksLayout.RampLines(ramp.Lower, ramp.Upper, ramp.Transition, metrics.VideoTop, metrics.VideoHeight));
             foreach (var step in marks.Steps) lines.AddRange(TimelineMarksLayout.StepLines(step.Picture, step.Voice, metrics.AudioTop, metrics.AudioHeight));
@@ -188,30 +194,24 @@ public sealed partial class TimelineView
     private void DrawSeamTargets(double width, TimelineMediaTile tile)
     {
         var seams = Edited ? TimelineMarksLayout.Seams(tile.Pieces, rendered, width, TimelineMarksLayout.Speech(CultureInfo.CurrentCulture)) : [];
-        var shown = new HashSet<double>();
         var top = metrics.VideoTop;
         var height = metrics.AudioTop + metrics.AudioHeight - top;
+        seamTargets.Update(seams.Select(seam => seam.Key).ToHashSet(), _ =>
+        {
+            var target = new TextBlock { Text = "" };
+            AutomationProperties.SetAccessibilityView(target, AccessibilityView.Content);
+            seamNames.Children.Add(target);
+            return target;
+        }, target => seamNames.Children.Remove(target));
         foreach (var (key, x, label) in seams)
         {
-            shown.Add(key);
-            if (!seamTargets.TryGetValue(key, out var target))
-            {
-                target = new TextBlock { Text = "" };
-                AutomationProperties.SetAccessibilityView(target, AccessibilityView.Content);
-                seamTargets.Add(key, target);
-                seamNames.Children.Add(target);
-            }
+            var target = seamTargets.Targets[key];
             var span = TimelineGraphics.HitSpan(x, 0);
             target.Width = span.End - span.Start;
             target.Height = Math.Max(0, height);
             AutomationProperties.SetName(target, label);
             Canvas.SetLeft(target, span.Start);
             Canvas.SetTop(target, top);
-        }
-        foreach (var key in seamTargets.Keys.Where(key => !shown.Contains(key)).ToArray())
-        {
-            seamNames.Children.Remove(seamTargets[key]);
-            seamTargets.Remove(key);
         }
     }
 
@@ -235,7 +235,8 @@ public sealed partial class TimelineView
         }
         var top = TimelineLayout.OverviewHeight + TimelineLayout.RulerHeight;
         var bottom = metrics.MusicTop + metrics.MusicHeight;
-        var range = TimelineMarksLayout.Range(lower + .75, upper - .75, width, top + .75, bottom - .75);
+        // The bracket strokes sit 0.75 epx inside the range's true ends; which ends show is read from the true ends (K10).
+        var range = TimelineMarksLayout.Range(lower, upper, width, top, bottom, .75);
         rangeWash.Visibility = rangeBrackets.Visibility = rangeBracketHalo.Visibility = Visibility.Visible;
         rangeWash.Fill = Brush("VcTintWashBrush");
         var washLeft = Math.Clamp(lower, 0, width);
@@ -256,7 +257,7 @@ public sealed partial class TimelineView
     /// theme changes, since the glyph holds a resolved brush (G15).</summary>
     private void SetJoinContent(Button button, TimelineJoinGraphic join, string text)
     {
-        var key = text + "|" + ThemeKey;
+        var key = TimelineMarksLayout.JoinContentKey(text, ThemeKey);
         if (button.Tag is string shown && shown == key) return;
         button.Tag = key;
         IReadOnlyList<(double X, double Y)[]> lines = join.Transition != JoinTransition.Cut
@@ -268,7 +269,8 @@ public sealed partial class TimelineView
             Data = Geometry(Segments(lines), true), Stroke = Brush("VcTextPrimaryBrush"), StrokeThickness = 1.5,
             Width = 18, Height = 12, VerticalAlignment = VerticalAlignment.Center
         };
-        var label = new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        // A control bounded by a narrow lane ends its text with an ellipsis rather than running over (K9).
+        var label = new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         content.Children.Add(glyph);
         content.Children.Add(label);

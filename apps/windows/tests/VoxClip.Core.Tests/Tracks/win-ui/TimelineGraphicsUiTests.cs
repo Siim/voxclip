@@ -54,7 +54,7 @@ public sealed class TimelineGraphicsUiTests
             new("p4", "g", "h", Transition: JoinTransition.DipBlack, TransitionSeconds: .6)];
         TimelineJoinGraphic[] joins = [TimelineMarksLayout.Join(parts, 2, 6)!, TimelineMarksLayout.Join(parts, 3, 12)!, TimelineMarksLayout.Join(parts, 4, 18)!];
         var window = new TimelineWindow(0, 20);
-        var marks = TimelineMarksLayout.Build(joins, window, 1000, []);
+        var marks = TimelineMarksLayout.Build(new(joins), window, 1000, []);
         Assert.Equal(2, marks.Steps.Count);
         Assert.Equal(300, marks.Steps[0].Picture, 6);
         Assert.Equal(280, marks.Steps[0].Voice, 6);
@@ -105,7 +105,7 @@ public sealed class TimelineGraphicsUiTests
             var tile = new TimelineTileCache().Get(plan, silent, new TimelineWindow(0, 10), width, true);
             Assert.Empty(tile.Peaks);
             Assert.Equal(2, tile.Baseline.Length);
-            Assert.All(tile.Baseline, line => Assert.True(line.Y == 14.5 && line.Height == 1 && line.Width > 0));
+            Assert.All(tile.Baseline, line => Assert.True(line.Y == TimelineGraphics.ZeroLine(30, 1, 0).Y && line.Height == 1 && line.Width > 0));
             Assert.Empty(tile.Capsules);
         }
         TimeRange[] words = [new(1, 1.8), new(2, 2.8), new(6, 6.8)];
@@ -130,7 +130,8 @@ public sealed class TimelineGraphicsUiTests
         Assert.Equal(marks.Count, tile.Seams.Length);
         Assert.True(marks.Count < 4);
         Assert.Equal(2 * marks.Count, tile.SeamEdges.Length);
-        Assert.Equal(marks.Select(mark => mark.X - 2), tile.Seams.Select(seam => seam.X));
+        // Each coral on whole pixels of the default 1x placement (K6).
+        Assert.Equal(marks.Select(mark => TimelineGraphics.SeamStrokes(mark.X, 1, 0).Coral.Start), tile.Seams.Select(seam => seam.X));
         Assert.Equal(marks.Select(mark => mark.Cut.Time), TimelineMarksLayout.Seams(tile.Pieces, window, 100).Select(seam => seam.Key));
     }
 
@@ -170,7 +171,7 @@ public sealed class TimelineGraphicsUiTests
         TimelineJoinGraphic[] joins = [new(parts[1], 1, 6), new(parts[2], 2, 6.4)];
         static double Measure(string text) => text.Length * 7;
         var speech = TimelineSpeech.English;
-        var (places, lines) = TimelineMarksLayout.PlanJoins(joins, new TimelineWindow(0, 20), 400, speech, Measure);
+        var (places, lines) = TimelineMarksLayout.PlanJoins(new(joins), new TimelineWindow(0, 20), 400, speech, Measure);
         Assert.Equal(2, places.Count);
         Assert.Equal("J · 0.4 s → Part 2", places[0].Text);
         Assert.Equal("J-cut, voice leads by 0.4 s into Part 2", places[0].Spoken);
@@ -181,7 +182,7 @@ public sealed class TimelineGraphicsUiTests
         var full = TimelineMarksLayout.JoinButtonWidth(Measure(joins[0].RowLabel));
         foreach (var start in new[] { -20d, 7d, 0d })
         {
-            var (shown, _) = TimelineMarksLayout.PlanJoins([joins[0]], new TimelineWindow(start, start + 20), 400, speech, Measure);
+            var (shown, _) = TimelineMarksLayout.PlanJoins(new([joins[0]]), new TimelineWindow(start, start + 20), 400, speech, Measure);
             if (start != 0) Assert.Empty(shown);
             else Assert.Equal(full, Assert.Single(shown).Slot.Width);
         }
@@ -205,10 +206,10 @@ public sealed class TimelineGraphicsUiTests
     {
         ClipPart[] parts = [new("p1", "a", "b"), new("p2", "c", "d", AudioOffsetSeconds: 1), new("p3", "e", "f", Transition: JoinTransition.Dissolve, TransitionSeconds: .5)];
         TimelineJoinGraphic[] joins = [new(parts[1], 1, 6), new(parts[2], 2, 30)];
-        var marks = TimelineMarksLayout.Build(joins, new TimelineWindow(6.5, 10), 350, []);
+        var marks = TimelineMarksLayout.Build(new(joins), new TimelineWindow(6.5, 10), 350, []);
         Assert.Single(marks.Steps);
         Assert.Empty(marks.Ramps);
-        Assert.Empty(TimelineMarksLayout.Build(joins, new TimelineWindow(7.5, 10), 250, []).Steps);
+        Assert.Empty(TimelineMarksLayout.Build(new(joins), new TimelineWindow(7.5, 10), 250, []).Steps);
     }
 
     /// <summary>G19 and G10: an empty Words row is a strip until All tracks; the text follows the user's number format.</summary>
@@ -231,11 +232,151 @@ public sealed class TimelineGraphicsUiTests
         var plan = new EditPlan(100, 1000, [new(200, 320)], [new(0, 200), new(320, 500)], 380, []);
         var tile = new TimelineTileCache().Get(plan, null, new TimelineWindow(0, 5), 500, false);
         Assert.NotEmpty(tile.Gaps);
-        var marks = TimelineMarksLayout.Build([], new TimelineWindow(0, 5), 500, tile.Gaps);
+        var marks = TimelineMarksLayout.Build(TimelineJoinIndex.Empty, new TimelineWindow(0, 5), 500, tile.Gaps);
         Assert.Equal(tile.Gaps.Select(gap => (gap.X, gap.X + gap.Width)), marks.Hatches);
         var stripes = TimelineMarksLayout.HatchStripes(100, 130, 10, 30);
         Assert.NotEmpty(stripes);
         Assert.All(stripes, stripe => Assert.True(stripe.X1 >= 100 - 1e-9 && stripe.X2 <= 130 + 1e-9));
+    }
+
+    /// <summary>K4: an unchanged 300-join story keeps its join index and its ink across redraws, and a view on one join reads and
+    /// measures only that join.</summary>
+    [Fact]
+    public void ARedrawReusesTheStoryJoinsAndReadsOnlyTheJoinsInView()
+    {
+        var parts = Enumerable.Range(0, 301).Select(n => new ClipPart($"p{n}", "a", "b", AudioOffsetSeconds: -.4)).ToArray();
+        var builds = 0;
+        IReadOnlyList<TimelineJoinGraphic> Build()
+        {
+            builds++;
+            return Enumerable.Range(1, 300).Select(n => new TimelineJoinGraphic(parts[n], n, n * 4.0)).ToArray();
+        }
+        var story = new object();
+        var cache = new TimelineJoinCache();
+        var index = cache.Joins(story, true, parts, Build);
+        Assert.Same(index, cache.Joins(story, true, parts, Build));
+        Assert.Same(index, cache.Joins(story, true, [.. parts], Build));
+        Assert.Equal(1, builds);
+        var window = new TimelineWindow(399, 401);
+        var measured = 0;
+        var (places, _) = TimelineMarksLayout.PlanJoins(index, window, 500, TimelineSpeech.English, text => { measured++; return text.Length * 7.0; });
+        Assert.Single(places);
+        Assert.Equal(3, measured);
+        Assert.Single(TimelineMarksLayout.Build(index, window, 500, []).Steps);
+        Assert.True(index.Near(new(window.Start, window.End)).Count <= 3);
+        Assert.True(cache.NeedsInk((window, 500.0, index, "Light")));
+        Assert.False(cache.NeedsInk((window, 500.0, index, "Light")), "an unchanged redraw keeps its ink");
+        Assert.True(cache.NeedsInk((new TimelineWindow(400, 402), 500.0, index, "Light")));
+        Assert.NotSame(index, cache.Joins(story, false, parts, Build));
+        Assert.Equal(2, builds);
+    }
+
+    /// <summary>K5: with no waveform, a two-second view of an uncut hour builds capsules only for the words in it, the ones
+    /// crossing its edges included, drawn whole.</summary>
+    [Fact]
+    public void MissingWaveformCapsulesAreBuiltOnlyForTheView()
+    {
+        var plan = new EditPlan(100, 360_000, [], [new MediaInterval(0, 360_000)], 360_000, []);
+        var words = Enumerable.Range(0, 7200).Select(n => new TimeRange(n * .5 + .2, n * .5 + .6)).ToArray();
+        var tile = new TimelineTileCache().Get(plan, null, new TimelineWindow(100, 102), 1000, true, words: words);
+        Assert.Equal(5, tile.Capsules.Length);
+        Assert.Equal(-150 + 2, tile.Capsules[0].X, 6);
+        Assert.Equal(1050 - 2, tile.Capsules[^1].X + tile.Capsules[^1].Width, 6);
+    }
+
+    /// <summary>K6: at a fractional display scale and offset, the tile's seams and zero line sit on whole device pixels.</summary>
+    [Theory]
+    [InlineData(1.25, .3, .6)]
+    [InlineData(1.5, 0, .25)]
+    [InlineData(2, .5, 0)]
+    public void SeamsAndTheZeroLineFillWholeDevicePixels(double scale, double left, double top)
+    {
+        var plan = new EditPlan(100, 1000, [new MediaInterval(400, 500)], [new MediaInterval(0, 400), new MediaInterval(500, 1000)], 900, []);
+        var pixels = TimelinePixels.At(scale, left, top, 120.4, 44);
+        static bool Whole(double device) => Math.Abs(device - Math.Round(device)) < 1e-6;
+        var silent = TimelineWaveform.Create(Enumerable.Repeat(0f, 200).ToArray(), .05, TestContext.Current.CancellationToken);
+        var tile = new TimelineTileCache().Get(plan, silent, new TimelineWindow(.13, 9.13), 900.7, true, pixels: pixels);
+        Assert.NotEmpty(tile.Seams);
+        foreach (var mark in tile.Seams.Concat(tile.SeamEdges))
+            Assert.True(Whole(mark.X * scale + pixels.Left) && Whole((mark.X + mark.Width) * scale + pixels.Left), $"{mark} at {scale}");
+        Assert.NotEmpty(tile.Baseline);
+        foreach (var line in tile.Baseline)
+        {
+            // The band is scaled to A1's 44 epx and placed at its top.
+            double Device(double band) => band * 44 / 30 * scale + pixels.AudioTop;
+            Assert.True(Whole(Device(line.Y)) && Whole(Device(line.Y + line.Height)), $"{line} at {scale}");
+        }
+    }
+
+    /// <summary>K9: a join whose texts are wider than the lane takes the longest that fits, and when none fits is bounded by
+    /// the lane.</summary>
+    [Fact]
+    public void ANarrowLaneShowsTheLongestJoinTextThatFits()
+    {
+        var part = new ClipPart("p2", "a", "b", Transition: JoinTransition.DipBlack, TransitionSeconds: .6, AudioOffsetSeconds: -.2);
+        var joins = new TimelineJoinIndex([new TimelineJoinGraphic(part, 1, 5)]);
+        static double Measure(string text) => text.Length * 7.0;
+        var speech = TimelineSpeech.English;
+        foreach (var (width, text) in new[] { (500.0, "Dip to black · 0.6 s, J · 0.2 s → Part 2"), (300.0, "Dip to black · 0.6 s, J · 0.2 s"), (120.0, "J"), (40.0, "J") })
+        {
+            var (places, _) = TimelineMarksLayout.PlanJoins(joins, new TimelineWindow(0, 10), width, speech, Measure);
+            var place = Assert.Single(places);
+            Assert.Equal(text, place.Text);
+            Assert.True(place.Slot.Left >= 0 && place.Slot.Left + place.Slot.Width <= width && place.Slot.Width >= TimelineGraphics.MinimumHitTarget, $"{width}: {place.Slot}");
+        }
+    }
+
+    /// <summary>K10: whether a bracket shows is read from the range's true ends, with the production inset; a narrow range
+    /// never crosses its own brackets.</summary>
+    [Fact]
+    public void BracketInsetsNeverMakeAFalseEnd()
+    {
+        Assert.Single(TimelineMarksLayout.Range(-.5, 100, 400, 0, 50, .75).Brackets);
+        Assert.Single(TimelineMarksLayout.Range(300, 400.5, 400, 0, 50, .75).Brackets);
+        Assert.Empty(TimelineMarksLayout.Range(-1000, 5000, 400, 0, 50, .75).Brackets);
+        var narrow = TimelineMarksLayout.Range(10, 11.2, 400, 0, 50, .75).Brackets;
+        Assert.Equal(2, narrow.Count);
+        Assert.True(narrow[0][1].X <= narrow[1][1].X && narrow[0][0].X >= narrow[0][1].X && narrow[1][0].X <= narrow[1][1].X);
+    }
+
+    /// <summary>K11: V1's seams lie over the populated filmstrip, which lies over the video pieces.</summary>
+    [Fact]
+    public void SeamsStackOverThePicture()
+    {
+        var layers = TimelineMarksLayout.LaneLayers.ToList();
+        Assert.True(layers.IndexOf("video") >= 0 && layers.IndexOf("filmstrip") > layers.IndexOf("video"));
+        Assert.True(layers.IndexOf("videoSeams") > layers.IndexOf("filmstrip"));
+    }
+
+    /// <summary>K11: a join control's content is rebuilt when the theme or contrast scheme changes, and only then.</summary>
+    [Fact]
+    public void AJoinsContentFollowsTheTheme()
+    {
+        Assert.NotEqual(TimelineMarksLayout.JoinContentKey("J · 0.4 s", "Light"), TimelineMarksLayout.JoinContentKey("J · 0.4 s", "Dark"));
+        Assert.NotEqual(TimelineMarksLayout.JoinContentKey("J · 0.4 s", "Dark"), TimelineMarksLayout.JoinContentKey("J · 0.4 s", "HighContrast:Aquatic"));
+        Assert.Equal(TimelineMarksLayout.JoinContentKey("J · 0.4 s", "Dark"), TimelineMarksLayout.JoinContentKey("J · 0.4 s", "Dark"));
+    }
+
+    /// <summary>K11: a seam's Narrator target is the same object on every redraw while its cut stays in view.</summary>
+    [Fact]
+    public void SeamTargetsSurviveRedraws()
+    {
+        var plan = new EditPlan(100, 1000, [new MediaInterval(200, 210), new MediaInterval(400, 410)], [new MediaInterval(0, 200), new MediaInterval(210, 400), new MediaInterval(410, 1000)], 980, []);
+        var pieces = new TimelinePieces(new RenderTimeline.Legacy(plan));
+        var targets = new TimelineKeyedTargets<double, object>();
+        var removed = new List<object>();
+        void Redraw(TimelineWindow window) =>
+            targets.Update(TimelineMarksLayout.Seams(pieces, window, 500).Select(seam => seam.Key).ToHashSet(), _ => new object(), removed.Add);
+        Redraw(new(0, 5));
+        Assert.Equal(2, targets.Targets.Count);
+        var key = targets.Targets.Keys.Max();
+        var second = targets.Targets[key];
+        Redraw(new(0, 5));
+        Assert.Same(second, targets.Targets[key]);
+        Redraw(new(2.5, 7.5));
+        Assert.Same(second, targets.Targets[key]);
+        Assert.Single(targets.Targets);
+        Assert.Single(removed);
     }
 }
 #endif

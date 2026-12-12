@@ -334,9 +334,13 @@ public sealed partial class TimelineView : UserControl
         videoDrawing.Children.Add(mediaPaths[8]); videoDrawing.Children.Add(mediaPaths[9]);
         videoSeamDrawing.RenderTransform = videoSeamTransform;
         videoSeamDrawing.Children.Add(videoSeamEdges); videoSeamDrawing.Children.Add(videoSeams);
-        // V1's seams over the thumbnails, as on the Mac, so a cut stays visible across the picture (G7).
-        laneDrawing.Children.Add(videoDrawing); laneDrawing.Children.Add(filmstrip); laneDrawing.Children.Add(videoSeamDrawing); laneDrawing.Children.Add(audioDrawing);
-        laneDrawing.Children.Add(videoName); laneDrawing.Children.Add(storyLane); laneDrawing.Children.Add(wordTicks);
+        // V1's seams over the thumbnails, as on the Mac, so a cut stays visible across the picture (G7, K11).
+        var laneLayers = new Dictionary<string, UIElement>
+        {
+            ["video"] = videoDrawing, ["filmstrip"] = filmstrip, ["videoSeams"] = videoSeamDrawing, ["audio"] = audioDrawing,
+            ["videoName"] = videoName, ["story"] = storyLane, ["wordTicks"] = wordTicks
+        };
+        foreach (var layer in TimelineMarksLayout.LaneLayers) laneDrawing.Children.Add(laneLayers[layer]);
         foreach (var image in thumbnails) filmstrip.Children.Add(image);
         foreach (var label in ticks) { label.FontFamily = time.FontFamily; rulerLabels.Children.Add(label); }
         foreach (var cue in cueBlocks) captions.Children.Add(cue);
@@ -411,8 +415,15 @@ public sealed partial class TimelineView : UserControl
             UpdateViewport();
             if (fraction >= 1) { animation.Stop(); Draw(); }
         };
-        Loaded += (_, _) => { if (!disposed) { Ui.EffectsChanged -= EffectsChanged; Ui.EffectsChanged += EffectsChanged; Draw(); } };
-        Unloaded += (_, _) => { animation.Stop(); StopWorkerShimmer(); CancelTrim(); EndTimelineCapture(); ResetItemAudio(); ClearFilmstrip(); Ui.EffectsChanged -= EffectsChanged; };
+        Loaded += (_, _) =>
+        {
+            if (disposed) return;
+            Ui.EffectsChanged -= EffectsChanged; Ui.EffectsChanged += EffectsChanged;
+            // A move to a display with another scale redraws, so seams stay on whole device pixels (K6).
+            if (XamlRoot is { } root) { root.Changed -= XamlRootChanged; root.Changed += XamlRootChanged; }
+            Draw();
+        };
+        Unloaded += (_, _) => { animation.Stop(); StopWorkerShimmer(); CancelTrim(); EndTimelineCapture(); ResetItemAudio(); ClearFilmstrip(); Ui.EffectsChanged -= EffectsChanged; if (XamlRoot is { } root) root.Changed -= XamlRootChanged; };
         ApplyBrushes();
     }
 
@@ -956,7 +967,7 @@ public sealed partial class TimelineView : UserControl
         laneDrawing.Visibility = renderingBlocked || model.IsReadOnly ? Visibility.Collapsed : Visibility.Visible;
         rendered = animation.IsEnabled ? new(Math.Min(view.Start, animationEnd.Start), Math.Max(view.End, animationEnd.End)) : view;
         scene.Build(model, plan, rendered, [], width, Edited, story);
-        var tile = scene.Tiles.Get(plan, envelope, rendered, width, Edited, story, KeptWords(), GuardGaps());
+        var tile = scene.Tiles.Get(plan, envelope, rendered, width, Edited, story, KeptWords(), GuardGaps(), DevicePixels());
         var data = MediaGeometry(tile);
         var namedPiece = tile.Video.FirstOrDefault(piece => piece.Width >= 60);
         videoName.Visibility = namedPiece.Width >= 60 && metrics.VideoHeight > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1008,6 +1019,18 @@ public sealed partial class TimelineView : UserControl
         PreferredPanelHeightChanged?.Invoke(this, height);
     }
     /// <summary>The kept words in take time while there is no waveform, for A1's capsules (G2); kept per edit state.</summary>
+    private void XamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => Draw();
+
+    /// <summary>Where the lanes land in device pixels (K6): the display's scale and the canvas origin's fraction of a pixel, so the
+    /// tiles snap seams and the zero line in device space.</summary>
+    private TimelinePixels DevicePixels()
+    {
+        if (canvas.XamlRoot is not { } root) return TimelinePixels.Logical;
+        var scale = root.RasterizationScale;
+        var origin = canvas.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+        return TimelinePixels.At(scale, origin.X * scale, origin.Y * scale, metrics.AudioTop, metrics.AudioHeight);
+    }
+
     private IReadOnlyList<TimeRange>? KeptWords()
     {
         if (envelope is not null || model?.State is not { } state) return null;

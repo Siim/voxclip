@@ -48,31 +48,30 @@ internal static class TimelineMarksLayout
     /// side and its border.</summary>
     internal static double JoinButtonWidth(double text) => Math.Ceiling(text) + 18 + 4 + 12 + 2;
 
-    /// <summary>The join controls in view (G3, G9, G16): each centred on its picture edit on the first line of the join row it
-    /// clears, naming its incoming part unless only its short text clears a line. <paramref name="measure"/> gives a text's
-    /// width, so a control never takes its size from a button that was collapsed (G8). Returns the places and the row's
-    /// lines.</summary>
-    internal static (IReadOnlyList<TimelineJoinPlace> Places, int Lines) PlanJoins(IReadOnlyList<TimelineJoinGraphic> joins, TimelineWindow window,
+    /// <summary>The join controls in view (G3, G9, G16, K9): each centred on its picture edit on the first line of the join row it
+    /// clears, with the longest of its texts that fits the lane ("J · 0.4 s → Part 2", "J · 0.4 s", "J"). Reads only the joins
+    /// with an edit in <paramref name="window"/> (K4). <paramref name="measure"/> gives a text's width, so a control never takes
+    /// its size from a button that was collapsed (G8). Returns the places and the row's lines.</summary>
+    internal static (IReadOnlyList<TimelineJoinPlace> Places, int Lines) PlanJoins(TimelineJoinIndex joins, TimelineWindow window,
         double width, TimelineSpeech speech, Func<string, double> measure)
     {
-        var shown = new List<(TimelineJoinGraphic Join, string Full, string Brief)>();
+        var shown = new List<(TimelineJoinGraphic Join, string[] Texts)>();
         var controls = new List<TimelineJoinControl>();
-        foreach (var join in joins)
+        foreach (var join in joins.Edits(new(window.Start, window.End)))
         {
             var x = window.X(join.PictureTime, width);
             if (x < 0 || x > width) continue;
-            var full = join.Row(speech);
-            var brief = join.Compact(speech);
-            shown.Add((join, full, brief));
-            controls.Add(new(x, [JoinButtonWidth(measure(full)), JoinButtonWidth(measure(brief))]));
+            string[] texts = [join.Row(speech), join.Compact(speech), join.Minimal(speech)];
+            shown.Add((join, texts));
+            controls.Add(new(x, Array.ConvertAll(texts, text => JoinButtonWidth(measure(text)))));
         }
         var slots = TimelineGraphics.JoinRow(controls, width);
         var places = new List<TimelineJoinPlace>(slots.Count);
         var lines = 1;
         for (var index = 0; index < slots.Count; index++)
         {
-            var (join, full, brief) = shown[index];
-            places.Add(new(join, slots[index], slots[index].Text > 0 ? brief : full, join.Spoken(speech)));
+            var (join, texts) = shown[index];
+            places.Add(new(join, slots[index], texts[Math.Min(slots[index].Text, texts.Length - 1)], join.Spoken(speech)));
             lines = Math.Max(lines, slots[index].Line + 1);
         }
         return (places, lines);
@@ -97,15 +96,14 @@ internal static class TimelineMarksLayout
         parts is not null && partNumber >= 2 && partNumber <= parts.Count ? new(parts[partNumber - 1], partNumber - 1, edit) : null;
 
     /// <summary>The steps, ramps and hatch spans in lane epx for <paramref name="window"/> across <paramref name="width"/>.</summary>
-    internal static TimelineMarks Build(IReadOnlyList<TimelineJoinGraphic> joins, TimelineWindow window, double width, IReadOnlyList<TimelineMark> gaps)
+    internal static TimelineMarks Build(TimelineJoinIndex joins, TimelineWindow window, double width, IReadOnlyList<TimelineMark> gaps)
     {
         var pointsPerSecond = width / window.Duration;
         var steps = new List<(double, double)>();
         var ramps = new List<(double, double, JoinTransition)>();
-        foreach (var join in joins)
+        // Only marks that reach the view (G16, K4): an edge can stay in view after its edit leaves.
+        foreach (var join in joins.Marks(new(window.Start, window.End)))
         {
-            // Only marks that reach the view (G16): an edge can stay in view after its edit leaves.
-            if (join.Extent.End < window.Start || join.Extent.Start > window.End) continue;
             var x = join.Xs(window.Start, pointsPerSecond);
             if (join.AudioOffset != 0) steps.Add((x.Picture, x.Voice));
             if (x.Ramp is { } ramp) ramps.Add((ramp.Start, ramp.End, join.Transition));
@@ -135,17 +133,31 @@ internal static class TimelineMarksLayout
         return seams;
     }
 
-    /// <summary>The selected range at its true lane x (G4): the wash clipped to the lane, and a bracket only at an end in view,
-    /// each with a 6 epx tick inward at the top and the bottom (at most half the range).</summary>
+    /// <summary>The selected range at its true lane x (G4, K10): the wash clipped to the lane, and a bracket only at an end in
+    /// view, each with a 6 epx tick inward at the top and the bottom (at most half the range). Whether an end shows is read from
+    /// its true x; its stroke then sits <paramref name="inset"/> inside it, at most half the range, so a narrow range never
+    /// crosses its own brackets.</summary>
     internal static (double WashLeft, double WashRight, IReadOnlyList<(double X, double Y)[]> Brackets) Range(double left, double right, double width,
-        double top, double bottom)
+        double top, double bottom, double inset = 0)
     {
-        var tick = Math.Min(6, (right - left) / 2);
+        var pad = Math.Min(inset, Math.Max(0, right - left) / 2);
+        var lower = left + pad;
+        var upper = right - pad;
+        top += inset; bottom -= inset;
+        var tick = Math.Max(0, Math.Min(6, (upper - lower) / 2));
         var brackets = new List<(double X, double Y)[]>();
-        if (left >= 0 && left <= width) brackets.Add([(left + tick, top), (left, top), (left, bottom), (left + tick, bottom)]);
-        if (right >= 0 && right <= width) brackets.Add([(right - tick, top), (right, top), (right, bottom), (right - tick, bottom)]);
+        if (left >= 0 && left <= width) brackets.Add([(lower + tick, top), (lower, top), (lower, bottom), (lower + tick, bottom)]);
+        if (right >= 0 && right <= width) brackets.Add([(upper - tick, top), (upper, top), (upper, bottom), (upper - tick, bottom)]);
         return (Math.Clamp(left, 0, width), Math.Clamp(right, 0, width), brackets);
     }
+
+    /// <summary>The order of V1's and A1's layers, bottom first: V1's seams over the populated filmstrip, as on the Mac, so a cut
+    /// stays visible across the picture (G7, K11).</summary>
+    internal static IReadOnlyList<string> LaneLayers { get; } = ["video", "filmstrip", "videoSeams", "audio", "videoName", "story", "wordTicks"];
+
+    /// <summary>What a join control's content is built from (G15, K11): its text and the theme, since its glyph holds a resolved
+    /// brush, so a theme or contrast change rebuilds it.</summary>
+    internal static string JoinContentKey(string text, string theme) => text + "|" + theme;
 
     /// <summary>A join's stepped edge on a lane: the picture's from the top to the middle, across, and the voice's to the
     /// bottom.</summary>

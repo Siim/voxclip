@@ -16,6 +16,24 @@ internal sealed record TimelineMediaTile(TimelinePieces Pieces, TimelineMark[] V
     internal TimelineMark[] Capsules { get; init; } = [];
 }
 
+/// <summary>Where the lanes land in device pixels (H1, K6): pixels per epx, the device x of lane x 0, the device y of A1's top
+/// edge (each kept only to its fraction of a pixel, which is all that moves the snap) and A1's height in epx. Seams and the
+/// zero line are placed in device space from these, so they fill whole pixels at any display scale.</summary>
+internal readonly record struct TimelinePixels(double Scale, double Left, double AudioTop, double AudioHeight)
+{
+    /// <summary>1 pixel per epx at whole-pixel offsets, with A1 as tall as the tile's band.</summary>
+    internal static TimelinePixels Logical { get; } = new(1, 0, 0, 30);
+
+    /// <summary>The placement at <paramref name="scale"/> with the lane's origin at device (<paramref name="left"/>,
+    /// <paramref name="top"/>) and A1 <paramref name="audioTop"/> epx down it.</summary>
+    internal static TimelinePixels At(double scale, double left, double top, double audioTop, double audioHeight)
+    {
+        if (!(scale > 0)) scale = 1;
+        static double Fraction(double device) => device - Math.Floor(device);
+        return new(scale, Fraction(left), Fraction(top + audioTop * scale), audioHeight > 0 ? audioHeight : 30);
+    }
+}
+
 /// <summary>Native geometry belongs to one visual. Share cached marks, but create a geometry for each path owner.</summary>
 internal sealed class TimelineMediaGeometry<T>
 {
@@ -43,7 +61,7 @@ internal sealed class TimelineTileCache
 {
     internal const int Capacity = 8;
     private readonly record struct Key(EditPlan Plan, TimelineWaveform? Waveform, TimelineWindow View, double Width, bool Edited, TimelineStory? Story,
-        IReadOnlyList<TimeRange>? Words, IReadOnlyList<TimeRange>? GuardGaps);
+        IReadOnlyList<TimeRange>? Words, IReadOnlyList<TimeRange>? GuardGaps, TimelinePixels Pixels);
     private readonly LinkedList<(Key Key, TimelineMediaTile Tile)> entries = new();
     private EditPlan? piecePlan;
     private TimelinePieces pieces = new([]);
@@ -52,11 +70,12 @@ internal sealed class TimelineTileCache
     internal void Clear() { entries.Clear(); piecePlan = null; pieces = new([]); }
     /// <summary>The tile for <paramref name="window"/>. <paramref name="words"/>: the kept words in take time, drawn as capsules
     /// while there is no waveform. <paramref name="guardGaps"/>: the gaps between recordings in take time, which hold no take
-    /// and so are never a removed range (G12).</summary>
+    /// and so are never a removed range (G12). <paramref name="pixels"/>: where the lanes land in device pixels (K6).</summary>
     internal TimelineMediaTile Get(EditPlan plan, TimelineWaveform? waveform, TimelineWindow window, double width, bool edited, TimelineStory? story = null,
-        IReadOnlyList<TimeRange>? words = null, IReadOnlyList<TimeRange>? guardGaps = null)
+        IReadOnlyList<TimeRange>? words = null, IReadOnlyList<TimeRange>? guardGaps = null, TimelinePixels? pixels = null)
     {
-        var key = new Key(plan, waveform, window, width, edited, story, words, guardGaps);
+        var device = pixels ?? TimelinePixels.Logical;
+        var key = new Key(plan, waveform, window, width, edited, story, words, guardGaps, device);
         for (var node = entries.First; node is not null; node = node.Next)
             if (ReferenceEquals(node.Value.Key.Plan, plan) && node.Value.Key == key)
             {
@@ -76,6 +95,9 @@ internal sealed class TimelineTileCache
         var tilePieces = story is null ? pieces : edited ? story.EditedPieces : story.OpenPieces;
         var axis = edited || story is not null ? TimelineAxis.Edited : TimelineAxis.Source;
         var visible = tilePieces.Indices(new(window.Start, window.End), axis);
+        // The tile's 30-unit band is scaled to A1's height, so the zero line is placed in A1's epx and then in band units.
+        var zero = TimelineGraphics.ZeroLine(device.AudioHeight, device.Scale, device.AudioTop);
+        var band = 30 / device.AudioHeight;
         var column = Math.Max(1, width / 2048);
         for (var index = visible.Start.Value; index < visible.End.Value; index++)
         {
@@ -86,9 +108,15 @@ internal sealed class TimelineTileCache
             if (right <= left) continue;
             video.Add(new(left, 0, right - left, 30));
             var scale = (piece.Source.End - piece.Source.Start) / (range.End - range.Start);
-            // The zero line under a measured piece, so true silence is flat on it; with no waveform, its kept words (G2).
-            if (waveform is not null && right - left >= 3) baseline.Add(new(left + 1, 14.5, right - left - 2, 1));
-            if (waveform is null && words is not null) Capsules(piece.Source, range, scale);
+            // The zero line under a measured piece on whole device rows (H1, K6), so true silence is flat on it; with no waveform,
+            // its kept words in view (G2, K5): the piece's visible part, mapped to take time through its speed.
+            if (waveform is not null && right - left >= 3) baseline.Add(new(left + 1, zero.Y * band, right - left - 2, zero.Height * band));
+            if (waveform is null && words is not null)
+            {
+                var shownStart = Math.Max(range.Start, window.Start);
+                var shownEnd = Math.Min(range.End, window.End);
+                Capsules(piece.Source, range, scale, piece.Source.Start + (shownStart - range.Start) * scale, piece.Source.Start + (shownEnd - range.Start) * scale);
+            }
             Wave(left, right, piece.Source.Start - range.Start * scale, peaks, core, scale);
         }
         // Closed cuts: a 2 epx coral seam ending at the cut between 1 epx rules (issue #136, G14), only those the shared rule
@@ -96,9 +124,11 @@ internal sealed class TimelineTileCache
         if (edited)
             foreach (var mark in TimelineGraphics.SeamMarks(tilePieces, window.Start, width / window.Duration, width))
             {
-                seams.Add(new(mark.X - 2, 0, 2, 30));
-                seamEdges.Add(new(mark.X - 3, 0, 1, 30));
-                seamEdges.Add(new(mark.X, 0, 1, 30));
+                // On whole device pixels at any scale (K6).
+                var stroke = TimelineGraphics.SeamStrokes(mark.X, device.Scale, device.Left);
+                seams.Add(new(stroke.Coral.Start, 0, stroke.Coral.End - stroke.Coral.Start, 30));
+                seamEdges.Add(new(stroke.LeftRule.Start, 0, stroke.LeftRule.End - stroke.LeftRule.Start, 30));
+                seamEdges.Add(new(stroke.RightRule.Start, 0, stroke.RightRule.End - stroke.RightRule.Start, 30));
             }
         if (!edited && story is not null)
         {
@@ -131,16 +161,17 @@ internal sealed class TimelineTileCache
                 Wave(left, right, 0, ghostPeaks, ghostCore);
             }
         }
-        void Capsules(TimeRange source, TimeRange range, double scale)
+        // The words between take times shownStart and shownEnd, each drawn whole within its piece.
+        void Capsules(TimeRange source, TimeRange range, double scale, double shownStart, double shownEnd)
         {
-            if (words is null) return;
+            if (words is null || shownEnd <= shownStart) return;
             var low = 0; var high = words.Count;
             while (low < high)
             {
                 var middle = low + (high - low) / 2;
-                if (words[middle].End <= source.Start) low = middle + 1; else high = middle;
+                if (words[middle].End <= shownStart) low = middle + 1; else high = middle;
             }
-            for (var index = low; index < words.Count && words[index].Start < source.End; index++)
+            for (var index = low; index < words.Count && words[index].Start < shownEnd; index++)
             {
                 var start = Math.Max(source.Start, words[index].Start);
                 var end = Math.Min(source.End, words[index].End);
