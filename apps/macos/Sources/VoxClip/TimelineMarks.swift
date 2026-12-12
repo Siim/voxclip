@@ -20,6 +20,8 @@ struct TimelineLaneMarks: Equatable {
     var hatches: [ClosedRange<CGFloat>] = []
     var steps: [Step] = []
     var ramps: [Ramp] = []
+    /// The closed cuts the lane draws on Edited, in lane points: the canvas's shared selection (G18, L2).
+    var cuts: [CGFloat] = []
 
     /// Stripes 2 pt wide across, one every 6 pt, over a 16% fill (design §5.2, cut word range).
     static let hatchPeriod: CGFloat = 6

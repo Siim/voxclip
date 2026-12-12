@@ -203,14 +203,8 @@ import VoxClipCore
             drag = .scrub
             model.seekTimeline(time(point).clamped(to: canvas.content.displayRange), on: model.timelineAxis, exact: true)
         } else if event.clickCount == 2, point.y >= canvas.rulerRow.maxY {
-            // On Edited only a drawn seam restores, and only the cut it names (G18).
-            if model.timelineAxis == .edited {
-                if let seam = canvas.seamMark(at: point) {
-                    model.restoreCut(at: seam.cut.time, on: .edited, tolerance: 0.5 / canvas.viewport.ptPerSecond)
-                }
-            } else {
-                model.restoreCut(at: time(point), on: model.timelineAxis, tolerance: Double(TimelineMetrics.seamReach) / canvas.viewport.ptPerSecond)
-            }
+            // Only an open V1 or A1 row restores, and only the cut drawn there (G18, K2, L1).
+            canvas.restoreCut(at: point)
         } else if event.modifierFlags.contains(.shift), model.timelineActionRange != nil {
             // ⇧-click extends the range or the words to here on release: by frame with Snapping off (or ⌥), else by word.
             rememberDragSelection()

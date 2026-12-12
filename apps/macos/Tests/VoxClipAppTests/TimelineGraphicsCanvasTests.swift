@@ -421,6 +421,35 @@ private actor GraphicsTestSettings: SettingsStore {
         #expect(model.project.edits.cutWordIds.isEmpty, "the open A1 row restores the seam it shows")
     }
 
+    /// L1: Source follows the same rule. A double-click on a collapsed strip right above a cut word restores nothing;
+    /// in the open V1 row over the same word it restores.
+    @Test func aDoubleClickOnACollapsedSourceStripRestoresNothing() throws {
+        var project = try project()
+        project.edits.cutWordIds = ["t14"]
+        let title = ClipEffect(id: "l1-title", clipId: "clip-1", kind: .title, start: 13, end: 16, text: "Title", position: .top)
+        project.clipEffects = [title]
+        let model = editor(try app(), project: project)
+        model.showsCuts = true
+        let (canvas, window) = windowed(model)
+        defer { window.close(); canvas.tearDown(); model.close() }
+        canvas.renderContent()
+        canvas.layout()
+        #expect(canvas.content.axis == .source)
+        let word = try #require(model.words.first { $0.id == "t14" })
+        let time: Double = model.timelineTime(source: (word.start + word.end) / 2, on: .source)
+        let x: CGFloat = canvas.headerWidth + CGFloat(canvas.viewport.x(time))
+        let sliver = canvas.convert(canvas.effects.frame, from: canvas.trackClip)
+        #expect(canvas.trackRows[TimelineItemLane.titles.index].height == 10 && sliver.height == 10)
+        func doubleClick(_ point: NSPoint) throws {
+            canvas.mouseDown(with: try mouse(.leftMouseDown, point, in: canvas, clicks: 2))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, point, in: canvas, clicks: 2))
+        }
+        try doubleClick(NSPoint(x: x, y: sliver.midY))
+        #expect(model.project.edits.cutWordIds == ["t14"], "a collapsed Source strip restores nothing")
+        try doubleClick(NSPoint(x: x, y: canvas.trackRows[TimelineItemLane.video.index].y + 8))
+        #expect(model.project.edits.cutWordIds.isEmpty, "the open V1 row restores the cut word under the pointer")
+    }
+
     /// K7: a pan never hands one join's control to another: the surviving control is the same one and opens its own part.
     @Test func aPanKeepsEachJoinsOwnControl() throws {
         let model = editor(try app(), project: try storyProject())
@@ -485,6 +514,95 @@ private actor GraphicsTestSettings: SettingsStore {
         #expect(fragment.rect.minY >= canvas.trackClip.frame.minY - 0.5 && fragment.rect.maxY <= canvas.trackClip.frame.maxY + 0.5,
                 "\(fragment.rect) in \(canvas.trackClip.frame)")
         #expect(canvas.itemAXElements[id] != nil, "still in VoiceOver's tree")
+    }
+
+    /// L8: at a zoom where the view spans under a second, revealing a collapsed item from VoiceOver keeps the item in view
+    /// and in VoiceOver's tree: the lead-in before it never exceeds the view.
+    @Test func revealingACollapsedItemAtHighZoomKeepsItInView() throws {
+        var project = try project()
+        let sound = ClipEffect(id: "l8-sound", clipId: "clip-1", kind: .sound, start: 13, end: 15,
+                               sound: .init(source: .bundled, id: "pop", durationSeconds: 16, title: "Pop", license: "cc0"))
+        project.clipEffects = [sound]
+        let model = editor(try app(), project: project)
+        let (canvas, window) = windowed(model)
+        defer { window.close(); canvas.tearDown(); model.close() }
+        canvas.renderContent()
+        canvas.layout()
+        let id = TimelineItemID.effect(sound.id)
+        let display = try #require(canvas.content.items.first { $0.item.id == id })
+        let start: Double = try #require(display.ranges.first).start
+        canvas.auditViewport(TimelineViewport(axis: .edited, ptPerSecond: 1_200, origin: start + 0.5, width: canvas.viewport.width))
+        #expect(canvas.viewport.width / 1_200 < 1 && canvas.trackRows[TimelineItemLane.sounds.index].height == 10)
+        let element = try #require(canvas.itemAXElements[id])
+        #expect(element.accessibilityPerformIncrement())
+        canvas.apply()
+        #expect(model.timelineItemSelection == [id])
+        let fragment = canvas.itemFragments.first { $0.display.item.id == id }
+        #expect(fragment != nil, "the revealed sound stays in view: \(canvas.viewport.visible)")
+        #expect(canvas.itemAXElements[id] != nil, "still in VoiceOver's tree")
+    }
+
+    /// L6: a reflow that moves the focused join control out of the tracks hands focus to the timeline, as a removal does
+    /// (K7), never to another control.
+    @Test func aJoinControlAReflowHidesHandsFocusToTheTimeline() throws {
+        var project = try project()
+        let parts = [ClipPart(id: "p1", startWordId: "t10", endWordId: "t29"),
+                     ClipPart(id: "p2", startWordId: "t30", endWordId: "t30", audioOffsetSeconds: -0.4),
+                     ClipPart(id: "p3", startWordId: "t31", endWordId: "t50", transition: .dissolve, transitionSeconds: 0.5)]
+        let clip = ClipRange(id: "story", startWordId: "t10", endWordId: "t50", parts: parts, kind: .story)
+        project.edits = ProjectEdits(clips: [clip], activeClipId: clip.id)
+        let model = editor(try app(), project: project)
+        let (canvas, window) = windowed(model)
+        defer { window.close(); canvas.tearDown(); model.close() }
+        canvas.renderContent()
+        canvas.layout()
+        let joins = canvas.content.joins.sorted { $0.pictureTime < $1.pictureTime }
+        #expect(joins.count == 2)
+        func buttons() -> [NSButton] {
+            (canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSButton }.filter { $0 !== canvas.allTracksToggle }
+        }
+        func view(_ origin: Double) {
+            canvas.auditViewport(TimelineViewport(axis: .edited, ptPerSecond: 30, origin: origin, width: canvas.viewport.width))
+        }
+        // With both joins in view they crowd onto two lines; the tracks end just past the first line.
+        view(joins[0].pictureTime - 0.5)
+        #expect(canvas.joinLines == 2)
+        let row = try #require(canvas.joinRow)
+        let firstLine: CGFloat = row.y - canvas.rulerRow.maxY + 1 + CGFloat(TimelineGraphics.minimumHitTarget)
+        let chrome: CGFloat = canvas.bounds.height - canvas.trackClip.frame.height
+        window.setContentSize(NSSize(width: 1056, height: firstLine + 0.5 + chrome))
+        canvas.layout()
+        // Part 3 alone in view, on the first line, focused.
+        view(joins[0].pictureTime + 0.05)
+        let third = try #require(buttons().first { $0.accessibilityLabel()?.hasSuffix("Part 3") == true })
+        #expect(buttons().count == 1 && !third.isHidden)
+        #expect(window.makeFirstResponder(third) && window.firstResponder === third)
+        // Panning back brings Part 2 in ahead of it, which moves Part 3 to the second line, out of the tracks.
+        view(joins[0].pictureTime - 0.5)
+        #expect(third.isHidden && third.superview != nil, "Part 3 keeps its control, hidden")
+        #expect(window.firstResponder === canvas, "focus goes back to the timeline, not \(String(describing: window.firstResponder))")
+    }
+
+    /// L3: where lane y runs against device y with a fractional translation, as a lane draws, the zero line fills whole
+    /// device pixel rows.
+    @Test func theZeroLineFillsWholeRowsInAFlippedContext() throws {
+        let width = 8, height = 56
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        // Lane y 0 at device y 55.25, lane y growing against device y (d = -1.25), as in a bitmap or layer context.
+        context.translateBy(x: 0, y: 0.75)
+        context.scaleBy(x: 1.25, y: 1.25)
+        let device = TimelineAudioLane.device(context)
+        let line = TimelineAudioLane.zeroLine(height: 44, device: device)
+        context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: line.y, width: CGFloat(width), height: line.height))
+        let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let rows: [Int] = (0..<height).map { Int(bytes[$0 * width * 4 + 4 * 4]) }
+        #expect(rows.allSatisfy { $0 == 0 || $0 == 255 }, "no blended rows: \(rows.filter { $0 != 0 })")
+        #expect(rows.filter { $0 == 255 }.count == 1, "one whole row at 1.25x")
     }
 
     /// K9: in a lane too narrow for a join's full text, its control shows the longest text that fits and never runs past

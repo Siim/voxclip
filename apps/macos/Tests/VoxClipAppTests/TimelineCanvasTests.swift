@@ -2082,8 +2082,15 @@ private actor TimelineTestSettings: SettingsStore {
         lane.frame = NSRect(x: 0, y: 0, width: 1056, height: 44)
         lane.state = TimelineAudioLane.State(viewport: TimelineViewport(axis: .edited, ptPerSecond: 20, origin: -1, width: 944),
                                              pieces: TimelinePieces(pieces), waveform: WaveformData(fine: [Float](repeating: 0.05, count: 1_000)), takeLength: 10)
+        lane.marks = TimelineLaneMarks(cuts: sharedCuts(lane.state.pieces, lane.state.viewport, header: lane.headerWidth))
         lane.layer?.displayIfNeeded()
         return (lane, window)
+    }
+
+    /// The closed cuts the canvas hands a lane to draw: the shared rule's selection (G18, L2), in lane points.
+    private func sharedCuts(_ pieces: TimelinePieces, _ viewport: TimelineViewport, header: CGFloat) -> [CGFloat] {
+        TimelineGraphics.seamMarks(pieces, origin: viewport.origin, pointsPerSecond: viewport.ptPerSecond, width: viewport.width)
+            .map { header + CGFloat($0.x) }
     }
 
     /// The lane point a cut falls inside is one column, drawn once: the pieces either side
@@ -2420,6 +2427,7 @@ private actor TimelineTestSettings: SettingsStore {
         lane.state = .init(viewport: .init(axis: .edited, ptPerSecond: 30, origin: 0, width: 388), pieces: TimelinePieces([
             TimelinePiece(source: 10..<13, edited: 0..<3), TimelinePiece(source: 14..<15, edited: 3..<4)
         ]), takeLength: 30)
+        lane.marks = TimelineLaneMarks(cuts: sharedCuts(lane.state.pieces, lane.state.viewport, header: lane.headerWidth))
         _ = try Pixels(lane)
         #expect(lane.names == 1)
         #expect(lane.seams == [202])
