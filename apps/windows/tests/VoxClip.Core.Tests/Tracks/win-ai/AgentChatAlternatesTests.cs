@@ -1175,30 +1175,38 @@ public sealed class AgentChatAlternatesTests
         Assert.DoesNotContain(held.Connector.Requests, request => request.Instruction.Contains("Keep the pause after it.", StringComparison.Ordinal));
     }
 
-    /// <summary>#114 XM4: only a request accepted after the question, with nothing else running or waiting, answers it. A
-    /// message queued while an answer was checked never carries the question, even after that answer is stopped.</summary>
+    /// <summary>#114 XM4, W2: only a request accepted after the question, with nothing else running or waiting, answers it.
+    /// A message queued while an answer was checked is quoted back when that answer is stopped, so nothing waits in an idle
+    /// session: the card can answer again, and a typed answer carries the question.</summary>
     [Fact]
-    public async Task ARequestQueuedBehindAnAnswerNeverCarriesTheQuestion()
+    public async Task AStoppedAnswerQuotesBackTheMessageQueuedBehindIt()
     {
         var section = Section("answerAfterChange");
         var cancellation = TestContext.Current.CancellationToken;
-        var gated = Gated(new[] { section["question"] }.Concat(section["answerReplies"]!.AsArray()).Append(Done("Shorter now.")), 0);
+        var gated = Gated(new[] { section["question"] }.Concat(section["answerReplies"]!.AsArray()), 0);
         var held = HeldCheck(gated.Script, call: 2);
-        var (session, _) = await AskAsync(section, held.Connector, gated.Entered, gated.Release);
+        var (session, notices) = await AskAsync(section, held.Connector, gated.Entered, gated.Release);
+        var open = session.OpenQuestion;
+        Assert.NotNull(open);
         var answering = session.SendAsync(new AgentRequest(section["answer"]!.GetValue<string>(), []), cancellation);
         await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         try
         {
             await session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
+            Assert.True(session.HasWaitingRequests);
             session.Stop();
         }
         finally { held.Release.TrySetResult(); }
         await answering.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal([AgentChatSession.NotSentNotice(["Make it shorter."])], notices);
+        Assert.False(session.HasWaitingRequests);
+        Assert.Equal(open, session.OpenQuestion);
 
         await session.SendAsync(new AgentRequest("Result", []), cancellation);
-        Assert.Equal(3, held.Connector.Requests.Count);
-        Assert.Contains("Make it shorter.", held.Connector.Requests[1].Instruction, StringComparison.Ordinal);
-        Assert.DoesNotContain(held.Connector.Requests.Skip(1), request => request.Instruction.Contains("You asked:", StringComparison.Ordinal));
+        Assert.Equal(2, held.Connector.Requests.Count);
+        var question = section["question"]!["question"]!["text"]!.GetValue<string>();
+        Assert.Contains(AgentChatSession.AnswerMessage(question, "Result"), held.Connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(held.Connector.Requests, request => request.Instruction.Contains("Make it shorter.", StringComparison.Ordinal));
     }
 
     /// <summary>#114 V10: a refused revision that then asks a question says why on its turn, as a finished turn does.</summary>
@@ -1244,6 +1252,94 @@ public sealed class AgentChatAlternatesTests
         Assert.Same(firstQuestion, session.Questions[AgentChatSession.TurnKey.Of(first)]);
         Assert.Equal("Louder?", session.Questions[AgentChatSession.TurnKey.Of(second)].Text);
         Assert.Equal(AgentChatSession.TurnKey.Of(second), session.OpenQuestion?.Turn);
+    }
+
+    /// <summary>#114 W5: a card needs the project's copy of its turn to have ended with the question. A restored snapshot
+    /// holding the same turn stopped before it asked has no open question, and the next send carries none.</summary>
+    [Fact]
+    public async Task ARestoredCopyOfTheTurnFromBeforeItAskedHasNoQuestion()
+    {
+        var section = Section("answerAfterChange");
+        var cancellation = TestContext.Current.CancellationToken;
+        var connector = new ScriptedConnector([section["question"]!.DeepClone(), Done("Added a warm bed.")]);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), cancellation);
+        Assert.NotNull(session.OpenQuestion);
+        var thread = session.Project.AgentThread!;
+        var asked = thread.Turns[^1];
+        var before = asked with { State = AgentTurnState.Stopped, CompletedAt = null, Summary = "" };
+        session.UpdateProject(session.Project with { AgentThread = thread with { Turns = [.. thread.Turns.SkipLast(1), before] } });
+        Assert.Equal(AgentChatSession.TurnKey.Of(asked), AgentChatSession.TurnKey.Of(before));
+        Assert.Null(session.OpenQuestion);
+        Assert.False(AgentChatSession.Ended(before, session.Questions[AgentChatSession.TurnKey.Of(asked)]));
+
+        await session.SendAsync(new AgentRequest("Add a warm music bed.", []), cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.DoesNotContain("You asked:", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+    }
+
+    /// <summary>Two steers promoted at a turn's end, then a third steered while the first of them ran (#114 W3). The task
+    /// is the whole drain.</summary>
+    private static async Task<(AgentChatSession Session, List<string> Notices, Task Running)> ThreeSteersAsync(ScriptedConnector connector,
+        TaskCompletionSource[] entered, TaskCompletionSource[] release)
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        var notices = new List<string>();
+        session.Notice = notices.Add;
+        var running = session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
+        try
+        {
+            await entered[0].Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            await session.SteerAsync(new AgentRequest("S1: use the first hook.", []), cancellation);
+            await session.SteerAsync(new AgentRequest("S2: keep the pause.", []), cancellation);
+            release[0].TrySetResult();
+            await entered[1].Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.Contains("S1: use the first hook.", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+            await session.SteerAsync(new AgentRequest("S3: louder.", []), cancellation);
+        }
+        finally
+        {
+            release[0].TrySetResult();
+            release[1].TrySetResult();
+        }
+        return (session, notices, running);
+    }
+
+    /// <summary>#114 W3: steers keep the order they were accepted in across promotion waves. With nothing stopped, S2 goes
+    /// out before S3.</summary>
+    [Fact]
+    public async Task SteersFromTwoPromotionWavesGoOutInTheOrderTheyWereAccepted()
+    {
+        var gated = GatedAt([Done("Tightened."), Done("Used it."), Done("Kept it."), Done("Louder.")], 0, 1);
+        var connector = new ScriptedConnector(gated.Script);
+        var (_, notices, running) = await ThreeSteersAsync(connector, gated.Entered, gated.Release);
+        await running.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(4, connector.Requests.Count);
+        Assert.Contains("S2: keep the pause.", connector.Requests[2].Instruction, StringComparison.Ordinal);
+        Assert.Contains("S3: louder.", connector.Requests[3].Instruction, StringComparison.Ordinal);
+        Assert.Empty(notices);
+    }
+
+    /// <summary>#114 W3: Stop at the next promoted steer's check quotes the waiting steers in the order they were
+    /// accepted.</summary>
+    [Fact]
+    public async Task StopAfterTwoPromotionWavesQuotesSteersInTheOrderTheyWereAccepted()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = GatedAt([Done("Tightened."), Done("Used it."), Done("Kept it."), Done("Louder.")], 0, 1);
+        var held = HeldCheck(gated.Script, call: 3);
+        var (session, notices, running) = await ThreeSteersAsync(held.Connector, gated.Entered, gated.Release);
+        try
+        {
+            await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            session.Stop();
+        }
+        finally { held.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal([AgentChatSession.NotSentNotice(["S2: keep the pause.", "S3: louder."])], notices);
+        Assert.Equal(2, held.Connector.Requests.Count);
+        Assert.False(session.HasWaitingRequests);
     }
 
     private static JsonNode Section(string name) =>

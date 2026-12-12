@@ -102,7 +102,7 @@ public sealed partial class AgentChatSession
     /// <summary>Requests waiting for a turn. A steer that didn't go out before its run ended waits here with the aimed row it
     /// recorded when it was accepted, for the steered revision's stale check. A request accepted while a question was open,
     /// with nothing else running or waiting, answers it (#114 round 9).</summary>
-    private Queue<(AgentRequest Request, bool StartsNewTurn, Steer? Steer, AskedQuestion? Answers)> queue = [];
+    private Queue<(AgentRequest Request, bool StartsNewTurn, Steer? Steer, AskedQuestion? Answers, int Order)> queue = [];
     private readonly List<Steer> steering = [];
     /// <summary>The steers taken for the request being prepared. They count as sent only when that request goes out
     /// (#114 Y5).</summary>
@@ -114,7 +114,10 @@ public sealed partial class AgentChatSession
     private Run? suspended;
     /// <summary>A steer that waited in the queue and now opens its own turn. Like any steer, it counts as sent only when that
     /// turn's request goes out (#114 Z7).</summary>
-    private AgentRequest? promoted;
+    private Steer? promoted;
+    /// <summary>How many requests and steers this session accepted: each takes the next number, so what is quoted back keeps
+    /// the order the creator gave it (#114 W2, W3).</summary>
+    private int accepted;
 
     /// <summary>A turn instance: its ID and its creation time in whole milliseconds, rounded as a save writes it. A turn
     /// that reuses an undone turn's ID is another turn (#114 V3).</summary>
@@ -130,9 +133,9 @@ public sealed partial class AgentChatSession
     /// <param name="Question">What it asked.</param>
     public sealed record AskedQuestion(TurnKey Turn, Question Question);
 
-    /// <summary>An accepted steer and its aimed row as it was then. The steered revision is checked against it: a row kept,
-    /// chosen or undone meanwhile makes the revision stale (#114 V3).</summary>
-    private sealed record Steer(AgentRequest Request, AgentChange? Row);
+    /// <summary>An accepted steer, its aimed row as it was then and when it was accepted. The steered revision is checked
+    /// against the row: a row kept, chosen or undone meanwhile makes the revision stale (#114 V3, W3).</summary>
+    private sealed record Steer(AgentRequest Request, AgentChange? Row, int Order);
 
     internal static AgentChange? AimedChange(AgentAim? aim, ClipProject project) =>
         aim is { Kind: AgentAimKind.Change, TurnId: { } turnId, ChangeId: { } changeId }
@@ -204,13 +207,22 @@ public sealed partial class AgentChatSession
     public IReadOnlyDictionary<TurnKey, Question> Questions => questions;
 
     /// <summary>The question the thread's latest turn ended with, if any: the next request answers it. Derived from the
-    /// project, so Undo, Revert or a reload that removes the turn closes it (#114 V3).</summary>
+    /// project, so Undo, Revert or a reload that removes the turn, or holds a version of it that didn't end with the
+    /// question, closes it (#114 V3, W5).</summary>
     public AskedQuestion? OpenQuestion =>
-        Project.AgentThread?.Turns.LastOrDefault() is { } last && questions.TryGetValue(TurnKey.Of(last), out var question)
+        Project.AgentThread?.Turns.LastOrDefault() is { } last && questions.TryGetValue(TurnKey.Of(last), out var question) && Ended(last, question)
             ? new(TurnKey.Of(last), question) : null;
 
-    /// <summary>A request is waiting in the queue: a question card can't be answered until it goes out (#114 V7).</summary>
-    public bool HasWaitingRequests => queue.Count > 0;
+    /// <summary>Whether the project's copy of a turn is the one that ended with <paramref name="question"/>: finished, with
+    /// the question in its saved summary. A restored snapshot from before the question, such as a stopped running copy, is
+    /// not (#114 W5). The cards only supply the answer options for a turn this confirms.</summary>
+    public static bool Ended(AgentTurn turn, Question question) =>
+        turn.CompletedAt is not null && turn.State is AgentTurnState.Pending or AgentTurnState.Kept or AgentTurnState.Undone
+        && turn.Summary.Contains(string.Concat(question.Text.Trim().EnumerateRunes().Take(600)), StringComparison.Ordinal);
+
+    /// <summary>A request waits to go out inside a live drain or behind a key approval: a question card can't be answered
+    /// until it goes out. A drain that stops leaves nothing queued (#114 V7, W2).</summary>
+    public bool HasWaitingRequests => queue.Count > 0 && (active || Status is SessionStatus.ApprovalRequired);
 
     /// <summary>A session built for another connector or model takes over the cards, keeping its own (#114 round 8, V6).</summary>
     public void Adopt(IReadOnlyDictionary<TurnKey, Question> cards)
@@ -232,17 +244,25 @@ public sealed partial class AgentChatSession
         // Accepted after the question with nothing else running or waiting, an ordinary request answers it. A skill, a style
         // kit or a new turn starts something else (#114 XM4).
         var answering = !active && queue.Count == 0 && !startsNewTurn && request.Skill is null && request.StyleKit is null;
-        queue.Enqueue((request, startsNewTurn, null, answering ? OpenQuestion : null));
+        queue.Enqueue((request, startsNewTurn, null, answering ? OpenQuestion : null, ++accepted));
         onAccepted?.Invoke();
         if (!active && Status is not SessionStatus.ApprovalRequired) await DrainAsync(ct);
     }
 
     /// <summary>The steers waiting in the queue to open their own turns, taken out of it in order; requests the creator
     /// queued stay (#114 Z3, V5).</summary>
-    private AgentRequest[] TakeWaitingSteers()
+    private (int Order, AgentRequest Request)[] TakeWaitingSteers()
     {
-        var waiting = queue.Where(item => item.Steer is not null).Select(item => item.Request).ToArray();
+        var waiting = queue.Where(item => item.Steer is not null).Select(item => (item.Order, item.Request)).ToArray();
         queue = new(queue.Where(item => item.Steer is null));
+        return waiting;
+    }
+
+    /// <summary>Everything still queued, steers and the creator's requests, taken out of it (#114 W2).</summary>
+    private (int Order, AgentRequest Request)[] TakeQueue()
+    {
+        var waiting = queue.Select(item => (item.Order, item.Request)).ToArray();
+        queue.Clear();
         return waiting;
     }
 
@@ -269,13 +289,15 @@ public sealed partial class AgentChatSession
 
     /// <summary>Records the steer's aimed row now, while the creator can still act on it, not when the steer goes out
     /// (#114 V3).</summary>
-    private void Accept(AgentRequest steer) => steering.Add(new(steer, AimedChange(steer.Aim, Project)));
+    private void Accept(AgentRequest steer) => steering.Add(new(steer, AimedChange(steer.Aim, Project), ++accepted));
 
     /// <summary>Drops the accepted steers that never went out, because their turn's preflight failed or the turn was stopped,
-    /// and quotes them once. They never go out with a later turn (#114 X1).</summary>
-    private void DropUnsent(IEnumerable<AgentRequest>? waiting = null)
+    /// with whatever else <paramref name="waiting"/> returns, and quotes them once in the order they were accepted. They
+    /// never go out with a later turn (#114 X1, W2, W3).</summary>
+    private void DropUnsent(IEnumerable<(int Order, AgentRequest Request)>? waiting = null)
     {
-        var texts = (waiting ?? []).Concat(preparing.Concat(steering).Select(steer => steer.Request)).Select(request => request.Text).ToArray();
+        var texts = (waiting ?? []).Concat(preparing.Concat(steering).Select(steer => (steer.Order, steer.Request)))
+            .OrderBy(item => item.Order).Select(item => item.Request.Text).ToArray();
         preparing.Clear();
         steering.Clear();
         if (texts.Length > 0) Notice?.Invoke(NotSentNotice(texts));
@@ -301,7 +323,7 @@ public sealed partial class AgentChatSession
         SetStatus(new SessionStatus.Idle());
         if (!allow)
         {
-            var waiting = queue.Where(item => item.Steer is not null).Select(item => item.Request).ToArray();
+            var waiting = TakeWaitingSteers();
             queue.Clear();
             DropUnsent(waiting);
             suspended = null;
@@ -323,12 +345,13 @@ public sealed partial class AgentChatSession
         OnChange?.Invoke();
         try
         {
-            // Nothing is sent: the steers accepted meanwhile, and those still waiting in the queue, are dropped and quoted
-            // once. An approval keeps them for after Allow (#114 X1, Y4, V5).
+            // Nothing is sent: the steers accepted meanwhile, and everything still waiting in the queue, are dropped and
+            // quoted once, so nothing is left queued in an idle session. An approval keeps them for after Allow
+            // (#114 X1, Y4, V5, W2).
             if (await PreflightOrStoppedAsync(ct) is { } blocker)
             {
                 if (blocker is SessionStatus.ApprovalRequired) DropUnsent();
-                else DropUnsent(TakeWaitingSteers());
+                else DropUnsent(TakeQueue());
                 if (blocker is SessionStatus.Stopped) suspended = null;
                 SetStatus(blocker);
                 return;
@@ -381,7 +404,7 @@ public sealed partial class AgentChatSession
                 var blocker = await PreflightOrStoppedAsync(ct);
                 if (blocker is SessionStatus.Stopped)
                 {
-                    DropHead();
+                    DropQueue();
                     SetPreflightStatus(new SessionStatus.Stopped());
                     break;
                 }
@@ -389,14 +412,14 @@ public sealed partial class AgentChatSession
                 {
                     // A turn that can't start sends none of the steers accepted for it (#114 X1).
                     if (blocker is SessionStatus.ApprovalRequired) DropUnsent();
-                    else DropHead();
+                    else DropQueue();
                     SetPreflightStatus(blocker);
                     break;
                 }
                 var next = queue.Dequeue();
                 // A steer that waited here opens its own turn; it counts as sent only when that turn's request goes out
                 // (#114 Z7).
-                promoted = next.Steer is null ? null : next.Request;
+                promoted = next.Steer;
                 var run = NewRun(next.Request, next.Steer);
                 // An answer carries its question, built from the project as it is now, while the question's turn is still
                 // the latest (#114 round 8, XM4).
@@ -411,12 +434,14 @@ public sealed partial class AgentChatSession
         }
     }
 
-    /// <summary>A request that won't start leaves the queue. A steer takes the steers still waiting with it, quoted once in
-    /// order; requests the creator queued stay (#114 X1, V5).</summary>
-    private void DropHead()
+    /// <summary>A drain that stops, or can't start for anything but an approval, sends nothing more. The request it checked
+    /// leaves the queue (a steer is quoted), and everything waiting behind it, steers and requests the creator queued, is
+    /// quoted back in the order it was accepted, so nothing is left queued in an idle session (#114 X1, V5, W2).</summary>
+    private void DropQueue()
     {
         var head = queue.Dequeue();
-        DropUnsent(head.Steer is null ? null : [head.Request, .. TakeWaitingSteers()]);
+        var rest = TakeQueue();
+        DropUnsent(head.Steer is null ? rest : [(head.Order, head.Request), .. rest]);
     }
 
     private async Task ExecuteAsync(Run run, CancellationToken ct)
@@ -574,13 +599,19 @@ public sealed partial class AgentChatSession
             var stopped = stopping || ct.IsCancellationRequested || Status is SessionStatus.Stopped;
             var unsentPromoted = promoted;
             promoted = null;
-            AgentRequest[] promotedUnsent = unsentPromoted is null ? [] : [unsentPromoted];
+            (int Order, AgentRequest Request)[] promotedUnsent = unsentPromoted is null ? [] : [(unsentPromoted.Order, unsentPromoted.Request)];
             if (Status is SessionStatus.Waiting || dropsUnsent || stopped) DropUnsent([.. promotedUnsent, .. TakeWaitingSteers()]);
             else
             {
-                if (unsentPromoted is not null) Notice?.Invoke(NotSentNotice([unsentPromoted.Text]));
+                if (unsentPromoted is not null) Notice?.Invoke(NotSentNotice([unsentPromoted.Request.Text]));
+                // Steers left over wait behind the steers already waiting, which were accepted before them, and ahead of the
+                // creator's queued requests (#114 Z7, W3).
                 if (preparing.Count + steering.Count > 0)
-                    queue = new(preparing.Concat(steering).Select(steer => (steer.Request, false, (Steer?)steer, (AskedQuestion?)null)).Concat(queue));
+                {
+                    var front = queue.TakeWhile(item => item.Steer is not null).ToArray();
+                    var leftover = preparing.Concat(steering).Select(steer => (steer.Request, false, (Steer?)steer, (AskedQuestion?)null, steer.Order));
+                    queue = new(front.Concat(leftover).Concat(queue.Skip(front.Length)));
+                }
                 preparing.Clear();
                 steering.Clear();
             }

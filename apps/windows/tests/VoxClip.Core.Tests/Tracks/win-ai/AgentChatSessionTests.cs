@@ -1814,7 +1814,9 @@ public sealed class AgentChatSessionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task StopDuringPreflightDropsOnlyTheInFlightRequest(bool ready)
+    /// <summary>#114 W2: Stop during a preflight, whatever the check then says, drops the request it checked and quotes back
+    /// what was queued behind it, so nothing is left queued in an idle session; the next send goes out alone.</summary>
+    public async Task StopDuringPreflightQuotesBackTheQueuedRequest(bool ready)
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1829,6 +1831,8 @@ public sealed class AgentChatSessionTests
             }
         };
         var session = Session(connector);
+        var notices = new List<string>();
+        session.Notice = notices.Add;
         var sending = session.SendAsync(new("First request", []), Cancellation);
         await entered.Task.WaitAsync(Cancellation);
         await session.SendAsync(new("Queued request", []), Cancellation);
@@ -1838,8 +1842,10 @@ public sealed class AgentChatSessionTests
 
         Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
         Assert.Empty(connector.Requests);
+        Assert.Equal([AgentChatSession.NotSentNotice(["Queued request"])], notices);
+        Assert.False(session.HasWaitingRequests);
         await session.SendAsync(new("Next request", []), Cancellation);
-        Assert.Equal(["Queued request", "Next request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+        Assert.Equal(["Next request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
     }
 
     [Fact]

@@ -1195,28 +1195,35 @@ import VoxClipTestSupport
         #expect(requests.contains { $0.instruction.contains("Keep the pause after it.") } == false)
     }
 
-    /// #114 XM4: only a request accepted after the question, with nothing else running or waiting, answers it. A message
-    /// queued while an answer was checked never carries the question, even after that answer is stopped.
-    @Test func aRequestQueuedBehindAnAnswerNeverCarriesTheQuestion() async throws {
+    /// #114 XM4, W2: only a request accepted after the question, with nothing else running or waiting, answers it. A message
+    /// queued while an answer was checked is quoted back when that answer is stopped, so nothing waits in an idle session:
+    /// the card can answer again, and a typed answer carries the question.
+    @Test func aStoppedAnswerQuotesBackTheMessageQueuedBehindIt() async throws {
         let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
         let availability = Availability()
-        let (session, connector, _, _, _) = try await askedQuestion(section, extraReplies: [done("Shorter now.")],
-                                                                    availability: { await availability.status() })
+        let (session, connector, notices, _, _) = try await askedQuestion(section, availability: { await availability.status() })
+        let open = try #require(session.openQuestion)
         let (checking, checkStarted) = AsyncStream<Void>.makeStream()
         let (checked, finishCheck) = AsyncStream<Void>.makeStream()
         await availability.holdNextCheck(entered: checkStarted, released: checked)
-        let answering = Task { await session.send(.init(text: try #require(section[ai: "answer"].aiString))) }
+        let answer = try #require(section[ai: "answer"].aiString)
+        let answering = Task { await session.send(.init(text: answer)) }
         for await _ in checking { break }
         await session.send(.init(text: "Make it shorter."))
+        #expect(session.hasWaitingRequests)
         session.stop()
         finishCheck.yield(())
-        try await answering.value
+        await answering.value
+        #expect(notices() == [AgentChatSession.notSentNotice(["Make it shorter."])])
+        #expect(!session.hasWaitingRequests)
+        #expect(session.openQuestion == open)
 
         await session.send(.init(text: "Result"))
         let requests = await connector.requests
-        #expect(requests.count == 3)
-        #expect(requests.dropFirst().first?.instruction.contains("Make it shorter.") == true)
-        #expect(requests.dropFirst().contains { $0.instruction.contains("You asked:") } == false)
+        #expect(requests.count == 2)
+        let question = try #require(section[ai: "question"][ai: "question"][ai: "text"].aiString)
+        #expect(requests.last?.instruction.contains(AgentChatSession.answerMessage(question: question, answer: "Result")) == true)
+        #expect(requests.contains { $0.instruction.contains("Make it shorter.") } == false)
     }
 
     /// #114 V10: a refused revision that then asks a question says why on its turn, as a finished turn does.
@@ -1256,5 +1263,107 @@ import VoxClipTestSupport
         #expect(session.questions[.init(first)] == firstQuestion)
         #expect(session.questions[.init(second)]?.text == "Louder?")
         #expect(session.openQuestion?.turn == .init(second))
+    }
+
+    /// #114 W1: a turn's key is its creation time rounded as the project writer rounds it, so a saved and reloaded copy of
+    /// the turn keeps its card, even a hair under half a millisecond.
+    @Test func aTurnKeyMatchesItsSavedCopyNearAHalfMillisecond() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let section = replay.answerAfterChange
+        let at = Date(timeIntervalSinceReferenceDate: 800_000_000.0005)
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: [section[ai: "question"]]), model: "fixture", now: { at })
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+        let asked = try #require(session.project.agentThread?.turns.last)
+        #expect(session.openQuestion != nil)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("half-ms-\(UUID().uuidString).voxclip")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try JSONProjectStore.encodeForSave(session.project).write(to: url)
+        let loaded = try await JSONProjectStore().load(from: url)
+        let reloaded = try #require(loaded.agentThread?.turns.last)
+        #expect(AgentChatSession.TurnKey(reloaded) == AgentChatSession.TurnKey(asked))
+        session.updateProject(loaded)
+        #expect(session.openQuestion?.turn == AgentChatSession.TurnKey(reloaded))
+    }
+
+    /// #114 W5: a card needs the project's copy of its turn to have ended with the question. A restored snapshot holding the
+    /// same turn stopped before it asked has no open question, and the next send carries none.
+    @Test func aRestoredCopyOfTheTurnFromBeforeItAskedHasNoQuestion() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let section = replay.answerAfterChange
+        let connector = ScriptedConnector(replies: [section[ai: "question"], done("Added a warm bed.")])
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+        let question = try #require(session.openQuestion?.question)
+        var restored = session.project
+        let index = try #require(restored.agentThread?.turns.indices.last)
+        let asked = try #require(restored.agentThread?.turns[index])
+        restored.agentThread?.turns[index].state = .stopped
+        restored.agentThread?.turns[index].completedAt = nil
+        restored.agentThread?.turns[index].summary = ""
+        session.updateProject(restored)
+        let before = try #require(session.project.agentThread?.turns.last)
+        #expect(AgentChatSession.TurnKey(before) == AgentChatSession.TurnKey(asked))
+        #expect(session.openQuestion == nil)
+        #expect(!AgentChatSession.ended(before, with: question))
+
+        await session.send(.init(text: "Add a warm music bed."))
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("You asked:") == false)
+    }
+
+    /// Two steers promoted at a turn's end, then a third steered while the first of them ran (#114 W3). With `hold`, the
+    /// next status check (the second steer's) waits on it.
+    private func threeSteers(availability: Availability = Availability(),
+                             hold: (entered: AsyncStream<Void>.Continuation, released: AsyncStream<Void>)? = nil)
+        async throws -> (session: AgentChatSession, connector: ScriptedConnector, notices: () -> [String], running: Task<Void, Never>) {
+        let gated = gatedScript([done("Tightened."), done("Used it."), done("Kept it."), done("Louder.")], gates: [0, 1])
+        let connector = ScriptedConnector(script: gated.script, availability: { await availability.status() })
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture", stepBudget: 1)
+        final class Notices { var said: [String] = [] }
+        let notices = Notices()
+        session.onNotice = { notices.said.append($0) }
+        let running = Task { await session.send(.init(text: "Tighten the opening.")) }
+        for await _ in gated.entered { break }
+        await session.steer(.init(text: "S1: use the first hook."))
+        await session.steer(.init(text: "S2: keep the pause."))
+        gated.release.yield(())
+        for await _ in gated.entered { break }
+        #expect(await connector.requests.last?.instruction.contains("S1: use the first hook.") == true)
+        await session.steer(.init(text: "S3: louder."))
+        if let hold { await availability.holdNextCheck(entered: hold.entered, released: hold.released) }
+        gated.release.yield(())
+        return (session, connector, { notices.said }, running)
+    }
+
+    /// #114 W3: steers keep the order they were accepted in across promotion waves. With nothing stopped, S2 goes out before
+    /// S3.
+    @Test func steersFromTwoPromotionWavesGoOutInTheOrderTheyWereAccepted() async throws {
+        let (_, connector, notices, running) = try await threeSteers()
+        await running.value
+        let requests = await connector.requests
+        #expect(requests.count == 4)
+        #expect(requests.dropFirst(2).first?.instruction.contains("S2: keep the pause.") == true)
+        #expect(requests.last?.instruction.contains("S3: louder.") == true)
+        #expect(notices().isEmpty)
+    }
+
+    /// #114 W3: Stop at the next promoted steer's check quotes the waiting steers in the order they were accepted.
+    @Test func stopAfterTwoPromotionWavesQuotesSteersInTheOrderTheyWereAccepted() async throws {
+        let (checking, checkStarted) = AsyncStream<Void>.makeStream()
+        let (checked, finishCheck) = AsyncStream<Void>.makeStream()
+        let (session, connector, notices, running) = try await threeSteers(hold: (checkStarted, checked))
+        for await _ in checking { break }
+        session.stop()
+        finishCheck.yield(())
+        await running.value
+        #expect(notices() == [AgentChatSession.notSentNotice(["S2: keep the pause.", "S3: louder."])])
+        #expect(await connector.requests.count == 2)
+        #expect(!session.hasWaitingRequests)
     }
 }

@@ -112,7 +112,10 @@ import Foundation
     private var suspended: Run?
     /// A steer that waited in the queue and now opens its own turn. Like any steer, it counts as sent only when that turn's
     /// request goes out (#114 Z7).
-    private var promoted: AgentTurn.Request?
+    private var promoted: Steer?
+    /// How many requests and steers this session accepted: each takes the next number, so what is quoted back keeps the
+    /// order the creator gave it (#114 W2, W3).
+    private var accepted = 0
     /// The questions turns ended with in this session, by turn instance. The answer options live only here; each card stays
     /// with its turn, and only the thread's latest turn can be answered (#114 round 9).
     public private(set) var questions: [TurnKey: Question] = [:]
@@ -124,7 +127,8 @@ import Foundation
         public let createdAtMS: Int64
         public init(_ turn: AgentTurn) {
             id = turn.id
-            createdAtMS = Int64((turn.createdAt.timeIntervalSince1970 * 1000).rounded())
+            // The writer's exact rounding, so a saved and reverted copy of the turn has the same key (#114 W1).
+            createdAtMS = UTCTimestamp.milliseconds(from: turn.createdAt) ?? Int64((turn.createdAt.timeIntervalSince1970 * 1000).rounded())
         }
     }
 
@@ -141,6 +145,8 @@ import Foundation
         var steer: Steer?
         /// The question this request answers, bound when it was accepted (#114 XM4).
         var answers: AskedQuestion?
+        /// When it was accepted: a steer keeps its own number (#114 W2, W3).
+        var order: Int
     }
 
     /// An accepted steer and its aimed row as it was then. The steered revision is checked against it: a row kept, chosen
@@ -148,7 +154,12 @@ import Foundation
     struct Steer {
         var request: AgentTurn.Request
         var row: AgentChange?
+        /// When it was accepted (#114 W3).
+        var order: Int
     }
+
+    /// A request or steer that never went out, with when it was accepted.
+    private typealias Unsent = (order: Int, request: AgentTurn.Request)
 
     struct CheckInput: Equatable {
         private let project: Project
@@ -217,15 +228,31 @@ import Foundation
         project = live
     }
 
-    /// The question the thread's latest turn ended with, derived from the project: none once any later turn exists or the
-    /// turn is gone (#114 round 9).
+    /// The question the thread's latest turn ended with, derived from the project: none once any later turn exists, the
+    /// turn is gone or the project holds a version of it that didn't end with the question (#114 round 9, W5).
     public var openQuestion: AskedQuestion? {
-        guard let last = project.agentThread?.turns.last, let question = questions[TurnKey(last)] else { return nil }
+        guard let last = project.agentThread?.turns.last, let question = questions[TurnKey(last)],
+              Self.ended(last, with: question) else { return nil }
         return .init(turn: TurnKey(last), question: question)
     }
 
-    /// Whether a request waits to go out, such as an answer behind a key approval (#114 round 9).
-    public var hasWaitingRequests: Bool { !queue.isEmpty }
+    /// Whether the project's copy of a turn is the one that ended with `question`: finished, with the question in its saved
+    /// summary. A restored snapshot from before the question, such as a stopped running copy, is not (#114 W5). The cards
+    /// only supply the answer options for a turn this confirms.
+    public nonisolated static func ended(_ turn: AgentTurn, with question: Question) -> Bool {
+        let finished: [AgentTurn.State] = [.pending, .kept, .undone]
+        guard turn.completedAt != nil, finished.contains(turn.state) else { return false }
+        let asked = question.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return turn.summary.contains(String(String.UnicodeScalarView(asked.unicodeScalars.prefix(600))))
+    }
+
+    /// Whether a request waits to go out inside a live drain or behind a key approval. A drain that stops leaves nothing
+    /// queued (#114 round 9, W2).
+    public var hasWaitingRequests: Bool {
+        guard !queue.isEmpty else { return false }
+        if case .approvalRequired = status { return true }
+        return active
+    }
 
     /// A session built for another connector or model takes over the question cards, so an answer still carries its
     /// question (#114 round 8).
@@ -243,16 +270,24 @@ import Foundation
         // Accepted after the question with nothing else running or waiting, an ordinary request answers it. A skill, a style
         // kit or a new turn starts something else (#114 XM4).
         let answering = !active && queue.isEmpty && !startsNewTurn && request.skill == nil && request.styleKit == nil
-        queue.append(.init(request: request, startsNewTurn: startsNewTurn, answers: answering ? openQuestion : nil))
+        accepted += 1
+        queue.append(.init(request: request, startsNewTurn: startsNewTurn, answers: answering ? openQuestion : nil, order: accepted))
         onAccepted()
         await drain()
     }
 
     /// The steers waiting in the queue to open their own turns, taken out of it in order; requests the creator queued stay
     /// (#114 Z3, V5).
-    private func takeWaitingSteers() -> [AgentTurn.Request] {
-        let waiting = queue.compactMap { $0.steer?.request }
+    private func takeWaitingSteers() -> [Unsent] {
+        let waiting: [Unsent] = queue.filter { $0.steer != nil }.map { ($0.order, $0.request) }
         queue.removeAll { $0.steer != nil }
+        return waiting
+    }
+
+    /// Everything still queued, steers and the creator's requests, taken out of it (#114 W2).
+    private func takeQueue() -> [Unsent] {
+        let waiting: [Unsent] = queue.map { ($0.order, $0.request) }
+        queue.removeAll()
         return waiting
     }
 
@@ -263,13 +298,16 @@ import Foundation
 
     /// Records the steer's aimed row now, while the creator can still act on it, not when the steer goes out (#114 V3).
     private func accept(steer request: AgentTurn.Request) {
-        steering.append(.init(request: request, row: Self.aimedChange(request.aim, in: project)))
+        accepted += 1
+        steering.append(.init(request: request, row: Self.aimedChange(request.aim, in: project), order: accepted))
     }
 
-    /// Drops the accepted steers that never went out, because their turn's preflight failed or the turn was stopped, and
-    /// quotes them once. They never go out with a later turn (#114 X1).
-    private func dropUnsent(_ waiting: [AgentTurn.Request] = []) {
-        let texts = (waiting + (preparing + steering).map(\.request)).map(\.text)
+    /// Drops the accepted steers that never went out, because their turn's preflight failed or the turn was stopped, with
+    /// whatever else `waiting` returns, and quotes them once in the order they were accepted. They never go out with a later
+    /// turn (#114 X1, W2, W3).
+    private func dropUnsent(_ waiting: [Unsent] = []) {
+        let unsent: [Unsent] = waiting + (preparing + steering).map { ($0.order, $0.request) }
+        let texts: [String] = unsent.sorted { $0.order < $1.order }.map(\.request.text)
         preparing.removeAll()
         steering.removeAll()
         guard !texts.isEmpty else { return }
@@ -297,7 +335,7 @@ import Foundation
         guard !active, status == .approvalRequired(approval), approval.threadID == threadID else { return }
         setStatus(.idle)
         guard allow else {
-            let waiting = queue.compactMap { $0.steer?.request }
+            let waiting = takeWaitingSteers()
             queue.removeAll()
             dropUnsent(waiting)
             suspended = nil
@@ -315,17 +353,17 @@ import Foundation
         workingAim = paused.turn.request.aim
         onChange?()
         let blocker = await preflight()
-        // Nothing is sent: the steers accepted meanwhile, and those still waiting in the queue, are dropped and quoted once.
-        // An approval keeps them for after Allow (#114 X1, V5).
+        // Nothing is sent: the steers accepted meanwhile, and everything still waiting in the queue, are dropped and quoted
+        // once, so nothing is left queued in an idle session. An approval keeps them for after Allow (#114 X1, V5, W2).
         if stopping || Task.isCancelled {
-            dropUnsent(takeWaitingSteers())
+            dropUnsent(takeQueue())
             suspended = nil
             active = false
             setStatus(.stopped)
             return
         }
         if let blocker {
-            if case .approvalRequired = blocker { dropUnsent() } else { dropUnsent(takeWaitingSteers()) }
+            if case .approvalRequired = blocker { dropUnsent() } else { dropUnsent(takeQueue()) }
             active = false
             setStatus(blocker)
             return
@@ -372,19 +410,19 @@ import Foundation
             onChange?()
             let blocker = await preflight()
             if stopping || Task.isCancelled {
-                dropHead()
+                dropQueue()
                 setPreflightStatus(.stopped)
                 break
             }
             if let blocker {
                 // A turn that can't start sends none of the steers accepted for it (#114 X1).
-                if case .approvalRequired = blocker { dropUnsent() } else { dropHead() }
+                if case .approvalRequired = blocker { dropUnsent() } else { dropQueue() }
                 setPreflightStatus(blocker)
                 break
             }
             let next = queue.removeFirst()
             // A steer that waited here opens its own turn; it counts as sent only when that turn's request goes out (#114 Z7).
-            promoted = next.steer == nil ? nil : next.request
+            promoted = next.steer
             var run = newRun(next.request, steer: next.steer)
             // An answer carries its question, built from the project as it is now, while the question's turn is still the
             // latest (#114 round 8, XM4).
@@ -393,11 +431,12 @@ import Foundation
         }
     }
 
-    /// A request that won't start leaves the queue. A steer takes the steers still waiting with it, quoted once in order;
-    /// requests the creator queued stay (#114 X1, V5).
-    private func dropHead() {
+    /// A drain that stops, or can't start for anything but an approval, sends nothing more. The request it checked leaves
+    /// the queue (a steer is quoted), and everything waiting behind it, steers and requests the creator queued, is quoted
+    /// back in the order it was accepted, so nothing is left queued in an idle session (#114 X1, V5, W2).
+    private func dropQueue() {
         let head = queue.removeFirst()
-        dropUnsent(head.steer == nil ? [] : [head.request] + takeWaitingSteers())
+        dropUnsent((head.steer == nil ? [] : [(head.order, head.request)]) + takeQueue())
     }
 
     private func execute(_ initial: Run) async {
@@ -433,11 +472,15 @@ import Foundation
             let unsentPromoted = promoted
             promoted = nil
             if asked || dropsUnsent || stopped {
-                dropUnsent([unsentPromoted].compactMap { $0 } + takeWaitingSteers())
+                dropUnsent([unsentPromoted].compactMap { $0 }.map { ($0.order, $0.request) } + takeWaitingSteers())
             } else {
-                if let unsentPromoted { onNotice?(Self.notSentNotice([unsentPromoted.text])) }
+                if let unsentPromoted { onNotice?(Self.notSentNotice([unsentPromoted.request.text])) }
+                // Steers left over wait behind the steers already waiting, which were accepted before them, and ahead of the
+                // creator's queued requests (#114 Z7, W3).
                 if !(preparing + steering).isEmpty {
-                    queue.insert(contentsOf: (preparing + steering).map { Queued(request: $0.request, startsNewTurn: false, steer: $0) }, at: 0)
+                    let front = queue.prefix { $0.steer != nil }.count
+                    queue.insert(contentsOf: (preparing + steering).map { Queued(request: $0.request, startsNewTurn: false, steer: $0, order: $0.order) },
+                                 at: front)
                 }
                 preparing.removeAll()
                 steering.removeAll()
