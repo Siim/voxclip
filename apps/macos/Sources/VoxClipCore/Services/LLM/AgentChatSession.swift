@@ -81,6 +81,9 @@ import Foundation
     /// Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
     /// positions, and the composer says so.
     public var onPicturesCapped: (@MainActor () -> Void)?
+    /// Called with the notice quoting accepted steers that never went out because their turn's preflight failed or the turn
+    /// was stopped. They are dropped, never sent with a later turn (#114 X1).
+    public var onNotSent: (@MainActor (String) -> Void)?
     /// The most marked pictures one request carries (ADR-R48).
     public static let maxMarkPictures = 3
     private let model: String
@@ -221,12 +224,28 @@ import Foundation
         steering.append(.init(request: request, baseline: AgentTurns.RowDecision(aim: request.aim, in: project)))
     }
 
+    /// Drops the accepted steers that never went out, because their turn's preflight failed or the turn was stopped, and
+    /// quotes them once. They never go out with a later turn (#114 X1).
+    private func dropUnsent(_ waiting: [AgentTurn.Request] = []) {
+        let texts = (waiting + steering.map(\.request)).map(\.text)
+        steering.removeAll()
+        guard !texts.isEmpty else { return }
+        onNotSent?(Self.notSentNotice(texts))
+    }
+
+    /// The notice for dropped steers: “Not sent: “…””, quoting each in order (#114 X1).
+    public nonisolated static func notSentNotice(_ texts: [String]) -> String {
+        "Not sent: " + texts.map { "“\($0)”" }.joined(separator: ", ")
+    }
+
     public func stop() {
         guard active else {
             // Stop on a parked question ends the turn, keeping its transcript. Steers that were waiting for it are dropped
-            // (#114 V1).
+            // and quoted (#114 V1, X1).
             guard parkedTurnID != nil else { return }
+            let waiting = queue.compactMap { $0.steer?.request }
             queue.removeAll { $0.steer != nil }
+            dropUnsent(waiting)
             _ = stopWaitingTurn(status: .stopped)
             return
         }
@@ -238,7 +257,13 @@ import Foundation
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
         guard !active, status == .approvalRequired(approval), approval.threadID == threadID else { return }
         setStatus(.idle)
-        guard allow else { queue.removeAll(); steering.removeAll(); suspended = nil; return }
+        guard allow else {
+            let waiting = queue.compactMap { $0.steer?.request }
+            queue.removeAll()
+            dropUnsent(waiting)
+            suspended = nil
+            return
+        }
         keyApprovedThreads.insert(approval.threadID)
         if suspended != nil { await resume() } else { await drain() }
     }
@@ -250,7 +275,7 @@ import Foundation
         run.turn = last
         if let answer { accept(steer: answer) }
         active = true; stopping = false
-        if let blocker = await preflight() { setStatus(blocker); active = false; return }
+        if let blocker = await preflight() { dropUnsent(); setStatus(blocker); active = false; return }
         suspended = nil
         run.turn.state = .running
         thread.turns[thread.turns.count - 1].state = .running
@@ -275,13 +300,17 @@ import Foundation
             suspended = nil; stopping = false
             let blocker = await preflight()
             if stopping || Task.isCancelled {
-                queue.removeFirst()
-                steering.removeAll()
+                let head = queue.removeFirst()
+                dropUnsent(head.steer == nil ? [] : [head.request])
                 setPreflightStatus(.stopped)
                 break
             }
             if let blocker {
-                if case .approvalRequired = blocker {} else { queue.removeFirst() }
+                // A turn that can't start sends none of the steers accepted for it (#114 X1).
+                if case .approvalRequired = blocker { dropUnsent() } else {
+                    let head = queue.removeFirst()
+                    dropUnsent(head.steer == nil ? [] : [head.request])
+                }
                 setPreflightStatus(blocker)
                 break
             }
@@ -305,6 +334,7 @@ import Foundation
         let started = ContinuousClock.now
         var usage: [LLMUsage?] = []
         lastRequestMetrics = nil
+        var dropsUnsent = false
         defer {
             func total(_ key: KeyPath<LLMUsage, Int?>, missingAsZero: Bool = false) -> Int? {
                 // A plain loop: hosted Xcode 26 rejects a closure capturing the key path as a data race.
@@ -321,7 +351,9 @@ import Foundation
                                        cacheReadTokens: total(\.cacheRead, missingAsZero: true),
                                        cacheWriteTokens: total(\.cacheWrite, missingAsZero: true),
                                        inputIncludesCache: connector.id == .codex)
-            if !steering.isEmpty { queue.insert(contentsOf: steering.map { ($0.request, false, $0) }, at: 0) }
+            // A stopped turn, or one whose preflight failed, sends none of its waiting steers on (#114 X1).
+            if dropsUnsent || stopping || Task.isCancelled { dropUnsent() }
+            else if !steering.isEmpty { queue.insert(contentsOf: steering.map { ($0.request, false, $0) }, at: 0) }
             steering.removeAll()
         }
         var run = initial
@@ -340,6 +372,7 @@ import Foundation
             while index < stepBudget || run.feedback != nil && run.didMatchRetry {
                 if stopping || Task.isCancelled { break }
                 if index > 0, let blocker = await preflight() {
+                    dropsUnsent = true
                     try finish(&run, status: blocker, resumable: true)
                     return
                 }

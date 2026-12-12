@@ -584,6 +584,90 @@ import VoxClipTestSupport
         #expect(noteCount(section[ai: "expectedNote"].aiString, in: revision) == 1)
     }
 
+    private actor Availability {
+        private var ready = true
+        private var hold: AsyncStream<Void>?
+        private var entered: AsyncStream<Void>.Continuation?
+
+        func set(ready: Bool) { self.ready = ready }
+        /// The next status check signals `entered`, then waits until `released` yields.
+        func holdNextCheck(entered: AsyncStream<Void>.Continuation, released: AsyncStream<Void>) {
+            self.entered = entered
+            hold = released
+        }
+        func status() async -> ConnectorStatus {
+            if let hold, let entered {
+                self.hold = nil
+                self.entered = nil
+                entered.yield(())
+                for await _ in hold { break }
+            }
+            return ready ? .ready : .unavailable(reason: "The connector is offline.")
+        }
+    }
+
+    /// X1: an answer accepted for a parked turn whose preflight then fails never goes out. It is dropped and quoted once, and
+    /// a later, unrelated send isn't aimed by it.
+    @Test func anAnswerWhosePreflightFailedIsDroppedAndQuoted() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.steerNotSent
+        let availability = Availability()
+        let replies = section[ai: "initialReplies"].aiArray + section[ai: "musicReplies"].aiArray + [section[ai: "reviseQuestion"]]
+            + section[ai: "nextReplies"].aiArray
+        let connector = ScriptedConnector(script: replies.map { reply in { _, model in RawCompletion(object: reply, model: model, stop: .complete) } },
+                                          availability: { await availability.status() })
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        var notices: [String] = []
+        session.onNotSent = { notices.append($0) }
+        await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+        await session.send(.init(text: try #require(section[ai: "musicRequest"].aiString)))
+        let turns = try #require(session.project.agentThread?.turns)
+        let hook = try #require(turns.first?.changes.first)
+        let music = try #require(turns.last?.changes.first)
+        await session.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(turns[0].id, change: hook.id)))
+        guard case .question = session.status else { Issue.record("Expected a waiting question, got \(session.status)"); return }
+
+        await availability.set(ready: false)
+        await session.send(.init(text: try #require(section[ai: "steerRequest"].aiString), aim: .change(turns[1].id, change: music.id)))
+        guard case .unavailable = session.status else { Issue.record("Expected the connector to be unavailable, got \(session.status)"); return }
+        #expect(notices == [try #require(section[ai: "expectedNotice"].aiString)])
+
+        await availability.set(ready: true)
+        let next = try #require(section[ai: "nextRequest"].aiString)
+        await session.send(.init(text: next))
+        let last = try #require(session.project.agentThread?.turns.last)
+        #expect(last.request.text == next)
+        #expect(last.request.aim?.kind == .clip)
+        #expect(notices.count == 1)
+    }
+
+    /// X1: a steer accepted while a turn runs is dropped and quoted once when the turn is stopped before it went out.
+    @Test func aSteerForAStoppedTurnIsDroppedAndQuoted() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.steerNotSent
+        let gated = gatedScript(section[ai: "initialReplies"].aiArray + section[ai: "nextReplies"].aiArray, gate: 0)
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(script: gated.script), model: "fixture")
+        var notices: [String] = []
+        session.onNotSent = { notices.append($0) }
+        let request = try #require(section[ai: "initialRequest"].aiString)
+        let running = Task { await session.send(.init(text: request)) }
+        for await _ in gated.entered { break }
+        await session.steer(.init(text: try #require(section[ai: "steerRequest"].aiString)))
+        session.stop()
+        gated.release.yield(())
+        await running.value
+        #expect(session.status == .stopped)
+        #expect(notices == [try #require(section[ai: "expectedNotice"].aiString)])
+
+        let next = try #require(section[ai: "nextRequest"].aiString)
+        await session.send(.init(text: next))
+        #expect(session.project.agentThread?.turns.last?.request.text == next)
+        #expect(notices.count == 1)
+    }
+
     @Test func claudeModeRevisionKeepsOnlyTheRevisedRow() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))

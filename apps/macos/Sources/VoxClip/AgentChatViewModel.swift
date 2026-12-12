@@ -932,6 +932,10 @@ import VoxClipMedia
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
             session.onMarkCut = { [weak self] in self?.notice = Self.markCutNotice }
             session.onPicturesCapped = { [weak self] in self?.notice = Self.picturesCappedNotice }
+            session.onNotSent = { [weak self] notSent in
+                self?.notice = notSent
+                self?.editor.announce(notSent)
+            }
             announcedNotes = creatorNotes()
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }

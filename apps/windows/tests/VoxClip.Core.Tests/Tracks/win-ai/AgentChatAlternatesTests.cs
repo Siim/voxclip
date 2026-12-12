@@ -517,6 +517,71 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal(1, NoteCount(section, revision));
     }
 
+    /// <summary>X1: an answer accepted for a parked turn whose preflight then fails never goes out. It is dropped and quoted once,
+    /// and a later, unrelated send isn't aimed by it.</summary>
+    [Fact]
+    public async Task AnAnswerWhosePreflightFailedIsDroppedAndQuoted()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var replies = section["initialReplies"]!.AsArray().Concat(section["musicReplies"]!.AsArray()).Append(section["reviseQuestion"])
+            .Concat(section["nextReplies"]!.AsArray()).ToArray();
+        var connector = new ScriptedConnector(replies!);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new List<string>();
+        session.NotSent = notices.Add;
+        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        await session.SendAsync(new AgentRequest(section["musicRequest"]!.GetValue<string>(), []), cancellation);
+        var turns = session.Project.AgentThread!.Turns;
+        var hook = turns[0].Changes[0];
+        var music = turns[1].Changes[0];
+        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turns[0].Id, hook.Id)),
+            cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+
+        connector.Status = new ConnectorStatus.Unavailable("The connector is offline.");
+        await session.SendAsync(new AgentRequest(section["steerRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turns[1].Id, music.Id)),
+            cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Unavailable>(session.Status);
+        Assert.Equal([section["expectedNotice"]!.GetValue<string>()], notices);
+
+        connector.Status = new ConnectorStatus.Ready();
+        var next = section["nextRequest"]!.GetValue<string>();
+        await session.SendAsync(new AgentRequest(next, []), cancellation);
+        var last = session.Project.AgentThread!.Turns[^1];
+        Assert.Equal(next, last.Request.Text);
+        Assert.Equal(AgentAimKind.Clip, last.Request.Aim?.Kind);
+        Assert.Single(notices);
+    }
+
+    /// <summary>X1: a steer accepted while a turn runs is dropped and quoted once when the turn is stopped before it went out.</summary>
+    [Fact]
+    public async Task ASteerForAStoppedTurnIsDroppedAndQuoted()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = Gated(section["initialReplies"]!.AsArray().Concat(section["nextReplies"]!.AsArray()), 0);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(gated.Script), "fixture");
+        var notices = new List<string>();
+        session.NotSent = notices.Add;
+        var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new AgentRequest(section["steerRequest"]!.GetValue<string>(), []), cancellation);
+            session.Stop();
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Equal([section["expectedNotice"]!.GetValue<string>()], notices);
+
+        var next = section["nextRequest"]!.GetValue<string>();
+        await session.SendAsync(new AgentRequest(next, []), cancellation);
+        Assert.Equal(next, session.Project.AgentThread!.Turns[^1].Request.Text);
+        Assert.Single(notices);
+    }
+
     private static JsonNode Section(string name) =>
         JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))![name]!;
 

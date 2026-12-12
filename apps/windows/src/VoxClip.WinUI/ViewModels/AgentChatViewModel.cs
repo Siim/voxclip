@@ -247,6 +247,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.SaveProposal = null;
             session.MarkCut = null;
             session.PicturesCapped = null;
+            session.NotSent = null;
         }
         session = next;
         session.UpdateProject(project());
@@ -255,6 +256,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session.OnChange = SessionChanged;
         session.MarkCut = QueuedMarkCut;
         session.PicturesCapped = PicturesCapped;
+        session.NotSent = NotSent;
         announcedNotes.Clear();
         announcedNotes.UnionWith(CreatorNotes());
         stepLabels = LoadStepLabels(activitySharedRoot);
@@ -287,6 +289,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void PicturesCapped()
     {
         localNotice = new(PicturesCappedNotice);
+        Refresh();
+    }
+
+    /// <summary>Steers that never went out were dropped; the composer quotes them and says so once (#114 X1).</summary>
+    private void NotSent(string notice)
+    {
+        localNotice = new(notice);
+        Announced?.Invoke(this, new(notice, "chat.message"));
         Refresh();
     }
 
