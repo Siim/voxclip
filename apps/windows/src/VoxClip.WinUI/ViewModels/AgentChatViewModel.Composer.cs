@@ -282,7 +282,7 @@ internal sealed partial class AgentChatViewModel
             if (Question is not null) session.Stop();
             session.OnChange = null;
             session.SaveProposal = null;
-            session.NotSent = null;
+            session.Notice = null;
         }
         session = null;
         lastRequest = null;

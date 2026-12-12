@@ -252,7 +252,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.SaveProposal = null;
             session.MarkCut = null;
             session.PicturesCapped = null;
-            session.NotSent = null;
+            session.Notice = null;
         }
         session = next;
         session.UpdateProject(project());
@@ -261,7 +261,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session.OnChange = SessionChanged;
         session.MarkCut = QueuedMarkCut;
         session.PicturesCapped = PicturesCapped;
-        session.NotSent = NotSent;
+        session.Notice = NotSent;
         stepLabels = LoadStepLabels(activitySharedRoot);
         announcedActivityStep = null;
         announcedStatus = null;

@@ -433,7 +433,7 @@ public sealed class AgentChatSessionTests
         }) { SupportsImages = true };
         var session = SyntheticSession(connector);
         var notices = new List<string>();
-        session.NotSent = notices.Add;
+        session.Notice = notices.Add;
         var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
         session.MarkedFrame = async (_, _) =>
         {
@@ -459,6 +459,64 @@ public sealed class AgentChatSessionTests
         Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
         Assert.Single(connector.Requests);
         Assert.Equal([AgentChatSession.NotSentNotice([request.Text])], notices);
+    }
+
+    /// <summary>#114 Z7: a marked steer that arrived during the last step becomes its own follow-up turn. It counts as sent
+    /// only when that turn's request goes out: stopped while its picture is prepared, it is dropped and quoted once, leaves no
+    /// turn behind, and never reaches a later request as the creator's message.</summary>
+    [Fact]
+    public async Task APromotedMarkedSteerStoppedWhileItsPictureIsPreparedIsQuotedAndNeverSent()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Tidied the clip."), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("The ending is already tight."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        var notices = new List<string>();
+        session.Notice = notices.Add;
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = async (_, _) =>
+        {
+            framing.SetResult();
+            await framed.Task;
+            return image;
+        };
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(request.Aim!.ClipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            release.SetResult();
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            session.Stop();
+        }
+        finally
+        {
+            release.TrySetResult();
+            framed.TrySetResult();
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Single(connector.Requests);
+        Assert.Equal([AgentChatSession.NotSentNotice([request.Text])], notices);
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.Request.Text == request.Text);
+
+        await session.SendAsync(new("Tighten the ending.", []), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.DoesNotContain(request.Text, connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.Single(notices);
     }
 
     [Fact]
@@ -1798,9 +1856,9 @@ public sealed class AgentChatSessionTests
         Assert.Single(session.Project.AgentThread!.Turns);
     }
 
-    private static AgentChatSession SyntheticSession(ScriptedConnector connector, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    private static AgentChatSession SyntheticSession(ScriptedConnector connector, Func<TimeSpan, CancellationToken, Task>? delay = null, int budget = 8)
     {
-        var session = Session(connector, delay: delay);
+        var session = Session(connector, budget, delay);
         var project = session.Project;
         var transcript = project.Transcript!;
         session.UpdateProject(project with { Transcript = transcript with { Words = transcript.Words.Select(word => word with { Text = "moon" }).ToArray() } });
