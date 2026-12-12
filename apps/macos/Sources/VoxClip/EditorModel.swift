@@ -1357,6 +1357,9 @@ struct EditorRenderSnapshot {
     @discardableResult
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
                  joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil) -> Project? {
+        // Undo or Redo while a question waits closes it first, as its Stop does: the transcript stays, the steers that waited
+        // are quoted and it is announced once. Then the snapshot is restored (#114 round 7).
+        if restoringSnapshot { agentChat.stopPausedTurn() }
         var noteEdit = project
         noteEdit.notes = newProject.notes
         noteEdit.modifiedAt = newProject.modifiedAt
@@ -1368,6 +1371,8 @@ struct EditorRenderSnapshot {
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
         newProject.title = project.title
+        // A restored snapshot never brings back a live turn: one it holds running is stopped unless the chat still runs it.
+        if restoringSnapshot { newProject = AgentTurns.recoveringAfterRelaunch(newProject, keeping: agentChat.liveTurnID) }
         // Undo and Redo never switch tabs (impl-plan §3.3): a restored snapshot keeps the
         // current scope while it still has that clip, else Full Take.
         if restoringSnapshot, !restoresRecordingScope { newProject.edits.activeClipId = scopeKept(in: newProject) }

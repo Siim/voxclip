@@ -180,9 +180,13 @@ import VoxClipMedia
         turnCanPublish ? "Stop the running turn to \(action)." : nil
     }
 
-    /// The aim of the request being sent while it is checked before it starts, so the card's “Revising…” follows the
-    /// request going out, not the last saved turn (#114 Z11).
-    private(set) var sendingAim: AgentAim?
+    /// The aim of the request the session is checking or working on, queued or resumed, so the card's “Revising…” follows
+    /// the request actually going out, not the last saved turn (#114 Z11, R8).
+    private(set) var workingAim: AgentAim?
+    /// The turn paused on a question: its card answers only this turn (#114 R2).
+    private(set) var pausedTurnID: String?
+    /// The turn the session still runs or waits on; a restored snapshot keeps only it running (#114 round 7).
+    var liveTurnID: String? { session?.liveTurnID }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
@@ -723,10 +727,7 @@ import VoxClipMedia
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
         if !aimNotice { notice = nil }
         let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
-        let previousAim = sendingAim
-        if !isRunning { sendingAim = request.aim }
         sending += 1
-        defer { sending -= 1; sendingAim = previousAim }
         if steer { await session.steer(request) }
         else {
             await session.send(request, startsNewTurn: startsNewTurn) {
@@ -734,6 +735,24 @@ import VoxClipMedia
                 syncProject()
             }
         }
+        sending -= 1
+        // The model or connector may have changed while the request was out: a question it left is closed now (#114 R7).
+        connectorSettingsChanged()
+    }
+
+    /// A question card's answer goes to the session that asked, for the question it was shown for, and only once: a second
+    /// click, or a card left from a replaced session or model, does nothing (#114 R2, R7).
+    func answer(_ text: String, toQuestionOf turnID: String?) async {
+        guard !closed, let session, let turnID, session.pausedTurnID == turnID, disabledReason == nil else { return }
+        if connectorSettingsChanged() { return }
+        session.reviewLevel = editor.app.agentReviewLevel
+        syncProject()
+        session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft)
+        if !aimNotice { notice = nil }
+        sending += 1
+        await session.answer(.init(text: text, aim: currentAim), toQuestionOf: turnID)
+        sending -= 1
+        connectorSettingsChanged()
     }
 
     func submitDraft(steer: Bool = false) async {
@@ -744,6 +763,9 @@ import VoxClipMedia
             return
         }
         guard !closed, draftReason == nil else { return }
+        // A question from a replaced model or connector closes instead of taking this message; the draft stays (#114 R7).
+        if connectorSettingsChanged() { return }
+        let answering = !steer && skill == nil && chosenStyleKit == nil && pausedTurnID != nil
         let kit = chosenStyleKit
         let preserveWhitespace = skillQuery != nil
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? kit.map { "Apply @\($0.mentionName)." } ?? "" : draft
@@ -755,6 +777,8 @@ import VoxClipMedia
         attachments = []
         selectionAttachments = []
         await send(message, steer: steer && skill == nil && kit == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace, styleKit: kit)
+        // An answer that met an approval stays in the field, so answering again after Allow sends it (#114 R6).
+        if answering, status.isApprovalRequired, pausedTurnID != nil, draft.isEmpty { draft = message }
     }
 
     func focusComposer(includeSelection: Bool) {
@@ -904,15 +928,16 @@ import VoxClipMedia
     /// Ends a turn paused on a question while the project can still save it: before closing or switching the project,
     /// closing the window or quitting. Its transcript stays and the steers that waited for it are quoted (#114 Z6).
     func stopPausedTurn() {
-        guard !isRunning, case .question = status else { return }
+        guard !isRunning, pausedTurnID != nil else { return }
         session?.stop()
     }
 
     /// The connector, model or path changed in Settings or a picker. A turn paused on a question belongs to the old
     /// session, so it stops now instead of lingering behind a replaced one (#114 Z4).
-    func connectorSettingsChanged() {
-        guard session != nil, !isRunning, !status.isApprovalRequired, sessionKey != connectorKey else { return }
+    @discardableResult func connectorSettingsChanged() -> Bool {
+        guard session != nil, !isRunning, !status.isApprovalRequired, sessionKey != connectorKey else { return false }
         detachSession()
+        return true
     }
 
     /// What a session is built for: the provider, its model, CLI path and server address.
@@ -925,8 +950,9 @@ import VoxClipMedia
     func respond(_ approval: AgentChatApproval, allow: Bool) async {
         guard let session else { return }
         if allow { sending += 1 }
-        defer { if allow { sending -= 1 } }
         await session.respond(to: approval, allow: allow)
+        if allow { sending -= 1 }
+        connectorSettingsChanged()
     }
 
     func setMode(_ mode: AgentThread.Mode) {
@@ -953,6 +979,8 @@ import VoxClipMedia
         session?.onNotice = nil
         session = nil
         sessionKey = nil
+        workingAim = nil
+        pausedTurnID = nil
     }
 
     private func currentSession() -> AgentChatSession? {
@@ -989,6 +1017,8 @@ import VoxClipMedia
                 let previousStatus = self.status
                 let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
                 self.status = session.status
+                self.workingAim = session.workingAim
+                self.pausedTurnID = session.pausedTurnID
                 self.refreshActivity()
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")

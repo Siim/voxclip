@@ -505,6 +505,9 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         guard canBeginProjectSwitch() else { return false }
         let outgoing = editor
         endRename()
+        // A turn paused on a question stops while the project can still save it, before the switch locks edits, so the
+        // saved file never holds it running (#114 R5).
+        outgoing?.agentChat.stopPausedTurn()
         outgoing?.projectSwitchLocked = true
         defer { outgoing?.projectSwitchLocked = false }
         guard await cardImport.snapshotIsCurrent(next) else {

@@ -6,12 +6,11 @@ extension AgentChatViewModel {
 
     var openChange: ReviewRow? { reviewRows.first { $0.cursor == changeCard?.cursor } }
 
-    /// The row a Revise is working on: the running turn's aim, or while a send is checked before it starts, the aim being
-    /// sent, never a previous turn's (#114 Z11).
+    /// The row a Revise is working on: the aim of the request the session is checking or running, queued, resumed or on a
+    /// CLI, never a previous turn's (#114 Z11, R8).
     var revisingChange: ProposalCursor? {
-        guard isRunning else { return nil }
-        let aim: AgentAim? = if case .running = status { turns.last?.request.aim } else { sendingAim }
-        guard let aim, aim.kind == .change, let turnID = aim.turnId, let changeID = aim.changeId else { return nil }
+        guard isRunning, let aim = workingAim else { return nil }
+        guard aim.kind == .change, let turnID = aim.turnId, let changeID = aim.changeId else { return nil }
         return ProposalCursor(turnID: turnID, changeID: changeID)
     }
 

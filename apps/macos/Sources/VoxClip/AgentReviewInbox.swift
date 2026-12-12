@@ -243,7 +243,9 @@ extension AgentChatViewModel {
             }
             ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
                 ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.disabledReason) {
-                    Task { await chat.send(answer) }
+                    // The answer goes to the question this card shows, once (#114 R2).
+                    let turnID = chat.pausedTurnID
+                    Task { await chat.answer(answer, toQuestionOf: turnID) }
                 }
             }
             // Stop ends the parked turn and keeps its transcript, so the changes waiting on it can be decided (#114 X3).
