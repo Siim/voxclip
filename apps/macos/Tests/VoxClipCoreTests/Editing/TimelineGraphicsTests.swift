@@ -38,13 +38,17 @@ import Testing
         }
         struct SeamEdges: Decodable {
             struct Mark: Decodable { let time: Double, x: Double, hidden: Int }
-            struct Case: Decodable { let name: String, kept: [[Int64]], origin: Double, width: Double, expected: [Mark] }
+            struct Case: Decodable {
+                let name: String, kept: [[Int64]], origin: Double, width: Double, expected: [Mark]
+                let pointsPerSecond: Double?, scale: Double?, offset: Double?
+            }
             let sampleRate: Double, pointsPerSecond: Double, cases: [Case]
         }
         struct DevicePixels: Decodable {
             struct Seam: Decodable { let x: Double, scale: Double, offset: Double, expected: [[Double]] }
             struct ZeroLine: Decodable { let height: Double, scale: Double, offset: Double, expected: [Double] }
-            let seams: [Seam], zeroLines: [ZeroLine]
+            struct Point: Decodable { let lane: Double, scale: Double, offset: Double, expected: Double }
+            let seams: [Seam], zeroLines: [ZeroLine], points: [Point]
         }
         struct JoinIndex: Decodable {
             struct Join: Decodable {
@@ -188,15 +192,16 @@ import Testing
         }
     }
 
-    /// K3: a cut is drawn only while its coral is wholly in view, so one just off the left edge never hides a drawn one,
-    /// and one exactly at the right edge is drawn.
+    /// K3, L2: a cut is drawn only while its coral, snapped to device pixels, is wholly in view, so one just off the left
+    /// edge never hides a drawn one, and one exactly at the right edge is drawn.
     @Test func seamsAtTheEdgesFollowTheirCoral() throws {
         let edges = try vectors().seamEdges
         for item in edges.cases {
             let kept = item.kept.map { MediaInterval(startSample: $0[0], endSample: $0[1]) }
             let plan = EditPlan(sampleRate: edges.sampleRate, totalSamples: 1_000, cuts: [], kept: kept, partSeams: [])
             let marks = TimelineGraphics.seamMarks(TimelinePieces(.legacy(plan)), origin: item.origin,
-                                                   pointsPerSecond: edges.pointsPerSecond, width: item.width)
+                                                   pointsPerSecond: item.pointsPerSecond ?? edges.pointsPerSecond, width: item.width,
+                                                   scale: item.scale ?? 1, offset: item.offset ?? 0)
             #expect(marks.count == item.expected.count, "\(item.name)")
             for (mark, expected) in zip(marks, item.expected) {
                 #expect(abs(mark.cut.time - expected.time) < 1e-9 && abs(mark.x - expected.x) < 1e-9, "\(item.name)")
@@ -205,7 +210,8 @@ import Testing
         }
     }
 
-    /// K6: a seam's rules and coral and the zero line sit on whole device pixels at any scale and device offset.
+    /// K6, L3, L4: a seam's rules and coral and the zero line sit on whole device pixels at any scale and device offset,
+    /// negative or flipped, through the one device-pixel rule.
     @Test func seamsAndTheZeroLineSitOnWholeDevicePixels() throws {
         let pixels = try vectors().devicePixels
         for item in pixels.seams {
@@ -218,6 +224,10 @@ import Testing
         for item in pixels.zeroLines {
             let line = TimelineGraphics.zeroLine(height: item.height, scale: item.scale, offset: item.offset)
             #expect(abs(line.y - item.expected[0]) < 1e-9 && abs(line.height - item.expected[1]) < 1e-9, "at \(item.scale)")
+        }
+        for item in pixels.points {
+            #expect(TimelineGraphics.devicePixel(item.lane, scale: item.scale, offset: item.offset) == item.expected,
+                    "lane \(item.lane) at \(item.scale), \(item.offset)")
         }
     }
 

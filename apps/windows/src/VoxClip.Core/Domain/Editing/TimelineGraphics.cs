@@ -77,21 +77,27 @@ public static class TimelineGraphics
         return new(pieces.Pieces[index].Edited.Start, removed);
     }
 
-    /// <summary>The closed cuts a lane draws and hit-tests at a zoom (G18), in time order: those whose coral is wholly in view
-    /// (lane x from <see cref="SeamCoral"/> to <paramref name="width"/>, both included), each at least <see cref="SeamSpacing"/>
-    /// after the last one drawn. So a cut whose coral lies off the lane never hides one that shows (K3). A cut left out is
-    /// counted on the seam before it, which names and restores only its own cut. Only the pieces in view are read.</summary>
-    public static IReadOnlyList<TimelineSeamMark> SeamMarks(TimelinePieces pieces, double origin, double pointsPerSecond, double width)
+    /// <summary>The closed cuts a lane draws and hit-tests at a zoom (G18), in time order: those whose coral, snapped to whole
+    /// device pixels as it is painted (<see cref="SeamStrokes"/>), lies wholly in the lane from x 0 to <paramref name="width"/>,
+    /// each at least <see cref="SeamSpacing"/> after the last one drawn. So a cut whose coral lies off the lane never hides one
+    /// that shows (K3), and what shows, what Narrator reads and what a double-click restores are decided after snapping (L2).
+    /// <paramref name="scale"/> and <paramref name="offset"/> are as in <see cref="DevicePixel"/>, for lane x 0. A cut left out
+    /// is counted on the seam before it, which names and restores only its own cut. Only the pieces in view are read.</summary>
+    public static IReadOnlyList<TimelineSeamMark> SeamMarks(TimelinePieces pieces, double origin, double pointsPerSecond, double width,
+        double scale = 1, double offset = 0)
     {
         var marks = new List<TimelineSeamMark>();
         if (pointsPerSecond <= 0 || width <= 0) return marks;
-        // Up to and including the right edge: a cut there still shows its whole coral.
-        var shown = pieces.Indices(new(origin, Math.BitIncrement(origin + width / pointsPerSecond)), TimelineAxis.Edited);
+        var pixel = 1 / Math.Abs(scale != 0 && double.IsFinite(scale) ? scale : 1);
+        // A cut up to a device pixel past the right edge can snap onto it.
+        var shown = pieces.Indices(new(origin, origin + (width + pixel) / pointsPerSecond), TimelineAxis.Edited);
+        const double tolerance = 1e-9;
         for (var index = shown.Start.Value; index < shown.End.Value; index++)
         {
             if (Cut(pieces, index) is not { } cut) continue;
             var x = (cut.Time - origin) * pointsPerSecond;
-            if (x < SeamCoral || x > width) continue;
+            var coral = SeamStrokes(x, scale, offset).Coral;
+            if (coral.Start < -tolerance || coral.End > width + tolerance) continue;
             if (marks.Count > 0 && x - marks[^1].X < SeamSpacing) marks[^1] = marks[^1] with { Hidden = marks[^1].Hidden + 1 };
             else marks.Add(new(cut, x, 0));
         }
@@ -203,24 +209,39 @@ public static class TimelineGraphics
     /// zero, as Swift's <c>rounded()</c> does.</summary>
     public static (TimeRange LeftRule, TimeRange Coral, TimeRange RightRule) SeamStrokes(double x, double scale, double offset)
     {
-        if (scale <= 0) scale = 1;
-        double Pixels(double points) => Math.Max(1, Math.Round(points * scale, MidpointRounding.AwayFromZero));
-        double Lane(double device) => (device - offset) / scale;
-        var anchor = Math.Round(x * scale + offset, MidpointRounding.AwayFromZero);
+        if (scale == 0 || !double.IsFinite(scale)) scale = 1;
+        var step = scale > 0 ? 1.0 : -1.0;
+        var size = Math.Abs(scale);
+        double Pixels(double points) => Math.Max(1, Math.Round(points * size, MidpointRounding.AwayFromZero)) * step;
+        var factor = scale;
+        TimeRange Span(double from, double to)
+        {
+            double a = (from - offset) / factor, b = (to - offset) / factor;
+            return new(Math.Min(a, b), Math.Max(a, b));
+        }
+        var anchor = DevicePixel(x, scale, offset);
         var coral = Pixels(SeamCoral);
         var rule = Pixels(1);
-        return (new(Lane(anchor - coral - rule), Lane(anchor - coral)), new(Lane(anchor - coral), Lane(anchor)), new(Lane(anchor), Lane(anchor + rule)));
+        return (Span(anchor - coral - rule, anchor - coral), Span(anchor - coral, anchor), Span(anchor, anchor + rule));
     }
+
+    /// <summary>A lane coordinate on the nearest whole device pixel, as a device coordinate (H1, K6, L3, L4).
+    /// <paramref name="scale"/> is device pixels per lane epx, negative on a flipped axis, and <paramref name="offset"/> the
+    /// signed device coordinate of lane 0: the whole of it, never only its fraction. Halves round away from zero, as Swift's
+    /// <c>rounded()</c> does. Every seam, rule and zero line on both platforms snaps through this.</summary>
+    public static double DevicePixel(double lane, double scale, double offset) =>
+        Math.Round(lane * scale + offset, MidpointRounding.AwayFromZero);
 
     /// <summary>The zero line of a lane <paramref name="height"/> epx tall on whole device pixel rows (H1, K6): as many rows as
     /// epx scale to (at least one), on the rows nearest the middle. <paramref name="offset"/> is the device y of the lane's top
     /// edge, so a fractional translation counts. Returns its top and height in lane epx.</summary>
     public static (double Y, double Height) ZeroLine(double height, double scale, double offset)
     {
-        if (scale <= 0) scale = 1;
-        var pixels = Math.Max(1, Math.Round(scale, MidpointRounding.AwayFromZero));
-        var top = Math.Round(height / 2 * scale + offset - pixels / 2, MidpointRounding.AwayFromZero);
-        return ((top - offset) / scale, pixels / scale);
+        if (scale == 0 || !double.IsFinite(scale)) scale = 1;
+        var pixels = Math.Max(1, Math.Round(Math.Abs(scale), MidpointRounding.AwayFromZero));
+        var low = DevicePixel(height / 2, scale, offset - pixels / 2);
+        double a = (low - offset) / scale, b = (low + pixels - offset) / scale;
+        return (Math.Min(a, b), pixels / Math.Abs(scale));
     }
 
     /// <summary>Seconds in tabular form: hundredths, with one decimal kept ("0.4 s", "0.25 s", "1.0 s").</summary>

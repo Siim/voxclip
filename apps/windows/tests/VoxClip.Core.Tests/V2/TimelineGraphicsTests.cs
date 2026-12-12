@@ -156,7 +156,7 @@ public sealed class TimelineGraphicsTests
         }
     }
 
-    /// <summary>K3: a cut is drawn only while its coral is wholly in view, so one just off the left edge never hides a drawn
+    /// <summary>K3, L2: a cut is drawn only while its coral, snapped to device pixels, is wholly in view, so one just off the left edge never hides a drawn
     /// one, and one exactly at the right edge is drawn.</summary>
     [Fact]
     public void SeamsAtTheEdgesFollowTheirCoral()
@@ -168,7 +168,8 @@ public sealed class TimelineGraphicsTests
             var kept = item["kept"]!.AsArray().Select(pair => new MediaInterval(pair![0]!.GetValue<long>(), pair[1]!.GetValue<long>())).ToArray();
             var plan = new EditPlan(edges["sampleRate"]!.GetValue<double>(), 1000, [], kept, kept.Sum(interval => interval.EndSample - interval.StartSample), []);
             var marks = TimelineGraphics.SeamMarks(new TimelinePieces(new RenderTimeline.Legacy(plan)), item["origin"]!.GetValue<double>(),
-                edges["pointsPerSecond"]!.GetValue<double>(), item["width"]!.GetValue<double>());
+                (item["pointsPerSecond"] ?? edges["pointsPerSecond"])!.GetValue<double>(), item["width"]!.GetValue<double>(),
+                item["scale"]?.GetValue<double>() ?? 1, item["offset"]?.GetValue<double>() ?? 0);
             var expected = item["expected"]!.AsArray();
             Assert.True(expected.Count == marks.Count, name);
             for (var index = 0; index < marks.Count; index++)
@@ -180,7 +181,8 @@ public sealed class TimelineGraphicsTests
         }
     }
 
-    /// <summary>K6: a seam's rules and coral and the zero line sit on whole device pixels at any scale and device offset.</summary>
+    /// <summary>K6, L3, L4: a seam's rules and coral and the zero line sit on whole device pixels at any scale and device
+    /// offset, negative or flipped, through the one device-pixel rule.</summary>
     [Fact]
     public void SeamsAndTheZeroLineSitOnWholeDevicePixels()
     {
@@ -200,6 +202,9 @@ public sealed class TimelineGraphicsTests
             Assert.True(Math.Abs(line.Y - item["expected"]![0]!.GetValue<double>()) < 1e-9 && Math.Abs(line.Height - item["expected"]![1]!.GetValue<double>()) < 1e-9,
                 item.ToJsonString());
         }
+        foreach (var item in pixels["points"]!.AsArray())
+            Assert.True(TimelineGraphics.DevicePixel(item!["lane"]!.GetValue<double>(), item["scale"]!.GetValue<double>(), item["offset"]!.GetValue<double>())
+                == item["expected"]!.GetValue<double>(), item.ToJsonString());
     }
 
     /// <summary>K4: joins in edit order, found by how far any reaches, so a view reads only those near it.</summary>

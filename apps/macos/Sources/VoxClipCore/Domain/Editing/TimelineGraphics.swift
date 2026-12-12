@@ -53,19 +53,25 @@ public enum TimelineGraphics {
         return TimelineCutSeam(time: pieces.pieces[index].edited.lowerBound, removedSeconds: removed)
     }
 
-    /// The closed cuts a lane draws and hit-tests at a zoom (G18), in time order: those whose coral is wholly in view
-    /// (lane x from `seamCoral` to `width`, both included), each at least `seamSpacing` after the last one drawn. So a
-    /// cut whose coral lies off the lane never hides one that shows (K3). A cut left out is counted on the seam before
-    /// it, which names and restores only its own cut. Only the pieces in view are read.
-    public static func seamMarks(_ pieces: TimelinePieces, origin: Double, pointsPerSecond: Double, width: Double) -> [TimelineSeamMark] {
+    /// The closed cuts a lane draws and hit-tests at a zoom (G18), in time order: those whose coral, snapped to whole device
+    /// pixels as it is painted (`seamStrokes`), lies wholly in the lane from x 0 to `width`, each at least `seamSpacing`
+    /// after the last one drawn. So a cut whose coral lies off the lane never hides one that shows (K3), and what shows,
+    /// what VoiceOver reads and what a double-click restores are decided after snapping (L2). `scale` and `offset` are as in
+    /// `devicePixel`, for lane x 0. A cut left out is counted on the seam before it, which names and restores only its own
+    /// cut. Only the pieces in view are read.
+    public static func seamMarks(_ pieces: TimelinePieces, origin: Double, pointsPerSecond: Double, width: Double,
+                                 scale: Double = 1, offset: Double = 0) -> [TimelineSeamMark] {
         guard pointsPerSecond > 0, width > 0 else { return [] }
-        let lower = origin, upper = origin + width / pointsPerSecond
+        let pixel: Double = 1 / abs(scale != 0 && scale.isFinite ? scale : 1)
+        // A cut up to a device pixel past the right edge can snap onto it.
+        let lower = origin, upper = origin + (width + pixel) / pointsPerSecond
+        let tolerance = 1e-9
         var marks: [TimelineSeamMark] = []
-        // Up to and including the right edge: a cut there still shows its whole coral.
-        for index in pieces.indices(overlapping: lower..<upper.nextUp, on: .edited) {
+        for index in pieces.indices(overlapping: lower..<upper, on: .edited) {
             guard let cut = cut(pieces, at: index) else { continue }
             let x = (cut.time - origin) * pointsPerSecond
-            guard x >= seamCoral, x <= width else { continue }
+            let coral = seamStrokes(at: x, scale: scale, offset: offset).coral
+            guard coral.lowerBound >= -tolerance, coral.upperBound <= width + tolerance else { continue }
             if let last = marks.last, x - last.x < seamSpacing {
                 marks[marks.count - 1] = last.hiding()
             } else {
@@ -108,28 +114,41 @@ public enum TimelineGraphics {
         }
     }
 
-    /// A closed cut's seam on whole device pixels (H1, K6), in lane points: a 1-point rule, the `seamCoral` coral ending
-    /// at the cut, and a 1-point rule. `scale` is device pixels per point and `offset` the device x of lane x 0, so a
-    /// fractional scale or translation counts too. Each part is a whole number of device pixels, at least one, and the
-    /// coral ends on the pixel edge nearest the cut; halves round away from zero, as in C#'s `AwayFromZero`.
-    public static func seamStrokes(at x: Double, scale: Double, offset: Double)
-        -> (leftRule: Range<Double>, coral: Range<Double>, rightRule: Range<Double>) {
-        let scale: Double = scale > 0 ? scale : 1
-        func pixels(_ points: Double) -> Double { max(1, (points * scale).rounded()) }
-        func lane(_ device: Double) -> Double { (device - offset) / scale }
-        let anchor: Double = (x * scale + offset).rounded()
-        let coral: Double = pixels(seamCoral), rule: Double = pixels(1)
-        return (lane(anchor - coral - rule)..<lane(anchor - coral), lane(anchor - coral)..<lane(anchor), lane(anchor)..<lane(anchor + rule))
+    /// A lane coordinate on the nearest whole device pixel, as a device coordinate (H1, K6, L3, L4). `scale` is device pixels
+    /// per lane point, negative on a flipped axis, and `offset` the signed device coordinate of lane 0: the whole of it,
+    /// never only its fraction. Halves round away from zero, as C#'s `AwayFromZero` does. Every seam, rule and zero line on
+    /// both platforms snaps through this.
+    public static func devicePixel(_ lane: Double, scale: Double, offset: Double) -> Double {
+        (lane * scale + offset).rounded(.toNearestOrAwayFromZero)
     }
 
-    /// The zero line of a lane `height` points tall on whole device pixel rows (H1, K6): as many rows as points scale to
-    /// (at least one), on the rows nearest the middle. `offset` is the device y of the lane's top edge, so a fractional
-    /// translation counts. Returns its top and height in lane points.
+    /// A closed cut's seam on whole device pixels (H1, K6), in lane points: a 1-point rule, the `seamCoral` coral ending
+    /// at the cut, and a 1-point rule, each in increasing lane x. `scale` and `offset` are as in `devicePixel`, so a
+    /// fractional, negative or flipped placement counts too. Each part is a whole number of device pixels, at least one,
+    /// and the coral ends on the pixel edge nearest the cut.
+    public static func seamStrokes(at x: Double, scale: Double, offset: Double)
+        -> (leftRule: Range<Double>, coral: Range<Double>, rightRule: Range<Double>) {
+        let scale: Double = scale != 0 && scale.isFinite ? scale : 1
+        let step: Double = scale > 0 ? 1 : -1
+        func pixels(_ points: Double) -> Double { max(1, (points * abs(scale)).rounded(.toNearestOrAwayFromZero)) * step }
+        func span(_ from: Double, _ to: Double) -> Range<Double> {
+            let a: Double = (from - offset) / scale, b: Double = (to - offset) / scale
+            return min(a, b)..<max(a, b)
+        }
+        let anchor: Double = devicePixel(x, scale: scale, offset: offset)
+        let coral: Double = pixels(seamCoral), rule: Double = pixels(1)
+        return (span(anchor - coral - rule, anchor - coral), span(anchor - coral, anchor), span(anchor, anchor + rule))
+    }
+
+    /// The zero line of a lane `height` points tall on whole device pixel rows (H1, K6, L3): as many rows as points scale to
+    /// (at least one), on the rows nearest the middle. `scale` and `offset` are as in `devicePixel`, for lane y 0 (the
+    /// lane's top edge), so a fractional translation or a flipped context counts. Returns its top and height in lane points.
     public static func zeroLine(height: Double, scale: Double, offset: Double) -> (y: Double, height: Double) {
-        let scale: Double = scale > 0 ? scale : 1
-        let pixels: Double = max(1, scale.rounded())
-        let top: Double = (height / 2 * scale + offset - pixels / 2).rounded()
-        return ((top - offset) / scale, pixels / scale)
+        let scale: Double = scale != 0 && scale.isFinite ? scale : 1
+        let pixels: Double = max(1, abs(scale).rounded(.toNearestOrAwayFromZero))
+        let low: Double = devicePixel(height / 2, scale: scale, offset: offset - pixels / 2)
+        let a: Double = (low - offset) / scale, b: Double = (low + pixels - offset) / scale
+        return (min(a, b), pixels / abs(scale))
     }
 
     /// Where each join control sits in the join row (G3, K9): centred on its edit, at least `minimumHitTarget` wide and
