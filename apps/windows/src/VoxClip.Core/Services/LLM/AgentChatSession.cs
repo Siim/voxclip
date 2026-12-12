@@ -200,9 +200,6 @@ public sealed partial class AgentChatSession : IDisposable
         get => approvalNeededValue;
         set { approvalNeededValue = value; SyncPromotionHoldLocked(); }
     }
-    /// <summary>Not Now closed the banner. Nothing is dropped; the queue header offers Allow until the next request needs
-    /// it.</summary>
-    private bool approvalDeferred;
 
     private void SyncPromotionHoldLocked() => scheduler.HoldsPromotion = approvalNeededValue is not null || awaitingResumeValue;
 
@@ -213,13 +210,13 @@ public sealed partial class AgentChatSession : IDisposable
     private AgentChatApproval? NeededApprovalLocked =>
         approvalNeeded is { } needed && !keyApprovedBindings.Contains(ApprovalKeyLocked(needed.BindingKey)) && HasApprovalWaitersLocked ? needed : null;
 
-    private AgentChatApproval? ApprovalBannerLocked => approvalDeferred ? null : NeededApprovalLocked;
+    private AgentChatApproval? ApprovalBannerLocked => NeededApprovalLocked;
 
     /// <summary>The approval the thread needs while work waits for it (#112).</summary>
     public AgentChatApproval? NeededApproval { get { lock (gate) return NeededApprovalLocked; } }
 
-    /// <summary>The one inline approval banner, derived from state: the thread needs approval and the creator hasn't chosen
-    /// Not Now.</summary>
+    /// <summary>The one inline approval banner, derived from state: the thread needs approval while work waits for it. Not Now
+    /// ends the hold, so the banner goes with it (#112).</summary>
     public AgentChatApproval? ApprovalBanner { get { lock (gate) return ApprovalBannerLocked; } }
 
     /// <summary>A check found metered billing on this unapproved thread: nothing new starts until Allow (#112).</summary>
@@ -227,7 +224,6 @@ public sealed partial class AgentChatSession : IDisposable
     {
         if (approvalNeeded is not null) return;
         approvalNeeded = approval;
-        approvalDeferred = false;
     }
 
     /// <summary>Once nothing waits for approval, the banner and the hold go; the next request checks again.</summary>
@@ -235,7 +231,6 @@ public sealed partial class AgentChatSession : IDisposable
     {
         if (approvalNeeded is null || HasApprovalWaitersLocked) return;
         approvalNeeded = null;
-        approvalDeferred = false;
     }
 
     /// <summary>An answer's check failed, was cancelled or needs spending approval: the turn goes back to its open
@@ -481,9 +476,7 @@ public sealed partial class AgentChatSession : IDisposable
                 var entry = new AgentChatScheduler.Entry(requestId, scope);
                 if (approvalNeeded is not null || awaitingResume)
                 {
-                    // Nothing new starts while the thread needs spending approval; Not Now's banner comes back for the new
-                    // request.
-                    if (approvalNeeded is not null) approvalDeferred = false;
+                    // Nothing new starts while the thread needs spending approval or the saved queue waits for Run on.
                     scheduler.EnqueueWithoutScheduling(entry);
                 }
                 else
@@ -648,7 +641,6 @@ public sealed partial class AgentChatSession : IDisposable
             approvalStoppedRuns.Clear();
             pendingRequests.Clear();
             approvalNeeded = null;
-            approvalDeferred = false;
             awaitingResume = false;
             scheduler.Close();
             lastTerminalStatus = new SessionStatus.Idle();
@@ -797,7 +789,6 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 // The thread needs spending approval: nothing is sent, and the answer stays in the question's field (#112).
                 paused.DraftAnswer = answer;
-                approvalDeferred = false;
             }
             else
             {
@@ -853,7 +844,6 @@ public sealed partial class AgentChatSession : IDisposable
                 lastTerminalStatus = new SessionStatus.Idle();
                 keyApprovedBindings.Add(ApprovalKeyLocked(approval.BindingKey));
                 approvalNeeded = null;
-                approvalDeferred = false;
                 ResumeApprovalStoppedRunsLocked();
                 started = scheduler.Schedule();
             }
@@ -916,9 +906,8 @@ public sealed partial class AgentChatSession : IDisposable
                 if (IsRunningLocked || resumableRun is not { } live) return;
                 if (approvalNeeded is not null)
                 {
-                    // Nothing starts while the thread needs spending approval: the banner asks again and the turn stays
+                    // Nothing starts while the thread needs spending approval: the banner stays and the turn stays
                     // resumable.
-                    approvalDeferred = false;
                     refreshOnly = true;
                 }
                 else if (AdmitBindingLocked() is { } refused)
@@ -1120,7 +1109,6 @@ public sealed partial class AgentChatSession : IDisposable
         approvalStoppedRuns.Clear();
         if (scheduler.Queued.Count > 0) awaitingResume = true;
         approvalNeeded = null;
-        approvalDeferred = false;
     }
     // Requests Stop cancels: running turns and those still in preflight.
     private int StoppableRequestCountLocked => activeRuns.Keys.Union(preflightingIds, StringComparer.Ordinal).Count();

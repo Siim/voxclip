@@ -199,8 +199,6 @@ import Foundation
     /// The thread's spending approval (#112): a check found metered billing on this unapproved thread. While it is set
     /// nothing new starts: queued requests stay ordinary saved rows and run in order after Allow.
     private var approvalNeeded: AgentChatApproval? { didSet { syncPromotionHold() } }
-    /// Not Now closed the banner. Nothing is dropped; the queue header offers Allow until the next request needs it.
-    private var approvalDeferred = false
 
     /// Whether any work waits for the thread's approval: a queued request, an open question, or a turn its check stopped.
     private var hasApprovalWaiters: Bool {
@@ -213,8 +211,9 @@ import Foundation
         return approvalNeeded
     }
 
-    /// The one inline approval banner, derived from state: the thread needs approval and the creator hasn't chosen Not Now.
-    public var approvalBanner: AgentChatApproval? { approvalDeferred ? nil : neededApproval }
+    /// The one inline approval banner, derived from state: the thread needs approval while work waits for it. Not Now ends
+    /// the hold, so the banner goes with it (#112).
+    public var approvalBanner: AgentChatApproval? { neededApproval }
     private var lastTerminalStatus: Status = .idle
     private final class EntryWaiter {
         let requestID: String
@@ -377,7 +376,6 @@ import Foundation
         approvalStoppedRuns.removeAll()
         if !scheduler.queued.isEmpty { awaitingResume = true }
         approvalNeeded = nil
-        approvalDeferred = false
     }
 
     private func restorePersistedQueuedTurns() {
@@ -399,14 +397,12 @@ import Foundation
     private func awaitApproval(_ approval: AgentChatApproval) {
         guard approvalNeeded == nil else { return }
         approvalNeeded = approval
-        approvalDeferred = false
     }
 
     /// Once nothing waits for approval, the banner and the hold go; the next request checks again.
     private func clearApprovalIfIdle() {
         guard approvalNeeded != nil, !hasApprovalWaiters else { return }
         approvalNeeded = nil
-        approvalDeferred = false
     }
 
     /// Whether a check's approval blocker is already answered: Allow can land while the check runs.
@@ -524,8 +520,7 @@ import Foundation
         let entry = AgentChatScheduler.Entry(id: requestID, scope: scope)
         let started: [AgentChatScheduler.Entry]
         if approvalNeeded != nil || awaitingResume {
-            // Nothing new starts while the thread needs spending approval; Not Now's banner comes back for the new request.
-            if approvalNeeded != nil { approvalDeferred = false }
+            // Nothing new starts while the thread needs spending approval or the saved queue waits for Run on.
             scheduler.enqueueWithoutScheduling(entry)
             started = []
         } else {
@@ -655,7 +650,6 @@ import Foundation
         approvalStoppedRuns.removeAll()
         pendingRequests.removeAll()
         approvalNeeded = nil
-        approvalDeferred = false
         awaitingResume = false
         scheduler.close()
         lastTerminalStatus = .idle
@@ -726,7 +720,6 @@ import Foundation
         if approvalNeeded != nil {
             // The thread needs spending approval: nothing is sent, and the answer stays in the question's field (#112).
             paused.draftAnswer = answer
-            approvalDeferred = false
             refreshStatusAndNotify()
             return
         }
@@ -771,7 +764,6 @@ import Foundation
         lastTerminalStatus = .idle
         keyApprovedBindings.insert(approvalKey(approval.bindingKey))
         approvalNeeded = nil
-        approvalDeferred = false
         resumeApprovalStoppedRuns()
         let started = scheduler.schedule()
         launch(started)
@@ -811,8 +803,7 @@ import Foundation
         }
         guard !isRunning, let live = resumableRun else { return }
         if approvalNeeded != nil {
-            // Nothing starts while the thread needs spending approval: the banner asks again and the turn stays resumable.
-            approvalDeferred = false
+            // Nothing starts while the thread needs spending approval: the banner stays and the turn stays resumable.
             refreshStatusAndNotify()
             return
         }
