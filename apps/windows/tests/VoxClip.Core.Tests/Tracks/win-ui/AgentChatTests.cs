@@ -3545,8 +3545,110 @@ public sealed class AgentChatTests
         Assert.Contains("var cardFocus = focused is null ? null : FocusedCard(focused);", view, StringComparison.Ordinal);
         Assert.Contains("if (cardFocus is { } held) RestoreCardFocus(held.Turn, held.ActionId, held.State);", view, StringComparison.Ordinal);
         Assert.Contains("else Composer.Focus(focus);", view, StringComparison.Ordinal);
-        Assert.Contains("\"Chat.Question\")}.{card.Turn.Id}.{card.Turn.CreatedAtMs}.{index}", inbox, StringComparison.Ordinal);
+        Assert.Contains("\"Chat.Question.\")}{card.Turn.Id}.{card.Turn.CreatedAtMs}.{index}", inbox, StringComparison.Ordinal);
         Assert.Contains("button.AllowFocusWhenDisabled = true;", inbox, StringComparison.Ordinal);
+    }
+
+    /// <summary>#114 A1: a question turn's card stays answerable through row review. Undo one of its two rows, Redo it, then
+    /// undo both: the card answers each time, and the answer carries the question.</summary>
+    [Fact]
+    public async Task AQuestionTurnKeepsItsCardThroughRowUndo()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var editor = new EditorViewModel(Basis());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        static JsonObject Proposal(string title, int start) => new() { ["tool"] = "propose_timeline",
+            ["args"] = new JsonObject { ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = title },
+                ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = start + 2 }), ["reason"] = title } };
+        var asking = new JsonObject
+        {
+            ["say"] = "Two clips are on the card.", ["done"] = false, ["calls"] = new JsonArray(Proposal("Copper", 14), Proposal("Lantern", 9)),
+            ["question"] = new JsonObject { ["text"] = "Add captions?", ["answers"] = new JsonArray("Yes", "No") },
+        };
+        var connector = new ScriptedConnector([asking, JsonNode.Parse("""{"say":"Noted.","calls":[],"done":true}""")]);
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync("Make two clips", cancellation);
+        chat.UpdateProject();
+        var asked = editor.Project.AgentThread!.Turns[^1];
+        Assert.Single(connector.Requests);
+        Assert.Equal(2, asked.Changes.Count);
+
+        chat.Undo(asked.Id, asked.Changes[0].Id);
+        var partly = editor.Project.AgentThread!.Turns[^1];
+        Assert.Equal(AgentTurnState.Partial, partly.State);
+        Assert.Equal("Add captions?", chat.QuestionCard(partly)?.Question.Text);
+        Assert.Null(chat.QuestionCard(partly)?.Reason);
+        chat.Redo(asked.Id, asked.Changes[0].Id);
+        Assert.NotNull(chat.QuestionCard(editor.Project.AgentThread!.Turns[^1]));
+        chat.Undo(asked.Id, asked.Changes[0].Id);
+        chat.Undo(asked.Id, asked.Changes[1].Id);
+        var undone = editor.Project.AgentThread!.Turns[^1];
+        Assert.Equal(AgentTurnState.Undone, undone.State);
+        Assert.Equal("Add captions?", chat.Question?.Text);
+
+        var answer = chat.TakeAnswer(AgentChatSession.TurnKey.Of(undone), "Yes");
+        Assert.NotNull(answer);
+        await chat.SendAsync(answer, ct: cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("You asked: “Add captions?” My answer: Yes", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+    }
+
+    /// <summary>#114 A4: the quote of a message queued behind a stopped chip outlasts the chip's send, with the chip's skill
+    /// fallback notice added below it rather than over it.</summary>
+    [Fact]
+    public async Task AQuoteOutlastsAStoppedChipSendAndItsSkillFallback()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        using var data = new ShapeSkillData();
+        var folder = Path.Combine(data.Locations.Root, "skills", "showreel");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "SKILL.md"),
+            "---\nname: showreel\ndescription: An invented override\ncategory: Clips\nextends: missing-base\n---\nUse the alternate beat.\n");
+        var editor = new EditorViewModel(Basis());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, data: data.Locations) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector([JsonNode.Parse("""{"say":"Cut a reel.","calls":[],"done":true}""")])
+        {
+            StatusProbe = async (count, token) =>
+            {
+                if (count == 1)
+                {
+                    entered.TrySetResult();
+                    await release.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        chat.Refresh();
+        var chip = Assert.Single(chat.Chips, chip => chip.Id == "shape-showreel");
+        var usingChip = chat.UseChipAsync(chip, (request, steer) => chat.SendAsync(request, steer, cancellation));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await chat.SendAsync("Make it shorter.", cancellation);
+            chat.Stop();
+        }
+        finally { release.TrySetResult(); }
+        await usingChip.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        var text = chat.Notice?.Text ?? "";
+        Assert.StartsWith(AgentChatSession.NotSentNotice(["Make it shorter."]), text, StringComparison.Ordinal);
+        Assert.Contains("because your skill is unavailable", text, StringComparison.Ordinal);
+        Assert.Empty(connector.Requests);
+    }
+
+    /// <summary>#114 A5: the inbox keeps focus on a question's answer when it renders again, and hands focus to the composer
+    /// when the card has left the inbox.</summary>
+    [Fact]
+    public void AnInboxAnswerKeepsKeyboardFocusWhenTheInboxRendersAgain()
+    {
+        var inbox = AppSource("Controls", "AgentChatView.Inbox.cs");
+        Assert.Contains("if (inbox) inboxButtons[actionId] = button;", inbox, StringComparison.Ordinal);
+        Assert.Contains("else if (focusedId?.StartsWith(InboxQuestionPrefix, StringComparison.Ordinal) == true) Composer.Focus(FocusState.Programmatic);",
+            inbox, StringComparison.Ordinal);
     }
 
     /// <summary>#114 R8: “Revising…” follows the request actually being checked: a clip-only request queued behind a Revise

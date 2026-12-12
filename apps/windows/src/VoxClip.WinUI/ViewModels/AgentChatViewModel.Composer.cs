@@ -511,7 +511,7 @@ internal sealed partial class AgentChatViewModel
         }
         if (image is null && !ct.IsCancellationRequested)
         {
-            localNotice = new(PictureUnavailableNotice);
+            PostNotice(PictureUnavailableNotice);
             Refresh();
         }
         return image;

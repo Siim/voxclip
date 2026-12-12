@@ -91,7 +91,11 @@ public sealed partial class AgentChatView
         expander.Collapsed += (_, _) => model.ReviewDoneOpen = false;
         ReviewPanel.Children.Add(expander);
         if (focusedId is not null && inboxButtons.TryGetValue(focusedId, out var focus)) focus.Focus(FocusState.Programmatic);
+        // A focused answer whose card has left the inbox hands focus to the composer (#114 A5).
+        else if (focusedId?.StartsWith(InboxQuestionPrefix, StringComparison.Ordinal) == true) Composer.Focus(FocusState.Programmatic);
     }
+
+    private const string InboxQuestionPrefix = "Chat.InboxQuestion.";
 
     private static TextBlock WorkingReviewLabel(string text)
     {
@@ -190,11 +194,17 @@ public sealed partial class AgentChatView
             // reason gives (#114 R2, V4, V7).
             // Each button is keyed by its card's turn and its answer, and stays focusable while disabled, so focus survives the
             // card rendering again with a new reason (#114 XR5).
+            var actionId = $"{(inbox ? InboxQuestionPrefix : "Chat.Question.")}{card.Turn.Id}.{card.Turn.CreatedAtMs}.{index}";
             var row = ActionRow($"{(char)('A' + index)} · {answer}", card.Reason, () =>
             {
                 if (model.TakeAnswer(card.Turn, answer) is { } request) _ = send(request, false);
-            }, actionId: $"{(inbox ? "Chat.InboxQuestion" : "Chat.Question")}.{card.Turn.Id}.{card.Turn.CreatedAtMs}.{index}");
-            if (row.Children[0] is Button button) button.AllowFocusWhenDisabled = true;
+            }, actionId: actionId);
+            if (row.Children[0] is Button button)
+            {
+                button.AllowFocusWhenDisabled = true;
+                // The inbox keeps focus on its answer when it renders again, as for its change rows (#114 A5).
+                if (inbox) inboxButtons[actionId] = button;
+            }
             panel.Children.Add(row);
         }
     }

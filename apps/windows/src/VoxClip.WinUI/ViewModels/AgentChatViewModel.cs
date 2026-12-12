@@ -212,7 +212,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             var binding = LoadSkills().Bind(runName);
             await send(new(chip.Prompt, [], Aim: CurrentAim, Skill: binding?.Skill), false);
-            if (binding?.Notice is { } fallback) { localNotice = new(fallback); Refresh(); }
+            if (binding?.Notice is { } fallback) { PostNotice(fallback); Refresh(); }
         }
         else if (AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is not { } workspace)
             await send(chip.Request(LoadSkills()) with { Aim = CurrentAim }, false);
@@ -321,17 +321,32 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// <summary>More marked messages went out in one request than it carries pictures for (ADR-R48).</summary>
     private void PicturesCapped()
     {
-        localNotice = new(PicturesCappedNotice);
+        PostNotice(PicturesCappedNotice);
         Refresh();
     }
 
-    /// <summary>Steers that never went out were dropped; the composer quotes them and says so once (#114 X1).</summary>
+    /// <summary>Steers and messages that never went out were dropped; the composer quotes them and says so once (#114 X1).
+    /// A quote already shown stays, with this one added below it (#114 A4).</summary>
     private void ShowNotice(string notice)
     {
-        localNotice = quoted = new(notice);
+        localNotice = quoted = HoldsUnsentQuote && quoted is { } shown ? shown with { Text = $"{shown.Text}\n{notice}" } : new(notice);
         Announced?.Invoke(this, new(notice, "chat.message"));
         Refresh();
     }
+
+    /// <summary>The notice is a quote of what wasn't sent: it stays until the creator sends again (#114 A4).</summary>
+    private bool HoldsUnsentQuote => quoted is not null && ReferenceEquals(localNotice, quoted);
+
+    /// <summary>The lasting chat notice has one owner. A quote of what wasn't sent is never replaced: a later notice, such as
+    /// a skill's fallback, is added below it, so no unsent text is lost before the creator sends again (#114 A4).</summary>
+    private void PostNotice(string text, string? action = null)
+    {
+        if (!HoldsUnsentQuote || quoted is not { } shown) localNotice = new(text, action);
+        else if (!shown.Text.Split('\n').Contains(text)) localNotice = quoted = shown with { Text = $"{shown.Text}\n{text}" };
+    }
+
+    /// <summary>Clears the notice after a decision, keeping a quote of what wasn't sent (#114 A4).</summary>
+    private void ClearNotice() => localNotice = HoldsUnsentQuote ? localNotice : null;
 
     private void SessionChanged()
     {
@@ -487,11 +502,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var current = FindOffer(offer.Id);
         if (current != offer || PresentOffer(offer).Reason is not null || openOffer is null) return;
         buying = true;
-        localNotice = null;
+        ClearNotice();
         Refresh();
         try { await openOffer(current, ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (Exception) { localNotice = new("Couldn't open the offer. Your project and paid output are intact."); }
+        catch (Exception) { PostNotice("Couldn't open the offer. Your project and paid output are intact."); }
         finally { buying = false; Refresh(); }
     }
 
@@ -558,7 +573,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal void SetNotice(string? text, string? action = null)
     {
-        localNotice = text is null ? null : new(text, action);
+        if (text is null) ClearNotice();
+        else PostNotice(text, action);
         Refresh();
     }
 
@@ -723,9 +739,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                 session?.UpdateProject(applied);
                 afterEdit?.Invoke(current, applied);
             }
-            localNotice = null;
+            ClearNotice();
         }
-        catch (AgentTurnException error) { localNotice = new(UndoReason(error)); }
+        catch (AgentTurnException error) { PostNotice(UndoReason(error)); }
         Refresh();
     }
 
