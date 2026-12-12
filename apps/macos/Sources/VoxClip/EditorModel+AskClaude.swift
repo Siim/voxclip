@@ -165,7 +165,7 @@ extension EditorModel {
         guard effect != current, (try? ClipEffects.validate(effect, projectId: project.id)) != nil else { return }
         let updated: Project
         if let agentCard {
-            guard let adjusted = try? AgentTurns.updatingEffect(effect, for: agentCard, in: project) else { return }
+            guard let adjusted = try? AgentTurns.updatingEffect(effect, for: agentCard, in: project, pinned: agentChat.pinnedTurnIDs) else { return }
             updated = adjusted
         } else {
             guard let next = try? ClipEffects.adding([effect], to: project) else { return }

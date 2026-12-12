@@ -1454,7 +1454,7 @@ struct EditorRenderSnapshot {
            newProject.agentThread == project.agentThread, newProject != project {
             let target = trimmedPart.flatMap { trimmedPartTarget($0, in: newProject) } ?? scopeName(renderedActiveClipID)
             newProject = (try? AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
-                target: target, at: Date(), openClipID: renderedActiveClipID)) ?? newProject
+                target: target, at: Date(), openClipID: renderedActiveClipID, pinned: agentChat.pinnedTurnIDs)) ?? newProject
         }
         guard newProject != project else { return project }
         let previewAffected = !notesOnly && (!fromAgentChat || beforePreviewTimeline != nil || agentPreviewMode == .before

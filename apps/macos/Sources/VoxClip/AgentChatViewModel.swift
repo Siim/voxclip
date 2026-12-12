@@ -967,7 +967,7 @@ import VoxClipMedia
             return removed
         }
         guard persistedQueuedTurns.contains(where: { $0.id == id }),
-              let updated = try? AgentTurns.removeQueued(editor.project, turnId: id) else { return false }
+              let updated = try? AgentTurns.removeQueued(editor.project, turnId: id, pinned: pinnedTurnIDs) else { return false }
         update(updated, name: "Remove queued request")
         return true
     }
@@ -1097,29 +1097,29 @@ import VoxClipMedia
     }
 
     func keep(_ id: String) {
-        if change("Keep turn", resolvesProposal: true, { try AgentTurns.keep($0, turnId: id) }) {
+        if change("Keep turn", resolvesProposal: true, { try AgentTurns.keep($0, turnId: id, pinned: pinnedTurnIDs) }) {
             editor.announce("You kept 1 turn.")
         }
     }
     func keepAll() {
         let count = pendingCount
-        if change("Keep all turns", resolvesProposal: true, { try AgentTurns.keepAll($0) }) {
+        if change("Keep all turns", resolvesProposal: true, { try AgentTurns.keepAll($0, pinned: pinnedTurnIDs) }) {
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
     func keepSafeReviewRows() {
         let count = safeReviewRows.count
-        if change("Keep safe changes", { try AgentTurns.keepSafe($0) }) { editor.announce("You kept \(count) changes.") }
+        if change("Keep safe changes", { try AgentTurns.keepSafe($0, pinned: pinnedTurnIDs) }) { editor.announce("You kept \(count) changes.") }
     }
 
     func keepReviewRow(_ row: ReviewRow) {
-        if change("Keep chat change", only: row.cursor, { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
+        if change("Keep chat change", only: row.cursor, { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id, pinned: pinnedTurnIDs) }) {
             editor.announce("You kept \(row.change.label).")
         }
     }
 
     func redo(_ id: String, change changeID: String) {
-        change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
+        change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID, pinned: pinnedTurnIDs) }
     }
 
     func redoReason(_ id: String, change changeID: String) -> String? {
@@ -1170,7 +1170,7 @@ import VoxClipMedia
     }
 
     func undoHandEdit(_ id: String, at index: Int, event: AgentTurn.Event) {
-        if change("Undo \(event.undoName)", { try AgentTurns.undoHandEdit($0, turnId: id, at: index, event: event) }) {
+        if change("Undo \(event.undoName)", { try AgentTurns.undoHandEdit($0, turnId: id, at: index, event: event, pinned: pinnedTurnIDs) }) {
             editor.announce("You undid \(event.undoName).")
         }
     }
@@ -1187,7 +1187,7 @@ import VoxClipMedia
         let turn = turns.first { $0.id == plan.turnId }
         let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"
         let only = plan.changeId.map { ProposalCursor(turnID: plan.turnId, changeID: $0) }
-        if change("Undo chat change", resolvesProposal: plan.changeId == nil, only: only, { try AgentTurns.undo($0, plan: plan, confirmed: true) }) {
+        if change("Undo chat change", resolvesProposal: plan.changeId == nil, only: only, { try AgentTurns.undo($0, plan: plan, confirmed: true, pinned: pinnedTurnIDs) }) {
             editor.announce("You undid \(label).")
         }
     }
@@ -1208,7 +1208,12 @@ import VoxClipMedia
         catch { notice = reason(for: error); return false }
     }
 
+    /// Rows the live session is running or resuming. Every edit this chat saves passes them to history retention,
+    /// which never trims them (#112).
+    var pinnedTurnIDs: Set<String> { session?.pinnedTurnIDs ?? [] }
+
     private func reason(for error: Error) -> String {
+        if case AgentTurns.Refusal.threadFull = error { return AgentChatSession.chatFullReason }
         if case AgentTurns.Refusal.unavailable(let reason) = error { return reason }
         if case AgentTurns.Refusal.conflict(let reason) = error { return reason }
         return "This change can't be undone from the chat."
@@ -1272,7 +1277,7 @@ import VoxClipMedia
     }
 
     func keepEffect(_ card: AgentEffectCard) {
-        change("Keep \(card.title)") { try AgentTurns.keepEffect(card, in: $0) }
+        change("Keep \(card.title)") { try AgentTurns.keepEffect(card, in: $0, pinned: pinnedTurnIDs) }
     }
 
     func undoEffect(_ card: AgentEffectCard) {
@@ -1313,7 +1318,7 @@ import VoxClipMedia
             endEffectAdjustment()
         }
         let before = editor.project
-        if change(name, { try AgentTurns.undoEffects(cards, in: $0) }) {
+        if change(name, { try AgentTurns.undoEffects(cards, in: $0, pinned: pinnedTurnIDs) }) {
             effectEditRedo = (turnID: first.turnID, from: editor.project, to: before)
         }
     }

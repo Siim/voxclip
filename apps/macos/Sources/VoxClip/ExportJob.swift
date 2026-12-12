@@ -382,7 +382,7 @@ extension EditorModel {
         if pendingExportLine != nil {
             guard exportBlockers(targets, aspects: shapes).isEmpty else { return }
             do {
-                replace(try AgentTurns.keepAll(project), name: "Keep All")
+                replace(try AgentTurns.keepAll(project, pinned: agentChat.pinnedTurnIDs), name: "Keep All")
                 guard pendingExportLine == nil else { return }
             } catch {
                 exportError = "Couldn’t keep the pending turns. Your edits are all here."
