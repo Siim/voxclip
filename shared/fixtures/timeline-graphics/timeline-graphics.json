@@ -1,5 +1,5 @@
 {
-  "about": "Timeline graphics (issue 136, doc/design.md section 5.2), read by the Swift and C# Core tests. Lanes: what collapses to a sliver until All tracks. Joins: the picture edit and the voice boundary (the edit plus audioOffsetSeconds), a picture transition's ramps centred on the edit, and the join row's and the screen reader's text. x is lane points (Mac pt, Windows epx) from the lane's left edge at `scale`. Seams: the closed cuts of a plan in samples, a part seam excepted (it is a join). Hatch: removed take ranges as lane spans, clipped to the lane and dropped under half a point. Synthetic numbers only.",
+  "about": "Timeline graphics (issue 136, doc/design.md section 5.2), read by the Swift and C# Core tests. Lanes: what collapses to a sliver until All tracks. Joins: the picture edit and the voice boundary (the edit plus audioOffsetSeconds), a picture transition's ramps centred on the edit, and the join row's and the screen reader's text. x is lane points (Mac pt, Windows epx) from the lane's left edge at `scale`. Seams: the closed cuts of a plan in samples, a part seam excepted (it is a join). Hatch: removed take ranges as lane spans, clipped to the lane and dropped under half a point. Synthetic numbers only. storyJoins: the joins of the parts the edit keeps, in play order; a fully removed part makes no join (G11). denseSeams: the closed cuts drawn and hit-tested at a zoom, each 4 points after the last drawn, in view only, a cut left out counted on the seam before it (G18). guardGaps: removed ranges less the gaps between recordings (G12). joinRow: join controls placed on the first line they clear by 2 points, inside the lane, short text before a new line (G3, G9). commaDecimal: seconds in a comma-decimal locale (G10).",
   "defaultLanes": ["CC", "V1", "A1"],
   "minimumHitTarget": { "mac": 24, "windows": 32 },
   "lanes": [
@@ -9,22 +9,13 @@
   ],
   "scale": { "origin": -1, "pointsPerSecond": 50 },
   "joins": [
-    { "position": 1, "edit": 6, "transition": null, "transitionSeconds": null, "audioOffsetSeconds": -0.4,
-      "pictureX": 350, "voiceX": 330, "ramp": null, "label": "J · 0.4 s", "spoken": "J-cut, voice leads by 0.4 s into Part 2" },
-    { "position": 2, "edit": 12.5, "transition": null, "transitionSeconds": null, "audioOffsetSeconds": 0.25,
-      "pictureX": 675, "voiceX": 687.5, "ramp": null, "label": "L · 0.25 s", "spoken": "L-cut, voice trails by 0.25 s into Part 3" },
-    { "position": 1, "edit": 6, "transition": "dissolve", "transitionSeconds": 0.5, "audioOffsetSeconds": null,
-      "pictureX": 350, "voiceX": 350, "ramp": [337.5, 362.5], "label": "Dissolve · 0.5 s", "spoken": "Dissolve, 0.5 s into Part 2" },
-    { "position": 3, "edit": 20, "transition": "dissolve", "transitionSeconds": null, "audioOffsetSeconds": null,
-      "pictureX": 1050, "voiceX": 1050, "ramp": [1040, 1060], "label": "Dissolve · 0.4 s", "spoken": "Dissolve, 0.4 s into Part 4" },
-    { "position": 1, "edit": 6, "transition": null, "transitionSeconds": null, "audioOffsetSeconds": null,
-      "pictureX": 350, "voiceX": 350, "ramp": null, "label": "Cut", "spoken": "Cut into Part 2" },
-    { "position": 1, "edit": 6, "transition": "dipBlack", "transitionSeconds": 0.6, "audioOffsetSeconds": -0.2,
-      "pictureX": 350, "voiceX": 340, "ramp": [335, 365], "label": "Dip to black · 0.6 s, J · 0.2 s",
-      "spoken": "Dip to black, 0.6 s, J-cut, voice leads by 0.2 s into Part 2" },
-    { "position": 1, "edit": 6, "transition": "whip", "transitionSeconds": 1, "audioOffsetSeconds": 1,
-      "pictureX": 350, "voiceX": 400, "ramp": [325, 375], "label": "Whip · 1.0 s, L · 1.0 s",
-      "spoken": "Whip, 1.0 s, L-cut, voice trails by 1.0 s into Part 2" }
+    { "position": 1, "edit": 6, "transition": null, "transitionSeconds": null, "audioOffsetSeconds": -0.4, "pictureX": 350, "voiceX": 330, "ramp": null, "label": "J · 0.4 s", "spoken": "J-cut, voice leads by 0.4 s into Part 2", "row": "J · 0.4 s → Part 2" },
+    { "position": 2, "edit": 12.5, "transition": null, "transitionSeconds": null, "audioOffsetSeconds": 0.25, "pictureX": 675, "voiceX": 687.5, "ramp": null, "label": "L · 0.25 s", "spoken": "L-cut, voice trails by 0.25 s into Part 3", "row": "L · 0.25 s → Part 3" },
+    { "position": 1, "edit": 6, "transition": "dissolve", "transitionSeconds": 0.5, "audioOffsetSeconds": null, "pictureX": 350, "voiceX": 350, "ramp": [337.5, 362.5], "label": "Dissolve · 0.5 s", "spoken": "Dissolve, 0.5 s into Part 2", "row": "Dissolve · 0.5 s → Part 2" },
+    { "position": 3, "edit": 20, "transition": "dissolve", "transitionSeconds": null, "audioOffsetSeconds": null, "pictureX": 1050, "voiceX": 1050, "ramp": [1040, 1060], "label": "Dissolve · 0.4 s", "spoken": "Dissolve, 0.4 s into Part 4", "row": "Dissolve · 0.4 s → Part 4" },
+    { "position": 1, "edit": 6, "transition": null, "transitionSeconds": null, "audioOffsetSeconds": null, "pictureX": 350, "voiceX": 350, "ramp": null, "label": "Cut", "spoken": "Cut into Part 2", "row": "Cut → Part 2" },
+    { "position": 1, "edit": 6, "transition": "dipBlack", "transitionSeconds": 0.6, "audioOffsetSeconds": -0.2, "pictureX": 350, "voiceX": 340, "ramp": [335, 365], "label": "Dip to black · 0.6 s, J · 0.2 s", "spoken": "Dip to black, 0.6 s, J-cut, voice leads by 0.2 s into Part 2", "row": "Dip to black · 0.6 s, J · 0.2 s → Part 2" },
+    { "position": 1, "edit": 6, "transition": "whip", "transitionSeconds": 1, "audioOffsetSeconds": 1, "pictureX": 350, "voiceX": 400, "ramp": [325, 375], "label": "Whip · 1.0 s, L · 1.0 s", "spoken": "Whip, 1.0 s, L-cut, voice trails by 1.0 s into Part 2", "row": "Whip · 1.0 s, L · 1.0 s → Part 2" }
   ],
   "seams": {
     "sampleRate": 100,
@@ -35,9 +26,60 @@
       { "time": 4.8, "removed": 0.25, "spoken": "Cut, 0.25 s removed" }
     ]
   },
-  "hatch": {
-    "removed": [[-3, -1.5], [1, 1.2], [2, 2.005], [10, 30]],
-    "width": 600,
-    "expected": [[100, 110], [550, 600]]
-  }
+  "hatch": { "removed": [[-3, -1.5], [1, 1.2], [2, 2.005], [10, 30]], "width": 600, "expected": [[100, 110], [550, 600]] },
+  "storyJoins": {
+    "parts": [
+      { "transition": null, "transitionSeconds": null, "audioOffsetSeconds": null },
+      { "transition": null, "transitionSeconds": null, "audioOffsetSeconds": -0.4 },
+      { "transition": "dissolve", "transitionSeconds": 0.5, "audioOffsetSeconds": -0.4 },
+      { "transition": null, "transitionSeconds": null, "audioOffsetSeconds": 0.25 }
+    ],
+    "cases": [
+      { "name": "all kept", "kept": [[0, 0], [1, 6], [2, 12.5], [3, 20]], "joins": [[1, 6], [2, 12.5], [3, 20]] },
+      { "name": "first removed", "kept": [[1, 0], [2, 6.5], [3, 14]], "joins": [[2, 6.5], [3, 14]] },
+      { "name": "middle removed", "kept": [[0, 0], [2, 6], [3, 13.5]], "joins": [[3, 13.5]] },
+      { "name": "last removed", "kept": [[0, 0], [1, 6], [2, 12.5]], "joins": [[1, 6], [2, 12.5]] }
+    ]
+  },
+  "denseSeams": {
+    "sampleRate": 100,
+    "kept": [[0, 40], [60, 63], [68, 70], [71, 72], [75, 77], [81, 233], [333, 483], [500, 550]],
+    "origin": 0.415,
+    "pointsPerSecond": 100,
+    "width": 300,
+    "expected": [
+      { "time": 0.43, "x": 1.5, "removed": 0.05, "hidden": 2, "spoken": "Cut, 0.05 s removed, 2 more cuts close by" },
+      { "time": 0.48, "x": 6.5, "removed": 0.04, "hidden": 0, "spoken": "Cut, 0.04 s removed" },
+      { "time": 2, "x": 158.5, "removed": 1, "hidden": 0, "spoken": "Cut, 1.0 s removed" }
+    ],
+    "reach": 12,
+    "hits": [
+      { "x": 3, "time": 0.43 },
+      { "x": 5, "time": 0.48 },
+      { "x": 100, "time": null }
+    ]
+  },
+  "guardGaps": { "removed": [[0, 1], [4, 7], [9, 12]], "gaps": [[5, 6], [8, 10]], "expected": [[0, 1], [4, 5], [6, 7], [10, 12]] },
+  "joinRow": {
+    "laneWidth": 300,
+    "controls": [
+      { "centre": 20, "width": 100, "short": 60 },
+      { "centre": 28, "width": 100, "short": 60 },
+      { "centre": 150, "width": 90, "short": 50 },
+      { "centre": 158, "width": 90, "short": 50 },
+      { "centre": 200, "width": 90, "short": 40 },
+      { "centre": 250, "width": 90, "short": 40 },
+      { "centre": 292, "width": 120, "short": 40 }
+    ],
+    "expected": [
+      { "left": 0, "width": 100, "line": 0, "short": false },
+      { "left": 0, "width": 100, "line": 1, "short": false },
+      { "left": 105, "width": 90, "line": 0, "short": false },
+      { "left": 113, "width": 90, "line": 1, "short": false },
+      { "left": 155, "width": 90, "line": 2, "short": false },
+      { "left": 205, "width": 90, "line": 0, "short": false },
+      { "left": 260, "width": 40, "line": 1, "short": true }
+    ]
+  },
+  "commaDecimal": { "seconds": [[0.4, "0,4 s"], [0.25, "0,25 s"], [1, "1,0 s"]], "spoken": "J-cut, voice leads by 0,4 s into Part 2" }
 }
