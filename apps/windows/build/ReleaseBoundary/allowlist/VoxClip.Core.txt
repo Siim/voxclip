@@ -7692,7 +7692,7 @@ member VoxClip.Core.Domain.Editing.AgentTurns :: method public LogHandEdit(VoxCl
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public PlanUndo(VoxClip.Core.Domain.Shared.Project,string,string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public PreviewAlternate(VoxClip.Core.Domain.Shared.Project,string,string,string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Record(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Domain.Shared.Project,string)
-member VoxClip.Core.Domain.Editing.AgentTurns :: method public RecoveringAfterRelaunch(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method public RecoveringAfterRelaunch(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Redo(VoxClip.Core.Domain.Shared.Project,string,string,System.Nullable`1<System.DateTimeOffset>)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public RetainCheckpoints(VoxClip.Core.Domain.Editing.AgentThread)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Revise(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,string,string,string,System.Func`2<VoxClip.Core.Domain.Shared.Project,string>,VoxClip.Core.Domain.Editing.AgentReviewState,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChangeAlternate>,string)
@@ -20897,6 +20897,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field private projectPath
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private promoted
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private prompt
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private queue
+member VoxClip.Core.Services.LLM.AgentChatSession :: field private restarting
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private sharedRoot
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private steering
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private stepBudget
@@ -20906,7 +20907,6 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field private thoughtAttemp
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private thoughtSummary
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public MaxMarkPictures
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal AimedChange(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project)
-member VoxClip.Core.Services.LLM.AgentChatSession :: method internal PublishBasis(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal RestartMessage(string,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal get_LastRequestMetrics()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private .cctor()
@@ -20931,6 +20931,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private Failure(Syst
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Finish(VoxClip.Core.Services.LLM.AgentChatSession+Run,VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus,bool)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private FinishActivityStep()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private History(string)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private IsFresh(VoxClip.Core.Services.LLM.AgentChatSession+Gate,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private LearningsBlock(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private MakeRequestAsync(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private MarkImageAsync(VoxClip.Core.Domain.Editing.AgentAim,System.Threading.CancellationToken)
@@ -20949,6 +20950,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private ReadCheck(Sy
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RecheckMarks(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Services.LLM.LlmImage>>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RecordLearning(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RequireAimedChange(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private RestartAnswer(VoxClip.Core.Services.LLM.AgentChatSession+Gate,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Retarget(VoxClip.Core.Services.LLM.AgentChatSession+Run,bool)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SameValue`1(!!0,!!0)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Save(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Domain.Shared.Project,bool)
@@ -20956,7 +20958,9 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private SendWithThou
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Sendable(VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SetPreflightStatus(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SetStatus(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private SettleRestarted(VoxClip.Core.Services.LLM.AgentChatSession+Gate,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SkillNames(VoxClip.Core.Services.Settings.LearningsStore)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private StartAgainAsync(VoxClip.Core.Services.LLM.AgentChatSession+Gate,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SteeringJson(VoxClip.Core.Services.LLM.AgentChatSession+Run)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private StopWaitingTurn(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private TakeWaitingSteers()
@@ -20969,7 +20973,9 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_LastRequ
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_Next(System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_Project(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_Status(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_WorkingAim(VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public .ctor(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.Effort,int,VoxClip.Core.Domain.Editing.AgentMode,System.Nullable`1<System.ValueTuple`2<System.Decimal,System.Decimal>>,VoxClip.Core.Services.LLM.AgentChatSession+Context,string,string,System.Func`4<string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessFrame>>,VoxClip.Core.Services.Project.HarnessMusicLibrary,System.Func`4<VoxClip.Core.Domain.Shared.Project,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Text.Json.JsonElement>,System.Func`1<System.DateTimeOffset>,System.Func`3<System.TimeSpan,System.Threading.CancellationToken,System.Threading.Tasks.Task>,VoxClip.Core.Services.LLM.AgentChatWorkers)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public AnswerAsync(VoxClip.Core.Domain.Editing.AgentRequest,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public GetActivity(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatActivity+Worker>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public HasKeyApproval(VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public NotSentNotice(System.Collections.Generic.IEnumerable`1<string>)
@@ -20983,16 +20989,19 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method public UpdateProject
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Activity()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Learnings()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_LiveContext()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_LiveTurnId()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_MarkCut()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_MarkedFrame()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Next()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Notice()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_OnChange()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_PausedTurnId()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_PicturesCapped()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Project()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_ReviewLevel()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_SaveProposal()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Status()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_WorkingAim()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_Learnings(VoxClip.Core.Services.Settings.LearningsStore)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_LiveContext(VoxClip.Core.Services.LLM.AgentChatSession+Context)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_MarkCut(System.Action)
@@ -21021,6 +21030,25 @@ member VoxClip.Core.Services.LLM.AgentChatSession+Context :: method public set_C
 member VoxClip.Core.Services.LLM.AgentChatSession+Context :: method public set_ClipId(string)
 member VoxClip.Core.Services.LLM.AgentChatSession+Context :: method public set_Playhead(System.Nullable`1<double>)
 member VoxClip.Core.Services.LLM.AgentChatSession+Context :: method public set_Selection(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentContext>)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+Gate)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method private get_EqualityContract()
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public .ctor(string,VoxClip.Core.Services.LLM.AgentChatSession+Question,VoxClip.Core.Domain.Editing.AgentRequest,VoxClip.Core.Domain.Editing.AgentTurnState)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public Deconstruct(string&,VoxClip.Core.Services.LLM.AgentChatSession+Question&,VoxClip.Core.Domain.Editing.AgentRequest&,VoxClip.Core.Domain.Editing.AgentTurnState&)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public Equals(VoxClip.Core.Services.LLM.AgentChatSession+Gate)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public Equals(object)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public GetHashCode()
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public ToString()
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public get_Answer()
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public get_Digest()
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public get_Question()
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public get_State()
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public op_Equality(VoxClip.Core.Services.LLM.AgentChatSession+Gate,VoxClip.Core.Services.LLM.AgentChatSession+Gate)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatSession+Gate,VoxClip.Core.Services.LLM.AgentChatSession+Gate)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public set_Answer(VoxClip.Core.Domain.Editing.AgentRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public set_Digest(string)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public set_Question(VoxClip.Core.Services.LLM.AgentChatSession+Question)
+member VoxClip.Core.Services.LLM.AgentChatSession+Gate :: method public set_State(VoxClip.Core.Domain.Editing.AgentTurnState)
 member VoxClip.Core.Services.LLM.AgentChatSession+HarnessToolDiscoveryException :: method public .ctor()
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+Parked)
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method private PrintMembers(System.Text.StringBuilder)
@@ -21031,12 +21059,12 @@ member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public Equals
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public Equals(object)
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public GetHashCode()
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public ToString()
-member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public get_Basis()
+member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public get_Digest()
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public get_Question()
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public get_TurnId()
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public op_Equality(VoxClip.Core.Services.LLM.AgentChatSession+Parked,VoxClip.Core.Services.LLM.AgentChatSession+Parked)
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatSession+Parked,VoxClip.Core.Services.LLM.AgentChatSession+Parked)
-member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public set_Basis(string)
+member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public set_Digest(string)
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public set_Question(VoxClip.Core.Services.LLM.AgentChatSession+Question)
 member VoxClip.Core.Services.LLM.AgentChatSession+Parked :: method public set_TurnId(string)
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+Question)
@@ -21082,11 +21110,14 @@ member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method publi
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_Loop(string)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_OutputTokens(System.Nullable`1<long>)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_Replies(int)
+member VoxClip.Core.Services.LLM.AgentChatSession+RestartException :: method public .ctor(VoxClip.Core.Services.LLM.AgentChatSession+Gate)
+member VoxClip.Core.Services.LLM.AgentChatSession+RestartException :: method public get_Gate()
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal AimedChange
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Asked
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Checked
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal DidMatchRetry
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Feedback
+member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Gate
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Images
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Question
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Refusal
@@ -22669,6 +22700,16 @@ member VoxClip.Core.Services.LLM.ModelSource :: field public Curated
 member VoxClip.Core.Services.LLM.ModelSource :: field public Custom
 member VoxClip.Core.Services.LLM.ModelSource :: field public Discovered
 member VoxClip.Core.Services.LLM.ModelSource :: field public value__
+member VoxClip.Core.Services.LLM.ProjectFreshness :: field internal PausedTurnKeeps
+member VoxClip.Core.Services.LLM.ProjectFreshness :: field internal SaveStamps
+member VoxClip.Core.Services.LLM.ProjectFreshness :: field internal Unordered
+member VoxClip.Core.Services.LLM.ProjectFreshness :: method internal CanonicalNumber(double)
+member VoxClip.Core.Services.LLM.ProjectFreshness :: method internal CanonicalText(VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Services.LLM.ProjectFreshness :: method internal Digest(VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Services.LLM.ProjectFreshness :: method private .cctor()
+member VoxClip.Core.Services.LLM.ProjectFreshness :: method private Canonical(System.Text.Json.Nodes.JsonNode,string,string)
+member VoxClip.Core.Services.LLM.ProjectFreshness :: method private Quoted(string)
+member VoxClip.Core.Services.LLM.ProjectFreshness :: method private Utf8Order(string,string)
 member VoxClip.Core.Services.LLM.ProjectGroupSuggestion :: method private Prefix(string,int)
 member VoxClip.Core.Services.LLM.ProjectGroupSuggestion :: method public SuggestAsync(string,VoxClip.Core.Services.LLM.LlmRunner,VoxClip.Core.Services.LLM.ILlmConnector,string,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.PromptWindowPlan :: method private .ctor(VoxClip.Core.Services.LLM.PromptWindowPlan)
@@ -26702,10 +26743,12 @@ type VoxClip.Core.Services.LLM.AgentChatReply
 type VoxClip.Core.Services.LLM.AgentChatReply+Call
 type VoxClip.Core.Services.LLM.AgentChatSession
 type VoxClip.Core.Services.LLM.AgentChatSession+Context
+type VoxClip.Core.Services.LLM.AgentChatSession+Gate
 type VoxClip.Core.Services.LLM.AgentChatSession+HarnessToolDiscoveryException
 type VoxClip.Core.Services.LLM.AgentChatSession+Parked
 type VoxClip.Core.Services.LLM.AgentChatSession+Question
 type VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics
+type VoxClip.Core.Services.LLM.AgentChatSession+RestartException
 type VoxClip.Core.Services.LLM.AgentChatSession+Run
 type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus
 type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+ApprovalRequired
@@ -26817,6 +26860,7 @@ type VoxClip.Core.Services.LLM.LlmRunner
 type VoxClip.Core.Services.LLM.LlmRuntime
 type VoxClip.Core.Services.LLM.LlmUsage
 type VoxClip.Core.Services.LLM.ModelSource
+type VoxClip.Core.Services.LLM.ProjectFreshness
 type VoxClip.Core.Services.LLM.ProjectGroupSuggestion
 type VoxClip.Core.Services.LLM.PromptWindowPlan
 type VoxClip.Core.Services.LLM.RawCompletion

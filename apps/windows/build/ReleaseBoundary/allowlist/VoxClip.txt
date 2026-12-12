@@ -4473,7 +4473,6 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private changeCard
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private changePreview
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private changePreviewAlternateId
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatVisible
-member VoxClip.App.ViewModels.AgentChatViewModel :: field private checkingAim
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chosenMode
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private cliUsesApiKey
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private clockProject
@@ -4715,6 +4714,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Highligh
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_HighlightedStyleKit()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_IsRunning()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Learnings()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_LiveTurnId()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_MentionQuery()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Mode()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_NeedsYouCount()
@@ -4802,6 +4802,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private Edit(string,S
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private EditAdjustedEffect(System.Action`1<System.Text.Json.Nodes.JsonObject>,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private EndChangePreview()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private FindOffer(string)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private KeepAnswerBehindApprovalAsync(System.Threading.Tasks.Task,VoxClip.Core.Services.LLM.AgentChatSession,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Key(VoxClip.App.ViewModels.AgentProposalChange)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LiveClipCard(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadShapeIdeas()
@@ -6232,6 +6233,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanAddPart(
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanEditParts()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanRemovePart()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CaptionDrag()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_Chat()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeAllowsThinTranscript()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeReviewTarget()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeReviewUnavailable()
@@ -6317,6 +6319,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_MakeItWo
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_RewriteRestoredByUndo(System.Action`1<VoxClip.App.ViewModels.RewriteSession>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_TimelineRangePlayRequested(System.EventHandler`1<VoxClip.Core.Domain.Shared.TimeRange>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_AgentChatPublishReason(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal set_Chat(VoxClip.App.ViewModels.AgentChatViewModel)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_EffectAssets(VoxClip.App.ViewModels.PlanAssetServices)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_EffectPrices(VoxClip.Core.Domain.VoiceLab.VoiceLabPriceCatalog)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_EffectVision(VoxClip.Core.Domain.Autopilot.IAskClaudeVision)
@@ -8948,7 +8951,7 @@ member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method internal get_IsHeld
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method internal set_HoldsPaidWork(System.Func`1<bool>)
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method private set_IsLeaving(bool)
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method public .ctor(VoxClip.App.ViewModels.EditorViewModel)
-member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method public BeginAsync(System.Func`1<System.Threading.Tasks.Task>)
+member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method public BeginAsync(System.Func`1<System.Threading.Tasks.Task>,System.Action)
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method public Resume()
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method public get_IsLeaving()
 member VoxClip.App.ViewModels.ProjectLeaveHeldException :: field internal BusyCopy
