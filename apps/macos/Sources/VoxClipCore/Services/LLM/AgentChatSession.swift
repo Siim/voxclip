@@ -171,8 +171,9 @@ import Foundation
     private let provider: @MainActor () -> AgentChatProvision
     /// The binding pinned for the current busy period; nil while idle (#112). While busy the app shows it.
     public private(set) var binding: AgentChatBinding?
-    /// The binding of the latest busy period, or the provider's when the session was made: what approval checks read.
-    private var lastBinding: AgentChatBinding?
+    /// The binding of the latest busy period, or the provider's when the session was made: what approval checks read, and
+    /// what the last check's status was about.
+    public private(set) var lastBinding: AgentChatBinding?
 
     /// Whether the thread allowed metered billing for the binding approval checks read.
     private var keyApproved: Bool { keyApprovedBindings.contains(approvalKey(lastBinding?.key ?? "")) }

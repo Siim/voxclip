@@ -172,6 +172,10 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>The binding pinned for the current busy period; null while idle (#112). While busy the app shows it.</summary>
     public AgentChatBinding? Binding { get { lock (gate) return binding; } }
 
+    /// <summary>The binding of the latest busy period, or the provider's when the session was made: what the last check's
+    /// status was about (#112).</summary>
+    public AgentChatBinding? LastBinding { get { lock (gate) return lastBinding; } }
+
     /// <summary>Whether the thread allowed metered billing for the binding approval checks read.</summary>
     private bool KeyApprovedLocked => keyApprovedBindings.Contains(ApprovalKeyLocked(lastBinding?.Key ?? ""));
 
