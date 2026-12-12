@@ -47,6 +47,10 @@ import VoxClipMedia
     private(set) var chosenMode: AgentThread.Mode = .propose
     private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
     static let markCutNotice = AgentChatSession.markCutReason
+    /// Quoted with what was never sent when the agent changed (#112).
+    static let connectorChangedReason = "The agent changed before this went out, so nothing was sent. Send it again."
+    /// Announced once when a switch closes an open question; its transcript stays in the chat.
+    static let questionClosedNotice = "The agent changed, so its question was closed."
     static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
     static let picturesCappedNotice = "Only \(AgentChatSession.maxMarkPictures) pictures go at once, so Claude gets the other marks’ positions."
     private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
@@ -998,9 +1002,13 @@ import VoxClipMedia
     }
 
     func answerQuestion(turnID: String, answer: String) async {
-        guard !closed, let session else { return }
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !closed, !text.isEmpty, let session = currentSession() else { return }
+        guard session.openQuestions.contains(where: { $0.turnID == turnID }) else {
+            // Its question closed when the agent changed: the answer stays here, quoted, and nothing is sent (#112).
+            showRefusal(AgentTurn.Request(text: text, aim: currentAim), reason: Self.connectorChangedReason)
+            return
+        }
         let pausedScope = session.openQuestions.first(where: { $0.turnID == turnID })?.scope
         let answerAim: AgentAim = pausedScope?.clipID.map(AgentAim.clip) ?? currentAim
         sending += 1
@@ -1013,7 +1021,8 @@ import VoxClipMedia
     }
 
     func respond(_ approval: AgentChatApproval, allow: Bool) async {
-        guard let session else { return }
+        // Through the one lookup: after a connector change this approval belongs to a closed session and does nothing.
+        guard let session = currentSession() else { return }
         if allow { sending += 1 }
         defer { if allow { sending -= 1 } }
         await session.respond(to: approval, allow: allow)
@@ -1034,17 +1043,24 @@ import VoxClipMedia
         status = .idle
     }
 
-    /// Another connector was chosen (#112): the old session closes at once, so nothing it holds (its queue, its approval
-    /// banner or the header's Allow) can send to the connector the creator left. Its queued rows stay saved, and the queue
-    /// header waits for the creator to run them on the new connector, whose check reads each request's billing before it
-    /// goes out.
+    /// Another connector was chosen, here or in Settings (#112): the old session stops and closes at once, so nothing it
+    /// holds (a running turn, its queue, its approval banner or the header's Allow) can send to the connector the creator
+    /// left. An open question closes, announced once, with its transcript kept; steers and answers it never sent are quoted
+    /// in the composer. Its queued rows stay saved, and the queue header waits for the creator to run them on the new
+    /// connector, whose check reads each request's billing before it goes out.
     private func rebindForNewConnector() {
         sessionKey = nil
         if let session {
-            guard !session.isRunning else { return }
-            session.close()
+            let retired = session.retire()
             self.session = nil
+            if session.projectRevision != syncedSessionProjectRevision {
+                syncedSessionProjectRevision = session.projectRevision
+                update(session.project, name: "Chat proposal")
+            }
+            status = .idle
             refreshActivity()
+            if retired.closedQuestions > 0 { editor.announce(Self.questionClosedNotice) }
+            for request in retired.unsent { showRefusal(request, reason: Self.connectorChangedReason) }
         }
         guard let name = provider?.shortName, !persistedQueuedTurns.isEmpty else {
             queueRebindConnector = nil
@@ -1055,12 +1071,24 @@ import VoxClipMedia
         editor.announce("Waiting for you to run these on \(name).")
     }
 
-    private func currentSession() -> AgentChatSession? {
-        if isRunning || status.isApprovalRequired { return session }
-        guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil else { return nil }
+    /// The current effective connector: the chat's choice, else the default from Settings, with its model and paths.
+    private var effectiveConnectorKey: String? {
+        guard let provider else { return nil }
         let model = editor.app.effectiveModel(for: provider)
-        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)"), editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
-        if sessionKey == key { return session }
+        return [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)"), editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
+    }
+
+    /// The one session lookup every entry point uses (#112): send, steer, answers, Allow and Not Now, Run on and Resume. It
+    /// compares the current effective connector with the session's before it returns anything, even while another clip is
+    /// sending. On a mismatch the old session stops and closes, and the action goes to a session on the current connector,
+    /// whose check reads billing: nothing reaches the old one.
+    private func currentSession() -> AgentChatSession? {
+        let key = effectiveConnectorKey
+        if session != nil, sessionKey != key { rebindForNewConnector() }
+        if let session, isRunning || status.isApprovalRequired { return session }
+        guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil, let key else { return nil }
+        let model = editor.app.effectiveModel(for: provider)
+        if let session { return session }
         do {
             let connector = editor.app.connector(provider.id)
             let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil

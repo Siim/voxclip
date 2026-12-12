@@ -2508,6 +2508,90 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.queueRebindHeader == nil && chat.queueRebindAction == nil)
     }
 
+    @Test func aSettingsChangeClosesTheOpenQuestionAndItsAnswerNeverReachesTheOldConnector() async throws {
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let old = ScriptedConnector(replies: [asking])
+        let new = ScriptedConnector(id: .codex, replies: [reply([])])
+        let editor = try open(old)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? new : old }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        let question = try #require(chat.openQuestions.first)
+
+        // The default changes in Settings; the chat never chose a connector itself. The suggested answer goes nowhere.
+        editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        await chat.answerQuestion(turnID: question.turnID, answer: "Crisp")
+        #expect(await old.requests.count == 1)
+        #expect(await new.requests.isEmpty)
+        #expect(chat.openQuestions.isEmpty)
+        #expect(chat.turns.first { $0.request.text == "Tighten the open clip" }?.state == .stopped)
+        #expect(chat.draft == "Crisp")
+        #if DEBUG
+        #expect(editor.announcements.filter { $0 == "The agent changed, so its question was closed." }.count == 1)
+        #endif
+    }
+
+    @Test func aSettingsChangeWhileAnotherRequestRunsStopsItAndSendsOnlyToTheNewConnector() async throws {
+        actor Gate {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+            func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+        }
+        let gate = Gate()
+        let done = reply([])
+        let old = ScriptedConnector(script: [{ _, model in
+            await gate.wait()
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }])
+        let new = ScriptedConnector(id: .codex, replies: [reply([])])
+        let editor = try open(old)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? new : old }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await old.requests.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(chat.isRunning)
+
+        // The default changes in Settings while the first request runs; the next send stops it and goes to the new one.
+        editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        await chat.send("Trim the pause")
+        await gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(await old.requests.count == 1)
+        #expect(await new.requests.count == 1)
+        #expect(chat.turns.first { $0.request.text == "Tighten the open clip" }?.state == .stopped)
+        #expect(chat.turns.first { $0.request.text == "Trim the pause" }?.state == .kept)
+    }
+
+    @Test func aSettingsChangeBeforeAllowNeverAllowsTheOldConnector() async throws {
+        let keyed = ScriptedConnector(id: .anthropic, replies: [reply([])])
+        let seat = ScriptedConnector(id: .codex, replies: [reply([])])
+        let editor = try open(keyed)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? seat : keyed }
+        let chat = editor.agentChat
+        await chat.send("First attempt")
+        let approval = try #require(chat.approvalBanner)
+
+        // The default changes in Settings before Allow: the banner's Allow reaches nothing, and the queue waits for the new one.
+        editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        await chat.respond(approval, allow: true)
+        #expect(await keyed.requests.isEmpty)
+        #expect(chat.approvalBanner == nil)
+        #expect(chat.queueRebindAction == "Run on Codex")
+        chat.resumeQueued()
+        await chat.waitUntilIdle()
+        #expect(await keyed.requests.isEmpty)
+        #expect(await seat.requests.count == 1)
+    }
+
     @Test func anOpenQuestionKeepsItsConnectorUntilItIsAnsweredOrStopped() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
