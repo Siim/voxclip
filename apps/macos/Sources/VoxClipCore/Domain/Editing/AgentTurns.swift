@@ -137,9 +137,10 @@ public enum AgentTurns {
 
     private static func file(_ receipts: [AgentTurn.Event], sourceTurnId: String?, in thread: inout AgentThread) {
         guard let first = receipts.first else { return }
-        let history = sourceTurnId.flatMap { id in thread.turns.lastIndex { $0.id == id && $0.state != .queued } }
-            ?? thread.turns.lastIndex { $0.state != .queued }
-        if let index = history ?? (thread.turns.count >= AgentThreadWire.maxTurns ? thread.turns.indices.last : nil) {
+        let source: Int? = sourceTurnId.flatMap { id in thread.turns.lastIndex { $0.id == id && $0.state != .queued } }
+        let history: Int? = source ?? thread.turns.lastIndex { $0.state != .queued }
+        let full: Int? = thread.turns.count >= AgentThreadWire.maxTurns ? thread.turns.indices.last : nil
+        if let index = history ?? full {
             thread.turns[index].events += receipts
             return
         }
