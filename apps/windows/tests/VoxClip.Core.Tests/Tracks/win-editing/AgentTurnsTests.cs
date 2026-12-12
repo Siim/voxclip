@@ -255,10 +255,26 @@ public sealed class AgentTurnsTests
                 Steps = row["step"]?.GetValue<bool>() == true ? [new AgentStep("read_clip", true, "Read clip one", 5)] : [],
             };
             var project = Basis() with { AgentThread = new("th-test", AgentMode.Propose, [turn]) };
-            var settled = AgentTurns.SettleUnsaved(project, "row", testCase["stopped"]!.GetValue<bool>(), At);
+            if (row["fillsThread"]?.GetValue<bool>() == true)
+            {
+                // The thread fills to a few bytes under its limit: a state change fits, the time it ended doesn't.
+                for (var pass = 0; pass < 3; pass++)
+                {
+                    var size = AgentThreadWire.Size(project.AgentThread!);
+                    var padding = new string('a', Math.Max(0, AgentThreadWire.MaxBytes - 8 - size));
+                    turn = turn with { Steps = [new AgentStep("read_clip", true, (turn.Steps.FirstOrDefault()?.Digest ?? "") + padding, 5)] };
+                    project = project with { AgentThread = new("th-test", AgentMode.Propose, [turn]) };
+                }
+                Assert.True(AgentThreadWire.Size(project.AgentThread!) == AgentThreadWire.MaxBytes - 8, $"{name}: fill");
+            }
+            // A live run's row is pinned: settling may not strip it to make room.
+            var pinned = row["pinned"]?.GetValue<bool>() == true ? new HashSet<string>(StringComparer.Ordinal) { "row" } : null;
+            var settled = AgentTurns.SettleUnsaved(project, "row", testCase["stopped"]!.GetValue<bool>(), At, pinned);
             var after = settled.AgentThread!.Turns.FirstOrDefault(item => item.Id == "row");
+            Assert.True((after?.Steps.Count ?? 0) == (row["step"]?.GetValue<bool>() == true ? 1 : 0), $"{name}: steps");
             var expected = testCase["expect"]?.GetValue<string>();
             Assert.True(string.Equals(after?.State.ToString(), expected, StringComparison.OrdinalIgnoreCase), $"{name}: {after?.State}");
+            if (testCase["completedAt"]?.GetValue<bool>() is { } ended) Assert.True((after?.CompletedAt is not null) == ended, $"{name}: completedAt");
             Assert.True((after?.Events.Count ?? 0) == (bought ? 1 : 0), $"{name}: purchase");
         }
     }

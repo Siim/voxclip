@@ -255,6 +255,13 @@ public static class AgentTurns
         {
             var state = stopped ? AgentTurnState.Stopped : turn.Changes.Count == 0 ? AgentTurnState.Failed : AgentTurnState.Partial;
             turns[index] = turn with { State = state, CompletedAt = turn.CompletedAt ?? at };
+            // The smallest terminal change that fits (#112): when the time it ended doesn't fit the thread, the row settles
+            // without it rather than being left running.
+            try { return Finish(project, thread with { Turns = turns }, pinned: pinned); }
+            catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
+            {
+                turns[index] = turn with { State = state };
+            }
         }
         return Finish(project, thread with { Turns = turns }, pinned: pinned);
     }

@@ -184,6 +184,10 @@ public enum AgentTurns {
         } else {
             thread.turns[index].state = stopped ? .stopped : turn.changes.isEmpty ? .failed : .partial
             thread.turns[index].completedAt = turn.completedAt ?? at
+            // The smallest terminal change that fits (#112): when the time it ended doesn't fit the thread, the row settles
+            // without it rather than being left running.
+            if let settled = try? finish(project, thread, pinned: pinned) { return settled }
+            thread.turns[index].completedAt = turn.completedAt
         }
         return try finish(project, thread, pinned: pinned)
     }

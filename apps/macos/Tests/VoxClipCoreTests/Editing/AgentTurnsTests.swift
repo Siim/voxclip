@@ -263,8 +263,8 @@ import Testing
 
     /// Replays the shared settle-unsaved vector (#112): no saved row is left running without a live run.
     @Test func aTurnThatEndedWithoutASavedTerminalStateSettles() throws {
-        struct Row: Decodable { let state: String; let bought: Bool?; let step: Bool? }
-        struct Case: Decodable { let name: String; let row: Row; let stopped: Bool; let expect: String? }
+        struct Row: Decodable { let state: String; let bought: Bool?; let step: Bool?; let fillsThread: Bool?; let pinned: Bool? }
+        struct Case: Decodable { let name: String; let row: Row; let stopped: Bool; let expect: String?; let completedAt: Bool? }
         struct Vector: Decodable { let boughtUndoName: String; let cases: [Case] }
         let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/agent-chat/settle-unsaved.json")
         #expect(vector.cases.count >= 6)
@@ -275,9 +275,23 @@ import Testing
             if testCase.row.step == true { turn.steps = [.init(tool: "read_clip", ok: true, digest: "Read clip one", ms: 5)] }
             var project = try Self.base()
             project.agentThread = AgentThread(id: "th-test", turns: [turn])
-            let settled = try AgentTurns.settleUnsaved(project, turnId: "row", stopped: testCase.stopped, at: Self.at)
+            if testCase.row.fillsThread == true {
+                // The thread fills to a few bytes under its limit: a state change fits, the time it ended doesn't.
+                for _ in 0..<3 {
+                    let size = try AgentThreadWire.size(try #require(project.agentThread))
+                    let padding = String(repeating: "a", count: max(0, AgentThreadWire.maxBytes - 8 - size))
+                    turn.steps = [.init(tool: "read_clip", ok: true, digest: (turn.steps.first?.digest ?? "") + padding, ms: 5)]
+                    project.agentThread = AgentThread(id: "th-test", turns: [turn])
+                }
+                #expect(try AgentThreadWire.size(try #require(project.agentThread)) == AgentThreadWire.maxBytes - 8, "\(testCase.name): fill")
+            }
+            // A live run's row is pinned: settling may not strip it to make room.
+            let settled = try AgentTurns.settleUnsaved(project, turnId: "row", stopped: testCase.stopped, at: Self.at,
+                                                       pinned: testCase.row.pinned == true ? ["row"] : [])
             let row = settled.agentThread?.turns.first { $0.id == "row" }
+            #expect(row.map { $0.steps.count } ?? 0 == (testCase.row.step == true ? 1 : 0), "\(testCase.name): steps")
             #expect(row?.state.rawValue == testCase.expect, "\(testCase.name)")
+            if let ended = testCase.completedAt { #expect((row?.completedAt != nil) == ended, "\(testCase.name): completedAt") }
             #expect(row.map { $0.events.count } ?? 0 == (testCase.row.bought == true ? 1 : 0), "\(testCase.name): purchase")
         }
     }

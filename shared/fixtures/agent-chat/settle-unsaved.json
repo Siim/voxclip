@@ -7,6 +7,7 @@
     { "name": "a running row with a step keeps its transcript and fails", "row": { "state": "running", "step": true }, "stopped": false, "expect": "failed" },
     { "name": "a stopped run's row stops and keeps its purchase", "row": { "state": "running", "bought": true }, "stopped": true, "expect": "stopped" },
     { "name": "a queued receipt row that never started keeps its purchase and fails", "row": { "state": "queued", "bought": true }, "stopped": false, "expect": "failed" },
-    { "name": "a row already kept is left as it is", "row": { "state": "kept" }, "stopped": false, "expect": "kept" }
+    { "name": "a row already kept is left as it is", "row": { "state": "kept" }, "stopped": false, "expect": "kept" },
+    { "name": "a running row the thread can hold only without its end time settles without it", "row": { "state": "running", "step": true, "fillsThread": true, "pinned": true }, "stopped": true, "expect": "stopped", "completedAt": false }
   ]
 }
