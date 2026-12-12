@@ -538,9 +538,9 @@ import Foundation
         }
         let availability = await connector.status()
         guard availability == .ready else { return .unavailable(availability) }
+        if connector.id.isLocalServer { return nil }
         let signIn: CLISignIn
         switch connector.id {
-        case .ollama, .lmstudio: return nil
         case .claudeCode, .codex:
             guard let billing = CLISignIn.agentChatBilling(await connector.knownCLIAuthMethod(), connector: connector.id) else {
                 return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in."))
