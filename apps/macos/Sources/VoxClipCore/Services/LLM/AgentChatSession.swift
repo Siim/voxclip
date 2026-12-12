@@ -552,30 +552,43 @@ import Foundation
         }
     }
 
-    /// An explicit document reload (File › Revert, #112): the same session keeps going, and its queue matches the reloaded
-    /// file's saved rows by ID. A request whose row the file no longer has leaves the queue; a row the file has that the
-    /// queue doesn't comes back held behind Run on, as when the chat opened. Nothing is orphaned or resurrected.
+    /// An explicit document reload (File › Revert, #112), its one owner. The same session keeps going. Every turn it owns
+    /// live (waiting unheld, checking, promoted, running, paused or resuming) keeps its row as the session has it. The held
+    /// queue is rebuilt from the file's saved queued rows in file order, skipping those live turns, and replaces the old
+    /// held set, so nothing is orphaned, resurrected, sent twice or reordered.
     public func reloadProject(_ live: Project) {
         guard live.id == project.id else { return }
-        updateProject(live)
-        let saved = (project.agentThread?.turns ?? []).filter { $0.state == .queued }
-        let savedIDs = Set(saved.map(\.id))
-        var changed = false
-        for entry in scheduler.queued where !entry.isResume {
-            guard let turnID = pendingRequests[entry.id]?.turnID, !savedIDs.contains(turnID),
-                  scheduler.removeQueuedWithoutScheduling(id: entry.id) else { continue }
-            pendingRequests.removeValue(forKey: entry.id)
-            changed = true
+        let held = scheduler.holdsPromotion
+        var liveTurnIDs = pinnedTurnIDs.union(pausedRuns.values.map(\.run.turn.id))
+        for entry in scheduler.running + (held ? [] : scheduler.queued) {
+            liveTurnIDs.insert(entry.id)
+            if let turnID = pendingRequests[entry.id]?.turnID { liveTurnIDs.insert(turnID) }
         }
-        let known = Set(pendingRequests.values.compactMap(\.turnID))
-        for turn in saved where !known.contains(turn.id) {
+        for id in preflightingIDs { if let turnID = pendingRequests[id]?.turnID { liveTurnIDs.insert(turnID) } }
+        let liveRows = (project.agentThread?.turns ?? []).filter { liveTurnIDs.contains($0.id) }
+        updateProject(live)
+        for row in liveRows {
+            guard let thread = project.agentThread,
+                  let next = try? AgentTurns.record(row, in: project, threadId: thread.id, pinned: pinnedTurnIDs) else { continue }
+            project = next
+            projectRevision &+= 1
+        }
+        // The old held set goes; the file's saved rows replace it in file order.
+        if held {
+            for entry in scheduler.queued where !entry.isResume {
+                guard scheduler.removeQueuedWithoutScheduling(id: entry.id) else { continue }
+                pendingRequests.removeValue(forKey: entry.id)
+            }
+        }
+        let known = liveTurnIDs.union(pendingRequests.values.compactMap(\.turnID))
+        var restored = false
+        for turn in (project.agentThread?.turns ?? []) where turn.state == .queued && !known.contains(turn.id) {
             let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
             pendingRequests[turn.id] = (turn.request, turn.id)
             scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope))
-            awaitingResume = true
-            changed = true
+            restored = true
         }
-        guard changed else { return }
+        if restored { awaitingResume = true }
         if scheduler.queued.isEmpty { awaitingResume = false }
         finishIdleIfNeeded()
         refreshStatusAndNotify()

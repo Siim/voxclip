@@ -94,6 +94,65 @@ import VoxClipTestSupport
         #expect(await a.requests.count == 1)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aRevertWhileARunOnRequestRunsNeitherRequeuesNorResendsIt() async throws {
+        let first = Gate()
+        let second = Gate()
+        let done = Self.done
+        let a = ScriptedConnector(script: [
+            { _, model in await first.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await second.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let (session, clips) = try session(a)
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitForRequest(a)
+        #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) == nil)
+        session.stop()
+        await first.open()
+        await running.value
+        await session.waitUntilIdle()
+        let saved = session.project
+        #expect(saved.agentThread?.turns.contains { $0.request.text == "Then trim clip one" && $0.state == .queued } == true)
+
+        // Run on, then File › Revert to the version that still has that row queued, while the request runs (#112).
+        #expect(session.resumeQueued() == nil)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await a.requests.count < 2 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        session.reloadProject(saved)
+        #expect(session.queuedRequests.isEmpty && !session.needsResume)
+        #expect(session.project.agentThread?.turns.contains { $0.request.text == "Then trim clip one" && $0.state == .queued } == false)
+        await second.open()
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 2)
+        #expect(session.queuedRequests.isEmpty && !session.needsResume && !session.isBusy)
+    }
+
+    @Test func aRevertRestoresTheHeldQueueInTheFilesOrder() async throws {
+        let gate = Gate()
+        let done = Self.done
+        let a = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let (session, clips) = try session(a)
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitForRequest(a)
+        #expect(await session.send(.init(text: "First follow-up", aim: .clip(clips.clip1))) == nil)
+        #expect(await session.send(.init(text: "Second follow-up", aim: .clip(clips.clip1))) == nil)
+        session.stop()
+        await gate.open()
+        await running.value
+        await session.waitUntilIdle()
+        let both = session.project
+        let firstHeld = try #require(session.queuedRequests.first { $0.request.text == "First follow-up" })
+        #expect(session.removeQueued(id: firstHeld.id))
+        #expect(session.queuedRequests.map(\.request.text) == ["Second follow-up"])
+
+        // Reverting brings the removed request back where the file has it, ahead of the one it came before (#112).
+        session.reloadProject(both)
+        #expect(session.queuedRequests.map(\.request.text) == ["First follow-up", "Second follow-up"])
+        #expect(session.needsResume && !session.isBusy)
+        #expect(await a.requests.count == 1)
+    }
+
     @Test func oneStopEndsAnOpenQuestionToo() async throws {
         let a = ScriptedConnector(script: [reply(Self.asking)])
         let (session, clips) = try session(a)
