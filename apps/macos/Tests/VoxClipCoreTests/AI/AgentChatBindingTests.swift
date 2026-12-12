@@ -134,4 +134,33 @@ import VoxClipTestSupport
         #expect(await a.requests.isEmpty)
         #expect(await b.requests.count == 1)
     }
+
+    /// The editor's review level and live context, as the app's readers give them now.
+    private final class Live { var level = AgentReviewLevel.balanced; var cap: Decimal = 1 }
+
+    @Test func runOnAfterReopenReadsTheLiveReviewLevelAndContext() async throws {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        // A request saved in the queue, as after reopening the project.
+        let saved = AgentTurn(id: "saved", createdAt: Date(timeIntervalSince1970: 0),
+                              request: .init(text: "Tighten clip one", aim: .clip(clips.clip1)), connector: "claude-code",
+                              model: "model-a", state: .queued)
+        project.agentThread = AgentThread(id: "reopened", turns: [saved])
+        let a = ScriptedConnector(replies: [Self.done])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), provider: { [a] in
+            .bound(AgentChatBinding(connectorID: a.id, model: "model-a"), a)
+        })
+        let live = Live()
+        session.readReviewLevel = { live.level }
+        session.readContext = { .init(clipID: clips.clip1, capLeft: live.cap) }
+        // The creator changes both after the session was made: Run on reads them as they are then.
+        live.level = .more
+        live.cap = Decimal(string: "7.31")!
+        #expect(session.needsResume)
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        let sent = try #require(await a.requests.first)
+        #expect((sent.system + sent.instruction).contains("Check with me — More:"))
+        #expect(sent.instruction.contains("7.31"))
+    }
 }

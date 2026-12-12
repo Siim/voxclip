@@ -114,7 +114,16 @@ public sealed partial class AgentChatSession : IDisposable
     }
     internal RequestMetrics? LastRequestMetrics { get; private set; }
     public IReadOnlyList<string> Next { get; private set; } = [];
-    public Context LiveContext { get; set; }
+    private Context liveContext = new();
+    /// <summary>The editor's live context (open clip, playhead, cap left), read at each admission and step, never cached from
+    /// the last send (#112). It runs on whichever thread reads it, so it must be safe to call from any thread. Without a reader
+    /// the session uses the context it was given.</summary>
+    public Func<Context>? ReadLiveContext { get; set; }
+    public Context LiveContext
+    {
+        get => ReadLiveContext?.Invoke() ?? liveContext;
+        set => liveContext = value;
+    }
     public Action? OnChange { get; set; }
     public Func<ClipProject, ClipProject?>? SaveProposal { get; set; }
     /// <summary>Runs before each request's preflight, however it started (send, queue, budget, answer, resume). The app takes
@@ -2478,7 +2487,15 @@ public sealed partial class AgentChatSession : IDisposable
         return kept;
     }
 
-    public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
+    private AgentReviewLevel reviewLevel = AgentReviewLevel.Balanced;
+    /// <summary>The creator's review level, read at each step, never cached from the last send (#112). Safe to call from any
+    /// thread.</summary>
+    public Func<AgentReviewLevel>? ReadReviewLevel { get; set; }
+    public AgentReviewLevel ReviewLevel
+    {
+        get => ReadReviewLevel?.Invoke() ?? reviewLevel;
+        set => reviewLevel = value;
+    }
 
     /// <summary>Each marked picture travels with the message that carried the mark: the first message or a steer, at any step,
     /// in order, at most <see cref="MaxMarkPictures"/> per request. Each picture goes once per run. Without an image, the step's prompt

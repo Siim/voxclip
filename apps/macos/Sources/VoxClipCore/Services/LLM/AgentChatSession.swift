@@ -134,7 +134,14 @@ import Foundation
     }
     private(set) var lastRequestMetrics: RequestMetrics?
     public private(set) var next: [String] = []
-    public var context: Context
+    private var storedContext: Context
+    /// The editor's live context (open clip, playhead, cap left), read at each admission and step, never cached from the last
+    /// send (#112). Without a reader the session uses the context it was given.
+    public var readContext: (@MainActor () -> Context)?
+    public var context: Context {
+        get { readContext?() ?? storedContext }
+        set { storedContext = newValue }
+    }
     public var onChange: (() -> Void)?
     public var saveProposal: ((Project) -> Project?)?
     /// The creator's learnings (#113). When set, each request carries the skills and recent decisions, and a valid
@@ -314,7 +321,7 @@ import Foundation
         }
         self.agentWorkers = agentWorkers
         self.scheduler = AgentChatScheduler(maxConcurrent: AgentChatScheduler.defaultMaxConcurrent)
-        self.stepBudget = max(1, stepBudget); self.context = context
+        self.stepBudget = max(1, stepBudget); self.storedContext = context
         self.projectURL = projectURL; self.decodeFrames = decodeFrames
         self.music = music; self.check = check; self.delay = delay; self.now = now
         prompt = try AgentChatPrompt(shared: shared)
@@ -1712,7 +1719,13 @@ import Foundation
         if cut { onMarkCut?() }
     }
 
-    public var reviewLevel: AgentReviewLevel = .balanced
+    private var storedReviewLevel: AgentReviewLevel = .balanced
+    /// The creator's review level, read at each step, never cached from the last send (#112).
+    public var readReviewLevel: (@MainActor () -> AgentReviewLevel)?
+    public var reviewLevel: AgentReviewLevel {
+        get { readReviewLevel?() ?? storedReviewLevel }
+        set { storedReviewLevel = newValue }
+    }
 
     /// Each marked picture travels with the message that carried the mark: the first message or a steer, at any step, in
     /// order, at most `maxMarkPictures` per request. Each picture goes once per run. Without an image, the step's prompt still

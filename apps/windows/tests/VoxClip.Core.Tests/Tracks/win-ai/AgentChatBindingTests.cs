@@ -154,4 +154,37 @@ public sealed class AgentChatBindingTests
         Assert.Empty(a.Requests);
         Assert.Single(b.Requests);
     }
+
+    /// <summary>The editor's review level and live context, as the app's readers give them now.</summary>
+    private sealed class Live
+    {
+        public AgentReviewLevel Level { get; set; } = AgentReviewLevel.Balanced;
+        public decimal Cap { get; set; } = 1m;
+    }
+
+    [Fact]
+    public async Task RunOnAfterReopenReadsTheLiveReviewLevelAndContext()
+    {
+        var clips = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var clip1 = clips["clip1"]!.GetValue<string>();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(clips["project"]!.GetValue<string>()));
+        // A request saved in the queue, as after reopening the project.
+        var saved = new AgentTurn("saved", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(0), new("Tighten clip one", [], AgentAim.Clip(clip1)),
+            "claude-code", "model-a", "", [], AgentTurnState.Queued, [], [], []);
+        project = project with { AgentThread = new AgentThread("reopened", AgentMode.Propose, [saved]) };
+        var a = new ScriptedConnector([Done()]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, () => Bound(a, "model-a"));
+        var live = new Live();
+        session.ReadReviewLevel = () => live.Level;
+        session.ReadLiveContext = () => new(ClipId: clip1, CapLeft: live.Cap);
+        // The creator changes both after the session was made: Run on reads them as they are then.
+        live.Level = AgentReviewLevel.More;
+        live.Cap = 7.31m;
+        Assert.True(session.NeedsResume);
+        Assert.Null(session.ResumeQueued());
+        await session.WaitUntilIdleAsync(Cancellation);
+        var sent = Assert.Single(a.Requests);
+        Assert.Contains("Check with me — More:", sent.System + sent.Instruction);
+        Assert.Contains("7.31", sent.Instruction);
+    }
 }
