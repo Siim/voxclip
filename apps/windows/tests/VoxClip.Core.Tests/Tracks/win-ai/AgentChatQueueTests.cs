@@ -61,6 +61,9 @@ public sealed class AgentChatQueueTests
                         case "resume":
                             scheduler.Resume(id);
                             break;
+                        case "requeue":
+                            scheduler.RequeueFront(id);
+                            break;
                         case "close":
                             scheduler.Close();
                             break;

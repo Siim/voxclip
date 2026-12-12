@@ -119,6 +119,9 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     private readonly List<Entry> running = [];
     private readonly List<Entry> paused = [];
     private readonly List<Entry> queued = [];
+    // The order each entry was first queued in, so a check sent back to the queue returns to its own place.
+    private readonly Dictionary<string, int> arrival = new(StringComparer.Ordinal);
+    private int nextArrival;
 
     /// While set, nothing is promoted: the session can't launch an entry yet (spending approval pending, or a queue
     /// waiting for explicit Resume).
@@ -144,11 +147,15 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     public IReadOnlyList<Entry> Enqueue(Entry entry)
     {
-        queued.Add(entry);
+        EnqueueWithoutScheduling(entry);
         return Schedule();
     }
 
-    public void EnqueueWithoutScheduling(Entry entry) => queued.Add(entry);
+    public void EnqueueWithoutScheduling(Entry entry)
+    {
+        arrival.TryAdd(entry.Id, nextArrival++);
+        queued.Add(entry);
+    }
 
     public IReadOnlyList<Entry> EnqueueFront(Entry entry)
     {
@@ -158,6 +165,10 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     public void EnqueueFrontWithoutScheduling(Entry entry) => queued.Insert(0, entry);
 
+    /// <summary>
+    /// Sends an active entry back to the queue ahead of everything queued after it, so checks held together keep the
+    /// order they were sent in whichever returns first.
+    /// </summary>
     public void RequeueFront(string id)
     {
         var index = running.FindIndex(entry => entry.Id == id);
@@ -165,7 +176,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         {
             var entry = running[index];
             running.RemoveAt(index);
-            queued.Insert(0, entry);
+            queued.Insert(RequeuePlace(id), entry);
             return;
         }
         var pausedIndex = paused.FindIndex(entry => entry.Id == id);
@@ -173,13 +184,21 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         {
             var entry = paused[pausedIndex];
             paused.RemoveAt(pausedIndex);
-            queued.Insert(0, entry);
+            queued.Insert(RequeuePlace(id), entry);
         }
+    }
+
+    private int RequeuePlace(string id)
+    {
+        if (!arrival.TryGetValue(id, out var mine)) return 0;
+        var place = queued.FindIndex(entry => arrival.TryGetValue(entry.Id, out var other) && other > mine);
+        return place < 0 ? queued.Count : place;
     }
 
     public IReadOnlyList<Entry> ClearQueued()
     {
         var removed = queued.ToArray();
+        foreach (var entry in removed) arrival.Remove(entry.Id);
         queued.Clear();
         return removed;
     }
@@ -188,6 +207,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     {
         var index = queued.FindIndex(entry => entry.Id == id && !entry.IsResume);
         if (index < 0) return (false, []);
+        arrival.Remove(queued[index].Id);
         queued.RemoveAt(index);
         return (true, Schedule());
     }
@@ -196,6 +216,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     {
         var index = queued.FindIndex(entry => entry.Id == id && !entry.IsResume);
         if (index < 0) return false;
+        arrival.Remove(queued[index].Id);
         queued.RemoveAt(index);
         return true;
     }
@@ -247,6 +268,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         running.Clear();
         paused.Clear();
         queued.Clear();
+        arrival.Clear();
     }
 
     public IReadOnlyList<Entry> Schedule()
@@ -302,6 +324,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     private void RemoveActive(string id)
     {
+        arrival.Remove(id);
         var index = running.FindIndex(entry => entry.Id == id);
         if (index >= 0) { running.RemoveAt(index); return; }
         index = paused.FindIndex(entry => entry.Id == id);

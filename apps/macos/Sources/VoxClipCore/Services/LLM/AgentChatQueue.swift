@@ -112,6 +112,9 @@ public struct AgentChatScheduler {
     /// While set, nothing is promoted: the session can't launch an entry yet (spending approval pending, or a queue
     /// waiting for explicit Resume).
     public var holdsPromotion = false
+    /// The order each entry was first queued in, so a check sent back to the queue returns to its own place.
+    private var arrival: [String: Int] = [:]
+    private var nextArrival = 0
 
     public init(maxConcurrent: Int = defaultMaxConcurrent) {
         self.maxConcurrent = max(1, maxConcurrent)
@@ -135,7 +138,7 @@ public struct AgentChatScheduler {
 
     @discardableResult
     public mutating func enqueue(_ entry: Entry) -> [Entry] {
-        queued.append(entry)
+        enqueueWithoutScheduling(entry)
         return schedule()
     }
 
@@ -146,6 +149,10 @@ public struct AgentChatScheduler {
     }
 
     public mutating func enqueueWithoutScheduling(_ entry: Entry) {
+        if arrival[entry.id] == nil {
+            arrival[entry.id] = nextArrival
+            nextArrival += 1
+        }
         queued.append(entry)
     }
 
@@ -153,13 +160,21 @@ public struct AgentChatScheduler {
         queued.insert(entry, at: 0)
     }
 
+    /// Sends a running entry back to the queue ahead of everything queued after it, so checks held together keep the
+    /// order they were sent in whichever returns first.
     public mutating func requeueFront(id: String) {
         guard let index = running.firstIndex(where: { $0.id == id }) else { return }
         let entry = running.remove(at: index)
-        queued.insert(entry, at: 0)
+        guard let mine = arrival[id] else {
+            queued.insert(entry, at: 0)
+            return
+        }
+        let place = queued.firstIndex { arrival[$0.id].map { $0 > mine } ?? false } ?? queued.count
+        queued.insert(entry, at: place)
     }
 
     public mutating func clearQueued() {
+        for entry in queued { arrival[entry.id] = nil }
         queued.removeAll()
     }
 
@@ -168,7 +183,7 @@ public struct AgentChatScheduler {
         guard let index = queued.firstIndex(where: { $0.id == id && !$0.isResume }) else {
             return (false, [])
         }
-        queued.remove(at: index)
+        arrival[queued.remove(at: index).id] = nil
         return (true, schedule())
     }
 
@@ -177,7 +192,7 @@ public struct AgentChatScheduler {
         guard let index = queued.firstIndex(where: { $0.id == id && !$0.isResume }) else {
             return false
         }
-        queued.remove(at: index)
+        arrival[queued.remove(at: index).id] = nil
         return true
     }
 
@@ -223,6 +238,7 @@ public struct AgentChatScheduler {
         running.removeAll()
         paused.removeAll()
         queued.removeAll()
+        arrival.removeAll()
     }
 
     @discardableResult
@@ -278,6 +294,7 @@ public struct AgentChatScheduler {
     }
 
     private mutating func removeActive(id: String) {
+        arrival[id] = nil
         if let index = running.firstIndex(where: { $0.id == id }) {
             running.remove(at: index)
         } else if let index = paused.firstIndex(where: { $0.id == id }) {

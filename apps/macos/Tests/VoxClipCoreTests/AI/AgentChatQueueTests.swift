@@ -72,6 +72,8 @@ import VoxClipTestSupport
                         scheduler.pause(id: action.id)
                     case "resume":
                         _ = scheduler.resume(id: action.id)
+                    case "requeue":
+                        scheduler.requeueFront(id: action.id)
                     case "close":
                         scheduler.close()
                     default:

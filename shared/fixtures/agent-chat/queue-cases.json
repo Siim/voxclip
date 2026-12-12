@@ -297,6 +297,35 @@
           }
         }
       ]
+    },
+    {
+      "name": "checks held for approval go back in the order they were sent, whichever check returns first",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c3"}},
+        {"op": "enqueue", "id": "q4", "scope": {"kind": "clip", "clipId": "c4"}}
+      ],
+      "expected": {
+        "running": ["q1", "q2", "q3"],
+        "paused": [],
+        "queued": [{"id": "q4", "placement": "upNext"}]
+      },
+      "then": [
+        {
+          "actions": [{"op": "requeue", "id": "q3"}, {"op": "requeue", "id": "q1"}, {"op": "requeue", "id": "q2"}],
+          "expected": {
+            "running": [],
+            "paused": [],
+            "queued": [
+              {"id": "q1", "placement": "upNext"},
+              {"id": "q2", "placement": "queued"},
+              {"id": "q3", "placement": "queued"},
+              {"id": "q4", "placement": "queued"}
+            ]
+          }
+        }
+      ]
     }
   ]
 }
