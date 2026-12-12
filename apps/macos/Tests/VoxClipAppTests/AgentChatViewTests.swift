@@ -2511,9 +2511,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.last?.request.text == "First request")
     }
 
-    /// #114: the provider picker waits while a turn is parked on a question, since an answer would resume it on the old
-    /// session. Stop on the question card frees it; the switch then detaches the old session (X12).
-    @Test func switchingProviderWaitsForAParkedTurn() async throws {
+    /// #114 round 6: a paused question blocks nothing, so the provider picker stays free. Switching ends the paused turn
+    /// first, keeping its transcript, and detaches the old session (X12, Z4).
+    @Test func switchingProviderStopsAPausedTurn() async throws {
         let connector = ScriptedConnector(replies: [
             .object(["say": .string("Before I start:"), "done": .bool(false), "calls": .array([]),
                      "question": .object(["text": .string("Open on the result?"), "answers": .array([.string("Yes"), .string("No")])])]),
@@ -2526,14 +2526,6 @@ private struct ChatTestKeys: ProviderKeyStore {
         let parked = try #require(chat.turns.last)
         let original = chat.provider?.id
         let others = chat.providers.filter { $0.id != original && AgentChatViewModel.supports($0) }
-        let blocked = try #require(others.first)
-        #expect(chat.providerReason(blocked) == "Answer or stop Claude's question to change this setting.")
-        chat.selectProvider(blocked)
-        #expect(chat.provider?.id == original)
-        #expect(chat.turns.last?.state == .running)
-
-        chat.stop()
-        #expect(chat.turns.last?.state == .stopped)
         let replacement = try #require(others.first { chat.providerReason($0) == nil })
         chat.selectProvider(replacement)
         #expect(chat.provider?.id == replacement.id)
@@ -2541,6 +2533,59 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.last?.id == parked.id)
         #expect(chat.turns.last?.state == .stopped)
     }
+
+    /// #114 Z4: changing the model stops a turn paused on a question under the old one, keeping its transcript; its question
+    /// goes with it instead of lingering behind a replaced session.
+    @Test func changingTheModelStopsAPausedTurn() async throws {
+        let connector = ScriptedConnector(replies: [
+            .object(["say": .string("Before I start:"), "done": .bool(false), "calls": .array([]),
+                     "question": .object(["text": .string("Open on the result?"), "answers": .array([.string("Yes"), .string("No")])])]),
+        ])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a waiting question"); return }
+        let parked = try #require(chat.turns.last)
+        let provider = try #require(chat.provider)
+        let current = editor.app.effectiveModel(for: provider)
+        let other = try #require(provider.models.first { $0.id != current && !editor.app.modelUnavailable($0.id, for: provider) })
+        editor.app.chooseModel(other.id, for: provider)
+        #expect(chat.turns.first { $0.id == parked.id }?.state == .stopped)
+        #expect(chat.reviewQuestion == nil)
+    }
+
+    /// #114 Z6: leaving the project first stops a turn paused on a question while the project can still save it: the editor's
+    /// project holds the turn stopped, with its transcript. Closing or switching the project and quitting do this before
+    /// edits freeze and before the final save.
+    @Test func leavingStopsAPausedTurnBeforeTheFinalSave() async throws {
+        let connector = ScriptedConnector(replies: [
+            .object(["say": .string("Before I start:"), "done": .bool(false), "calls": .array([]),
+                     "question": .object(["text": .string("Open on the result?"), "answers": .array([.string("Yes"), .string("No")])])]),
+        ])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a waiting question"); return }
+        let parked = try #require(chat.turns.last)
+        chat.stopPausedTurn()
+        #expect(editor.project.agentThread?.turns.first { $0.id == parked.id }?.state == .stopped)
+        #expect(editor.project.agentThread?.turns.first { $0.id == parked.id }?.summary == parked.summary)
+        #expect(chat.reviewQuestion == nil)
+
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let shell = try String(contentsOf: root.appendingPathComponent("Sources/VoxClip/WorkspaceShell.swift"), encoding: .utf8)
+        let leave = try #require(shell.range(of: "private func leave(")).upperBound
+        let stop = try #require(shell.range(of: "editor.agentChat.stopPausedTurn()", range: leave..<shell.endIndex)).lowerBound
+        #expect(stop < (shell.range(of: "editor.isLeaving = true", range: leave..<shell.endIndex)?.lowerBound ?? shell.startIndex))
+        #expect(stop < (shell.range(of: "await canClose(document)", range: leave..<shell.endIndex)?.lowerBound ?? shell.startIndex))
+        let app = try String(contentsOf: root.appendingPathComponent("Sources/VoxClip/VoxClipApp.swift"), encoding: .utf8)
+        let quit = try #require(app.range(of: "func applicationShouldTerminate(")).upperBound
+        let quitStop = try #require(app.range(of: "editor.agentChat.stopPausedTurn()", range: quit..<app.endIndex)).lowerBound
+        #expect(quitStop < (app.range(of: "reviewUnsavedDocuments", range: quit..<app.endIndex)?.lowerBound ?? app.startIndex))
+    }
+
 
     @Test func transcribingDisablesTheComposerAtTheDisplayedProgress() async throws {
         let connector = ScriptedConnector(replies: [reply([])])
@@ -2604,9 +2649,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         ])
     }
 
-    /// #114: a turn parked on a question can still publish, so every decision waits for it with the question's reason, while
-    /// auditioning (Tab, Before/After) stays free. Answering frees the decisions.
-    @Test func everyDecisionWaitsWhileATurnIsParkedOnAQuestion() async throws {
+    /// A two-version proposal whose turn is paused on a question, with its row open on the card.
+    private func pausedWithTwoOpenings() async throws -> (editor: EditorModel, row: AgentChatViewModel.ReviewRow) {
         let args = try twoOpenings()
         let connector = ScriptedConnector(replies: [
             .object(["say": .string("Two openings are on the card."), "done": .bool(false),
@@ -2615,45 +2659,66 @@ private struct ChatTestKeys: ProviderKeyStore {
             .object(["say": .string("No music, then."), "calls": .array([]), "done": .bool(true)]),
         ])
         let editor = try open(connector)
-        defer { editor.close() }
         let chat = editor.agentChat
         await chat.send("Give me two ways to open this clip.")
-        guard case .question = chat.status else { Issue.record("Expected a waiting question"); return }
+        guard case .question = chat.status else { throw CancellationError() }
         let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
         chat.openReviewRow(row)
-        let paused = "Answer or stop Claude's question to"
-        #expect(!chat.isRunning)
-        #expect(chat.turnCanPublish)
-        #expect(chat.keepCardReason(row) == "\(paused) change this proposal.")
-        #expect(chat.undoReason(row.turnID, change: row.change.id) == "\(paused) undo a change.")
-        #expect(chat.redoReason(row.turnID, change: row.change.id) == "\(paused) change this proposal.")
-        #expect(chat.reviewEditReason == "\(paused) change this proposal.")
-        #expect(chat.proposalKeepReason == "\(paused) keep these changes.")
-        #expect(chat.proposalExportReason == "\(paused) export.")
-        #expect(chat.optionReason == "\(paused) change this setting.")
-        #expect(chat.effectUndoReason([]) == "\(paused) change this proposal.")
+        return (editor, row)
+    }
 
+    /// #114 round 6: a turn paused on a question blocks nothing. Every decision on its rows is free, with no reason.
+    @Test func aPausedQuestionBlocksNoDecision() async throws {
+        let (editor, row) = try await pausedWithTwoOpenings()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(!chat.turnCanPublish)
+        #expect(chat.keepCardReason(row) == nil)
+        #expect(chat.undoReason(row.turnID, change: row.change.id) == nil)
+        #expect(chat.reviewEditReason == nil)
+        #expect(chat.proposalKeepReason == nil)
+        #expect(chat.optionReason == nil)
+        #expect(chat.effectUndoReason([]) == "No effects from this turn can be undone.")
         #expect(chat.handleChangeKey("tab", focusInCard: true))
         #expect(chat.activeAlternateID(for: row) == "B")
-        #expect(editor.changePreviewReason(for: row.cursor) == nil)
         chat.keepChangeCard(row)
-        chat.keepSafeReviewRows()
-        chat.keepAll()
-        chat.undo(row.turnID, change: row.change.id)
-        let waiting = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
-        #expect(waiting.state == .needsYou)
-        #expect(waiting.change.alternates?.count == 2)
-        #expect(chat.undoConfirmation == nil)
+        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.state == .kept)
+    }
+
+    /// #114 round 6: an answer given after a decision on the paused turn's rows starts again from the answer. The paused
+    /// turn keeps its transcript and the creator's decision, and the composer says why, once.
+    @Test func anAnswerAfterADecisionStartsAgainFromIt() async throws {
+        let (editor, row) = try await pausedWithTwoOpenings()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let parked = try #require(chat.turns.last)
+        chat.keepChangeCard(row)
 
         await chat.send("No")
         #expect(chat.status == .finished)
-        #expect(!chat.turnCanPublish)
-        let freed = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
-        #expect(chat.keepCardReason(freed) == nil)
-        #expect(chat.undoReason(freed.turnID, change: freed.change.id) == nil)
-        chat.openReviewRow(freed)
-        chat.keepChangeCard(freed)
-        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.state == .kept)
+        let restarted = AgentChatSession.restartNotice(agent: "Claude")
+        #expect(chat.notice == restarted)
+        #expect(chat.turns.first { $0.id == parked.id }?.state == .kept)
+        #expect(chat.turns.first { $0.id == parked.id }?.summary == parked.summary)
+        #expect(chat.turns.last?.id != parked.id)
+        #expect(chat.turns.last?.request.text == "No")
+        #if DEBUG
+        #expect(editor.announcements.filter { $0 == restarted }.count == 1)
+        #endif
+    }
+
+    /// #114 round 6: an answer with nothing changed resumes the same turn. The editor's own copy of the project matches what
+    /// the turn parked over, so the check doesn't start it again.
+    @Test func anAnswerWithNothingChangedResumesThePausedTurn() async throws {
+        let (editor, _) = try await pausedWithTwoOpenings()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let parked = try #require(chat.turns.last)
+
+        await chat.send("No")
+        #expect(chat.status == .finished)
+        #expect(chat.turns.last?.id == parked.id)
+        #expect(chat.notice == nil)
     }
 
     /// #114: while a Revise runs, its rows wait with main's running-turn reasons; Tab still auditions the other version.
@@ -2683,7 +2748,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         for await _ in entered { break }
         let aimed = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
         #expect(aimed.displayState == .revising)
-        #expect(chat.keepCardReason(aimed) == AgentChatViewModel.runningEditReason)
+        #expect(chat.keepCardReason(aimed) == "Stop the running turn to change this proposal.")
+        #expect(chat.proposalExportReason == "Stop the running turn to export.")
         #expect(chat.undoReason(aimed.turnID, change: aimed.change.id) == "Stop the running turn to undo a change.")
         #expect(chat.proposalKeepReason == "Stop the running turn to keep these changes.")
         #expect(chat.handleChangeKey("tab", focusInCard: true))
@@ -2716,28 +2782,76 @@ private struct ChatTestKeys: ProviderKeyStore {
         return (editor, try #require(chat.reviewRows.first { $0.change.id == row.change.id }))
     }
 
-    /// #114: during a parked Revise, the card's K and X wait like its buttons; Tab still auditions.
-    @Test func cardKeysWaitDuringAParkedRevise() async throws {
+    /// #114 round 6: during a paused Revise, the card's K keeps the row like its button; nothing waits for the question.
+    @Test func cardKeysActDuringAPausedRevise() async throws {
         let (editor, row) = try await parkedRevise()
         defer { editor.close() }
         let chat = editor.agentChat
-        #expect(chat.handleChangeKey("k"))
-        #expect(chat.handleChangeKey("x"))
-        let waiting = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
-        #expect(waiting.state == .needsYou)
-        #expect(chat.undoConfirmation == nil)
         #expect(chat.handleChangeKey("tab", focusInCard: true))
-        #expect(chat.activeAlternateID(for: waiting) == "B")
+        #expect(chat.handleChangeKey("k"))
+        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.state == .kept)
     }
 
-    /// #114: the proposal bar's Keep waits for a parked Revise and says why.
-    @Test func theProposalBarWaitsDuringAParkedRevise() async throws {
+    /// #114 round 6: the proposal bar's Keep works during a paused Revise.
+    @Test func theProposalBarKeepsDuringAPausedRevise() async throws {
         let (editor, row) = try await parkedRevise()
         defer { editor.close() }
         let chat = editor.agentChat
-        #expect(chat.proposalKeepReason == "Answer or stop Claude's question to keep these changes.")
+        #expect(chat.proposalKeepReason == nil)
         chat.keepProposal()
-        #expect(chat.turns.first { $0.id == row.turnID }?.isPending == true)
+        #expect(chat.turns.first { $0.id == row.turnID }?.isPending == false)
+    }
+
+    /// #114 Z11: “Revising…” follows the request going out. While a Revise is checked before it starts, its own row says so;
+    /// while a clip-only request is checked, the row the earlier Revise aimed at doesn't.
+    @Test func revisingFollowsTheRequestBeingChecked() async throws {
+        let args = try twoOpenings()
+        let versions: JSONValue = .object(["say": .string("Two openings are on the card."), "done": .bool(true),
+                                           "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])])])
+        let done: JSONValue = .object(["say": .string("Looked at it."), "done": .bool(true), "calls": .array([])])
+        let hold = CheckHold()
+        let (checks, entered) = AsyncStream<Void>.makeStream()
+        let (releases, release) = AsyncStream<Void>.makeStream()
+        defer { entered.finish(); release.finish() }
+        let connector = ScriptedConnector(script: [versions, done, done].map { reply in { _, model in RawCompletion(object: reply, model: model, stop: .complete) } },
+                                          availability: {
+            guard await hold.take() else { return .ready }
+            entered.yield()
+            var wait = releases.makeAsyncIterator()
+            _ = await wait.next()
+            return .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Give me two ways to open this clip.")
+        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
+        var checking = checks.makeAsyncIterator()
+
+        chat.openReviewRow(row)
+        chat.reviseChangeCard(row)
+        await hold.arm()
+        let revising = Task { await chat.send("Make the opening tighter.") }
+        _ = await checking.next()
+        #expect(chat.revisingChange == row.cursor)
+        release.yield()
+        await revising.value
+
+        let clip = try #require(editor.project.edits.clips.first?.id)
+        await hold.arm()
+        let tidying = Task { await chat.send("Tidy the ending.", aim: .clip(clip)) }
+        _ = await checking.next()
+        #expect(chat.isRunning)
+        #expect(chat.revisingChange == nil)
+        release.yield()
+        await tidying.value
+    }
+
+    /// Holds the next status check once it is armed.
+    private actor CheckHold {
+        private var armed = false
+        func arm() { armed = true }
+        func take() -> Bool { defer { armed = false }; return armed }
     }
 
     /// #114 X3: Stop on the question card ends the parked turn, keeps its transcript, says so, and frees its changes.
@@ -2746,7 +2860,6 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let chat = editor.agentChat
         let parked = try #require(chat.turns.last)
-        #expect(chat.keepCardReason(row) != nil)
 
         chat.stop()
         #expect(chat.status == .stopped)

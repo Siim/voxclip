@@ -5,7 +5,6 @@ import VoxClipCore
 import VoxClipMedia
 
 @MainActor @Observable final class AgentChatViewModel {
-    static let runningEditReason = "Stop the running turn to change this proposal."
 
     enum ReviewTab: Hashable { case chat, changes }
     var reviewTab: ReviewTab = .chat
@@ -171,18 +170,19 @@ import VoxClipMedia
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
     var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
     var stopAvailable: Bool { isRunning }
-    /// A turn can still publish: it is running, checking before it starts, or parked on a question that an answer resumes.
-    /// Every decision on the project (Keep, Undo, choosing a version, Redo, effects, offers, settings, export) waits for
-    /// it; the spinner and Working UI read `isRunning` instead (#114).
-    var turnCanPublish: Bool { isRunning || reviewQuestion != nil }
+    /// A turn can still publish: it is running or being checked before it starts. Every decision on the project (Keep,
+    /// Undo, choosing a version, Redo, effects, offers, settings, export) waits for it. A turn paused on a question blocks
+    /// nothing: its answer checks once that the project still matches and starts again if it doesn't (#114 round 6).
+    var turnCanPublish: Bool { isRunning }
 
-    /// Why a decision waits for a turn that can still publish (#114): “Stop the running turn to …” while it runs or checks,
-    /// and “Answer or stop Claude's question to …” while it is parked on a question. Nil when no turn can publish.
+    /// Why a decision waits for a running or checked turn (#114): “Stop the running turn to …”. Nil when no turn can publish.
     func publishReason(to action: String) -> String? {
-        guard turnCanPublish else { return nil }
-        if isRunning { return "Stop the running turn to \(action)." }
-        return "Answer or stop \(turns.last?.displayAgent ?? "Claude")'s question to \(action)."
+        turnCanPublish ? "Stop the running turn to \(action)." : nil
     }
+
+    /// The aim of the request being sent while it is checked before it starts, so the card's “Revising…” follows the
+    /// request going out, not the last saved turn (#114 Z11).
+    private(set) var sendingAim: AgentAim?
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
@@ -667,7 +667,8 @@ import VoxClipMedia
     func setUp(_ connector: ConnectorID) {
         guard editor.app.selectOnboardingConnector(connector.rawValue) else { return }
         selectedProviderID = connector.rawValue
-        sessionKey = nil
+        // A turn paused on a question belongs to the old session: it stops before the question is cleared (#114 Z4).
+        detachSession()
         status = .idle
         openVoxClipSettings(pane: "ai")
     }
@@ -721,9 +722,11 @@ import VoxClipMedia
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
         if !aimNotice { notice = nil }
-        sending += 1
-        defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
+        let previousAim = sendingAim
+        if !isRunning { sendingAim = request.aim }
+        sending += 1
+        defer { sending -= 1; sendingAim = previousAim }
         if steer { await session.steer(request) }
         else {
             await session.send(request, startsNewTurn: startsNewTurn) {
@@ -898,6 +901,27 @@ import VoxClipMedia
 
     func stop() { session?.stop() }
 
+    /// Ends a turn paused on a question while the project can still save it: before closing or switching the project,
+    /// closing the window or quitting. Its transcript stays and the steers that waited for it are quoted (#114 Z6).
+    func stopPausedTurn() {
+        guard !isRunning, case .question = status else { return }
+        session?.stop()
+    }
+
+    /// The connector, model or path changed in Settings or a picker. A turn paused on a question belongs to the old
+    /// session, so it stops now instead of lingering behind a replaced one (#114 Z4).
+    func connectorSettingsChanged() {
+        guard session != nil, !isRunning, !status.isApprovalRequired, sessionKey != connectorKey else { return }
+        detachSession()
+    }
+
+    /// What a session is built for: the provider, its model, CLI path and server address.
+    private var connectorKey: String? {
+        guard let provider else { return nil }
+        return [provider.id, editor.app.effectiveModel(for: provider), editor.app.string("llm.cliPath.\(provider.id)"),
+                editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
+    }
+
     func respond(_ approval: AgentChatApproval, allow: Bool) async {
         guard let session else { return }
         if allow { sending += 1 }
@@ -933,10 +957,11 @@ import VoxClipMedia
 
     private func currentSession() -> AgentChatSession? {
         if isRunning || status.isApprovalRequired { return session }
-        guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil else { return nil }
+        guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil, let key = connectorKey else { return nil }
         let model = editor.app.effectiveModel(for: provider)
-        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)"), editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
         if sessionKey == key { return session }
+        // The old session's paused turn stops before a replacement is built, keeping its transcript (#114 Z4).
+        detachSession()
         do {
             let connector = editor.app.connector(provider.id)
             let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
@@ -1144,7 +1169,6 @@ import VoxClipMedia
 
     var proposalExportReason: String? {
         // Export keeps every pending turn, so it waits like Keep All (#114).
-        if isRunning { return "Wait for the turn to finish before exporting." }
         if let reason = publishReason(to: "export") { return reason }
         if editor.exporting { return "An export is already running." }
         guard let target = proposalExportTarget else { return "The export needs one clip." }

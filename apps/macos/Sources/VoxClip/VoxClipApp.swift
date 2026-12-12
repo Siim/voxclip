@@ -185,6 +185,9 @@ import VoxClipCore
         terminating = true
         // A clip title still being typed is kept before the documents are reviewed.
         model.shell.endRename()
+        // A turn paused on a question stops before the documents are saved, so none is saved running (#114 Z6).
+        let editors = [model.shell.editor].compactMap { $0 } + NSDocumentController.shared.documents.compactMap { ($0 as? VoxClipDocument)?.editorModel }
+        for editor in editors { editor.agentChat.stopPausedTurn() }
         Task { @MainActor in
             let documents = NSDocumentController.shared.documents.compactMap { $0 as? VoxClipDocument }
             for document in documents { await document.pendingTitleWrite?.value }
