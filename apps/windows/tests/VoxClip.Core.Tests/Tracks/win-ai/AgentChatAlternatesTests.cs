@@ -1342,6 +1342,110 @@ public sealed class AgentChatAlternatesTests
         Assert.False(session.HasWaitingRequests);
     }
 
+    /// <summary>#114 A1: a finished question turn keeps its question in any review state, such as partial after one of its
+    /// rows is undone. A run that stopped or failed has no completion time and has none.</summary>
+    [Fact]
+    public void AFinishedQuestionTurnKeepsItsQuestionInAnyReviewState()
+    {
+        var question = new AgentChatSession.Question("Add captions?", ["Yes", "No"]);
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1_800_000_000), new("Cut it.", []), "anthropic",
+            "fixture", "Two cuts are on the card. Add captions?", [], AgentTurnState.Pending, [], [], [])
+        {
+            CompletedAt = DateTimeOffset.FromUnixTimeSeconds(1_800_000_010),
+        };
+        foreach (var state in new[] { AgentTurnState.Pending, AgentTurnState.Kept, AgentTurnState.Undone, AgentTurnState.Partial })
+            Assert.True(AgentChatSession.Ended(turn with { State = state }, question), state.ToString());
+        Assert.False(AgentChatSession.Ended(turn with { State = AgentTurnState.Running }, question));
+        Assert.False(AgentChatSession.Ended(turn with { State = AgentTurnState.Partial, CompletedAt = null }, question));
+    }
+
+    /// <summary>#114 A3: a Resume whose turn is gone by the time its check passes sends nothing and leaves nothing queued: a
+    /// message queued meanwhile is quoted back, and the question that is latest again can be answered.</summary>
+    [Fact]
+    public async Task AResumeWhoseTurnIsGoneQuotesBackWhatWasQueued()
+    {
+        var section = Section("answerAfterChange");
+        var cancellation = TestContext.Current.CancellationToken;
+        var working = JsonNode.Parse("""{"say":"Working.","calls":[],"done":false}""")!;
+        var replies = new[] { section["question"]!.DeepClone(), working, Done("Opened on the result.") }
+            .Select(reply => (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply, model)))).ToArray();
+        var held = HeldCheck(replies, call: 3);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, held.Connector, "fixture", stepBudget: 1);
+        var notices = new List<string>();
+        session.Notice = notices.Add;
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), cancellation);
+        var open = session.OpenQuestion;
+        Assert.NotNull(open);
+        var asked = session.Project;
+        await session.SendAsync(new AgentRequest("Make it longer.", []), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
+
+        var resuming = session.ResumeAsync(cancellation);
+        await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
+            session.UpdateProject(asked);
+        }
+        finally { held.Release.TrySetResult(); }
+        await resuming.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal([AgentChatSession.NotSentNotice(["Make it shorter."])], notices);
+        Assert.False(session.HasWaitingRequests);
+        Assert.Equal(open, session.OpenQuestion);
+
+        await session.SendAsync(new AgentRequest("Result", []), cancellation);
+        Assert.Equal(3, held.Connector.Requests.Count);
+        var question = section["question"]!["question"]!["text"]!.GetValue<string>();
+        Assert.Contains(AgentChatSession.AnswerMessage(question, "Result"), held.Connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(held.Connector.Requests, request => request.Instruction.Contains("Make it shorter.", StringComparison.Ordinal));
+    }
+
+    /// <summary>#114 A6: a request whose send is cancelled before its check never goes out later: it is quoted back, nothing
+    /// waits, and the next answer, with a fresh token, carries the question.</summary>
+    [Fact]
+    public async Task ASendCancelledBeforeItsCheckIsQuotedBack()
+    {
+        var section = Section("answerAfterChange");
+        var cancellation = TestContext.Current.CancellationToken;
+        var (connector, entered, release) = AskedScript(section);
+        var (session, notices) = await AskAsync(section, connector, entered, release);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        await session.SendAsync(new AgentRequest("Takeaway first.", []), caller.Token, onAccepted: caller.Cancel);
+        Assert.Equal([AgentChatSession.NotSentNotice(["Takeaway first."])], notices);
+        Assert.False(session.HasWaitingRequests);
+
+        await session.SendAsync(new AgentRequest("Result", []), cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        var question = section["question"]!["question"]!["text"]!.GetValue<string>();
+        Assert.Contains(AgentChatSession.AnswerMessage(question, "Result"), connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("Takeaway first.", StringComparison.Ordinal));
+    }
+
+    /// <summary>#114 A6: a send cancelled while its turn runs quotes back the message queued behind it; nothing waits.</summary>
+    [Fact]
+    public async Task ASendCancelledWhileItRunsQuotesBackTheQueuedMessage()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = Gated([Done("Tightened."), Done("Shorter now.")], 0);
+        var connector = new ScriptedConnector(gated.Script);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new List<string>();
+        session.Notice = notices.Add;
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var running = session.SendAsync(new AgentRequest("Tighten the opening.", []), caller.Token);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
+            caller.Cancel();
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal([AgentChatSession.NotSentNotice(["Make it shorter."])], notices);
+        Assert.False(session.HasWaitingRequests);
+        Assert.Single(connector.Requests);
+    }
+
     private static JsonNode Section(string name) =>
         JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))![name]!;
 

@@ -1366,4 +1366,103 @@ import VoxClipTestSupport
         #expect(await connector.requests.count == 2)
         #expect(!session.hasWaitingRequests)
     }
+
+    /// #114 A1: a finished question turn keeps its question in any review state, such as partial after one of its rows is
+    /// undone. A run that stopped or failed has no completion time and has none.
+    @Test func aFinishedQuestionTurnKeepsItsQuestionInAnyReviewState() throws {
+        let question = AgentChatSession.Question(text: "Add captions?", answers: ["Yes", "No"])
+        var turn = AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_800_000_000), request: .init(text: "Cut it."),
+                             connector: "anthropic", model: "fixture")
+        turn.summary = "Two cuts are on the card. Add captions?"
+        turn.completedAt = Date(timeIntervalSince1970: 1_800_000_010)
+        for state: AgentTurn.State in [.pending, .kept, .undone, .partial] {
+            turn.state = state
+            #expect(AgentChatSession.ended(turn, with: question), "\(state)")
+        }
+        turn.state = .running
+        #expect(!AgentChatSession.ended(turn, with: question))
+        turn.state = .partial
+        turn.completedAt = nil
+        #expect(!AgentChatSession.ended(turn, with: question))
+    }
+
+    /// #114 A3: a Resume whose turn is gone by the time its check passes sends nothing and leaves nothing queued: a message
+    /// queued meanwhile is quoted back, and the question that is latest again can be answered.
+    @Test func aResumeWhoseTurnIsGoneQuotesBackWhatWasQueued() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let section = replay.answerAfterChange
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let availability = Availability()
+        let connector = ScriptedConnector(script: [section[ai: "question"], working, done("Opened on the result.")].map { reply in
+            { _, model in RawCompletion(object: reply, model: model, stop: .complete) }
+        }, availability: { await availability.status() })
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture", stepBudget: 1)
+        final class Notices { var said: [String] = [] }
+        let notices = Notices()
+        session.onNotice = { notices.said.append($0) }
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+        let open = try #require(session.openQuestion)
+        let asked = session.project
+        await session.send(.init(text: "Make it longer."))
+        guard case .budget = session.status else { Issue.record("Expected the step budget, got \(session.status)"); return }
+
+        let (checking, checkStarted) = AsyncStream<Void>.makeStream()
+        let (checked, finishCheck) = AsyncStream<Void>.makeStream()
+        await availability.holdNextCheck(entered: checkStarted, released: checked)
+        let resuming = Task { await session.resume() }
+        for await _ in checking { break }
+        await session.send(.init(text: "Make it shorter."))
+        session.updateProject(asked)
+        finishCheck.yield(())
+        await resuming.value
+        #expect(notices.said == [AgentChatSession.notSentNotice(["Make it shorter."])])
+        #expect(!session.hasWaitingRequests)
+        #expect(session.openQuestion == open)
+
+        await session.send(.init(text: "Result"))
+        let requests = await connector.requests
+        #expect(requests.count == 3)
+        let question = try #require(section[ai: "question"][ai: "question"][ai: "text"].aiString)
+        #expect(requests.last?.instruction.contains(AgentChatSession.answerMessage(question: question, answer: "Result")) == true)
+        #expect(requests.contains { $0.instruction.contains("Make it shorter.") } == false)
+    }
+
+    /// #114 A6: a request whose send is cancelled before its check never goes out later: it is quoted back, nothing waits,
+    /// and the next answer carries the question.
+    @Test func aSendCancelledBeforeItsCheckIsQuotedBack() async throws {
+        let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
+        let (session, connector, notices, _, _) = try await askedQuestion(section)
+        let cancelled = Task { await session.send(.init(text: "Takeaway first.")) { withUnsafeCurrentTask { $0?.cancel() } } }
+        await cancelled.value
+        #expect(notices() == [AgentChatSession.notSentNotice(["Takeaway first."])])
+        #expect(!session.hasWaitingRequests)
+
+        await session.send(.init(text: "Result"))
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        let question = try #require(section[ai: "question"][ai: "question"][ai: "text"].aiString)
+        #expect(requests.last?.instruction.contains(AgentChatSession.answerMessage(question: question, answer: "Result")) == true)
+        #expect(requests.contains { $0.instruction.contains("Takeaway first.") } == false)
+    }
+
+    /// #114 A6: a send cancelled while its turn runs quotes back the message queued behind it; nothing waits.
+    @Test func aSendCancelledWhileItRunsQuotesBackTheQueuedMessage() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let gated = gatedScript([done("Tightened."), done("Shorter now.")], gate: 0)
+        let connector = ScriptedConnector(script: gated.script)
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture")
+        var notices: [String] = []
+        session.onNotice = { notices.append($0) }
+        let running = Task { await session.send(.init(text: "Tighten the opening.")) }
+        for await _ in gated.entered { break }
+        await session.send(.init(text: "Make it shorter."))
+        running.cancel()
+        gated.release.yield(())
+        await running.value
+        #expect(notices == [AgentChatSession.notSentNotice(["Make it shorter."])])
+        #expect(!session.hasWaitingRequests)
+        #expect(await connector.requests.count == 1)
+    }
 }

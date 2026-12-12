@@ -213,16 +213,17 @@ public sealed partial class AgentChatSession
         Project.AgentThread?.Turns.LastOrDefault() is { } last && questions.TryGetValue(TurnKey.Of(last), out var question) && Ended(last, question)
             ? new(TurnKey.Of(last), question) : null;
 
-    /// <summary>Whether the project's copy of a turn is the one that ended with <paramref name="question"/>: finished, with
-    /// the question in its saved summary. A restored snapshot from before the question, such as a stopped running copy, is
-    /// not (#114 W5). The cards only supply the answer options for a turn this confirms.</summary>
+    /// <summary>Whether the project's copy of a turn is the one that ended with <paramref name="question"/>: finished (it has a
+    /// completion time and isn't running), with the question in its saved summary. Any review state counts, so a turn with
+    /// one row undone keeps its question. A restored snapshot from before the question, such as a stopped running copy, has
+    /// no completion time (#114 W5, A1). The cards only supply the answer options for a turn this confirms.</summary>
     public static bool Ended(AgentTurn turn, Question question) =>
-        turn.CompletedAt is not null && turn.State is AgentTurnState.Pending or AgentTurnState.Kept or AgentTurnState.Undone
+        turn.CompletedAt is not null && turn.State != AgentTurnState.Running
         && turn.Summary.Contains(string.Concat(question.Text.Trim().EnumerateRunes().Take(600)), StringComparison.Ordinal);
 
-    /// <summary>A request waits to go out inside a live drain or behind a key approval: a question card can't be answered
-    /// until it goes out. A drain that stops leaves nothing queued (#114 V7, W2).</summary>
-    public bool HasWaitingRequests => queue.Count > 0 && (active || Status is SessionStatus.ApprovalRequired);
+    /// <summary>A request waits to go out: a question card can't be answered until it goes out. An idle session holds a
+    /// queue only behind a key approval: every drain and resume ends in <see cref="Settle"/> (#114 V7, A3, A6).</summary>
+    public bool HasWaitingRequests => queue.Count > 0;
 
     /// <summary>A session built for another connector or model takes over the cards, keeping its own (#114 round 8, V6).</summary>
     public void Adopt(IReadOnlyDictionary<TurnKey, Question> cards)
@@ -335,23 +336,27 @@ public sealed partial class AgentChatSession
     }
 
     /// <summary>Continues a turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the thread
-    /// (#114 Z13).</summary>
+    /// (#114 Z13). Unless it goes on into the queue, it ends in <see cref="Settle"/>: nothing is sent, and the steers
+    /// accepted meanwhile and everything still queued are quoted back once (#114 X1, Y4, V5, W2, A3).</summary>
     public async Task ResumeAsync(CancellationToken ct = default)
     {
-        if (active || suspended is not { } run || Project.AgentThread?.Turns.Any(turn => turn.Id == run.Turn.Id) != true) return;
+        if (active) return;
+        if (suspended is not { } run || Project.AgentThread?.Turns.Any(turn => turn.Id == run.Turn.Id) != true)
+        {
+            // The turn is gone, for example after Allow on a turn Undo removed: there is nothing to continue.
+            suspended = null;
+            Settle();
+            return;
+        }
         active = true;
         stopping = false;
         WorkingAim = run.Turn.Request.Aim;
         OnChange?.Invoke();
+        var continues = false;
         try
         {
-            // Nothing is sent: the steers accepted meanwhile, and everything still waiting in the queue, are dropped and
-            // quoted once, so nothing is left queued in an idle session. An approval keeps them for after Allow
-            // (#114 X1, Y4, V5, W2).
             if (await PreflightOrStoppedAsync(ct) is { } blocker)
             {
-                if (blocker is SessionStatus.ApprovalRequired) DropUnsent();
-                else DropUnsent(TakeQueue());
                 if (blocker is SessionStatus.Stopped) suspended = null;
                 SetStatus(blocker);
                 return;
@@ -360,7 +365,6 @@ public sealed partial class AgentChatSession
             var index = Project.AgentThread?.Turns.ToList().FindIndex(turn => turn.Id == run.Turn.Id) ?? -1;
             if (Project.AgentThread is not { } thread || index < 0)
             {
-                DropUnsent();
                 suspended = null;
                 SetStatus(new SessionStatus.Idle());
                 return;
@@ -369,11 +373,13 @@ public sealed partial class AgentChatSession
             run.Turn = thread.Turns[index] with { State = AgentTurnState.Running };
             Project = Project with { AgentThread = thread with { Turns = [.. thread.Turns.Select((turn, at) => at == index ? run.Turn : turn)] } };
             await ExecuteAsync(run, ct);
+            continues = true;
         }
         finally
         {
             active = false;
             WorkingAim = null;
+            if (!continues) Settle();
         }
         await DrainAsync(ct);
     }
@@ -404,15 +410,14 @@ public sealed partial class AgentChatSession
                 var blocker = await PreflightOrStoppedAsync(ct);
                 if (blocker is SessionStatus.Stopped)
                 {
-                    DropQueue();
+                    DropCheckedRequest();
                     SetPreflightStatus(new SessionStatus.Stopped());
                     break;
                 }
                 if (blocker is not null)
                 {
-                    // A turn that can't start sends none of the steers accepted for it (#114 X1).
-                    if (blocker is SessionStatus.ApprovalRequired) DropUnsent();
-                    else DropQueue();
+                    // A turn that can't start sends none of the steers accepted for it (#114 X1); an approval keeps the queue.
+                    if (blocker is not SessionStatus.ApprovalRequired) DropCheckedRequest();
                     SetPreflightStatus(blocker);
                     break;
                 }
@@ -429,20 +434,25 @@ public sealed partial class AgentChatSession
         }
         finally
         {
+            // Every way out, a Stop, a blocker, cancellation (also before the first check), an error or the end of the queue,
+            // settles (#114 A3, A6).
             active = false;
             WorkingAim = null;
+            Settle();
         }
     }
 
-    /// <summary>A drain that stops, or can't start for anything but an approval, sends nothing more. The request it checked
-    /// leaves the queue (a steer is quoted), and everything waiting behind it, steers and requests the creator queued, is
-    /// quoted back in the order it was accepted, so nothing is left queued in an idle session (#114 X1, V5, W2).</summary>
-    private void DropQueue()
+    /// <summary>The creator's request whose check was stopped, or failed, isn't sent and leaves the queue unquoted; a steer
+    /// stays to be quoted with the rest when the drain settles (#114 Y4, W2).</summary>
+    private void DropCheckedRequest()
     {
-        var head = queue.Dequeue();
-        var rest = TakeQueue();
-        DropUnsent(head.Steer is null ? rest : [(head.Order, head.Request), .. rest]);
+        if (queue.Count > 0 && queue.Peek().Steer is null) queue.Dequeue();
     }
+
+    /// <summary>The only way out of a drain or a resume, so an idle session never holds a queue. Everything still queued,
+    /// steers and the creator's requests, is quoted back once in the order it was accepted, with the steers being prepared
+    /// or steering. A key approval keeps its queue for after Allow (#114 X1, W2, A3, A6).</summary>
+    private void Settle() => DropUnsent(Status is SessionStatus.ApprovalRequired ? null : TakeQueue());
 
     private async Task ExecuteAsync(Run run, CancellationToken ct)
     {

@@ -236,23 +236,19 @@ import Foundation
         return .init(turn: TurnKey(last), question: question)
     }
 
-    /// Whether the project's copy of a turn is the one that ended with `question`: finished, with the question in its saved
-    /// summary. A restored snapshot from before the question, such as a stopped running copy, is not (#114 W5). The cards
-    /// only supply the answer options for a turn this confirms.
+    /// Whether the project's copy of a turn is the one that ended with `question`: finished (it has a completion time and
+    /// isn't running), with the question in its saved summary. Any review state counts, so a turn with one row undone keeps
+    /// its question. A restored snapshot from before the question, such as a stopped running copy, has no completion time
+    /// (#114 W5, A1). The cards only supply the answer options for a turn this confirms.
     public nonisolated static func ended(_ turn: AgentTurn, with question: Question) -> Bool {
-        let finished: [AgentTurn.State] = [.pending, .kept, .undone]
-        guard turn.completedAt != nil, finished.contains(turn.state) else { return false }
+        guard turn.completedAt != nil, turn.state != .running else { return false }
         let asked = question.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return turn.summary.contains(String(String.UnicodeScalarView(asked.unicodeScalars.prefix(600))))
     }
 
-    /// Whether a request waits to go out inside a live drain or behind a key approval. A drain that stops leaves nothing
-    /// queued (#114 round 9, W2).
-    public var hasWaitingRequests: Bool {
-        guard !queue.isEmpty else { return false }
-        if case .approvalRequired = status { return true }
-        return active
-    }
+    /// Whether a request waits to go out. An idle session holds a queue only behind a key approval: every drain and resume
+    /// ends in `settle()` (#114 round 9, A3, A6).
+    public var hasWaitingRequests: Bool { !queue.isEmpty }
 
     /// A session built for another connector or model takes over the question cards, so an answer still carries its
     /// question (#114 round 8).
@@ -346,34 +342,39 @@ import Foundation
     }
 
     /// Continues a turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the thread (#114 Z13).
+    /// Unless it goes on into the queue, it ends in `settle()`: nothing is sent, and the steers accepted meanwhile and
+    /// everything still queued are quoted back once (#114 X1, V5, W2, A3).
     public func resume() async {
-        guard !active, let paused = suspended, project.agentThread?.turns.contains(where: { $0.id == paused.turn.id }) == true else { return }
+        guard !active else { return }
+        guard let paused = suspended, project.agentThread?.turns.contains(where: { $0.id == paused.turn.id }) == true else {
+            // The turn is gone, for example after Allow on a turn Undo removed: there is nothing to continue.
+            suspended = nil
+            settle()
+            return
+        }
         active = true; stopping = false
-        defer { workingAim = nil }
         workingAim = paused.turn.request.aim
         onChange?()
         let blocker = await preflight()
-        // Nothing is sent: the steers accepted meanwhile, and everything still waiting in the queue, are dropped and quoted
-        // once, so nothing is left queued in an idle session. An approval keeps them for after Allow (#114 X1, V5, W2).
         if stopping || Task.isCancelled {
-            dropUnsent(takeQueue())
             suspended = nil
-            active = false
             setStatus(.stopped)
+            active = false; workingAim = nil
+            settle()
             return
         }
         if let blocker {
-            if case .approvalRequired = blocker { dropUnsent() } else { dropUnsent(takeQueue()) }
-            active = false
             setStatus(blocker)
+            active = false; workingAim = nil
+            settle()
             return
         }
         // The live thread after the preflight: nothing read before it is written back (#114 X2).
         guard var thread = project.agentThread, let index = thread.turns.firstIndex(where: { $0.id == paused.turn.id }) else {
-            dropUnsent()
             suspended = nil
-            active = false
             setStatus(.idle)
+            active = false; workingAim = nil
+            settle()
             return
         }
         var run = paused
@@ -383,7 +384,7 @@ import Foundation
         thread.turns[index].state = .running
         project.agentThread = thread
         await execute(run)
-        active = false
+        active = false; workingAim = nil
         await drain()
     }
 
@@ -402,21 +403,23 @@ import Foundation
     private func drain() async {
         guard !active else { return }
         active = true
-        defer { active = false; workingAim = nil }
-        while !queue.isEmpty {
+        // Every way out, a Stop, a blocker, cancellation (also before the first check) or the end of the queue, settles
+        // (#114 A3, A6).
+        defer { active = false; workingAim = nil; settle() }
+        while !queue.isEmpty, !Task.isCancelled {
             if case .approvalRequired = status { break }
             suspended = nil; stopping = false
             workingAim = queue.first?.request.aim
             onChange?()
             let blocker = await preflight()
             if stopping || Task.isCancelled {
-                dropQueue()
+                dropCheckedRequest()
                 setPreflightStatus(.stopped)
                 break
             }
             if let blocker {
-                // A turn that can't start sends none of the steers accepted for it (#114 X1).
-                if case .approvalRequired = blocker { dropUnsent() } else { dropQueue() }
+                // A turn that can't start sends none of the steers accepted for it (#114 X1); an approval keeps the queue.
+                if case .approvalRequired = blocker {} else { dropCheckedRequest() }
                 setPreflightStatus(blocker)
                 break
             }
@@ -431,12 +434,17 @@ import Foundation
         }
     }
 
-    /// A drain that stops, or can't start for anything but an approval, sends nothing more. The request it checked leaves
-    /// the queue (a steer is quoted), and everything waiting behind it, steers and requests the creator queued, is quoted
-    /// back in the order it was accepted, so nothing is left queued in an idle session (#114 X1, V5, W2).
-    private func dropQueue() {
-        let head = queue.removeFirst()
-        dropUnsent((head.steer == nil ? [] : [(head.order, head.request)]) + takeQueue())
+    /// The creator's request whose check was stopped, or failed, isn't sent and leaves the queue unquoted; a steer stays to
+    /// be quoted with the rest when the drain settles (#114 Y4, W2).
+    private func dropCheckedRequest() {
+        if queue.first?.steer == nil, !queue.isEmpty { queue.removeFirst() }
+    }
+
+    /// The only way out of a drain or a resume, so an idle session never holds a queue. Everything still queued, steers and
+    /// the creator's requests, is quoted back once in the order it was accepted, with the steers being prepared or steering.
+    /// A key approval keeps its queue for after Allow (#114 X1, W2, A3, A6).
+    private func settle() {
+        if case .approvalRequired = status { dropUnsent() } else { dropUnsent(takeQueue()) }
     }
 
     private func execute(_ initial: Run) async {
