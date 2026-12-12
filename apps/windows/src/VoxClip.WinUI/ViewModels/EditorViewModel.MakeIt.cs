@@ -174,9 +174,21 @@ public sealed partial class EditorViewModel
         return true;
     }
 
-    private Project LogHandEdit(Project next, string name, DateTimeOffset at) => next.AgentThread is not null && ReferenceEquals(project.AgentThread, next.AgentThread)
-        ? AgentTurns.LogHandEdit(project, next, name, next.Edits.Clips.FirstOrDefault(clip => clip.Id == next.Edits.ActiveClipId)?.Title ?? "Full Take", at,
-            AgentChatPinnedTurns) : next;
+    private Project LogHandEdit(Project next, string name, DateTimeOffset at)
+    {
+        if (next.AgentThread is null || !ReferenceEquals(project.AgentThread, next.AgentThread)) return next;
+        try
+        {
+            return AgentTurns.LogHandEdit(project, next, name, next.Edits.Clips.FirstOrDefault(clip => clip.Id == next.Edits.ActiveClipId)?.Title ?? "Full Take", at,
+                AgentChatPinnedTurns);
+        }
+        catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
+        {
+            // The edit still applies; only its chat history can't be kept while the chat is full. Said once, inline.
+            if (Notice != AgentChatSession.ChatFullReason) Notice = AgentChatSession.ChatFullReason;
+            return next;
+        }
+    }
 
     /// <summary>Replaces the project as one step named <paramref name="name"/> (or the open group's), rebuilding the edit state.</summary>
     internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false)

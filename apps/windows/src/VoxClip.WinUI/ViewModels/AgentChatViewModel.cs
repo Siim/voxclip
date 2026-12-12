@@ -225,7 +225,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     }
     internal AgentChatNotice? Notice { get; private set; }
     internal AgentChatSession.Question? Question => OpenQuestions.FirstOrDefault()?.Question ?? (session?.Status as Status.Waiting)?.Question;
-    internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
+    /// <summary>The one inline spending-approval banner, derived from the session's state (#112).</summary>
+    internal AgentChatApproval? Approval => session is null ? null : Activity.ApprovalBanner;
+    /// <summary>The approval waiting requests need, banner shown or not; each waiting row's Allow answers it.</summary>
+    internal AgentChatApproval? NeededApproval => session is null ? null : Activity.NeededApproval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.IsRunning == true || (dispatching && Approval is null && OpenQuestions.Count == 0 && Question is null);
     internal const string RunningEditReason = "Stop the running turn to change this proposal.";
@@ -622,16 +625,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Announced?.Invoke(this, new(notice, "chat.message"));
     }
 
-    internal bool NeedsResumeQueued => session?.NeedsResume ??
-        (project().AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) == true);
+    internal bool NeedsResumeQueued => session?.NeedsResume ?? AgentTurns.WaitingTurns(project()).Count > 0;
 
     internal bool RemoveQueued(string id)
     {
         if (session is { } active) return active.RemoveQueued(id);
         var current = project();
-        if (current.AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Queued) != true)
-            return false;
-        var updated = AgentTurns.RemoveQueued(current, id, PinnedTurnIds);
+        if (!AgentTurns.WaitingTurns(current).Any(turn => turn.Id == id)) return false;
+        var updated = AgentTurns.RemoveWaiting(current, id, PinnedTurnIds);
         if (!replaceProject(updated, "Remove queued request")) return false;
         Refresh();
         return true;
@@ -651,6 +652,19 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     }
 
     internal void Stop(string turnId) => session?.Stop(turnId);
+
+    /// <summary>Stops a turn paused on its question: it ends, keeps its transcript and frees its slot for the next request.</summary>
+    internal void StopQuestion(string turnId, string scopeLabel)
+    {
+        if (session is not { } active || !active.OpenQuestions.Any(paused => paused.TurnId == turnId)) return;
+        active.Stop(turnId);
+        Refresh();
+        Announced?.Invoke(this, new($"Stopped {scopeLabel}.", "chat.message"));
+    }
+
+    /// <summary>A waiting row's Allow: it approves the thread, as the banner's Allow does (#112).</summary>
+    internal Task AllowWaitingRequestsAsync(CancellationToken ct = default) =>
+        NeededApproval is { } approval ? RespondAsync(approval, true, ct) : Task.CompletedTask;
 
     internal const string WaitingForLeaseReason = "Waiting for the current AI job to finish before answering.";
     internal const string WaitingToStartReason = "Waiting for the current AI job to finish before starting.";

@@ -434,6 +434,7 @@ public sealed class AgentChatTests
         var connector = new ScriptedConnector(new JsonNode?[]
         {
             new JsonObject { ["say"] = "Kept the first invented beat.", ["done"] = true, ["calls"] = new JsonArray() },
+            new JsonObject { ["say"] = "Kept the next invented beat.", ["done"] = true, ["calls"] = new JsonArray() },
         }, ConnectorId.Anthropic);
         var finished = Turn() with { Connector = "anthropic", CompletedAt = DateTimeOffset.UnixEpoch };
         var project = Basis() with { AgentThread = new("thread", AgentMode.Propose, [finished]) };
@@ -459,10 +460,13 @@ public sealed class AgentChatTests
         Assert.Equal("Approve this key for the thread to draft a skill.", reason);
         Assert.Null(quote);
         Assert.Empty(connector.Requests);
+        // Not Now dropped nothing: a request sent now waits for the same approval, and a waiting row's Allow answers it.
         await chat.SendAsync("Keep the next invented beat.", cancellation);
-        await chat.RespondAsync(Assert.IsType<AgentChatApproval>(chat.Approval), true, cancellation);
+        Assert.Null(chat.Approval);
+        Assert.Equal(["Needs API approval", "Needs API approval"], chat.QueuedBubbles.Select(item => item.StatusLabel));
+        await chat.AllowWaitingRequestsAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Null(Row().Reason);
-        Assert.Single(connector.Requests);
+        Assert.Equal(2, connector.Requests.Count);
     }
 
     [Fact]
@@ -1300,7 +1304,8 @@ public sealed class AgentChatTests
     // can't save the request to wait, and refuses it. Connector checks wait at the gate once it is armed.
     // With lastRowQueued, the last row is a saved queued request: the chat opens waiting for Resume, and a new send is
     // refused at admission, before anything is sent.
-    private static (AgentChatViewModel Chat, List<string> Calls, Action Arm, TaskCompletionSource Release) FullChatOnAKey(bool lastRowQueued = false)
+    private static (AgentChatViewModel Chat, List<string> Calls, Action Arm, TaskCompletionSource Release) FullChatOnAKey(bool lastRowQueued = false,
+        bool onPlan = false)
     {
         var basis = FiveQuestions();
         var at = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
@@ -1316,7 +1321,7 @@ public sealed class AgentChatTests
             return Task.FromResult(Completion(model));
         })
         {
-            AuthMethod = "api_key",
+            AuthMethod = onPlan ? "plan" : "api_key",
             StatusProbe = async (_, ct) =>
             {
                 if (Volatile.Read(ref armed) == 1) await release.Task.WaitAsync(ct);
@@ -1344,6 +1349,102 @@ public sealed class AgentChatTests
         Assert.Equal([captions], chat.Attachments);
         Assert.Equal(aim, chat.Aim);
         lock (calls) Assert.Empty(calls);
+    }
+
+    [Fact]
+    public async Task AFullChatRefusesAndRestoresTheRequestEvenWithAFreeSlot()
+    {
+        // On the plan nothing waits for approval: the request starts at once, and the chat can't hold its row.
+        var ct = TestContext.Current.CancellationToken;
+        var (chat, calls, _, _) = FullChatOnAKey(onPlan: true);
+        var captions = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+        chat.Draft = "Tighten the open clip";
+        chat.Attach(captions);
+        var aim = chat.CurrentAim;
+        await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        for (var attempt = 0; attempt < 500 && chat.Notice is null; attempt++) await Task.Delay(10, ct);
+
+        Assert.Equal(AgentChatSession.ChatFullReason, chat.Notice?.Text);
+        Assert.Equal("Tighten the open clip", chat.Draft);
+        Assert.Equal([captions], chat.Attachments);
+        Assert.Equal(aim, chat.Aim);
+        lock (calls) Assert.Empty(calls);
+    }
+
+    [Fact]
+    public async Task APausedQuestionHasItsOwnStopThatEndsItFreesItsSlotAndIsAnnounced()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var connector = new ScriptedConnector(new JsonNode?[]
+        {
+            new JsonObject
+            {
+                ["say"] = "Which tone?", ["done"] = false, ["calls"] = new JsonArray(),
+                ["question"] = new JsonObject { ["text"] = "Pick a tone", ["answers"] = new JsonArray("Crisp", "Warm") },
+            },
+        });
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var announced = new List<string>();
+        chat.Announced += (_, announcement) => announced.Add(announcement.Text);
+        await chat.SendAsync("Tighten Clip 1", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var question = Assert.Single(chat.OpenQuestions);
+        var label = chat.ScopeLabel(question.Scope);
+
+        chat.StopQuestion(question.TurnId, label);
+        Assert.Empty(chat.OpenQuestions);
+        Assert.False(chat.IsRunning);
+        var turn = Assert.Single(project.AgentThread!.Turns, item => item.Id == question.TurnId);
+        Assert.Equal(AgentTurnState.Stopped, turn.State);
+        Assert.Equal("Tighten Clip 1", turn.Request.Text);
+        Assert.Contains($"Stopped {label}.", announced);
+    }
+
+    [Fact]
+    public async Task TheApprovalBannerShowsWhileRequestsWaitAndGoesWithTheLastOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var connector = new ScriptedConnector(Array.Empty<JsonNode?>(), ConnectorId.Anthropic);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(chat.Approval);
+        var waiting = Assert.Single(chat.QueuedBubbles);
+        Assert.Equal("Waiting for approval", waiting.StatusLabel);
+        Assert.Equal($"Waiting for approval · {waiting.ScopeLabel}", waiting.WorkingRowLabel);
+
+        Assert.True(chat.RemoveQueued(waiting.Id));
+        Assert.Null(chat.Approval);
+        Assert.Empty(chat.QueuedBubbles);
+        Assert.Empty(connector.Requests);
+    }
+
+    [Fact]
+    public void AHandEditTheFullChatCantLogStillAppliesAndSaysWhyOnce()
+    {
+        var basis = TimelineBasis("full");
+        var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
+        var (editor, _) = OpenReview(basis, proposed);
+        // A turn waiting for spending approval keeps its steps through every save; the chat is a hand edit short of full.
+        var thread = editor.Project.AgentThread!;
+        var digest = string.Concat(Enumerable.Repeat("Checked the pacing. ", 4_000));
+        var steps = Enumerable.Range(0, 24).Select(index => new AgentStep("read_clips", true, $"{index} {digest}", 5)).ToArray();
+        var waiting = Turn() with { Id = "waiting", State = AgentTurnState.Running, Steps = steps, Continuation = new AgentContinuation() };
+        var turns = thread.Turns.Select(turn => turn with { Steps = [] }).Prepend(waiting).ToArray();
+        var room = AgentThreadWire.MaxBytes - 120 - AgentThreadWire.Size(thread with { Turns = turns });
+        Assert.True(room >= 0);
+        turns[0] = waiting with { Steps = [.. steps[..23], steps[23] with { Digest = steps[23].Digest + new string('x', room) }] };
+        Assert.True(editor.ReplaceChatProject(editor.Project with { AgentThread = thread with { Turns = turns } }, "Fill the chat"));
+
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "hand edit")));
+        Assert.Equal("hand edit", editor.Project.Edits.Corrections["w3"]);
+        Assert.Equal(AgentChatSession.ChatFullReason, editor.Notice);
+        Assert.DoesNotContain(editor.Project.AgentThread!.Turns.SelectMany(turn => turn.Events), item => item.Kind == AgentEventKind.Hand);
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "hand edit again")));
+        Assert.Equal("hand edit again", editor.Project.Edits.Corrections["w3"]);
+        Assert.Equal(AgentChatSession.ChatFullReason, editor.Notice);
     }
 
     [Fact]

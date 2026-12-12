@@ -288,6 +288,10 @@ public sealed partial class AgentChatView : UserControl
         top.Children.Add(remove);
         box.Children.Add(top);
         box.Children.Add(DetailLine($"{item.StatusLabel} · {item.ScopeLabel}"));
+        // After Not Now, each waiting row offers the thread's Allow inline (#112).
+        if (item.Approval == AgentChatActivity.ApprovalWait.NotNow)
+            box.Children.Add(ActionRow("Allow", model.SendReason, () => _ = model.AllowWaitingRequestsAsync(),
+                actionId: $"Chat.Queued.{item.Id}.allow", accessibleName: $"Allow the API key for this thread: {item.Text}"));
         panel.Children.Add(new Border
         {
             Child = box,

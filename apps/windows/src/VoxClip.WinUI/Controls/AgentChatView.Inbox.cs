@@ -282,6 +282,10 @@ public sealed partial class AgentChatView
         grid.Children.Add(title);
         grid.Children.Add(remove);
         box.Children.Add(grid);
+        // After Not Now, each waiting row offers the thread's Allow inline (#112).
+        if (item.Approval == AgentChatActivity.ApprovalWait.NotNow)
+            box.Children.Add(ActionRow("Allow", model.SendReason, () => _ = model.AllowWaitingRequestsAsync(),
+                actionId: $"Chat.WorkingQueued.{item.Id}.allow", accessibleName: $"Allow the API key for this thread: {item.Text}"));
         if (key is not null) box.Tag = new WorkingRowHolder(key, Primary: title, Action: remove);
         return box;
     }
@@ -304,6 +308,10 @@ public sealed partial class AgentChatView
                 else _ = send(new(option.Answer, []), false);
             }, actionId: actionId, accessibleName: option.SpokenName));
         }
+        // A creator who won't answer can end the turn and free its slot; the transcript stays.
+        if (turnId is not null)
+            panel.Children.Add(ActionRow("Stop", null, () => model.StopQuestion(turnId, scopeLabel ?? "All"),
+                actionId: $"Chat.Question.{turnId}.stop", accessibleName: $"Stop {scopeLabel ?? "All"}"));
         if (waitReason is not null) panel.Children.Add(DetailLine(waitReason, warning: true));
     }
 }
