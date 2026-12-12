@@ -227,7 +227,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal AgentChatSession.Question? Question => OpenQuestions.FirstOrDefault()?.Question ?? (session?.Status as Status.Waiting)?.Question;
     /// <summary>The one inline spending-approval banner, derived from the session's state (#112).</summary>
     internal AgentChatApproval? Approval => session is null ? null : Activity.ApprovalBanner;
-    /// <summary>The approval waiting requests need, banner shown or not; each waiting row's Allow answers it.</summary>
+    /// <summary>The approval waiting work needs, banner shown or not; the queue header's Allow answers it.</summary>
     internal AgentChatApproval? NeededApproval => session is null ? null : Activity.NeededApproval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.IsRunning == true || (dispatching && Approval is null && OpenQuestions.Count == 0 && Question is null);
@@ -625,14 +625,16 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Announced?.Invoke(this, new(notice, "chat.message"));
     }
 
-    internal bool NeedsResumeQueued => session?.NeedsResume ?? AgentTurns.WaitingTurns(project()).Count > 0;
+    internal bool NeedsResumeQueued => session?.NeedsResume ??
+        (project().AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) == true);
 
     internal bool RemoveQueued(string id)
     {
         if (session is { } active) return active.RemoveQueued(id);
         var current = project();
-        if (!AgentTurns.WaitingTurns(current).Any(turn => turn.Id == id)) return false;
-        var updated = AgentTurns.RemoveWaiting(current, id, PinnedTurnIds);
+        if (current.AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Queued) != true)
+            return false;
+        var updated = AgentTurns.RemoveQueued(current, id, PinnedTurnIds);
         if (!replaceProject(updated, "Remove queued request")) return false;
         Refresh();
         return true;
@@ -662,7 +664,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Announced?.Invoke(this, new($"Stopped {scopeLabel}.", "chat.message"));
     }
 
-    /// <summary>A waiting row's Allow: it approves the thread, as the banner's Allow does (#112).</summary>
+    /// <summary>The queue header's Allow after Not Now: it approves the thread, as the banner's Allow does (#112).</summary>
     internal Task AllowWaitingRequestsAsync(CancellationToken ct = default) =>
         NeededApproval is { } approval ? RespondAsync(approval, true, ct) : Task.CompletedTask;
 

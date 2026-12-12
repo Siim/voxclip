@@ -11,10 +11,8 @@ internal sealed record AgentWorkerRow(string Id, string Label, string State, str
 
 internal sealed record AgentWorkingTurnRow(string Id, string ScopeLabel, string Label, bool Stopping);
 
-/// <summary><paramref name="Approval"/>: waiting for the thread's spending approval (#112); after Not Now the row offers its
-/// own Allow.</summary>
 internal sealed record AgentQueuedBubble(string Id, string Text, string ScopeLabel, string StatusLabel,
-    string WorkingRowLabel, string? SkillName, string? StyleKitName, AgentChatActivity.ApprovalWait? Approval = null);
+    string WorkingRowLabel, string? SkillName, string? StyleKitName);
 
 internal sealed record AgentQuestionPresentation(string ScopeLabel, string HeaderText, string SpokenHeader,
     IReadOnlyList<(string Label, string SpokenName, string Answer)> Answers);
@@ -84,29 +82,28 @@ internal sealed partial class AgentChatViewModel
     }).ToArray();
 
     internal IReadOnlyList<AgentQueuedBubble> QueuedBubbles => session is null
-        ? AgentTurns.WaitingTurns(project())
+        ? (project().AgentThread?.Turns ?? [])
+            .Where(turn => turn.State == AgentTurnState.Queued)
             .Select(turn => (turn, scope: AgentChatScope.Resolve(turn.Request, project(), project().Edits.ActiveClipId)))
             .OrderBy(item => ClipTabRank(item.scope))
             .Select(item =>
             {
                 var (turn, scope) = item;
                 var scopeLabel = ScopeLabel(scope);
-                return new AgentQueuedBubble(turn.Id, turn.Continuation?.Answer?.Text ?? turn.Request.Text, scopeLabel, "Queued",
+                return new AgentQueuedBubble(turn.Id, turn.Request.Text, scopeLabel, "Queued",
                     $"Queued · {scopeLabel}", turn.Request.Skill?.Name, turn.Request.StyleKit?.MentionName());
             }).ToArray()
         : InClipTabOrder(Activity.QueuedTurns, item => item.Scope).Select(item =>
         {
             var scopeLabel = ScopeLabel(item.Scope);
-            var statusLabel = item.Approval switch
-            {
-                AgentChatActivity.ApprovalWait.Waiting => "Waiting for approval",
-                AgentChatActivity.ApprovalWait.NotNow => "Needs API approval",
-                _ => item.Placement is AgentChatScheduler.QueuePlacement.UpNext ? "Up next" : "Queued",
-            };
+            var statusLabel = item.Placement is AgentChatScheduler.QueuePlacement.UpNext ? "Up next" : "Queued";
             return new AgentQueuedBubble(item.Id, item.Request.Text, scopeLabel, statusLabel,
-                item.Approval is null ? $"Queued · {scopeLabel}" : $"{statusLabel} · {scopeLabel}", item.Request.Skill?.Name,
-                item.Request.StyleKit?.MentionName(), item.Approval);
+                $"Queued · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName());
         }).ToArray();
+
+    /// <summary>After Not Now the queue still waits for the thread's spending approval: its header reads "Waiting for API
+    /// approval" and offers Allow (#112).</summary>
+    internal bool QueueWaitsForApproval => Approval is null && NeededApproval is not null && QueuedBubbles.Count > 0;
 
     internal IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions => InClipTabOrder(Activity.PausedQuestions, paused => paused.Scope).ToArray();
 

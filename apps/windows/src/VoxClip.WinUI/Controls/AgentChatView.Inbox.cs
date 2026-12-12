@@ -94,6 +94,7 @@ public sealed partial class AgentChatView
             }
             ReviewPanel.Children.Add(workingHeader);
             foreach (var row in workingRows) ReviewPanel.Children.Add(RenderWorkingTurnRow(row));
+            if (model.QueueWaitsForApproval) ReviewPanel.Children.Add(RenderQueueApprovalHeader(model.SendReason));
             foreach (var item in queuedRows) ReviewPanel.Children.Add(RenderQueuedWorkingRow(item));
         }
         else if (model.Session?.Status is AgentChatSession.SessionStatus.Running running)
@@ -201,7 +202,7 @@ public sealed partial class AgentChatView
     }
 
     private sealed record WorkingRowItem(string Key, AgentWorkingTurnRow? Turn = null, AgentQueuedBubble? Queued = null,
-        bool IsResume = false, string? ResumeReason = null);
+        bool IsResume = false, bool IsApproval = false, string? ActionReason = null);
 
     private sealed record WorkingRowHolder(string Key, TextBlock? Primary = null, TextBlock? Secondary = null,
         TextBlock? Detail = null, Button? Action = null);
@@ -210,7 +211,8 @@ public sealed partial class AgentChatView
     {
         if (item.Turn is { } turn) return RenderWorkingTurnRow(turn, item.Key);
         if (item.Queued is { } queued) return RenderQueuedWorkingRow(queued, item.Key);
-        var resume = ActionButton("Resume", item.ResumeReason, () => _ = act("Resume"), "Resume queued requests", "Chat.Working.resume");
+        if (item.IsApproval) return RenderQueueApprovalHeader(item.ActionReason, item.Key);
+        var resume = ActionButton("Resume", item.ActionReason, () => _ = act("Resume"), "Resume queued requests", "Chat.Working.resume");
         resume.Tag = new WorkingRowHolder(item.Key, Action: resume);
         return resume;
     }
@@ -239,8 +241,26 @@ public sealed partial class AgentChatView
             if (holder.Action is { } remove) AutomationProperties.SetName(remove, $"Remove queued request: {queued.Text}");
             return;
         }
-        if (item.IsResume && holder.Action is { } resume)
-            SetAvailable(resume, item.ResumeReason);
+        if ((item.IsResume || item.IsApproval) && holder.Action is { } action)
+            SetAvailable(action, item.ActionReason);
+    }
+
+    /// <summary>After Not Now the queue still waits for the thread's spending approval (#112): one line above the queued
+    /// rows, with the thread's Allow.</summary>
+    private Grid RenderQueueApprovalHeader(string? reason, string? key = null)
+    {
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var title = DetailLine("Waiting for API approval");
+        title.VerticalAlignment = VerticalAlignment.Center;
+        var allow = ActionButton("Allow", reason, () => _ = model.AllowWaitingRequestsAsync(), "Allow the API key for this thread",
+            "Chat.Queue.allow");
+        Grid.SetColumn(allow, 1);
+        grid.Children.Add(title);
+        grid.Children.Add(allow);
+        if (key is not null) grid.Tag = new WorkingRowHolder(key, Primary: title, Action: allow);
+        return grid;
     }
 
     private Grid RenderWorkingTurnRow(AgentWorkingTurnRow row, string? key = null)
@@ -282,10 +302,6 @@ public sealed partial class AgentChatView
         grid.Children.Add(title);
         grid.Children.Add(remove);
         box.Children.Add(grid);
-        // After Not Now, each waiting row offers the thread's Allow inline (#112).
-        if (item.Approval == AgentChatActivity.ApprovalWait.NotNow)
-            box.Children.Add(ActionRow("Allow", model.SendReason, () => _ = model.AllowWaitingRequestsAsync(),
-                actionId: $"Chat.WorkingQueued.{item.Id}.allow", accessibleName: $"Allow the API key for this thread: {item.Text}"));
         if (key is not null) box.Tag = new WorkingRowHolder(key, Primary: title, Action: remove);
         return box;
     }

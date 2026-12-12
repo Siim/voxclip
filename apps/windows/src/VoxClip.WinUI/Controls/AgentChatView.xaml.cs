@@ -118,9 +118,10 @@ public sealed partial class AgentChatView : UserControl
             var queuedRows = model.QueuedBubbles;
             List<WorkingRowItem> items = new(runningRows.Count + queuedRows.Count + 1);
             foreach (var row in runningRows) items.Add(new($"turn:{row.Id}", Turn: row));
+            if (model.QueueWaitsForApproval) items.Add(new("approval", IsApproval: true, ActionReason: model.SendReason));
             foreach (var queued in queuedRows) items.Add(new($"queued:{queued.Id}", Queued: queued));
             if (model.NeedsResumeQueued && queuedRows.Count > 0)
-                items.Add(new("resume", IsResume: true, ResumeReason: model.SendReason));
+                items.Add(new("resume", IsResume: true, ActionReason: model.SendReason));
             ChatChipStrip.ReconcileByKey<UIElement, WorkingRowItem>(
                 WorkingTurns.Children,
                 items,
@@ -288,10 +289,6 @@ public sealed partial class AgentChatView : UserControl
         top.Children.Add(remove);
         box.Children.Add(top);
         box.Children.Add(DetailLine($"{item.StatusLabel} · {item.ScopeLabel}"));
-        // After Not Now, each waiting row offers the thread's Allow inline (#112).
-        if (item.Approval == AgentChatActivity.ApprovalWait.NotNow)
-            box.Children.Add(ActionRow("Allow", model.SendReason, () => _ = model.AllowWaitingRequestsAsync(),
-                actionId: $"Chat.Queued.{item.Id}.allow", accessibleName: $"Allow the API key for this thread: {item.Text}"));
         panel.Children.Add(new Border
         {
             Child = box,

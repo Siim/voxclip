@@ -181,12 +181,9 @@ public sealed partial class AgentChatView
         SetLine(CapLine, model.CapLine);
         SetLine(OptionReason, model.OptionReason);
         SetAvailable(ModeButton, model.OptionReason);
-        SetAvailable(AgentButton, model.OptionReason);
-        if (model.OptionReason is not null)
-        {
-            ModeOptions.Visibility = Visibility.Collapsed;
-            AgentsScroll.Visibility = Visibility.Collapsed;
-        }
+        SetAvailable(AgentButton, model.ProviderReason);
+        if (model.OptionReason is not null) ModeOptions.Visibility = Visibility.Collapsed;
+        if (model.ProviderReason is not null) AgentsScroll.Visibility = Visibility.Collapsed;
         var mode = AgentChatViewModel.ModeTitle(model.Mode);
         var provider = model.Provider;
         SetButtonText(ModeButton, $"{mode} ▾", $"Mode: {mode}");

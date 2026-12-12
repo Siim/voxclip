@@ -243,7 +243,11 @@ public sealed partial class EditorPage
         }
         return RunChatAsync((current, ct) =>
         {
-            if (current.OpenQuestions.Count == 0 && current.Question is null && !EnsureChatSession(current))
+            // An open question keeps its session only while its connector is still the chosen one: nothing goes to a
+            // connector the creator left (#112).
+            var keepsQuestion = (current.OpenQuestions.Count > 0 || current.Question is not null) &&
+                ChatProvider is { } chosen && agentChatProvider == ChatProviderKey(chosen);
+            if (!keepsQuestion && !EnsureChatSession(current))
                 return Task.CompletedTask;
             UpdateChatContext(current);
             return current.SendAsync(request, steer, ct, startsNewTurn, onAccepted);
@@ -369,7 +373,7 @@ public sealed partial class EditorPage
 
     private async Task SelectChatAgentAsync(ConnectorId id, bool setup = false)
     {
-        if (agentChat is not { OptionReason: null } || sendingChat) return;
+        if (agentChat is not { ProviderReason: null } || sendingChat) return;
         chatProviderOverride = id;
         await RefreshChatAgentsAsync(force: true);
         if (setup || chatAvailability is not ConnectorStatus.Ready) App.OpenSettings(SettingsSections.ProvidersAndKeys);

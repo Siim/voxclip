@@ -198,6 +198,9 @@ internal sealed partial class AgentChatViewModel
         ChosenSkill is null && ChosenStyleKit is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
         dispatching ? "Stop the running turn to change this setting." : editReason();
+    /// <summary>Why the agent can't change now. An open question belongs to the connector that asked it: switching would
+    /// send its answer elsewhere (#112).</summary>
+    internal string? ProviderReason => OptionReason ?? (OpenQuestions.Count > 0 ? "Answer or stop the open question first." : null);
     internal bool CanStop => IsRunning && !stopRequested;
     internal bool StopAvailable => IsRunning;
     internal AgentChatActivity Activity => session?.GetActivity(workerActivity) ??

@@ -460,10 +460,13 @@ public sealed class AgentChatTests
         Assert.Equal("Approve this key for the thread to draft a skill.", reason);
         Assert.Null(quote);
         Assert.Empty(connector.Requests);
-        // Not Now dropped nothing: a request sent now waits for the same approval, and a waiting row's Allow answers it.
-        await chat.SendAsync("Keep the next invented beat.", cancellation);
+        // Not Now dropped nothing and the queue header offers Allow. A request sent now waits behind the queue for the
+        // same approval, and the banner asks again.
         Assert.Null(chat.Approval);
-        Assert.Equal(["Needs API approval", "Needs API approval"], chat.QueuedBubbles.Select(item => item.StatusLabel));
+        Assert.True(chat.QueueWaitsForApproval);
+        await chat.SendAsync("Keep the next invented beat.", cancellation);
+        Assert.NotNull(chat.Approval);
+        Assert.Equal(2, chat.QueuedBubbles.Count);
         await chat.AllowWaitingRequestsAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Null(Row().Reason);
         Assert.Equal(2, connector.Requests.Count);
@@ -1402,7 +1405,7 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task TheApprovalBannerShowsWhileRequestsWaitAndGoesWithTheLastOne()
+    public async Task TheApprovalBannerShowsWhileRequestsWaitAndNotNowMovesAllowToTheQueueHeader()
     {
         var ct = TestContext.Current.CancellationToken;
         var project = FiveQuestions();
@@ -1410,15 +1413,42 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
         await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        Assert.NotNull(chat.Approval);
+        // The waiting request is an ordinary queued row; the banner carries the approval.
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        Assert.False(chat.QueueWaitsForApproval);
         var waiting = Assert.Single(chat.QueuedBubbles);
-        Assert.Equal("Waiting for approval", waiting.StatusLabel);
-        Assert.Equal($"Waiting for approval · {waiting.ScopeLabel}", waiting.WorkingRowLabel);
+        Assert.Equal("Up next", waiting.StatusLabel);
+        Assert.Equal($"Queued · {waiting.ScopeLabel}", waiting.WorkingRowLabel);
+
+        // Not Now closes the banner; the queue header offers Allow.
+        await chat.RespondAsync(approval, false, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Null(chat.Approval);
+        Assert.True(chat.QueueWaitsForApproval);
+        Assert.Equal(["First attempt"], chat.QueuedBubbles.Select(item => item.Text));
 
         Assert.True(chat.RemoveQueued(waiting.Id));
         Assert.Null(chat.Approval);
+        Assert.False(chat.QueueWaitsForApproval);
         Assert.Empty(chat.QueuedBubbles);
         Assert.Empty(connector.Requests);
+    }
+
+    [Fact]
+    public async Task AnOpenQuestionKeepsItsConnectorUntilItIsAnsweredOrStopped()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""");
+        var connector = new ScriptedConnector([asking]);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var question = Assert.Single(chat.OpenQuestions);
+        Assert.Null(chat.OptionReason);
+        Assert.Equal("Answer or stop the open question first.", chat.ProviderReason);
+
+        chat.StopQuestion(question.TurnId, "Clip 1");
+        Assert.Null(chat.ProviderReason);
     }
 
     [Fact]
@@ -1427,15 +1457,14 @@ public sealed class AgentChatTests
         var basis = TimelineBasis("full");
         var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
         var (editor, _) = OpenReview(basis, proposed);
-        // A turn waiting for spending approval keeps its steps through every save; the chat is a hand edit short of full.
+        // A queued request keeps its whole text through every save; the chat is a hand edit short of full.
         var thread = editor.Project.AgentThread!;
-        var digest = string.Concat(Enumerable.Repeat("Checked the pacing. ", 4_000));
-        var steps = Enumerable.Range(0, 24).Select(index => new AgentStep("read_clips", true, $"{index} {digest}", 5)).ToArray();
-        var waiting = Turn() with { Id = "waiting", State = AgentTurnState.Running, Steps = steps, Continuation = new AgentContinuation() };
-        var turns = thread.Turns.Select(turn => turn with { Steps = [] }).Prepend(waiting).ToArray();
+        var text = "Plan clip two. " + string.Concat(Enumerable.Repeat("Check the pacing. ", 96_000));
+        var waiting = Turn() with { Id = "waiting", State = AgentTurnState.Queued, Request = new(text, [], null) };
+        var turns = thread.Turns.Select(turn => turn with { Steps = [] }).Append(waiting).ToArray();
         var room = AgentThreadWire.MaxBytes - 120 - AgentThreadWire.Size(thread with { Turns = turns });
         Assert.True(room >= 0);
-        turns[0] = waiting with { Steps = [.. steps[..23], steps[23] with { Digest = steps[23].Digest + new string('x', room) }] };
+        turns[^1] = waiting with { Request = waiting.Request with { Text = text + new string('x', room) } };
         Assert.True(editor.ReplaceChatProject(editor.Project with { AgentThread = thread with { Turns = turns } }, "Fill the chat"));
 
         Assert.True(editor.Apply(new EditOperation.Correct("w3", "hand edit")));
