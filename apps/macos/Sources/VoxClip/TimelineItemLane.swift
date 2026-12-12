@@ -437,9 +437,6 @@ extension TimelineCanvasView {
     func selectAndRevealItem(_ item: TimelineItemDisplay) {
         interaction.clearKeyframeFocus()
         model.selectTimelineItems([item.item.id])
-        let row = trackRows[item.item.lane.index]
-        let top = row.y + CGFloat(item.item.row) * trackHeight.heights[item.item.lane.index]
-        let bottom = min(row.maxY, top + trackHeight.heights[item.item.lane.index])
-        revealItem(time: item.ranges.first?.start ?? item.marker, top: top, bottom: bottom)
+        revealItem(time: item.ranges.first?.start ?? item.marker, lane: item.item.lane, line: item.item.row)
     }
 }

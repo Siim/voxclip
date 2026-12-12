@@ -241,8 +241,7 @@ import VoxClipCore
         for height in TrackHeight.allCases {
             shell.layout.trackHeight = height
             canvas.needsLayout = true; canvas.layoutSubtreeIfNeeded(); canvas.renderContent()
-            let row = canvas.trackRows[TimelineItemLane.effects.index]
-            canvas.revealItem(time: nil, top: row.y, bottom: row.maxY)
+            canvas.revealItem(time: nil, lane: .effects, line: nil)
             let expected: CGFloat = height == .small ? 20 : height == .medium ? 24 : 28
             results.append(.init(name: "FX \(height.label) height is \(Int(expected)) pt", passed: canvas.motion.frame.height == expected))
             results.append(.init(name: "FX \(height.label) exposes the clip motion edit action", passed: !canvas.header(.effects).button.isHidden && canvas.header(.effects).action != nil && canvas.header(.effects).button.accessibilityLabel() == "Edit clip motion cues"))

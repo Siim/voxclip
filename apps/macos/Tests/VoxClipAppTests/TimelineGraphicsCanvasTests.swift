@@ -221,8 +221,11 @@ private actor GraphicsTestSettings: SettingsStore {
         defer { window.close(); canvas.tearDown(); model.close() }
         canvas.renderContent()
         canvas.layout()
-        func check(_ label: String) {
+        func check(_ label: String, showing join: TimelineJoinGraphic? = nil) {
             let buttons = (canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSButton }.filter { $0 !== canvas.allTracksToggle }
+            if let join {
+                #expect(buttons.contains { $0.accessibilityLabel()?.hasSuffix("Part \(join.position + 1)") == true }, "\(label): its control shows (K11)")
+            }
             for (index, button) in buttons.enumerated() {
                 #expect(button.frame.width >= 24 && button.frame.height >= 24, "\(label) \(button.frame)")
                 #expect(button.frame.minX >= canvas.headerWidth - 0.5 && button.frame.maxX <= canvas.bounds.width + 0.5, "\(label)")
@@ -235,7 +238,7 @@ private actor GraphicsTestSettings: SettingsStore {
         for join in canvas.content.joins {
             for edge in [2.0, canvas.viewport.width - 2] {
                 canvas.auditViewport(TimelineViewport(axis: .edited, ptPerSecond: pps, origin: join.pictureTime - edge / pps, width: canvas.viewport.width))
-                check("edge \(edge)")
+                check("edge \(edge)", showing: join)
             }
         }
     }
@@ -390,6 +393,243 @@ private actor GraphicsTestSettings: SettingsStore {
         model.captionPages = Self.captionPages(model.words)
         canvas.renderContent()
         #expect(canvas.trackRows[TimelineItemLane.captions.index].height > 10 && !canvas.content.cues.isEmpty)
+    }
+
+    /// K2: a double-click on a collapsed strip beside an Edited seam restores nothing; in the open A1 row it restores.
+    @Test func aDoubleClickOnACollapsedStripRestoresNothing() throws {
+        var project = try project()
+        project.edits.cutWordIds = ["t14"]
+        let title = ClipEffect(id: "k2-title", clipId: "clip-1", kind: .title, start: 13, end: 16, text: "Title", position: .top)
+        project.clipEffects = [title]
+        let model = editor(try app(), project: project)
+        let (canvas, window) = windowed(model)
+        defer { window.close(); canvas.tearDown(); model.close() }
+        canvas.renderContent()
+        canvas.layout()
+        let cut = try #require(TimelineGraphics.closedCuts(canvas.content.pieces).first)
+        #expect(canvas.seamMarks.map(\.cut) == [cut])
+        let x = canvas.headerWidth + CGFloat(canvas.viewport.x(cut.time)) + 3
+        let sliver = canvas.convert(canvas.effects.frame, from: canvas.trackClip)
+        #expect(canvas.trackRows[TimelineItemLane.titles.index].height == 10 && sliver.height == 10)
+        func doubleClick(_ point: NSPoint) throws {
+            canvas.mouseDown(with: try mouse(.leftMouseDown, point, in: canvas, clicks: 2))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, point, in: canvas, clicks: 2))
+        }
+        try doubleClick(NSPoint(x: x, y: sliver.midY))
+        #expect(model.project.edits.cutWordIds == ["t14"], "a collapsed strip restores nothing")
+        try doubleClick(NSPoint(x: x, y: canvas.trackRows[TimelineItemLane.voice.index].y + 8))
+        #expect(model.project.edits.cutWordIds.isEmpty, "the open A1 row restores the seam it shows")
+    }
+
+    /// K7: a pan never hands one join's control to another: the surviving control is the same one and opens its own part.
+    @Test func aPanKeepsEachJoinsOwnControl() throws {
+        let model = editor(try app(), project: try storyProject())
+        let (canvas, window) = windowed(model)
+        defer { window.close(); canvas.tearDown(); model.close() }
+        canvas.renderContent()
+        canvas.layout()
+        func buttons() -> [NSButton] {
+            (canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSButton }.filter { $0 !== canvas.allTracksToggle }
+        }
+        let joins = canvas.content.joins.sorted { $0.pictureTime < $1.pictureTime }
+        #expect(joins.map(\.position) == [1, 2])
+        let pps = 40.0
+        canvas.auditViewport(TimelineViewport(axis: .edited, ptPerSecond: pps, origin: joins[0].pictureTime - 1, width: canvas.viewport.width))
+        let third = try #require(buttons().first { $0.accessibilityLabel()?.hasSuffix("Part 3") == true })
+        #expect(buttons().count == 2)
+        canvas.auditViewport(TimelineViewport(axis: .edited, ptPerSecond: pps, origin: joins[0].pictureTime + 0.05, width: canvas.viewport.width))
+        #expect(buttons().count == 1 && buttons().first === third, "Part 3 keeps its own control")
+        third.performClick(nil)
+        #expect(model.storyJoinPartID == "p3")
+    }
+
+    /// K8: opening a collapsed item from VoiceOver plans the join row its reveal brings into view before scrolling, so a
+    /// join line the pan adds never pushes the item out of the tracks or out of VoiceOver's tree.
+    @Test func revealingACollapsedItemKeepsItInView() throws {
+        var project = try project()
+        let parts = [ClipPart(id: "p1", startWordId: "t10", endWordId: "t29"),
+                     ClipPart(id: "p2", startWordId: "t30", endWordId: "t30", audioOffsetSeconds: -0.4),
+                     ClipPart(id: "p3", startWordId: "t31", endWordId: "t50", transition: .dissolve, transitionSeconds: 0.5)]
+        let clip = ClipRange(id: "story", startWordId: "t10", endWordId: "t50", parts: parts, kind: .story)
+        project.edits = ProjectEdits(clips: [clip], activeClipId: clip.id)
+        let sound = ClipEffect(id: "k8-sound", clipId: clip.id, kind: .sound, start: 29.6, end: 45,
+                               sound: .init(source: .bundled, id: "pop", durationSeconds: 16, title: "Pop", license: "cc0"))
+        project.clipEffects = [sound]
+        let model = editor(try app(), project: project)
+        let (canvas, window) = windowed(model)
+        defer { window.close(); canvas.tearDown(); model.close() }
+        canvas.renderContent()
+        canvas.layout()
+        let id = TimelineItemID.effect(sound.id)
+        let joins = canvas.content.joins.sorted { $0.pictureTime < $1.pictureTime }
+        #expect(joins.count == 2)
+        // Two joins a second apart crowd onto two lines at 30 pt/s; the view starts past both, so the row needs one.
+        let away = { TimelineViewport(axis: .edited, ptPerSecond: 30, origin: joins[1].pictureTime + 1, width: canvas.viewport.width) }
+        canvas.auditViewport(away())
+        #expect(canvas.joinLines == 1)
+        // The window ends the tracks where the open S1 row ends with one join line.
+        model.selectTimelineItems([id])
+        canvas.apply()
+        let bottom = canvas.trackRows[TimelineItemLane.sounds.index].maxY
+        model.selectTimelineItems([])
+        canvas.apply()
+        window.setContentSize(NSSize(width: 1056, height: bottom + 10))
+        canvas.layout()
+        canvas.auditViewport(away())
+        #expect(canvas.trackRows[TimelineItemLane.sounds.index].height == 10)
+        let element = try #require(canvas.itemAXElements[id])
+        #expect(element.accessibilityPerformIncrement())
+        canvas.apply()
+        #expect(model.timelineItemSelection == [id] && canvas.joinLines == 2, "the reveal brings both joins into view")
+        let fragment = try #require(canvas.itemFragments.first { $0.display.item.id == id })
+        #expect(fragment.rect.minY >= canvas.trackClip.frame.minY - 0.5 && fragment.rect.maxY <= canvas.trackClip.frame.maxY + 0.5,
+                "\(fragment.rect) in \(canvas.trackClip.frame)")
+        #expect(canvas.itemAXElements[id] != nil, "still in VoiceOver's tree")
+    }
+
+    /// K9: in a lane too narrow for a join's full text, its control shows the longest text that fits and never runs past
+    /// the lane.
+    @Test func aNarrowLaneShowsTheLongestJoinTextThatFits() throws {
+        var project = try project()
+        let parts = [ClipPart(id: "p1", startWordId: "t10", endWordId: "t29"),
+                     ClipPart(id: "p2", startWordId: "t30", endWordId: "t50", transition: .dipBlack, transitionSeconds: 0.6, audioOffsetSeconds: -0.2)]
+        let clip = ClipRange(id: "story", startWordId: "t10", endWordId: "t50", parts: parts, kind: .story)
+        project.edits = ProjectEdits(clips: [clip], activeClipId: clip.id)
+        let model = editor(try app(), project: project)
+        let (canvas, window) = windowed(model)
+        defer { window.close(); canvas.tearDown(); model.close() }
+        canvas.renderContent()
+        canvas.layout()
+        let join = try #require(canvas.content.joins.first)
+        let speech = TimelineSpeech.localized
+        let texts = [join.rowLabel(speech), join.label(speech), join.minimalLabel(speech)]
+        var shown: Set<String> = []
+        for width in stride(from: 180.0, through: 700, by: 20) {
+            window.setContentSize(NSSize(width: width, height: TimelineMetrics.height))
+            canvas.layout()
+            let lane = Double(canvas.bounds.width - canvas.headerWidth)
+            canvas.auditViewport(TimelineViewport(axis: .edited, ptPerSecond: 30, origin: join.pictureTime - lane / 60, width: lane))
+            let button = try #require((canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSButton }.first { $0 !== canvas.allTracksToggle })
+            #expect(button.frame.minX >= canvas.headerWidth - 0.5 && button.frame.maxX <= canvas.bounds.width + 0.5, "\(width): \(button.frame)")
+            let title = button.title
+            let fitting = texts.firstIndex { text in
+                button.title = text
+                return max(Double(button.fittingSize.width), TimelineGraphics.minimumHitTarget) <= lane
+            }
+            button.title = title
+            #expect(title == texts[fitting ?? texts.count - 1], "\(width): \(title)")
+            shown.insert(title)
+        }
+        #expect(shown.count == 3, "the sweep shows every text: \(shown)")
+    }
+
+    /// K1: the dissolve into Part 4 runs under the part titles beside it, never over them.
+    @Test func transitionRampsRunUnderThePartTitles() throws {
+        var project = try project()
+        let parts = [ClipPart(id: "p1", startWordId: "t10", endWordId: "t15"),
+                     ClipPart(id: "p2", startWordId: "t20", endWordId: "t26", audioOffsetSeconds: -0.4),
+                     ClipPart(id: "p3", startWordId: "t30", endWordId: "t30", audioOffsetSeconds: 0.3),
+                     ClipPart(id: "p4", startWordId: "t40", endWordId: "t46", transition: .dissolve, transitionSeconds: 0.5)]
+        let clip = ClipRange(id: "story", startWordId: "t10", endWordId: "t46", parts: parts, kind: .story)
+        project.edits = ProjectEdits(cutWordIds: ["t23"], clips: [clip], activeClipId: clip.id)
+        let model = editor(try app(), project: project)
+        let canvas = TimelineCanvasView(model: model)
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 1440, height: 260), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = canvas
+        defer { window.close(); canvas.tearDown(); model.close() }
+        canvas.renderContent()
+        canvas.layoutSubtreeIfNeeded()
+        // Close in on the dissolve into Part 4, so its ramps span that part's title.
+        let dissolve = try #require(canvas.content.joins.first { $0.position == 3 })
+        canvas.auditViewport(TimelineViewport(axis: .edited, ptPerSecond: 120, origin: dissolve.pictureTime - 2, width: canvas.viewport.width))
+        let video = canvas.video
+        let marks = video.marks
+        let ramp = try #require(marks.ramps.first)
+        _ = try bitmap(video)
+        let crossed = video.partTitles.filter { $0.minX < ramp.upper && $0.maxX > ramp.lower }
+        #expect(!crossed.isEmpty, "the dissolve reaches a part title: \(video.partTitles) \(ramp)")
+        let with = try bitmap(video)
+        video.marks = TimelineLaneMarks(hatches: marks.hatches)
+        let without = try bitmap(video)
+        video.marks = marks
+        let scale = CGFloat(with.pixelsWide) / video.bounds.width
+        for title in crossed {
+            let inside = title.insetBy(dx: 1, dy: 1)
+            var change = 0.0
+            for x in Int(inside.minX * scale)..<Int(inside.maxX * scale) {
+                for y in Int(inside.minY * scale)..<Int(inside.maxY * scale) {
+                    let a = try #require(with.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)), b = try #require(without.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                    change = max(change, abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent), abs(a.blueComponent - b.blueComponent))
+                }
+            }
+            // Under the 70% backing a ramp shows at most 30% of its contrast; drawn over it, it shows in full.
+            #expect(change <= 0.35, "\(title): \(change)")
+        }
+    }
+
+    /// K6 and K11: at fractional scales and translations a seam's rules and coral fill whole device pixels, and the coral
+    /// keeps 3:1 against its rules as painted (G14).
+    @Test(arguments: [(1.25, 0.3), (1.5, 0.0), (2.0, 0.25), (1.0, 0.5)])
+    func seamsFillWholeDevicePixels(_ scale: Double, _ shift: Double) throws {
+        let width = 96, height = 8
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.translateBy(x: CGFloat(shift), y: 0)
+        context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            _ = TimelineAudioLane.drawEditedSeams(([30.3], []), height: CGFloat(height) / CGFloat(scale), in: context)
+        }
+        let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let row = (0..<width).map { x in (0..<3).map { Int(bytes[(height / 2) * width * 4 + x * 4 + $0]) } }
+        let colours = Set(row.map { $0.map(String.init).joined(separator: ",") })
+        #expect(colours.count == 3, "lane, rule and coral only: \(colours)")
+        let painted = row.filter { $0 != [0, 0, 0] }
+        let coral = try #require(painted.max { $0[0] - $0[2] < $1[0] - $1[2] }), rule = try #require(painted.first { $0 != coral })
+        #expect(try contrast(coral, rule) >= 3)
+    }
+
+    /// K11: the needle and the range brackets keep 3:1 against their halos as the overlay paints them, light and dark.
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func halosContrastWithTheirInk(_ appearance: NSAppearance.Name) throws {
+        let model = editor(try app(), project: try project())
+        let (canvas, window) = windowed(model)
+        defer { window.close(); canvas.tearDown(); model.close() }
+        window.appearance = NSAppearance(named: appearance)
+        canvas.renderContent()
+        canvas.layout()
+        canvas.overlay.viewDidChangeEffectiveAppearance()
+        let overlay = canvas.overlay
+        #expect(try contrast(components(overlay.line.backgroundColor), components(overlay.lineHalo.backgroundColor)) >= 3)
+        #expect(try contrast(components(overlay.brackets.strokeColor), components(overlay.bracketHalo.strokeColor)) >= 3)
+    }
+
+    private func components(_ color: CGColor?) throws -> [Int] {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let parts = try #require(color?.converted(to: space, intent: .defaultIntent, options: nil)?.components)
+        return parts.prefix(3).map { Int(($0 * 255).rounded()) }
+    }
+
+    /// WCAG contrast between two 8-bit sRGB colours.
+    private func contrast(_ a: [Int], _ b: [Int]) throws -> Double {
+        func luminance(_ rgb: [Int]) -> Double {
+            let linear = rgb.map { value -> Double in
+                let c = Double(value) / 255
+                return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        }
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    private func bitmap(_ view: NSView) throws -> NSBitmapImageRep {
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
     }
 
     /// Synthetic caption pages, three words each.
