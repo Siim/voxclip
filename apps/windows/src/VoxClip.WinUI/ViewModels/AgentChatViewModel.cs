@@ -16,6 +16,9 @@ namespace VoxClip.App.ViewModels;
 internal enum AgentChatSteps { Show, HideSuccessful, Hide }
 
 internal sealed record AgentChatNotice(string Text, string? Action = null);
+/// <summary>What the chat didn't send: “Not sent: “…””, with an inline Dismiss. It is its own transcript item, so it never
+/// hides another notice's action (#114 C2, C3).</summary>
+internal sealed record AgentChatQuote(string Text);
 /// <summary>A question card under the turn that asked it. Why it can't answer now is part of the card, so its transcript row
 /// renders again, with its accessible state, when that changes (#114 V2).</summary>
 internal sealed record AgentChatQuestionCard(AgentChatSession.TurnKey Turn, AgentChatSession.Question Question, string? Reason);
@@ -94,9 +97,15 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private AgentChatSession? session;
     private Project? presentedProject;
     private AgentRequest? lastRequest;
+    /// <summary>The one passing line: an error, a refusal, a fallback or a picture notice. A new line replaces it; a successful
+    /// decision or a new send removes it, and the quote stays (#114 C3, XT1).</summary>
     private AgentChatNotice? localNotice;
-    /// <summary>The session's last quote of steers that never went out (#114 X1, R14).</summary>
-    private AgentChatNotice? quoted;
+    /// <summary>What wasn't sent, one entry per request in the order it was accepted, keyed by the session that accepted it and
+    /// its acceptance number, never by its words. It stays across sessions until the creator dismisses it (#114 X1, R14,
+    /// C3, C5).</summary>
+    private readonly List<(int Session, int Order, string Text)> unsent = [];
+    /// <summary>Numbers each session the chat attaches, so a new session's acceptance numbers never meet an older one's.</summary>
+    private int sessionSerial;
     private string? aimResetNotice;
     private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
     private bool buying;
@@ -224,6 +233,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         else if (RunWorkspaceJob is { } run) await run(workspace);
     }
     internal AgentChatNotice? Notice { get; private set; }
+
+    /// <summary>The quote of what wasn't sent, if anything wasn't (#114 C3).</summary>
+    internal AgentChatQuote? Quote { get; private set; }
     /// <summary>The questions turns ended with, by turn instance. Each card sits under its turn, and a session built for
     /// another connector or model takes them over, so an answer still carries its question (#114 round 8, V6).</summary>
     internal IReadOnlyDictionary<AgentChatSession.TurnKey, AgentChatSession.Question> Questions { get; private set; } =
@@ -279,7 +291,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.SaveProposal = null;
             session.MarkCut = null;
             session.PicturesCapped = null;
-            session.Notice = null;
+            session.Unsent = null;
         }
         session = next;
         // A session built for another connector or model takes the cards over and keeps its own (#114 round 8, V6).
@@ -291,7 +303,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session.OnChange = SessionChanged;
         session.MarkCut = QueuedMarkCut;
         session.PicturesCapped = PicturesCapped;
-        session.Notice = ShowNotice;
+        var serial = ++sessionSerial;
+        session.Unsent = items => QuoteUnsent(items, serial);
         stepLabels = LoadStepLabels(activitySharedRoot);
         announcedActivityStep = null;
         announcedStatus = null;
@@ -325,28 +338,29 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    /// <summary>Steers and messages that never went out were dropped; the composer quotes them and says so once (#114 X1).
-    /// A quote already shown stays, with this one added below it (#114 A4).</summary>
-    private void ShowNotice(string notice)
+    /// <summary>Steers and messages that never went out were dropped; the quote holds each request once under its own key, in
+    /// the order it was accepted, and says so (#114 X1, A4, C5).</summary>
+    private void QuoteUnsent(IReadOnlyList<AgentChatSession.UnsentRequest> items, int serial)
     {
-        localNotice = quoted = HoldsUnsentQuote && quoted is { } shown ? shown with { Text = $"{shown.Text}\n{notice}" } : new(notice);
-        Announced?.Invoke(this, new(notice, "chat.message"));
+        foreach (var item in items)
+            if (!unsent.Any(entry => entry.Session == serial && entry.Order == item.Order)) unsent.Add((serial, item.Order, item.Request.Text));
+        unsent.Sort((left, right) => (left.Session, left.Order).CompareTo((right.Session, right.Order)));
+        Announced?.Invoke(this, new(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)), "chat.message"));
         Refresh();
     }
 
-    /// <summary>The notice is a quote of what wasn't sent: it stays until the creator sends again (#114 A4).</summary>
-    private bool HoldsUnsentQuote => quoted is not null && ReferenceEquals(localNotice, quoted);
-
-    /// <summary>The lasting chat notice has one owner. A quote of what wasn't sent is never replaced: a later notice, such as
-    /// a skill's fallback, is added below it, so no unsent text is lost before the creator sends again (#114 A4).</summary>
-    private void PostNotice(string text, string? action = null)
+    /// <summary>Clears the quote of what wasn't sent (#114 C3).</summary>
+    internal void DismissQuote()
     {
-        if (!HoldsUnsentQuote || quoted is not { } shown) localNotice = new(text, action);
-        else if (!shown.Text.Split('\n').Contains(text)) localNotice = quoted = shown with { Text = $"{shown.Text}\n{text}" };
+        unsent.Clear();
+        Refresh();
     }
 
-    /// <summary>Clears the notice after a decision, keeping a quote of what wasn't sent (#114 A4).</summary>
-    private void ClearNotice() => localNotice = HoldsUnsentQuote ? localNotice : null;
+    /// <summary>Shows the one passing line; a new line replaces the old one and the quote stays (#114 C3).</summary>
+    private void PostNotice(string text, string? action = null) => localNotice = new(text, action);
+
+    /// <summary>Clears the passing line after a decision; the quote stays (#114 C3, XT1).</summary>
+    private void ClearNotice() => localNotice = null;
 
     private void SessionChanged()
     {
@@ -418,7 +432,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
             _ => null,
         };
-        Notice = localNotice ?? sessionNotice ?? (aimResetNotice is { } reset ? new(reset) : null);
+        Quote = unsent.Count > 0 ? new(AgentChatSession.NotSentNotice(unsent.Select(entry => entry.Text))) : null;
+        // A passing line never hides the session's action, such as Continue: both show, with that action (#114 C2).
+        Notice = localNotice is { } line && sessionNotice is { Action: not null } acting
+            ? acting with { Text = $"{line.Text}\n{acting.Text}" }
+            : localNotice ?? sessionNotice ?? (aimResetNotice is { } reset ? new(reset) : null);
         Changed?.Invoke(this, EventArgs.Empty);
         AnnounceAnswerableQuestion();
     }

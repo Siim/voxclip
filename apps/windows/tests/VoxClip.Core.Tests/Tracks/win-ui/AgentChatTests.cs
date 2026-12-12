@@ -3207,7 +3207,7 @@ public sealed class AgentChatTests
     public async Task AutosaveNeverHoldsAWaitingSteer()
     {
         var (editor, chat, _, _, _) = await EditorAskedAsync(steer: true);
-        Assert.Equal(AgentChatSession.NotSentNotice([Steer()]), chat.Notice?.Text);
+        Assert.Equal(AgentChatSession.NotSentNotice([Steer()]), chat.Quote?.Text);
         Assert.DoesNotContain(Steer(), ProjectSerialization.Serialize(editor.Project), StringComparison.Ordinal);
     }
 
@@ -3254,7 +3254,7 @@ public sealed class AgentChatTests
         chat.DetachSession();
         chat.Refresh();
         var quoted = AgentChatSession.NotSentNotice([Steer()]);
-        Assert.Equal(quoted, chat.Notice?.Text);
+        Assert.Equal(quoted, chat.Quote?.Text);
         Assert.Single(said, text => text == quoted);
     }
 
@@ -3634,11 +3634,116 @@ public sealed class AgentChatTests
         }
         finally { release.TrySetResult(); }
         await usingChip.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-        var text = chat.Notice?.Text ?? "";
-        Assert.StartsWith(AgentChatSession.NotSentNotice(["Make it shorter."]), text, StringComparison.Ordinal);
-        Assert.Contains("because your skill is unavailable", text, StringComparison.Ordinal);
+        Assert.Equal(AgentChatSession.NotSentNotice(["Make it shorter."]), chat.Quote?.Text);
+        Assert.Contains("because your skill is unavailable", chat.Notice?.Text ?? "", StringComparison.Ordinal);
         Assert.Empty(connector.Requests);
     }
+
+    /// <summary>#114 C3, XT1: a refusal under the quote is a passing line. A successful decision removes it and the quote
+    /// stays until the creator dismisses it.</summary>
+    [Fact]
+    public async Task ADecisionClearsTheRefusalAndKeepsTheQuote()
+    {
+        var (editor, chat, _, _, _) = await EditorAskedAsync(steer: true);
+        var basis = editor.Project;
+        var next = basis with { Captions = basis.Captions with { StyleId = "off" } };
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(basis, next, "style", "Captions", "Caption style"));
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(Turn() with { Changes = [change] }, next, basis.AgentThread!.Id), "Record a change"));
+        chat.UpdateProject();
+        chat.Undo("t-missing");
+        Assert.NotNull(chat.Notice);
+        chat.Keep("turn");
+        Assert.Equal(AgentTurnState.Kept, editor.Project.AgentThread!.Turns.Single(turn => turn.Id == "turn").State);
+        Assert.Null(chat.Notice);
+        Assert.Equal(AgentChatSession.NotSentNotice([Steer()]), chat.Quote?.Text);
+        chat.DismissQuote();
+        Assert.Null(chat.Quote);
+    }
+
+    /// <summary>#114 C5: two requests that weren't sent are both quoted, even when they say the same thing.</summary>
+    [Fact]
+    public async Task TwoUnsentRequestsWithTheSameWordsAreBothQuoted()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        using var data = new ShapeSkillData();
+        var editor = new EditorViewModel(Basis());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, data: data.Locations) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var rounds = new[] { (Entered: NewSignal(), Release: NewSignal()), (Entered: NewSignal(), Release: NewSignal()) };
+        var connector = new ScriptedConnector(Array.Empty<ScriptedConnector.Reply>())
+        {
+            StatusProbe = async (count, token) =>
+            {
+                if (count <= rounds.Length)
+                {
+                    rounds[count - 1].Entered.TrySetResult();
+                    await rounds[count - 1].Release.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        chat.Refresh();
+        foreach (var round in rounds)
+        {
+            var chip = Assert.Single(chat.Chips, chip => chip.Id == "shape-showreel");
+            var usingChip = chat.UseChipAsync(chip, (request, steer) => chat.SendAsync(request, steer, cancellation));
+            await round.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            try
+            {
+                await chat.SendAsync("Shorten this.", cancellation);
+                chat.Stop();
+            }
+            finally { round.Release.TrySetResult(); }
+            await usingChip.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        }
+        Assert.Equal(AgentChatSession.NotSentNotice(["Shorten this.", "Shorten this."]), chat.Quote?.Text);
+        Assert.Empty(connector.Requests);
+    }
+
+    /// <summary>#114 C2: the quote never hides an action. A steer quoted by a question, then the message queued behind it runs
+    /// out of steps: Continue shows, and the quote stays.</summary>
+    [Fact]
+    public async Task ContinueStaysVisibleWithAQuoteShowing()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var section = replay["answerAfterChange"]!;
+        var entered = NewSignal();
+        var release = NewSignal();
+        var question = section["question"]!.DeepClone();
+        var working = JsonNode.Parse("""{"say":"Working.","calls":[],"done":false}""")!;
+        ScriptedConnector.Reply[] script =
+        [
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(question, model);
+            },
+            (_, model, _) => Task.FromResult(Completion(working, model)),
+        ];
+        var editor = new EditorViewModel(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()));
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, new ScriptedConnector(script), "fixture", stepBudget: 1);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        chat.AttachSession(session);
+        var cancellation = TestContext.Current.CancellationToken;
+        var asking = chat.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), ct: cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await chat.SendAsync(new AgentRequest(Steer(), []), steer: true, ct: cancellation);
+            await chat.SendAsync(new AgentRequest("Make it shorter.", []), ct: cancellation);
+        }
+        finally { release.TrySetResult(); }
+        await asking.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        chat.UpdateProject();
+        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
+        Assert.Equal("Continue", chat.Notice?.Action);
+        Assert.Equal(AgentChatSession.NotSentNotice([Steer()]), chat.Quote?.Text);
+    }
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>#114 A5: the inbox keeps focus on a question's answer when it renders again, and hands focus to the composer
     /// when the card has left the inbox.</summary>

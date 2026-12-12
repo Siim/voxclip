@@ -279,12 +279,12 @@ internal sealed partial class AgentChatViewModel
         {
             session.OnChange = null;
             session.SaveProposal = null;
-            session.Notice = null;
+            session.Unsent = null;
         }
         session = null;
         lastRequest = null;
-        // The quote of steers that never went out stays until it has been seen, also across a provider change (#114 R14).
-        localNotice = ReferenceEquals(localNotice, quoted) ? localNotice : null;
+        // The quote of what never went out stays, also across a provider change; only the passing line goes (#114 R14, C3).
+        localNotice = null;
         aimResetNotice = null;
     }
 

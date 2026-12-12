@@ -65,12 +65,13 @@ public sealed partial class AgentChatView : UserControl
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
         HideStepsItem.IsChecked = model.Steps == AgentChatSteps.Hide;
         List<object> next = [.. model.Turns];
-        if (next.Count == 0 && model.Notice is null)
+        if (next.Count == 0 && model.Notice is null && model.Quote is null)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
         // Each question sits under the turn that asked it. Only the latest turn's answers, by the rule the inbox follows; the
         // card carries its reason, so its row renders again when that changes (#114 round 8, V2, V6).
         for (var at = next.Count - 1; at >= 0; at--)
             if (next[at] is AgentChatTurnRow turnRow && model.QuestionCard(turnRow.Turn) is { } card) next.Insert(at + 1, card);
+        if (model.Quote is { } quote) next.Add(quote);
         if (model.Notice is { } notice) next.Add(notice);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
@@ -210,6 +211,10 @@ public sealed partial class AgentChatView : UserControl
                 break;
             case AgentChatQuestionCard card:
                 RenderReviewQuestion(panel, card, false);
+                break;
+            case AgentChatQuote quote:
+                panel.Children.Add(Line(quote.Text));
+                panel.Children.Add(ActionRow("Dismiss", null, model.DismissQuote, actionId: "Chat.Quote.Dismiss"));
                 break;
             case AgentChatNotice notice:
                 panel.Children.Add(Line(notice.Text));
