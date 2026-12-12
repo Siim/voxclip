@@ -962,8 +962,8 @@ write(replays / "alternates.json", dict(
                        "Not sent: “Use the upbeat bed instead.”",
         restartMessage="You asked: “Open on the takeaway or the result?” My answer: Takeaway",
     ),
-    # A turn proposes two versions, then parks on a question (#114). While it can still publish, the apps block every
-    # decision on its rows (Keep, Undo, choosing a version); auditioning stays free. Answer or Stop frees them.
+    # A turn proposes two versions, then parks on a question (#114). The question blocks no decision on its rows; an answer
+    # given after one starts again from the answer (round 6). Auditioning stays free.
     parkedVersions=dict(
         request="Give me two ways to open this clip.",
         replies=[dict(step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=False),
