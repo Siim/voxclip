@@ -2557,21 +2557,26 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.draft.isEmpty)
     }
 
-    /// #114 S6: while the turn that published the versions is parked on a question, its pills, Tab and Keep wait for it.
-    @Test func versionsWaitWhileTheirTurnCanStillPublish() async throws {
+    /// Two openings of the open clip as one `propose_timeline` call with versions A and B.
+    private func twoOpenings() throws -> JSONValue {
         let probe = try open()
+        defer { probe.close() }
         let clip = try #require(probe.project.edits.clips.first)
-        let clipID = clip.id
         let first = try #require(probe.index(clip.startWordId))
-        probe.close()
         func cut(_ end: Int) -> JSONValue {
             .array([.object(["startWord": .number(Double(first)), "endWord": .number(Double(first + end)), "kind": .string("falseStart"),
                              "reason": .string("Start later.")])])
         }
-        let args: JSONValue = .object([
-            "clipId": .string(clipID), "label": .string("Opening"), "reason": .string("Start on the second word."), "cuts": cut(0),
-            "alternates": .array([.object(["clipId": .string(clipID), "reason": .string("Start on the third word."), "cuts": cut(1)])]),
+        return .object([
+            "clipId": .string(clip.id), "label": .string("Opening"), "reason": .string("Start on the second word."), "cuts": cut(0),
+            "alternates": .array([.object(["clipId": .string(clip.id), "reason": .string("Start on the third word."), "cuts": cut(1)])]),
         ])
+    }
+
+    /// #114: choosing a version is never blocked by the turn that made it. Parked on a question, the card's Tab cycles and
+    /// Keep keeps the shown version; the answered turn's publish keeps the choice, with no note.
+    @Test func versionsCanBeChosenWhileTheirTurnIsParked() async throws {
+        let args = try twoOpenings()
         let connector = ScriptedConnector(replies: [
             .object(["say": .string("Two openings are on the card."), "done": .bool(false),
                      "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])]),
@@ -2585,89 +2590,22 @@ private struct ChatTestKeys: ProviderKeyStore {
         guard case .question = chat.status else { Issue.record("Expected a waiting question"); return }
         let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
         chat.openReviewRow(row)
-        #expect(chat.versionWaitReason(for: row) == AgentTurns.waitForTurn)
-        #expect(chat.keepCardReason(row) == AgentTurns.waitForTurn)
-        // #114 B5: cycling is unavailable, so Tab stays focus traversal and Next version waits with the same reason.
-        #expect(!chat.cycleChangeAlternate(row))
-        #expect(!chat.handleChangeKey("tab", focusInCard: true))
-        #expect(chat.activeAlternateID(for: row) == "A")
+        #expect(chat.keepCardReason(row) == nil)
+        #expect(chat.handleChangeKey("tab", focusInCard: true))
+        #expect(chat.activeAlternateID(for: row) == "B")
         chat.keepChangeCard(row)
-        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.change.alternates?.count == 2)
+        let kept = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
+        #expect(kept.state == .kept)
+        #expect(kept.change.alternates == nil)
 
         await chat.send("No")
         #expect(chat.status == .finished)
-        let after = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
-        #expect(chat.versionWaitReason(for: after) == nil)
-        #expect(chat.keepCardReason(after) == nil)
-        #expect(chat.handleChangeKey("tab", focusInCard: true))
-    }
-
-    /// #114 T4: while a Revise turn aimed at a row can still publish (here parked on a question), that row's Keep, choose,
-    /// Undo and Tab wait for it; the turn's other rows don't.
-    @Test func aRowBeingRevisedWaitsForItsReviseTurn() async throws {
-        let probe = try open()
-        let clip = try #require(probe.project.edits.clips.first)
-        let clipID = clip.id
-        let first = try #require(probe.index(clip.startWordId))
-        probe.close()
-        func cut(_ end: Int) -> JSONValue {
-            .array([.object(["startWord": .number(Double(first)), "endWord": .number(Double(first + end)), "kind": .string("falseStart"),
-                             "reason": .string("Start later.")])])
-        }
-        let args: JSONValue = .object([
-            "clipId": .string(clipID), "label": .string("Opening"), "reason": .string("Start on the second word."), "cuts": cut(0),
-            "alternates": .array([.object(["clipId": .string(clipID), "reason": .string("Start on the third word."), "cuts": cut(1)])]),
-        ])
-        let connector = ScriptedConnector(replies: [
-            .object(["say": .string("Two openings are on the card."), "done": .bool(true),
-                     "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])])]),
-            .object(["say": .string("Before I revise it:"), "done": .bool(false), "calls": .array([]),
-                     "question": .object(["text": .string("Keep the false start?"), "answers": .array([.string("Yes"), .string("No")])])]),
-            .object(["say": .string("Left it as it is."), "calls": .array([]), "done": .bool(true)]),
-        ])
-        let editor = try open(connector)
-        defer { editor.close() }
-        let chat = editor.agentChat
-        await chat.send("Give me two ways to open this clip.")
-        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
-        #expect(chat.keepCardReason(row) == nil)
-        #expect(chat.undoReason(row.turnID, change: row.change.id) == nil)
-
-        chat.openReviewRow(row)
-        chat.reviseChangeCard(row)
-        await chat.send("Make the opening tighter.")
-        guard case .question = chat.status else { Issue.record("Expected a waiting question"); return }
-        let waiting = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
-        chat.openReviewRow(waiting)
-        #expect(chat.keepCardReason(waiting) == AgentTurns.waitForTurn)
-        #expect(chat.versionWaitReason(for: waiting) == AgentTurns.waitForTurn)
-        #expect(chat.undoReason(waiting.turnID, change: waiting.change.id) == AgentTurns.waitForTurn)
-        #expect(!chat.handleChangeKey("tab", focusInCard: true))
-        chat.keepChangeCard(waiting)
-        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.change.alternates?.count == 2)
-
-        await chat.send("Yes")
-        #expect(chat.status == .finished)
-        let after = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
-        #expect(chat.keepCardReason(after) == nil)
-        #expect(chat.undoReason(after.turnID, change: after.change.id) == nil)
+        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.change == kept.change)
     }
 
     /// A row with two versions, opened on its card, whose Revise turn is parked on a question.
     private func parkedRevise() async throws -> (editor: EditorModel, row: AgentChatViewModel.ReviewRow) {
-        let probe = try open()
-        let clip = try #require(probe.project.edits.clips.first)
-        let clipID = clip.id
-        let first = try #require(probe.index(clip.startWordId))
-        probe.close()
-        func cut(_ end: Int) -> JSONValue {
-            .array([.object(["startWord": .number(Double(first)), "endWord": .number(Double(first + end)), "kind": .string("falseStart"),
-                             "reason": .string("Start later.")])])
-        }
-        let args: JSONValue = .object([
-            "clipId": .string(clipID), "label": .string("Opening"), "reason": .string("Start on the second word."), "cuts": cut(0),
-            "alternates": .array([.object(["clipId": .string(clipID), "reason": .string("Start on the third word."), "cuts": cut(1)])]),
-        ])
+        let args = try twoOpenings()
         let connector = ScriptedConnector(replies: [
             .object(["say": .string("Two openings are on the card."), "done": .bool(true),
                      "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])])]),
@@ -2686,43 +2624,26 @@ private struct ChatTestKeys: ProviderKeyStore {
     }
 
     #if DEBUG
-    /// #114 W1: the card's keys go through the same hold as its buttons. During a parked Revise, X and K change nothing and
-    /// each says why once.
-    @Test func heldRowShortcutsChangeNothing() async throws {
+    /// #114: during a parked Revise, the card's K keeps its row and nothing says to wait.
+    @Test func cardKeysDecideDuringAParkedRevise() async throws {
         let (editor, row) = try await parkedRevise()
         defer { editor.close() }
         let chat = editor.agentChat
-        let before = editor.project
         let said = editor.announcements.count
-        #expect(chat.handleChangeKey("x"))
-        #expect(editor.project == before)
-        #expect(chat.undoConfirmation == nil)
         #expect(chat.handleChangeKey("k"))
-        #expect(editor.project == before)
-        #expect(Array(editor.announcements.dropFirst(said)) == [AgentTurns.waitForTurn, AgentTurns.waitForTurn])
-        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.state == row.state)
-    }
-
-    /// #114 W2: an open card that starts waiting for a Revise turn says so once, and not again while it stays held.
-    @Test func anOpenCardAnnouncesTheHoldOnce() async throws {
-        let (editor, _) = try await parkedRevise()
-        defer { editor.close() }
-        #expect(editor.announcements.filter { $0 == AgentTurns.waitForTurn }.count == 1)
+        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.state == .kept)
+        #expect(!editor.announcements.dropFirst(said).contains("Wait for this turn to finish."))
     }
     #endif
 
-    /// #114 W3: the proposal bar's Keep waits while the turn it would keep has a held row, with the same reason, and keeps
-    /// nothing.
-    @Test func theProposalBarKeepWaitsForAHeldRow() async throws {
+    /// #114: the proposal bar's Keep is never blocked by a parked Revise.
+    @Test func theProposalBarKeepsDuringAParkedRevise() async throws {
         let (editor, row) = try await parkedRevise()
         defer { editor.close() }
         let chat = editor.agentChat
-        #expect(chat.turns.filter(\.isPending).map(\.id) == [row.turnID])
-        #expect(chat.proposalKeepReason == AgentTurns.waitForTurn)
-        let before = editor.project
+        #expect(chat.proposalKeepReason == nil)
         chat.keepProposal()
-        chat.keep(row.turnID)
-        #expect(editor.project == before)
+        #expect(chat.turns.first { $0.id == row.turnID }?.isPending == false)
     }
 
     #if DEBUG

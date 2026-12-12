@@ -48,7 +48,9 @@ extension AgentChatViewModel {
     var visibleReviewRows: [ReviewRow] { waitingReviewRows + safeReviewRows + (reviewDoneOpen ? doneReviewRows : []) }
     var reviewQuestion: AgentChatSession.Question? { if case .question(let question) = status { question } else { nil } }
     var needsYouCount: Int { waitingReviewRows.count + (reviewQuestion == nil ? 0 : 1) }
-    var reviewEditReason: String? { isRunning ? Self.runningEditReason : editor.capabilities.edit ? nil : "This project can't be edited." }
+    /// Why the creator can't keep, undo or choose now. A running, parked or queued turn never blocks it: the creator's
+    /// decision wins at the turn's publish (#114).
+    var decisionReason: String? { editor.capabilities.edit ? nil : "This project can't be edited." }
 
     func openReviewRow(_ row: ReviewRow) {
         openChangeCard(row, from: .changes)
@@ -139,7 +141,7 @@ extension AgentChatViewModel {
                     heading("Safe · Applied", chat.safeReviewRows.count)
                     Spacer()
                     ChatAction(title: "Keep all \(chat.safeReviewRows.count)",
-                               reason: chat.reviewEditReason ?? chat.keepSafeWaitReason ?? (chat.safeReviewRows.isEmpty ? "No safe changes to keep." : nil)) {
+                               reason: chat.decisionReason ?? (chat.safeReviewRows.isEmpty ? "No safe changes to keep." : nil)) {
                         chat.keepSafeReviewRows()
                     }
                 }

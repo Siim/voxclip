@@ -116,10 +116,6 @@ import VoxClipCore
     let number: Int
 
     private var agent: String { turn.displayAgent }
-    private var idleReason: String? {
-        if chat.isRunning { return "Stop the running turn to change this proposal." }
-        return chat.editor.capabilities.edit ? nil : "This project can't be edited."
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -249,15 +245,15 @@ import VoxClipCore
     private var turnActions: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .top) {
-                ChatAction(title: "Keep", reason: idleReason ?? (turn.isPending ? chat.revisionWaitReason(turn.id, change: nil) : "This turn isn't pending.")) {
+                ChatAction(title: "Keep", reason: chat.decisionReason ?? (turn.isPending ? nil : "This turn isn't pending.")) {
                     chat.keep(turn.id)
                 }
-                ChatAction(title: chat.undoTitle(turn.id), reason: idleReason ?? chat.undoReason(turn.id)) { chat.undo(turn.id) }
+                ChatAction(title: chat.undoTitle(turn.id), reason: chat.undoReason(turn.id)) { chat.undo(turn.id) }
                 ChatAction(title: "▶ Play", reason: chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil) {
                     chat.play(turn.changes.first { $0.state == .applied }, in: shell)
                 }
             }
-            if chat.pendingCount > 1 { ChatAction(title: "Keep All", reason: idleReason ?? chat.keepAllWaitReason) { chat.keepAll() } }
+            if chat.pendingCount > 1 { ChatAction(title: "Keep All", reason: chat.decisionReason) { chat.keepAll() } }
             if chat.exportTurn?.id == turn.id, let title = chat.editor.pendingExportTitle(AgentChatViewModel.proposalExportAspects) {
                 ChatAction(title: title, reason: chat.proposalExportReason) { chat.exportProposal() }
                 if let line = chat.editor.pendingExportLine { Text(line).font(.caption).foregroundStyle(.secondary) }
@@ -303,7 +299,7 @@ import VoxClipCore
                 if change.state == .undone {
                     ChatAction(title: "Redo", reason: chat.redoReason(turn.id, change: change.id)) { chat.redo(turn.id, change: change.id) }
                 } else {
-                    ChatAction(title: chat.undoTitle(turn.id, change: change.id), reason: idleReason ?? chat.undoReason(turn.id, change: change.id)) { chat.undo(turn.id, change: change.id) }
+                    ChatAction(title: chat.undoTitle(turn.id, change: change.id), reason: chat.undoReason(turn.id, change: change.id)) { chat.undo(turn.id, change: change.id) }
                         .accessibilityLabel("Undo \(change.label)")
                 }
             }

@@ -51,12 +51,8 @@ extension AgentChatViewModel {
         return ProposalBarState(title: label, index: proposalIndex(in: changes), changeCount: changes.count, turnCount: pendingCount)
     }
 
-    var proposalKeepReason: String? {
-        if isRunning { return "Stop the running turn to keep these changes." }
-        guard editor.capabilities.edit else { return "This project can't be edited." }
-        // Keep (or Keep All) would resolve a row a Revise turn is still waiting to replace (#114 W3).
-        return pendingCount > 1 ? keepAllWaitReason : newestProposal.flatMap { revisionWaitReason($0.id, change: nil) }
-    }
+    /// Keep (or Keep All) is never blocked by a running turn: the creator's decision wins at the turn's publish (#114).
+    var proposalKeepReason: String? { decisionReason }
 
     var proposalUndoReason: String? {
         guard editor.capabilities.edit else { return "This project can't be edited." }

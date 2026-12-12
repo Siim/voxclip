@@ -61,7 +61,6 @@ extension AgentChatViewModel {
         showingAlternateID = row.change.chosenAlternate ?? row.change.alternates?.first?.id
         if !editor.app.shell.timelineShown { editor.app.shell.toggleTimeline() }
         revealProposal(turnID: row.turnID, change: row.change)
-        announceCardHold()
     }
 
     func openTimelineChange(_ changeID: String) {
@@ -71,7 +70,6 @@ extension AgentChatViewModel {
 
     func closeChangeCard() {
         changeCard = nil
-        announcedHold = nil
         showingAlternateID = nil
         proposalCursor = nil
         proposalFocus = nil
@@ -79,52 +77,13 @@ extension AgentChatViewModel {
         editor.endChangePreview()
     }
 
-    /// While the row's turn can still publish (running, or parked on a question), its versions can't be chosen: its next
-    /// save would bring the others back (#114 S6). The pills and Keep stay visible, disabled with this reason.
-    func versionWaitReason(for row: ReviewRow) -> String? {
-        guard row.change.hasAlternates else { return nil }
-        if publishingTurnID == row.turnID { return AgentTurns.waitForTurn }
-        return revisionWaitReason(row.turnID, change: row.change.id)
-    }
-
-    /// The one gate for keeping, choosing or undoing a row now (#114 T4, W1). While a Revise turn that can still publish is
-    /// aimed at this row (or, with no change named, at a row of this turn), its revision replaces the row, so the row waits
-    /// for the turn. The card's buttons and keys, the review inbox, the proposal bar and the chat's turn actions all ask it.
-    func revisionWaitReason(_ turnID: String, change changeID: String?) -> String? {
-        guard revisingAims.contains(where: { $0.turnId == turnID && (changeID == nil || $0.changeId == changeID) }) else { return nil }
-        return AgentTurns.waitForTurn
-    }
-
-    /// The gate's action side: a keep, choice or undo on a held row changes nothing and says why, whatever started it (#114 W1).
-    func waitsForRevision(_ turnID: String, change changeID: String?) -> Bool {
-        guard let reason = revisionWaitReason(turnID, change: changeID) else { return false }
-        editor.announce(reason)
-        return true
-    }
-
-    /// The gate over several turns at once: the first held row's reason (#114 W3).
-    func turnsWaitReason(_ turnIDs: [String]) -> String? {
-        turnIDs.lazy.compactMap { self.revisionWaitReason($0, change: nil) }.first
-    }
-
-    /// Why the open card waits for a turn: its row is being revised, or its versions' turn can still publish.
-    func cardWaitReason(_ row: ReviewRow) -> String? {
-        versionWaitReason(for: row) ?? revisionWaitReason(row.turnID, change: row.change.id)
-    }
-
-    /// Says once that the open card waits for a turn when it starts to, and not again while it stays held. The inline reason
-    /// stays on the card (#114 W2).
-    func announceCardHold() {
-        let held = openChange.flatMap { cardWaitReason($0) == nil ? nil : $0.cursor }
-        guard held != announcedHold else { return }
-        announcedHold = held
-        if held != nil { editor.announce(AgentTurns.waitForTurn) }
-    }
+    /// The line a row's card shows while a running Revise is aimed at it. Nothing waits: the creator's Keep or Undo wins at
+    /// the revision's publish (#114).
+    static let revisingNote = "Claude is revising this. If you keep or undo it first, your choice wins."
 
     func selectChangeAlternate(_ row: ReviewRow, id alternateID: String) {
         guard let alternates = row.change.alternates, alternates.count > 1,
               let index = alternates.firstIndex(where: { $0.id == alternateID }) else { return }
-        if let reason = versionWaitReason(for: row) { editor.announce(reason); return }
         showingAlternateID = alternateID
         let alt = alternates[index]
         editor.announce("Version \(alt.id) of \(alternates.count), \(alt.label)")
@@ -135,10 +94,10 @@ extension AgentChatViewModel {
         }
     }
 
-    /// False when there is nothing to cycle, or cycling waits for a turn (#114 B5): Tab then stays focus traversal.
+    /// False when there is nothing to cycle: Tab then stays focus traversal.
     @discardableResult
     func cycleChangeAlternate(_ row: ReviewRow) -> Bool {
-        guard let alternates = row.change.alternates, alternates.count > 1, versionWaitReason(for: row) == nil else { return false }
+        guard let alternates = row.change.alternates, alternates.count > 1 else { return false }
         let currentID = activeAlternateID(for: row) ?? alternates[0].id
         let currentIndex = alternates.firstIndex(where: { $0.id == currentID }) ?? 0
         let nextIndex = (currentIndex + 1) % alternates.count
@@ -165,10 +124,7 @@ extension AgentChatViewModel {
     }
 
     func keepChangeCard(_ row: ReviewRow) {
-        guard keepCardReason(row) == nil else {
-            if let reason = cardWaitReason(row) { editor.announce(reason) }
-            return
-        }
+        guard keepCardReason(row) == nil else { return }
         let waiting = waitingReviewRows
         let index = waiting.firstIndex { $0.cursor == row.cursor }
         if row.change.hasAlternates, let altID = activeAlternateID(for: row) {
@@ -184,11 +140,9 @@ extension AgentChatViewModel {
     }
 
     func keepCardReason(_ row: ReviewRow) -> String? {
-        if let reason = revisionWaitReason(row.turnID, change: row.change.id) { return reason }
-        if let reason = reviewEditReason { return reason }
+        if let reason = decisionReason { return reason }
         if row.state == .undone { return "This change is undone." }
         if row.change.hasAlternates {
-            if let reason = versionWaitReason(for: row) { return reason }
             if let altID = activeAlternateID(for: row), altID != row.change.chosenAlternate,
                (try? AgentTurns.planUndo(editor.project, turnId: row.turnID, changeId: row.change.id))?.requiresConfirmation == true {
                 return "A later edit overlaps this change."
@@ -222,7 +176,7 @@ extension AgentChatViewModel {
     func handleChangeKey(_ key: String, editingText: Bool = false, focusInCard: Bool = false, isRepeat: Bool = false) -> Bool {
         guard !editingText, let row = openChange else { return false }
         if key == "tab" {
-            guard focusInCard, row.change.hasAlternates, versionWaitReason(for: row) == nil else { return false }
+            guard focusInCard, row.change.hasAlternates else { return false }
             return isRepeat ? true : cycleChangeAlternate(row)
         }
         if isRepeat && key != "up" && key != "down" { return false }
@@ -261,6 +215,10 @@ extension AgentChatViewModel {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 5) {
                     headerView(alternates: alternates, activeID: activeID)
+                    if row.displayState == .revising {
+                        Text(AgentChatViewModel.revisingNote).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("agent-change-revising")
+                    }
                     if hasAlternates {
                         alternatesBody(alternates: alternates, activeID: activeID)
                     } else {
@@ -303,7 +261,6 @@ extension AgentChatViewModel {
     private func headerView(alternates: [AgentChange.Alternate], activeID: String?) -> some View {
         HStack {
             Text(cardTitle(alternatesCount: alternates.count)).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
-            if row.displayState == .revising { Text("Revising…").foregroundStyle(.secondary) }
             if row.change.reviewVersion > 1 { Text("v\(row.change.reviewVersion)").foregroundStyle(.secondary) }
             Spacer()
             if alternates.count > 1 {
@@ -327,9 +284,8 @@ extension AgentChatViewModel {
                 .background(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.05), in: Capsule())
         }
         .buttonStyle(.plain)
-        .disabled(chat.versionWaitReason(for: row) != nil)
         .focused($focusedControl, equals: .pill(alt.id))
-        .help(chat.versionWaitReason(for: row) ?? versionHelpText(alt: alt, total: total))
+        .help(versionHelpText(alt: alt, total: total))
         .accessibilityLabel(versionSpokenLabel(alt: alt, total: total))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("agent-change-version-\(alt.id)")
@@ -353,14 +309,10 @@ extension AgentChatViewModel {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(chat.versionWaitReason(for: row) != nil)
                 .focused($focusedControl, equals: .row(alt.id))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(versionSpokenLabel(alt: alt, total: alternates.count))
                 .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-            if let reason = chat.versionWaitReason(for: row) {
-                Text(reason).foregroundStyle(.secondary).accessibilityIdentifier("agent-change-version-wait")
             }
         }
     }
@@ -396,9 +348,8 @@ extension AgentChatViewModel {
                         }
                     }
                     .buttonStyle(.plain)
-                    .disabled(chat.versionWaitReason(for: row) != nil)
                     .focused($focusedControl, equals: .nextVersion)
-                    .help(chat.versionWaitReason(for: row) ?? "Switch to the next version (Tab)")
+                    .help("Switch to the next version (Tab)")
                     .accessibilityLabel("Next version, Tab")
                     .accessibilityIdentifier("agent-change-next-version")
                 }
