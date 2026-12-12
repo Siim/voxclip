@@ -22,7 +22,7 @@ internal sealed partial class AgentChatViewModel
         skillDraftQuote is not null ? "Answer the skill price first." : null;
 
     private string? SkillPriceReason => IsRunning ? "Wait until the running turn finishes." :
-        skillDraftQuote is { } prepared && session?.HasKeyApproval(prepared.ConnectorId) != true ? AgentSkillDraft.KeyApprovalReason :
+        skillDraftQuote is { } prepared && !KeyApproved(prepared.ConnectorId) ? AgentSkillDraft.KeyApprovalReason :
         skillDraftQuote?.MaximumUsd is { } amount && cap()?.Remaining >= amount ? null : "This request would exceed the video's cap.";
 
     private AgentSkillDraftRow? SkillDraftRow(AgentTurn turn)
@@ -47,7 +47,7 @@ internal sealed partial class AgentChatViewModel
             _ => true,
         };
         if (usesKey is null) return "Select this agent to check how it’s signed in.";
-        if (usesKey == true && session?.HasKeyApproval(connector) != true) return AgentSkillDraft.KeyApprovalReason;
+        if (usesKey == true && !KeyApproved(connector)) return AgentSkillDraft.KeyApprovalReason;
         return SkillReason;
     }
 
@@ -62,7 +62,7 @@ internal sealed partial class AgentChatViewModel
             cancellationToken.ThrowIfCancellationRequested();
             if (prepared.MaximumUsd is not null)
             {
-                if (session?.HasKeyApproval(prepared.ConnectorId) != true) throw new SkillEditorStore.EditException(AgentSkillDraft.KeyApprovalReason);
+                if (!KeyApproved(prepared.ConnectorId)) throw new SkillEditorStore.EditException(AgentSkillDraft.KeyApprovalReason);
                 skillDraftQuote = prepared;
             }
             else await OpenDraftAsync(prepared, false, cancellationToken);
@@ -120,7 +120,7 @@ internal sealed partial class AgentChatViewModel
     private async Task OpenDraftAsync(AgentSkillDraft.Prepared prepared, bool approved, CancellationToken cancellationToken,
         AgentSkillDraft.Dispatch? dispatch = null)
     {
-        var markdown = await prepared.SendAsync(approved, cancellationToken, dispatch, keyApproved: session?.HasKeyApproval(prepared.ConnectorId) == true);
+        var markdown = await prepared.SendAsync(approved, cancellationToken, dispatch, keyApproved: KeyApproved(prepared.ConnectorId));
         cancellationToken.ThrowIfCancellationRequested();
         OpenSkill?.Invoke(markdown);
         skillDraftTurn = null;

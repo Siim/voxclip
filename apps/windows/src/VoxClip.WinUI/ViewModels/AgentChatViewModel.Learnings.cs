@@ -61,7 +61,8 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
             Announced?.Invoke(this, new(LearningsSettingsModel.LineLabel(learning), "chat.learning"));
     }
 
-    bool ILearningsChat.KeyApproved(ConnectorId connector) => session?.HasKeyApproval(connector) == true;
+    bool ILearningsChat.KeyApproved(ConnectorId connector) => KeyApproved(connector);
+    ILlmConnector? ILearningsChat.RequestConnector(string connector) => RequestConnector(connector);
     MakeItBudget? ILearningsChat.Cap => cap();
     bool ILearningsChat.IsRunning => IsRunning;
 

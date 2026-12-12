@@ -33,6 +33,8 @@ internal sealed record AgentLearningLine(string Id, string Skill, string Rule, L
 internal interface ILearningsChat
 {
     bool KeyApproved(ConnectorId connector);
+    /// <summary>The connector a learning on <paramref name="connector"/> sends through, or null for Settings' (#112).</summary>
+    ILlmConnector? RequestConnector(string connector) => null;
     MakeItBudget? Cap { get; }
     bool IsRunning { get; }
     /// <summary>Why a priced action can't run: the chat has nowhere durable for its receipt (#112). Null when it has.</summary>
@@ -323,7 +325,9 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         try
         {
             AgentSkillDraft.Prepared prepared;
-            try { prepared = await AgentSkillDraft.PrepareLearningAsync(learning, skills, sharedRoot, connector(learning.Connector), cancellation.Token); }
+            // It sends on the agent its approval is checked for (#112).
+            var through = OpenChat(learning.ProjectId)?.RequestConnector(learning.Connector) ?? connector(learning.Connector);
+            try { prepared = await AgentSkillDraft.PrepareLearningAsync(learning, skills, sharedRoot, through, cancellation.Token); }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
             catch (Exception error) when (error is not OperationCanceledException)
             {

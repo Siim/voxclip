@@ -126,7 +126,7 @@ public sealed partial class AgentChatView
             return;
         }
         var action = AgentChatViewModel.ComposerKey(args.Key.ToString(), InputState.Down(VirtualKey.Shift), InputState.Down(VirtualKey.Control),
-            InputState.Down(VirtualKey.Menu), Composer.Text.Length == 0, model.IsRunning);
+            InputState.Down(VirtualKey.Menu), Composer.Text.Length == 0, model.IsRunning, model.StopAvailable);
         if (action == AgentChatKey.None) return;
         args.Handled = true;
         if (args.KeyStatus.WasKeyDown) return;
@@ -166,16 +166,14 @@ public sealed partial class AgentChatView
             var icon = aim.Kind switch { AgentAimKind.Moment => "◷", AgentAimKind.Range => "⟷", AgentAimKind.Words => "❝", AgentAimKind.Mark => "▢", _ => "⊙" };
             SetButtonText(AimTag, $"{icon} {label} ×", $"Clear aim: {label}");
         }
-        MarkSendNote.Visibility = aim.Kind == AgentAimKind.Mark && model.Provider is not null ? Visibility.Visible : Visibility.Collapsed;
+        // The disclosure names what goes to the agent the chat shows: the pinned one while busy (#112).
+        MarkSendNote.Visibility = aim.Kind == AgentAimKind.Mark && model.MarkSendNote is not null ? Visibility.Visible : Visibility.Collapsed;
         UndoMark.Visibility = aim.Kind == AgentAimKind.Mark ? Visibility.Visible : Visibility.Collapsed;
-        if (MarkSendNote.Visibility == Visibility.Visible && model.Provider is { } markedProvider)
-            MarkSendNote.Text = new LlmCatalog().SupportsImages(markedProvider.Id)
-                ? "On send: one small marked frame goes to this connector if it accepts images. Otherwise, only the time and coordinates go."
-                : "On send: only the mark’s time and coordinates go to this connector.";
+        if (model.MarkSendNote is { } note) MarkSendNote.Text = note;
         SetAvailable(Composer, blocked);
         RefreshDraftActions();
         RefreshSkills();
-        StopButton.Visibility = model.IsRunning ? Visibility.Visible : Visibility.Collapsed;
+        StopButton.Visibility = model.StopAvailable ? Visibility.Visible : Visibility.Collapsed;
         SetButtonText(StopButton, model.ComposerStopLabel, model.ComposerStopLabel);
         SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", model.ComposerStopHelp);
         SetLine(CapLine, model.CapLine);

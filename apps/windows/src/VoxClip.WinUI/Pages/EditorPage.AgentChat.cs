@@ -298,11 +298,13 @@ public sealed partial class EditorPage
         catch (Exception) { if (!disposed) chat.SetNotice("Couldn't finish the chat step. Your project and paid output are intact."); }
     }
 
-    private static Task<AgentSkillDraft.Prepared> PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)
+    private Task<AgentSkillDraft.Prepared> PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)
     {
         if (App.Services.SharedRoot is not { } shared || !Enum.TryParse<ConnectorId>(turn.Connector.Replace("-", ""), true, out var connector))
             throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The connector that ran this turn is unavailable.");
-        return AgentSkillDraft.PrepareAsync(turn, shared, App.Services.Connector(connector), cancellationToken);
+        // It sends on the agent its approval is checked for (#112).
+        var through = agentChat?.RequestConnector(turn.Connector) ?? App.Services.Connector(connector);
+        return AgentSkillDraft.PrepareAsync(turn, shared, through, cancellationToken);
     }
 
     private static void OpenSkillDraft(string markdown)

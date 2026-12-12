@@ -422,7 +422,7 @@ public sealed class AgentChatTests
         var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
 
         await chat.RespondAsync(approval, true, cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-        Assert.True(chat.Session!.HasKeyApproval(ConnectorId.Anthropic));
+        Assert.True(chat.Session!.IsApproved(chat.Session.Binding!));
         Assert.Null(chat.Approval);
 
         releaseFirst.SetResult();
@@ -447,6 +447,8 @@ public sealed class AgentChatTests
         {
             PrepareSkill = (turn, ct) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, ct),
             OpenSkill = _ => throw new InvalidOperationException("No skill request should start."),
+            // While idle, approval reads the binding the page would start on (#112).
+            CurrentBinding = () => (new AgentChatBinding(connector.Id, "fixture"), "Anthropic"),
         };
         chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
         var cancellation = TestContext.Current.CancellationToken;
@@ -1447,8 +1449,9 @@ public sealed class AgentChatTests
         internal ILlmConnector Current { get; set; } = current;
         internal string Name { get; set; } = name;
         internal string Billing { get; set; } = billing;
+        internal string Model { get; set; } = "fixture";
         private Func<AgentMode> mode = () => AgentMode.Propose;
-        internal AgentChatBinding Binding => new(Current.Id, "fixture", Billing: Billing, DefaultMode: mode());
+        internal AgentChatBinding Binding => new(Current.Id, Model, Billing: Billing, DefaultMode: mode());
 
         internal void Wire(AgentChatViewModel chat, Func<Project> project)
         {
@@ -1651,6 +1654,108 @@ public sealed class AgentChatTests
         await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Equal(AgentMode.Claude, project.AgentThread?.Mode);
+    }
+
+    [Fact]
+    public async Task AQuestionAloneStillOffersTheComposerStop()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""");
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        new Choice(new ScriptedConnector([asking]), "Claude Code").Wire(chat, () => project);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Single(chat.OpenQuestions);
+        Assert.False(chat.IsRunning);
+        // Busy only because a question is open (#112): the composer's Stop is still there, and one press reaches idle.
+        Assert.True(chat.CanStop);
+        chat.StopFromComposer();
+        Assert.Empty(chat.OpenQuestions);
+        Assert.Null(chat.AgentChangeReason);
+        Assert.False(chat.CanStop);
+    }
+
+    [Fact]
+    public async Task AnAllowedKeyCoversOnlyItsAgentSoAChangedModelAsksAgainEverywhere()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        var keyed = new ScriptedConnector([done, done?.DeepClone()], ConnectorId.Anthropic);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, keyed, token),
+            OpenSkill = _ => { },
+        };
+        var choice = new Choice(keyed, "Anthropic");
+        choice.Wire(chat, () => project);
+        await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.RespondAsync(Assert.IsType<AgentChatApproval>(chat.Approval), true, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var learnings = (ILearningsChat)chat;
+        AgentSkillDraftRow? Draft() => chat.Turns.Single(row => row.Turn.Request.Text == "First attempt").SkillDraft;
+        // Allowed for this agent: a learning and a skill draft on it need no new approval.
+        Assert.True(learnings.KeyApproved(ConnectorId.Anthropic));
+        Assert.NotEqual(AgentSkillDraft.KeyApprovalReason, Draft()?.Reason);
+
+        // Idle, the model changes in Settings: that's another agent, so the chat, a learning and a skill draft ask again.
+        choice.Model = "fixture-two";
+        chat.Refresh();
+        Assert.False(learnings.KeyApproved(ConnectorId.Anthropic));
+        Assert.Equal(AgentSkillDraft.KeyApprovalReason, Draft()?.Reason);
+        await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.IsType<AgentChatApproval>(chat.Approval);
+        Assert.Single(keyed.Requests);
+    }
+
+    [Fact]
+    public async Task ASettingsChangeWhileBusyKeepsTheAgentBillingAndMarkNoteOnThePinnedAgent()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = Basis();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var claude = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1) await release.Task.WaitAsync(token);
+            return new RawCompletion(null, JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""), model, new StopKind.Complete(), null, null);
+        }) { SupportsImages = true };
+        var ollama = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.Ollama);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        AgentChatAgent claudeAgent = new(ConnectorId.ClaudeCode, "Claude Code", "on your plan"), ollamaAgent = new(ConnectorId.Ollama, "Ollama", "on this PC");
+        chat.Agents = [claudeAgent, ollamaAgent];
+        chat.Provider = claudeAgent;
+        var choice = new Choice(claude, "Claude Code", "on your plan");
+        chat.CurrentBinding = () => (choice.Binding, choice.Name);
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        chat.AttachSession(chat.NewSession(project, FixtureLoader.SharedRoot, () => new AgentChatProvision.Bound(choice.Binding, choice.Current),
+            recapture: (_, _) => Task.FromResult<LlmImage?>(image)));
+        var framesGo = chat.MarkSendNote;
+        var running = chat.SendAsync("Tighten the open clip", ct);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (claude.Requests.Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(2, ct);
+        Assert.Single(claude.Requests);
+
+        // Settings picks Ollama, which takes no pictures, while Claude Code works (#112): the agent, billing and mark note
+        // still show Claude Code, and a marked follow-up sends the frame the note promises.
+        choice.Current = ollama;
+        choice.Name = "Ollama";
+        choice.Billing = "on this PC";
+        chat.Provider = ollamaAgent;
+        Assert.Equal(claudeAgent, chat.ShownAgent);
+        Assert.Equal(framesGo, chat.MarkSendNote);
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(project.Edits.ActiveClipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        await chat.SendAsync(new AgentRequest("Blur this.", [], mark), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        release.TrySetResult();
+        await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(2, claude.Requests.Count);
+        Assert.Same(image, Assert.Single(claude.Requests[1].Images));
+        Assert.Empty(ollama.Requests);
+
+        // Idle: the agent and its note read Settings.
+        Assert.Equal(ollamaAgent, chat.ShownAgent);
+        Assert.NotEqual(framesGo, chat.MarkSendNote);
     }
 
     [Fact]

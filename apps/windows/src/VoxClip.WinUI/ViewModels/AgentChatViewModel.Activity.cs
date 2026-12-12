@@ -110,6 +110,11 @@ internal sealed partial class AgentChatViewModel
         get
         {
             if (!NeedsResumeQueued || QueuedBubbles.Count == 0) return null;
+            // It names the binding the chat shows: the pinned one while busy, Settings' choice while idle (#112).
+            if (Busy)
+                return PinnedBinding is { } pinned && ShownAgent is { } agent
+                    ? new($"Waiting for you to run these on {agent.Name}", $"Run on {agent.Name}", pinned.Key)
+                    : new(null, "Resume", null);
             return CurrentBinding() is { } current
                 ? new($"Waiting for you to run these on {current.Name}", $"Run on {current.Name}", current.Binding.Key)
                 : new(null, "Resume", null);

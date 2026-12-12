@@ -68,11 +68,31 @@ internal sealed partial class AgentChatViewModel
     internal AgentChatBinding? PinnedBinding => session is { IsBusy: true } active ? active.Binding : null;
     /// <summary>Why the agent can't change now: the picker and the fixes that change the agent wait while the chat is busy.</summary>
     internal string? AgentChangeReason => !Busy ? null : OpenQuestions.Count > 0 ? AgentQuestionReason : AgentRunningReason;
-    /// <summary>The agent the composer shows: the pinned one with its billing while busy, the provider's while idle.</summary>
-    internal AgentChatAgent? ShownAgent => PinnedBinding is { } pinned
-        ? (Agents.FirstOrDefault(agent => agent.Id == pinned.ConnectorId) ?? (Provider?.Id == pinned.ConnectorId ? Provider : null)) is { } agent
-            ? agent with { Billing = pinned.Billing } : Provider
+    /// <summary>The binding the app shows and gates on (#112), its one owner: the session's pinned binding while busy, the
+    /// provider's while idle. Labels, billing, the Run on header, the mark disclosure, and approval for learnings and skill
+    /// drafts read it.</summary>
+    internal AgentChatBinding? GateBinding => Busy ? PinnedBinding : CurrentBinding()?.Binding;
+    /// <summary>The agent the composer shows, with the billing of the binding the chat shows.</summary>
+    internal AgentChatAgent? ShownAgent => GateBinding is { } gate
+        ? (Agents.FirstOrDefault(agent => agent.Id == gate.ConnectorId) ?? (Provider?.Id == gate.ConnectorId ? Provider : null)) is { } agent
+            ? agent with { Billing = gate.Billing } : Provider
         : Provider;
+
+    /// <summary>The mark's privacy note for the agent the chat shows, or null with no agent: what goes is what is sent (#112).</summary>
+    internal string? MarkSendNote => ShownAgent is not { } shown ? null : new LlmCatalog().SupportsImages(shown.Id)
+        ? "On send: one small marked frame goes to this connector if it accepts images. Otherwise, only the time and coordinates go."
+        : "On send: only the mark’s time and coordinates go to this connector.";
+
+    /// <summary>Spending approval for a learning or a skill draft on <paramref name="connector"/> (#112): it runs on the agent
+    /// the chat shows, so it is approved only when that agent is this connector and the thread allowed that binding.</summary>
+    internal bool KeyApproved(ConnectorId connector) =>
+        GateBinding is { } gate && gate.ConnectorId == connector && session?.IsApproved(gate) == true;
+
+    /// <summary>The connector a learning or a skill draft on <paramref name="wireId"/> sends through: the pinned one while
+    /// busy, or null for Settings' connector while idle, so it is the binding its approval was checked for (#112).</summary>
+    internal ILlmConnector? RequestConnector(string wireId) =>
+        Busy && PinnedBinding is { } pinned && Enum.TryParse<ConnectorId>(wireId.Replace("-", ""), true, out var id) &&
+        id == pinned.ConnectorId ? session?.PinnedConnector : null;
 
     /// <summary>Whether the last check's Unavailable status was about the agent the chat would use now.</summary>
     private bool UnavailableIsCurrent => session?.LastBinding is not { } checkedBinding
@@ -227,8 +247,9 @@ internal sealed partial class AgentChatViewModel
     /// <summary>Why the agent can't change now: the busy period's agent is pinned until it ends (#112); held work doesn't lock
     /// the picker.</summary>
     internal string? ProviderReason => AgentChangeReason ?? editReason();
-    internal bool CanStop => IsRunning && !stopRequested;
-    internal bool StopAvailable => IsRunning;
+    /// <summary>The composer's Stop is there whenever the chat is busy (#112), an open question alone included.</summary>
+    internal bool StopAvailable => IsRunning || Busy;
+    internal bool CanStop => StopAvailable && !stopRequested;
     internal AgentChatActivity Activity => session?.GetActivity(workerActivity) ??
         new(new Status.Idle(), null, null, null, null, [], workerActivity);
 
@@ -393,7 +414,7 @@ internal sealed partial class AgentChatViewModel
     }
 
     // Requests the composer's Stop cancels: running turns and those still checking their connector.
-    internal int StopAllCount => Math.Max(Activity.StoppableRequestCount, WorkingRows.Count);
+    internal int StopAllCount => Math.Max(Activity.StoppableRequestCount, WorkingRows.Count) + OpenQuestions.Count;
     internal string ComposerStopLabel => StopAllCount > 1 ? $"Stop all ({StopAllCount})" : "Stop";
     internal string ComposerStopHelp => StopAllCount > 1
         ? $"Stop all {StopAllCount} running requests at the next safe point"
@@ -415,10 +436,11 @@ internal sealed partial class AgentChatViewModel
         Announced?.Invoke(this, new(count > 1 ? $"Stopping all {count} requests." : "Stopping request.", "chat.stop"));
     }
 
-    internal static AgentChatKey ComposerKey(string key, bool shift, bool control, bool alt, bool empty, bool running) => key switch
+    internal static AgentChatKey ComposerKey(string key, bool shift, bool control, bool alt, bool empty, bool running,
+        bool? stoppable = null) => key switch
     {
         "Enter" when !shift && !alt => control && running ? AgentChatKey.Steer : AgentChatKey.Send,
-        "Escape" when !shift && !control && !alt && empty && running => AgentChatKey.Stop,
+        "Escape" when !shift && !control && !alt && empty && (stoppable ?? running) => AgentChatKey.Stop,
         _ => AgentChatKey.None,
     };
 
