@@ -364,13 +364,15 @@ import VoxClipCore
 @MainActor struct ChatAction: View {
     let title: String
     let reason: String?
+    /// False where the reason is shown once elsewhere, as on the change card's pinned action row (#114 X9).
+    var showsReason = true
     let action: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Button(action: action) { Text(title).fixedSize(horizontal: false, vertical: true) }
                 .controlSize(.small).disabled(reason != nil)
-            if let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if showsReason, let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
     }
 }

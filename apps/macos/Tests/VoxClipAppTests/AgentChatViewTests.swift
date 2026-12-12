@@ -2791,6 +2791,77 @@ private struct ChatTestKeys: ProviderKeyStore {
             #expect(host.bounds.insetBy(dx: -0.5, dy: -0.5).contains(action.frame), "\(action.frame) outside \(host.bounds)")
         }
     }
+
+    /// #114 X9: at the minimum timeline height only the card's action row is pinned. A three-conflict undo confirmation and
+    /// its current values scroll with the body, and the action row stays inside the card, never left of its edge.
+    @Test func anUndoConfirmationScrollsWithTheCardBodyAtTheMinimumStage() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-card-undo-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        let shared = try SharedResources.locate()
+        let basis = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/clip-from-long-take.voxclip")))
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = basis.transcript?.words.filter { $0.kind == .word } ?? []
+        try #require(words.count >= 3)
+        var agent = basis
+        agent.edits.cutWordIds = [words[0].id]
+        agent.edits.clips[0].title = "The opening the agent picked after a long look at the take"
+        agent.edits.pauseKeepSeconds = 0.25
+        let change = try #require(try AgentTurns.change(from: basis, to: agent, id: "t1-c1", label: "Tighten", undoName: "Agent edit"))
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Tighten it"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        var live = try AgentTurns.record(turn, in: agent, threadId: "fixture")
+        // The creator changed every path afterwards, so Undo conflicts on all three.
+        live.edits.cutWordIds = [words[2].id]
+        live.edits.clips[0].title = "The creator's own title for this clip, long enough to wrap more than once in a narrow Stage"
+        live.edits.pauseKeepSeconds = 0.4
+        await app.shell.attachForTesting(VoxClipDocument(project: live, demo: true), selection: .clip(clipID), preview: DemoPreviewEngine())
+        let editor = try #require(app.shell.editor)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let row = try #require(chat.reviewRows.first { $0.change.id == "t1-c1" })
+        chat.openReviewRow(row)
+
+        let stage = CGSize(width: WorkspaceLayout.rightRange.lowerBound, height: ShellMetrics.timelineWithCard)
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        var windows: [NSWindow] = []
+        defer { windows.forEach { $0.close() } }
+        /// The card as the minimum Stage lays it out now: its host, its scrolling body and the views pinned outside it.
+        func render() throws -> (host: NSView, scroll: NSScrollView, pinned: [NSView], fits: Bool) {
+            let panel = NSHostingView(rootView: TimelinePanel(model: editor, shell: app.shell).frame(width: stage.width, height: stage.height))
+            panel.frame = CGRect(origin: .zero, size: stage)
+            let window = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = panel
+            windows.append(window)
+            panel.layoutSubtreeIfNeeded()
+            let host = try #require(views(panel).first { $0.identifier == ChangeCardHost.identifier })
+            let scroll = try #require(views(host).compactMap { $0 as? NSScrollView }.first)
+            let pinned = host.subviews.filter { view in !views(view).contains { $0 is NSScrollView } && !view.frame.isEmpty }
+            let panelFrame = panel.convert(panel.bounds, to: nil)
+            let hostFrame = host.convert(host.bounds, to: nil)
+            let fits = hostFrame.minY >= panelFrame.minY - 0.5 && hostFrame.maxY <= panelFrame.maxY + 0.5
+            return (host, scroll, pinned, fits)
+        }
+        let plain = try render()
+        chat.undo(row.turnID, change: row.change.id)
+        let plan = try #require(chat.undoConfirmation)
+        #expect(plan.conflictingPaths.count == 3)
+        let confirming = try render()
+
+        #expect(confirming.fits)
+        // The confirmation, its explanation and its three current values are in the scrolling body; nothing of it is pinned.
+        let plainBody: CGFloat = plain.scroll.documentView?.frame.height ?? 0
+        let confirmingBody: CGFloat = confirming.scroll.documentView?.frame.height ?? 0
+        #expect(confirmingBody > plainBody)
+        #expect(confirming.pinned.count == plain.pinned.count)
+        #expect(confirming.pinned.count >= 2)
+        for view in confirming.pinned {
+            #expect(confirming.host.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame), "\(view.frame) outside \(confirming.host.bounds)")
+        }
+    }
     #endif
 
     /// #114 S8: a Rewrite purchase that settles after its offer was declined is recorded by the offer's ID, and the asset

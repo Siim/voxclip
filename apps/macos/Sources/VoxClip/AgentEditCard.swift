@@ -211,37 +211,63 @@ extension AgentChatViewModel {
         let mode = chat.editor.changePreviewCursor == row.cursor ? chat.editor.agentPreviewMode : .proposed
         let compareReason = chat.editor.changePreviewReason(for: row.cursor)
         let checkReason = chat.cardCheckReason(for: row)
+        let reasons: [String] = actionReasons(compareReason: compareReason)
+        let undoPlan: AgentTurns.UndoPlan? = chat.undoConfirmation.flatMap { plan in
+            plan.turnId == row.turnID && plan.changeId == row.change.id ? plan : nil
+        }
         ChangeCardLayout(spacing: 5) {
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 5) {
-                    headerView(alternates: alternates, activeID: activeID)
-                    if row.displayState == .revising {
-                        Text(AgentChatViewModel.revisingNote).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("agent-change-revising")
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        headerView(alternates: alternates, activeID: activeID)
+                        if row.displayState == .revising {
+                            Text(AgentChatViewModel.revisingNote).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("agent-change-revising")
+                        }
+                        if hasAlternates {
+                            alternatesBody(alternates: alternates, activeID: activeID)
+                        } else {
+                            let context = AgentChangeContext.build(row.change, in: chat.editor.project)
+                            line("Before", context.before)
+                            line("After", context.after)
+                        }
+                        if let reason = checkReason { Text("Review: \(reason)").foregroundStyle(.orange) }
+                        // Why an action is unavailable, said once here rather than under each pinned button (#114 X9).
+                        ForEach(reasons, id: \.self) { reason in Text(reason).foregroundStyle(.secondary) }
+                        if let undoPlan {
+                            VStack(alignment: .leading, spacing: 3) {
+                                AgentUndoConfirmation(chat: chat, plan: undoPlan,
+                                                      agent: chat.turns.first { $0.id == row.turnID }?.displayAgent ?? "the agent")
+                            }
+                            .focused($focusedControl, equals: .undoConfirmation)
+                            .id(Self.undoConfirmationID)
+                        }
                     }
-                    if hasAlternates {
-                        alternatesBody(alternates: alternates, activeID: activeID)
-                    } else {
-                        let context = AgentChangeContext.build(row.change, in: chat.editor.project)
-                        line("Before", context.before)
-                        line("After", context.after)
-                    }
-                    if let reason = checkReason { Text("Review: \(reason)").foregroundStyle(.orange) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: undoPlan != nil) { _, shown in
+                    if shown { proxy.scrollTo(Self.undoConfirmationID, anchor: .bottom) }
+                }
             }
-            .scrollBounceBehavior(.basedOnSize)
             controlsRow(hasAlternates: hasAlternates, mode: mode, compareReason: compareReason)
-            if let plan = chat.undoConfirmation, plan.turnId == row.turnID, plan.changeId == row.change.id {
-                AgentUndoConfirmation(chat: chat, plan: plan, agent: chat.turns.first { $0.id == row.turnID }?.displayAgent ?? "the agent")
-                    .focused($focusedControl, equals: .undoConfirmation)
-            }
         }
         .font(.caption)
         .padding(8)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
         .padding(.horizontal, 6)
         .accessibilityIdentifier("agent-change-card")
+    }
+
+    private static let undoConfirmationID = "agent-undo-confirmation"
+
+    /// The distinct reasons the card's actions are unavailable, in action order.
+    private func actionReasons(compareReason: String?) -> [String] {
+        let all: [String?] = [compareReason, chat.reviseCardReason(row), chat.undoReason(row.turnID, change: row.change.id),
+                              chat.keepCardReason(row)]
+        var reasons: [String] = []
+        for reason in all.compactMap({ $0 }) where !reasons.contains(reason) { reasons.append(reason) }
+        return reasons
     }
 
     private func cardTitle(alternatesCount: Int) -> String {
@@ -338,7 +364,6 @@ extension AgentChatViewModel {
                     .focused($focusedControl, equals: .compare)
                     .help(compareReason ?? "Compare this change (\\)")
                     .accessibilityLabel(compareSpoken)
-                    if let compareReason { Text(compareReason).foregroundStyle(.secondary) }
                 }
                 if hasAlternates {
                     Button { chat.cycleChangeAlternate(row) } label: {
@@ -355,15 +380,17 @@ extension AgentChatViewModel {
                 }
             }
             HStack {
-                ChatAction(title: "Revise  R", reason: chat.reviseCardReason(row)) { chat.reviseChangeCard(row) }
+                ChatAction(title: "Revise  R", reason: chat.reviseCardReason(row), showsReason: false) { chat.reviseChangeCard(row) }
                     .focused($focusedControl, equals: .revise)
                     .help("Revise this change (R)")
                     .accessibilityLabel("Revise, R")
-                ChatAction(title: "Undo  X", reason: chat.undoReason(row.turnID, change: row.change.id)) { chat.undo(row.turnID, change: row.change.id) }
+                ChatAction(title: "Undo  X", reason: chat.undoReason(row.turnID, change: row.change.id), showsReason: false) {
+                    chat.undo(row.turnID, change: row.change.id)
+                }
                     .focused($focusedControl, equals: .undo)
                     .help("Undo this change (X)")
                     .accessibilityLabel("Undo, X")
-                ChatAction(title: keepTitle, reason: chat.keepCardReason(row)) { chat.keepChangeCard(row) }
+                ChatAction(title: keepTitle, reason: chat.keepCardReason(row), showsReason: false) { chat.keepChangeCard(row) }
                     .focused($focusedControl, equals: .keep)
                     .help(keepSpoken)
                     .accessibilityLabel(keepSpoken)
@@ -445,29 +472,30 @@ struct ChangeCardHost: NSViewControllerRepresentable {
     }
 }
 
-/// The change card's body over its action row (#114 W4). The body takes its own height when the card has room and otherwise
-/// the space above the action row, where it scrolls; the action row (Keep, Revise, Undo, Next version) and any undo
-/// confirmation stay at the bottom.
+/// The change card's scrolling body over its action row (#114 W4, X9). Only the action row (Compare, Next version, Revise,
+/// Undo, Keep) is pinned at the bottom; the body takes its own height when the card has room and otherwise the space above
+/// the action row, where it scrolls with any undo confirmation, its current values and the actions' reasons.
 struct ChangeCardLayout: Layout {
     var spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let body = subviews.first else { return .zero }
-        let footer = subviews.dropFirst().map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }
+        let footer: [CGSize] = subviews.dropFirst().map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }
         let footerHeight: CGFloat = footer.reduce(0) { $0 + $1.height + spacing }
-        let ideal = body.sizeThatFits(.init(width: proposal.width, height: nil))
+        let ideal: CGSize = body.sizeThatFits(.init(width: proposal.width, height: nil))
         let room: CGFloat = proposal.height.map { max(0, $0 - footerHeight) } ?? ideal.height
         let widths: [CGFloat] = [ideal.width] + footer.map { $0.width }
         let width: CGFloat = proposal.width ?? widths.max() ?? 0
+        // The action row's own height is the card's least: the body gives way first.
         return CGSize(width: width, height: min(ideal.height, room) + footerHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let body = subviews.first else { return }
-        var bottom = bounds.maxY
+        var bottom: CGFloat = bounds.maxY
         for subview in subviews.dropFirst().reversed() {
-            let height = subview.sizeThatFits(.init(width: bounds.width, height: nil)).height
-            bottom -= height
+            let height: CGFloat = subview.sizeThatFits(.init(width: bounds.width, height: nil)).height
+            bottom = max(bounds.minY, bottom - height)
             subview.place(at: CGPoint(x: bounds.minX, y: bottom), proposal: .init(width: bounds.width, height: height))
             bottom -= spacing
         }
@@ -476,34 +504,52 @@ struct ChangeCardLayout: Layout {
 }
 
 /// The card's action row: the preview controls lead and Revise, Undo and Keep trail. When both groups don't fit the card's
-/// width, the trailing actions take a row of their own, still at the trailing edge, so a narrow Stage never clips them (#114 W4).
+/// width, each takes a row of its own, measured and placed at that width, the trailing one at the trailing edge, so a
+/// narrow Stage never clips them or moves them past the card's leading edge (#114 W4, X9).
 struct ChangeCardActionsLayout: Layout {
     var spacing: CGFloat
 
+    private func ideal(_ subviews: Subviews) -> (sizes: [CGSize], oneRow: CGFloat) {
+        let sizes: [CGSize] = subviews.map { $0.sizeThatFits(.unspecified) }
+        let gaps: CGFloat = spacing * CGFloat(max(0, sizes.count - 1))
+        let oneRow: CGFloat = sizes.reduce(0) { $0 + $1.width } + gaps
+        return (sizes, oneRow)
+    }
+
+    /// Each group's size when it takes a row of its own at `width`.
+    private func stacked(_ subviews: Subviews, ideal sizes: [CGSize], width: CGFloat) -> [CGSize] {
+        subviews.indices.map { index in
+            let offered: CGFloat = min(sizes[index].width, width)
+            let size: CGSize = subviews[index].sizeThatFits(.init(width: offered, height: nil))
+            return CGSize(width: min(size.width, width), height: size.height)
+        }
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let oneRow = sizes.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, sizes.count - 1))
-        let width = proposal.width ?? oneRow
+        let (sizes, oneRow) = ideal(subviews)
+        let width: CGFloat = proposal.width ?? oneRow
         let tallest: CGFloat = sizes.map { $0.height }.max() ?? 0
-        let stacked: CGFloat = sizes.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, sizes.count - 1))
-        let height: CGFloat = oneRow <= width ? tallest : stacked
+        if oneRow <= width { return CGSize(width: width, height: tallest) }
+        let rows: [CGSize] = stacked(subviews, ideal: sizes, width: width)
+        let height: CGFloat = rows.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, rows.count - 1))
         return CGSize(width: width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let oneRow = sizes.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, sizes.count - 1))
-        var y = bounds.minY
-        for (index, subview) in subviews.enumerated() {
-            let size = sizes[index]
-            let leads = index == 0
-            let x = leads ? bounds.minX : bounds.maxX - size.width
-            if oneRow <= bounds.width {
+        let (sizes, oneRow) = ideal(subviews)
+        if oneRow <= bounds.width {
+            for (index, subview) in subviews.enumerated() {
+                let size: CGSize = sizes[index]
+                let x: CGFloat = index == 0 ? bounds.minX : bounds.maxX - size.width
                 subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(size))
-            } else {
-                subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-                y += size.height + spacing
             }
+            return
+        }
+        var y: CGFloat = bounds.minY
+        for (index, size) in stacked(subviews, ideal: sizes, width: bounds.width).enumerated() {
+            let x: CGFloat = index == 0 ? bounds.minX : max(bounds.minX, bounds.maxX - size.width)
+            subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            y += size.height + spacing
         }
     }
 }
