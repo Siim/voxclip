@@ -2511,6 +2511,29 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.last?.request.text == "First request")
     }
 
+    /// #114 X12: switching provider while a turn waits on a question stops that turn and detaches its session, as Windows
+    /// does, so the old session can't publish later.
+    @Test func switchingProviderStopsAParkedTurn() async throws {
+        let connector = ScriptedConnector(replies: [
+            .object(["say": .string("Before I start:"), "done": .bool(false), "calls": .array([]),
+                     "question": .object(["text": .string("Open on the result?"), "answers": .array([.string("Yes"), .string("No")])])]),
+        ])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a waiting question"); return }
+        let parked = try #require(chat.turns.last)
+        let replacement = try #require(chat.providers.first {
+            $0.id != chat.provider?.id && chat.providerReason($0) == nil && AgentChatViewModel.supports($0)
+        })
+        chat.selectProvider(replacement)
+        #expect(chat.provider?.id == replacement.id)
+        #expect(chat.status == .idle)
+        #expect(chat.turns.last?.id == parked.id)
+        #expect(chat.turns.last?.state == .stopped)
+    }
+
     @Test func transcribingDisablesTheComposerAtTheDisplayedProgress() async throws {
         let connector = ScriptedConnector(replies: [reply([])])
         let editor = try open(connector)

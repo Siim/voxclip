@@ -908,8 +908,19 @@ import VoxClipMedia
     func selectProvider(_ provider: ProviderChoice) {
         guard provider.id != self.provider?.id, providerReason(provider) == nil, Self.supports(provider) else { return }
         selectedProviderID = provider.id
-        sessionKey = nil
+        detachSession()
         status = .idle
+    }
+
+    /// A turn parked on a question belongs to the old connector: Stop ends it, keeping its transcript, and the session is
+    /// detached so it can't publish later, as on Windows (#114 X12).
+    private func detachSession() {
+        session?.stop()
+        session?.onChange = nil
+        session?.saveProposal = nil
+        session?.onNotSent = nil
+        session = nil
+        sessionKey = nil
     }
 
     private func currentSession() -> AgentChatSession? {
