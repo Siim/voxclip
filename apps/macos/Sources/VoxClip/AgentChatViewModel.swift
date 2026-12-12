@@ -46,7 +46,7 @@ import VoxClipMedia
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
     private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
-    static let markCutNotice = "The marked frame was cut. Mark it again."
+    static let markCutNotice = AgentChatSession.markCutReason
     static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
     static let picturesCappedNotice = "Only \(AgentChatSession.maxMarkPictures) pictures go at once, so Claude gets the other marks’ positions."
     private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
