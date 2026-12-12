@@ -177,6 +177,7 @@ extension AgentChatViewModel {
                 DisclosureGroup(isExpanded: $chat.reviewDoneOpen) {
                     ForEach(chat.doneReviewRows) { row($0) }
                 } label: { heading("Done", chat.doneReviewRows.count) }
+                AgentUnsentQuote(chat: chat)
                 if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
             }
             .padding(12)

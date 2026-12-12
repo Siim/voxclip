@@ -43,6 +43,7 @@ import VoxClipMedia
     var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
     var showingAlternateID: String?
     var reviewDoneOpen = false
+    /// The one passing line under the quote of what wasn't sent (#114 C3).
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
     private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
@@ -50,17 +51,36 @@ import VoxClipMedia
     static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
     static let picturesCappedNotice = "Only \(AgentChatSession.maxMarkPictures) pictures go at once, so Claude gets the other marks’ positions."
     private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
-    /// The start of a quote of what wasn't sent (#114 X1).
-    private static let unsentQuote = AgentChatSession.notSentNotice([])
-    /// The notice holds a quote of what wasn't sent: it stays until the creator sends again (#114 A4).
-    private var holdsUnsentQuote: Bool { notice?.hasPrefix(Self.unsentQuote) == true }
 
-    /// The lasting chat notice has one owner. A quote of what wasn't sent is never replaced: a later quote or notice, such
-    /// as a skill's fallback, is added below it, so no unsent text is lost before the creator sends again (#114 A4).
-    private func postNotice(_ text: String) {
-        guard let current = notice, holdsUnsentQuote else { notice = text; return }
-        if !current.components(separatedBy: "\n").contains(text) { notice = current + "\n" + text }
+    /// A request the chat didn't send, keyed by the session that accepted it and its acceptance number (#114 C5).
+    private struct Unsent: Equatable {
+        let session: Int
+        let order: Int
+        let text: String
     }
+    /// What wasn't sent, one entry per request in the order it was accepted. An entry is never matched by its words, so two
+    /// requests that say the same thing are both quoted. The quote stays until the creator dismisses it (#114 A4, C3, C5).
+    private var unsent: [Unsent] = []
+    /// Numbers each session the chat makes, so a new session's acceptance numbers never meet an older one's (#114 C5).
+    private var sessionSerial = 0
+    /// The quote of what wasn't sent: “Not sent: “…””, quoting each request in order (#114 X1).
+    var quote: String? { unsent.isEmpty ? nil : AgentChatSession.notSentNotice(unsent.map(\.text)) }
+
+    /// The one passing line beside the quote: an error, a refusal, a fallback, an aim or a picture notice. A new line replaces
+    /// it; a successful decision, an aim change or a new send removes it, and the quote stays (#114 C3, XT1, XT2).
+    private func postNotice(_ text: String) { notice = text }
+
+    /// Quotes what a session didn't send, each request once under its own key, and says so (#114 X1, C5).
+    private func quoteUnsent(_ items: [AgentChatSession.UnsentRequest], session serial: Int) {
+        for item in items where !unsent.contains(where: { $0.session == serial && $0.order == item.order }) {
+            unsent.append(.init(session: serial, order: item.order, text: item.request.text))
+        }
+        unsent.sort { ($0.session, $0.order) < ($1.session, $1.order) }
+        editor.announce(AgentChatSession.notSentNotice(items.map(\.request.text)))
+    }
+
+    /// Clears the quote of what wasn't sent (#114 C3).
+    func dismissQuote() { unsent.removeAll() }
     var aim: AgentAim? {
         didSet {
             if aim != oldValue, aimNotice { notice = nil }
@@ -1005,7 +1025,7 @@ import VoxClipMedia
     private func detachSession() {
         session?.onChange = nil
         session?.saveProposal = nil
-        session?.onNotice = nil
+        session?.onUnsent = nil
         session = nil
         sessionKey = nil
         workingAim = nil
@@ -1032,10 +1052,9 @@ import VoxClipMedia
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
             session.onMarkCut = { [weak self] in self?.postNotice(Self.markCutNotice) }
             session.onPicturesCapped = { [weak self] in self?.postNotice(Self.picturesCappedNotice) }
-            session.onNotice = { [weak self] notSent in
-                self?.postNotice(notSent)
-                self?.editor.announce(notSent)
-            }
+            sessionSerial += 1
+            let serial = sessionSerial
+            session.onUnsent = { [weak self] items in self?.quoteUnsent(items, session: serial) }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")
@@ -1201,7 +1220,7 @@ import VoxClipMedia
         do {
             let project = try apply(editor.project)
             if resolvesProposal { editor.resetAgentPreviewMode() }
-            if !holdsUnsentQuote { notice = nil }
+            notice = nil
             guard project != editor.project else { return false }
             update(project, name: name)
             return true

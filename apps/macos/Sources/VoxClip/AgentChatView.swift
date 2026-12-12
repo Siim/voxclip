@@ -41,6 +41,7 @@ import VoxClipCore
                         }
                     }
                     AgentWorkingActivity(chat: chat)
+                    AgentUnsentQuote(chat: chat)
                     if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
                 }
                 .padding(12)
@@ -409,5 +410,23 @@ func contextLabel(_ context: AgentTurn.Context) -> String {
     case .panel: context.panel?.capitalized ?? "Panel"
     case .laneItem: context.itemKind?.capitalized ?? "Timeline item"
     case .timeRange: "Time range"
+    }
+}
+
+/// What the chat didn't send, with an inline Dismiss. It stays through later notices and decisions until the creator
+/// dismisses it (#114 C3).
+struct AgentUnsentQuote: View {
+    let chat: AgentChatViewModel
+
+    var body: some View {
+        if let quote = chat.quote {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(quote).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Button("Dismiss") { chat.dismissQuote() }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .accessibilityLabel("Dismiss what wasn't sent")
+            }
+        }
     }
 }

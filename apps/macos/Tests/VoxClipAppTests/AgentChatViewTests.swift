@@ -3384,7 +3384,96 @@ private struct ChatTestKeys: ProviderKeyStore {
         finishCheck.yield(())
         finishCheck.finish()
         await using.value
-        #expect(chat.notice == AgentChatSession.notSentNotice(["Make it shorter."]))
+        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
+        #expect(chat.turns.isEmpty)
+    }
+
+    /// Holds the connector's check each time a test arms it, so a chip send waits in its check (#114 round 12).
+    private final class CheckGate: @unchecked Sendable {
+        private typealias Round = (entered: AsyncStream<Void>.Continuation, release: AsyncStream<Void>)
+        private let lock = NSLock()
+        private var armed: Round?
+
+        func arm() -> (entered: AsyncStream<Void>, release: AsyncStream<Void>.Continuation) {
+            let (entered, enter) = AsyncStream<Void>.makeStream()
+            let (release, releasing) = AsyncStream<Void>.makeStream()
+            lock.withLock { armed = (enter, release) }
+            return (entered, releasing)
+        }
+
+        func check() async -> ConnectorStatus {
+            let round: Round? = lock.withLock {
+                defer { armed = nil }
+                return armed
+            }
+            guard let round else { return .ready }
+            round.entered.yield(())
+            for await _ in round.release { break }
+            return .ready
+        }
+    }
+
+    /// Sends `text` while a chip waits in its check, then stops: the chip's request is dropped and `text` is quoted (#114 A4).
+    private func quoteBehindAChip(_ chat: AgentChatViewModel, gate: CheckGate, text: String) async throws {
+        let round = gate.arm()
+        let chip = try #require(chat.chips.first { $0.id == "shape-showreel" })
+        let using = Task { await chat.useChip(chip) }
+        for await _ in round.entered { break }
+        await chat.send(text)
+        chat.stop()
+        round.release.yield(())
+        await using.value
+    }
+
+    /// #114 C3, XT1: a refusal under the quote is a passing line. A successful decision removes it, and the quote stays until
+    /// the creator dismisses it.
+    @Test func aDecisionClearsTheRefusalAndKeepsTheQuote() async throws {
+        let gate = CheckGate()
+        let proposed = reply([proposal("Result", word: 14), proposal("Follow-up", word: 9)])
+        let editor = try open(ScriptedConnector(script: [{ _, model in RawCompletion(object: proposed, model: model, stop: .complete) }],
+                                                availability: { await gate.check() }))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        try await quoteBehindAChip(chat, gate: gate, text: "Make it shorter.")
+        await chat.send("Make two clips.")
+        let turn = try #require(chat.turns.last)
+        #expect(turn.state == .pending)
+        chat.undo("t-missing")
+        #expect(chat.notice != nil)
+        chat.keep(turn.id)
+        #expect(chat.turns.last?.state == .kept)
+        #expect(chat.notice == nil)
+        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
+        chat.dismissQuote()
+        #expect(chat.quote == nil)
+    }
+
+    /// #114 XT2: a missing-words notice under the quote clears when the creator picks new words, and the quote stays.
+    @Test func aMissingWordsNoticeUnderTheQuoteClearsWhenNewWordsArePicked() async throws {
+        let gate = CheckGate()
+        let editor = try open(ScriptedConnector(script: [], availability: { await gate.check() }))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        try await quoteBehindAChip(chat, gate: gate, text: "Make it shorter.")
+        chat.aim = try #require(editor.chatWordAim(["w12"]))
+        var next = editor.project
+        next.transcript?.words.removeAll { $0.id == "w12" }
+        _ = try #require(editor.replace(next, name: "Remove the word"))
+        #expect(chat.notice == "The words you pointed at are gone. Aiming at the clip.")
+        chat.aim = try #require(editor.chatWordAim(["w13"]))
+        #expect(chat.notice == nil)
+        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
+    }
+
+    /// #114 C5: two requests that weren't sent are both quoted, even when they say the same thing.
+    @Test func twoUnsentRequestsWithTheSameWordsAreBothQuoted() async throws {
+        let gate = CheckGate()
+        let editor = try open(ScriptedConnector(script: [], availability: { await gate.check() }))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        try await quoteBehindAChip(chat, gate: gate, text: "Shorten this.")
+        try await quoteBehindAChip(chat, gate: gate, text: "Shorten this.")
+        #expect(chat.quote == AgentChatSession.notSentNotice(["Shorten this.", "Shorten this."]))
         #expect(chat.turns.isEmpty)
     }
 
