@@ -143,7 +143,8 @@ extension HTTPConnectorTests {
         #expect(HTTPStubProtocol.requests.isEmpty)
     }
 
-    @Test(arguments: [(ConnectorID.lmstudio, "Authorization"), (.ollama, "x-api-key"), (.lmstudio, "API-Key"), (.ollama, "proxy-authorization")])
+    @Test(arguments: [(ConnectorID.lmstudio, "Authorization"), (.ollama, "x-api-key"), (.lmstudio, "API-Key"), (.ollama, "proxy-authorization"),
+                      (.lmstudio, "X-Goog-Api-Key")])
     func keylessCatalogHeadersCannotCarryACredential(_ id: ConnectorID, header: String) async throws {
         let catalog = try aiSecurityCatalog(id, changes: ["auth": .object(["type": .string("none")]),
                                                          "headers": .object([header: .string("synthetic")])])

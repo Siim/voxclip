@@ -22,8 +22,10 @@ struct LLMKeyDestination: Sendable {
 }
 
 extension LLMCatalog {
-    /// Header names that carry a credential. A keyless entry may not set one in `headers`; AI §1.5.
-    static let credentialHeaders: Set<String> = ["authorization", "x-api-key", "api-key", "proxy-authorization"]
+    /// Header names that carry a credential, lowercased: every header a pinned connector sends its key in, plus the
+    /// generic ones no pinned connector uses. A keyless entry may not set one in `headers`; AI §1.5.
+    static let credentialHeaders = Set(LLMKeyDestination.pinned.values.map { $0.header.lowercased() })
+        .union(["authorization", "proxy-authorization", "api-key"])
 
     func validateKeylessAuth(for id: ConnectorID) throws {
         guard LLMKeyDestination.pinned[id] == nil else { return }
