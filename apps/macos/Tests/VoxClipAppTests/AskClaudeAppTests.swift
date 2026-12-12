@@ -127,6 +127,8 @@ import CoreImage
         editor.replace(try ClipEffects.adding([title], to: editor.project), name: "Add title")
         undo.endUndoGrouping()
         let effect = try #require(editor.project.clipEffects.first)
+        // A collapsed lane takes no clicks (issue #136), so Titles is open here.
+        editor.timelineAllTracks = true
         let canvas = TimelineCanvasView(model: editor, shell: shell)
         defer { canvas.tearDown() }
         let fragment = try #require(canvas.itemFragments.first { $0.display.item.id == .effect(effect.id) })

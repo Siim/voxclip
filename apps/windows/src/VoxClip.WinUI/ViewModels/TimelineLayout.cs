@@ -17,7 +17,8 @@ internal static class TimelineLayout
     internal const double ToolbarHeight = 32;
     internal const double OverviewHeight = 24;
     internal const double RulerHeight = 22;
-    internal static TimelineTrackGeometry Tracks(int size, IReadOnlyDictionary<TimelineLane, int>? rows = null, IReadOnlySet<TimelineLane>? occupied = null) => new(size, rows, occupied);
+    internal static TimelineTrackGeometry Tracks(int size, IReadOnlyDictionary<TimelineLane, int>? rows = null, IReadOnlySet<TimelineLane>? occupied = null,
+        IReadOnlySet<TimelineLane>? collapsed = null, double joinRow = 0) => new(size, rows, occupied, collapsed, joinRow);
     internal static TimelineWindow Clamp(TimelineWindow window, double duration)
     {
         duration = double.IsFinite(duration) ? Math.Max(.001, duration) : .001;
@@ -140,7 +141,10 @@ internal readonly record struct TimelineTrackGeometry
     internal double MusicHeight => LaneHeight(TimelineLane.M1);
     internal double Height { get; }
     internal double MinimumViewportHeight { get; }
-    internal TimelineTrackGeometry(int size, IReadOnlyDictionary<TimelineLane, int>? rows, IReadOnlySet<TimelineLane>? occupied = null)
+    internal double JoinTop { get; }
+    internal double JoinHeight { get; }
+    internal TimelineTrackGeometry(int size, IReadOnlyDictionary<TimelineLane, int>? rows, IReadOnlySet<TimelineLane>? occupied = null,
+        IReadOnlySet<TimelineLane>? collapsed = null, double joinRow = 0)
     {
         size = Math.Clamp(size, 0, 2);
         var ordered = Enum.GetValues<TimelineLane>();
@@ -157,10 +161,17 @@ internal readonly record struct TimelineTrackGeometry
                 _ => size switch { 0 => 20, 2 => 28, _ => 24 }
             };
             if (lane == TimelineLane.CC) MinimumViewportHeight = top + row;
-            if (occupied is not null && !occupied.Contains(lane)) row = 10;
+            // A sliver: empty in a compact chat, or collapsed until All tracks (issue #136); it keeps its items.
+            if (occupied is not null && !occupied.Contains(lane) || collapsed?.Contains(lane) == true) row = 10;
             var height = row * count;
             lanes[(int)lane] = (top, height, row);
             top += height + 1;
+            if (lane == TimelineLane.A1 && joinRow > 0)
+            {
+                JoinTop = top;
+                JoinHeight = joinRow;
+                top += joinRow + 1;
+            }
         }
         Height = top + 9;
     }

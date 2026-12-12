@@ -196,7 +196,7 @@ import VoxClipCore
             func point(_ source: Double, y: CGFloat) -> NSPoint {
                 NSPoint(x: canvas.headerWidth + canvas.viewport.x(model.timelineTime(source: source, on: axis)), y: y)
             }
-            let y = TimelineMetrics.audio.y + 10
+            let y = canvas.trackRows[TimelineItemLane.voice.index].y + 10
             canvas.mouseDown(with: try event(.leftMouseDown, point(12, y: y)))
             canvas.mouseDragged(with: try event(.leftMouseDragged, point(17.8, y: y)))
             canvas.mouseUp(with: try event(.leftMouseUp, point(17.8, y: y)))
@@ -233,13 +233,15 @@ import VoxClipCore
         let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 1056, height: 188), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .darkAqua); window.contentView = canvas
         canvas.video.everyFrame = filmstripFrame()
-        defer { canvas.tearDown(); window.close(); model.close() }
+        // FX at its full heights: All tracks on for these scenes only (issue #136 collapses it by default).
+        let allTracks = model.timelineAllTracks
+        model.timelineAllTracks = true
+        defer { model.timelineAllTracks = allTracks; canvas.tearDown(); window.close(); model.close() }
         var results: [DebugUISuite.Result] = []
         for height in TrackHeight.allCases {
             shell.layout.trackHeight = height
             canvas.needsLayout = true; canvas.layoutSubtreeIfNeeded(); canvas.renderContent()
-            let row = canvas.trackRows[TimelineItemLane.effects.index]
-            canvas.revealItem(time: nil, top: row.y, bottom: row.maxY)
+            canvas.revealItem(time: nil, lane: .effects, line: nil)
             let expected: CGFloat = height == .small ? 20 : height == .medium ? 24 : 28
             results.append(.init(name: "FX \(height.label) height is \(Int(expected)) pt", passed: canvas.motion.frame.height == expected))
             results.append(.init(name: "FX \(height.label) exposes the clip motion edit action", passed: !canvas.header(.effects).button.isHidden && canvas.header(.effects).action != nil && canvas.header(.effects).button.accessibilityLabel() == "Edit clip motion cues"))
@@ -330,8 +332,8 @@ import VoxClipCore
             }
             let viewport = canvas.viewport
             let playX = TimelineMetrics.header + viewport.x(model.timelinePlayhead(on: axis))
-            let lineY = TimelineMetrics.audio.y + 10
-            check("\(name) draws the playhead as a 1 pt tint line through the tracks", matches(color(playX, lineY), "tint.default"))
+            let lineY = canvas.trackRows[TimelineItemLane.voice.index].y + 10
+            check("\(name) draws the playhead as a 1 pt ink needle through the tracks", matches(color(playX, lineY), "timeline.playhead"))
             check("\(name) draws the playhead's head in the ruler's lower half", matches(color(playX, TimelineMetrics.ruler.y + 14), "tint.default"))
             let inX = TimelineMetrics.header + viewport.x(inOut.lowerBound)
             check("\(name) draws the In bracket the full ruler height in clip.label", matches(color(inX + 0.75, TimelineMetrics.ruler.y + 12), "clip.label"))
@@ -339,7 +341,7 @@ import VoxClipCore
             if inX - 8 > TimelineMetrics.header {
                 check("\(name) darkens the ruler outside In/Out", matches(color(inX - 6, TimelineMetrics.ruler.y + 13), "timeline.rulerOut"))
             }
-            check("\(name) draws the track lanes on timeline.lane", matches(color(TimelineMetrics.header + 4, TimelineMetrics.tracks[TimelineItemLane.video.index].y + 18), axis == .source ? "timeline.videoPiece" : "timeline.lane", alpha: axis == .source ? 0.32 : 1, over: axis == .source ? "timeline.lane" : nil))
+            check("\(name) draws the track lanes on timeline.lane", matches(color(TimelineMetrics.header + 4, canvas.trackRows[TimelineItemLane.video.index].y + 18), axis == .source ? "timeline.videoPiece" : "timeline.lane", alpha: axis == .source ? 0.32 : 1, over: axis == .source ? "timeline.lane" : nil))
             let open = canvas.overview.x((model.timelineOverviewClips.first { $0.open }?.source.lowerBound ?? 0) + 0.3)
             // One 10 pt band (y 7–17), or two 8 pt rows (3.5–11.5 and 12.5–20.5) once clips overlap.
             check("\(name) draws the open clip's overview block at 42% clip.label",
@@ -382,14 +384,15 @@ import VoxClipCore
 
     /// A1 in a panel scene (notes.md §6), against swatches drawn the same way: on Edited the
     /// pieces on `timeline.audioPiece`, a seam at every cut in the clip, the waveform's core
-    /// and nothing in silence; on Source each cut range as empty lane, with media outside
+    /// and a flat zero line in silence; on Source each cut range as empty lane, with media outside
     /// In/Out at 32%.
     private static func audioChecks(name: String, canvas: TimelineCanvasView, model: EditorModel,
                                     matches: (CGFloat, CGFloat, String, CGFloat, String?) -> Bool) -> [DebugUISuite.Result] {
         var results: [DebugUISuite.Result] = []
         func check(_ label: String, _ passed: Bool) { results.append(.init(name: "\(name) \(label)", passed: passed)) }
         let lane = canvas.audio, viewport = canvas.viewport, pieces = model.timelinePieces
-        let top = TimelineMetrics.audio.y, mid = top + TimelineMetrics.audio.height / 2
+        let row = canvas.trackRows[TimelineItemLane.voice.index]
+        let top = row.y, mid = top + row.height / 2
         func x(_ time: Double) -> CGFloat { TimelineMetrics.header + CGFloat(viewport.x(time)) }
         let laneEnd = canvas.bounds.width
         // Away from the selection's wash and the playhead, which draw over the lane.
@@ -401,7 +404,7 @@ import VoxClipCore
         if viewport.axis == .edited {
             let inside = pieces.seams.filter { clear($0 - 0.05...$0 + 0.05) }
             check("draws one seam at each cut in the clip (\(lane.drawn.seams.count) of \(pieces.seams.count))", !pieces.seams.isEmpty && lane.drawn.seams.count == pieces.seams.count)
-            if let seam = inside.first { check("draws the seam in timeline.seam", matches(x(seam) - 0.5, mid, "timeline.seam", 1, nil)) }
+            if let seam = inside.first { check("draws the seam in cut.stroke", matches(x(seam) - 0.5, mid, "cut.stroke", 1, nil)) }
             // A kept word of the clip, clear of the wash and the playhead.
             let words = (model.scopeBounds.map { Array(model.words[$0]) } ?? model.words).filter { !model.cutWordIDs.contains($0.id) }
             if let waveform = model.waveform, let word = words.first(where: { word in

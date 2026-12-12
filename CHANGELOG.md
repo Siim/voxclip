@@ -10,6 +10,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Hear up to three versions of a taste-call chat edit on the change card, cycle them with Tab or A/B/C pills without saving, and keep the one you want in a single undo step.
 - Tab cycles versions only while focus is inside a multi-version change card, clean versions show no warning from another version, reopening a card resets the preview to the applied version, and Windows keeps focus, wrapping and Narrator selection state on the card.
 - A purchase that finishes after its offer was declined keeps its receipt.
+- The timeline reads at a glance: it shows Words, Parts and Voice until you tick All tracks, each join says what it does and where it leads (“J · 0.4 s → Part 2”) with a stepped voice edge or crossing ramps, joins never cover each other and shorten their text to fit a narrow timeline, closed cuts are crisp coral seams, removed take is hatched, and the playhead is an ink needle.
 - Find Clips with a local model on the Mac gets its long transcripts ready to send about twice as fast.
 - Keeping or undoing one change from its card counts as your decision when Claude offers a rule for a skill; Claude mode's own keeps don't.
 - Claude can offer a rule for one of your skills when you state a preference or keep undoing the same change; review, reword, approve or decline it in Settings → Learnings, and the skill editor marks each approved rule "← learned, approved <day>".

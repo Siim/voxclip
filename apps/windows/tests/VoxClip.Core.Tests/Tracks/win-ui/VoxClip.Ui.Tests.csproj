@@ -117,6 +117,7 @@
     <Compile Include="EditorLayoutTests.cs" />
     <Compile Include="ColumnBoundsGateTests.cs" />
     <Compile Include="TimelineTests.cs" />
+    <Compile Include="TimelineGraphicsUiTests.cs" />
     <Compile Include="../../../../src/VoxClip.WinUI/Controls/TimelineReviewGesture.cs" Link="App/TimelineReviewGesture.cs" />
     <Compile Include="TimelinePrecisionTests.cs" />
     <Compile Include="TimelineStoryMatrixTests.cs" />

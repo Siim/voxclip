@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 
 namespace VoxClip.App.Controls;
@@ -12,12 +13,14 @@ public sealed partial class TimelineView
         JoinTransition.DipWhite, JoinTransition.Push, JoinTransition.Whip];
     private readonly Canvas joinMarkers = new();
     private readonly Dictionary<int, Button> joinButtons = [];
+    /// <summary>The join controls in view this draw, and those shown in the last one, so a redraw touches only those (L7).</summary>
+    private readonly HashSet<int> visibleJoins = [];
+    private readonly TimelineShownKeys<int> shownJoins = new();
     private readonly StackPanel joinRow = new() { Orientation = Orientation.Horizontal, Spacing = 8, Visibility = Visibility.Collapsed, Padding = new(8, 4, 8, 4) };
     private readonly ComboBox joinKind = new() { Header = "Join", ItemsSource = JoinNames };
     private readonly NumberBox joinDuration = new() { Header = "Duration (s)", Minimum = .2, Maximum = 1, SmallChange = .1, Width = 108 };
     private readonly NumberBox joinOffset = new() { Header = "Audio offset (s)", Minimum = -1, Maximum = 1, SmallChange = .1, Width = 112 };
-    private string? joinClipId;
-    private string? joinPartId;
+    private readonly TimelineJoinSelection joinSelection = new();
     private bool updatingJoin;
 
     private void InitializeStoryJoinControls(Grid layout)
@@ -28,7 +31,7 @@ public sealed partial class TimelineView
         layout.Children.Add(joinRow);
         joinRow.Children.Add(joinKind); joinRow.Children.Add(joinDuration); joinRow.Children.Add(joinOffset);
         var done = new Button { Content = "Done", VerticalAlignment = VerticalAlignment.Bottom };
-        done.Click += (_, _) => { joinPartId = null; RefreshStoryJoinRow(); };
+        done.Click += (_, _) => { joinSelection.Close(); RefreshStoryJoinRow(); };
         joinRow.Children.Add(done);
         AutomationProperties.SetAutomationId(joinRow, "TimelineStoryJoinRow");
         ToolTipService.SetToolTip(joinOffset, "Negative starts the next part's audio early. Positive keeps the previous part's audio longer.");
@@ -52,13 +55,11 @@ public sealed partial class TimelineView
     private Button StoryJoinButton(int partNumber)
     {
         if (joinButtons.TryGetValue(partNumber, out var existing)) return existing;
-        var button = new Button { Content = "◇", Width = 24, Height = 22, Padding = new Thickness(0) };
+        var button = new Button { MinWidth = TimelineGraphics.MinimumHitTarget, MinHeight = TimelineGraphics.MinimumHitTarget, Padding = new Thickness(6, 0, 6, 0) };
         button.Click += (_, _) =>
         {
             if (model?.ActiveClip is not { Parts: { } parts } clip || partNumber < 2 || partNumber > parts.Count) return;
-            var partId = parts[partNumber - 1].Id;
-            joinPartId = joinClipId == clip.Id && joinPartId == partId ? null : partId;
-            joinClipId = clip.Id;
+            joinSelection.Toggle(clip.Id, parts[partNumber - 1].Id, partNumber - 1);
             RefreshStoryJoinRow();
         };
         joinButtons.Add(partNumber, button);
@@ -66,8 +67,8 @@ public sealed partial class TimelineView
         return button;
     }
 
-    private ClipPart? CurrentStoryJoin => model?.ActiveClip is { Parts: { } parts } clip && clip.Id == joinClipId
-        ? parts.Skip(1).FirstOrDefault(part => part.Id == joinPartId) : null;
+    /// <summary>The open join's part, looked up only when the selection or the story changes (M1).</summary>
+    private ClipPart? CurrentStoryJoin => joinSelection.Current(story, model?.State?.ActiveClipId, () => model?.ActiveClip?.Parts);
 
     private void EditStoryJoin(Func<ClipPart, ClipPart> change)
     {
