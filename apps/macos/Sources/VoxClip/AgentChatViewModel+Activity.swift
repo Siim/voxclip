@@ -103,21 +103,21 @@ extension AgentChatViewModel {
         }
     }
 
-    /// After Not Now the queue still waits for the thread's spending approval: its header reads "Waiting for API approval"
-    /// and offers Allow (#112).
-    /// After a connector switch, the saved queue's header waits for the creator to run it on the new connector (#112).
-    var queueRebindHeader: String? {
-        guard let name = queueRebindConnector, needsResumeQueued, !queuedBubbles.isEmpty else { return nil }
-        return "Waiting for you to run these on \(name)"
+    /// The saved queue's header and its one action (#112). After Not Now or reopening, the queue waits for the creator: the
+    /// header names the agent it would run on now, and the action carries that agent's binding, so a change since is refused
+    /// and the header shows the new one. With no agent to run on, the action reads Resume and waits with the composer's reason.
+    struct QueueRunOn: Equatable {
+        let header: String?
+        let action: String
+        let binding: String?
     }
 
-    /// The header's one action, which runs the saved queue on the new connector.
-    var queueRebindAction: String? {
-        guard queueRebindHeader != nil, let name = queueRebindConnector else { return nil }
-        return "Run on \(name)"
+    var queueRunOn: QueueRunOn? {
+        guard needsResumeQueued, !queuedBubbles.isEmpty else { return nil }
+        guard case .success(let (binding, provider)) = currentBinding() else { return .init(header: nil, action: "Resume", binding: nil) }
+        return .init(header: "Waiting for you to run these on \(provider.shortName)", action: "Run on \(provider.shortName)",
+                     binding: binding.key)
     }
-
-    var queueWaitsForApproval: Bool { approvalBanner == nil && neededApproval != nil && !queuedBubbles.isEmpty }
 
     var openQuestions: [AgentChatActivity.PausedQuestion] { inClipTabOrder(activity.pausedQuestions, scope: \.scope) }
 

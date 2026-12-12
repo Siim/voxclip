@@ -118,20 +118,11 @@ import VoxClipCore
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(worker.spokenLabel)
                 }
-                if chat.queueWaitsForApproval {
-                    AgentQueueApprovalHeader(chat: chat)
-                }
-                if !queuedRows.isEmpty, let header = chat.queueRebindHeader, let action = chat.queueRebindAction {
-                    AgentQueueRebindHeader(chat: chat, header: header, action: action)
+                if !queuedRows.isEmpty, let runOn = chat.queueRunOn {
+                    AgentQueueRunOnHeader(chat: chat, runOn: runOn)
                 }
                 ForEach(queuedRows) { item in
                     AgentQueuedWorkingRowView(chat: chat, item: item)
-                }
-                if chat.needsResumeQueued, !queuedRows.isEmpty, chat.queueRebindAction == nil {
-                    ChatAction(title: "Resume", reason: chat.disabledReason) {
-                        chat.resumeQueued()
-                    }
-                    .accessibilityIdentifier("voxclip.chat.working.resume")
                 }
             }
         }

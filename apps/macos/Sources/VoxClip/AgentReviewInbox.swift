@@ -171,24 +171,12 @@ extension AgentChatViewModel {
         let running = chat.workingRows
         let queued = chat.queuedBubbles
         if !running.isEmpty || !queued.isEmpty {
-            HStack {
-                heading("Working", running.count)
-                if chat.needsResumeQueued, !queued.isEmpty, chat.queueRebindAction == nil {
-                    Spacer()
-                    ChatAction(title: "Resume", reason: chat.disabledReason) {
-                        chat.resumeQueued()
-                    }
-                    .accessibilityIdentifier("voxclip.chat.working.resume")
-                }
-            }
+            heading("Working", running.count)
             ForEach(running) { item in
                 AgentWorkingTurnRowView(chat: chat, row: item, reduceMotion: reduceMotion)
             }
-            if chat.queueWaitsForApproval {
-                AgentQueueApprovalHeader(chat: chat)
-            }
-            if !queued.isEmpty, let header = chat.queueRebindHeader, let action = chat.queueRebindAction {
-                AgentQueueRebindHeader(chat: chat, header: header, action: action)
+            if !queued.isEmpty, let runOn = chat.queueRunOn {
+                AgentQueueRunOnHeader(chat: chat, runOn: runOn)
             }
             ForEach(queued) { item in
                 AgentQueuedWorkingRowView(chat: chat, item: item)
@@ -297,35 +285,19 @@ extension AgentChatViewModel {
     }
 }
 
-/// After Not Now the queue still waits for the thread's spending approval (#112): one line above the queued rows, with the
-/// thread's Allow.
-@MainActor struct AgentQueueApprovalHeader: View {
+/// The saved queue waits for the creator (#112): one line above the queued rows names the agent it would run on, with one
+/// action that runs it there. The action carries the binding this line showed, so an agent changed since is refused.
+@MainActor struct AgentQueueRunOnHeader: View {
     let chat: AgentChatViewModel
+    let runOn: AgentChatViewModel.QueueRunOn
 
     var body: some View {
         HStack(spacing: 6) {
-            Text("Waiting for API approval").font(.caption.weight(.medium))
-            Text("·").font(.caption).foregroundStyle(.secondary)
-            ChatAction(title: "Allow", reason: chat.disabledReason) { Task { await chat.allowWaitingRequests() } }
-                .accessibilityIdentifier("voxclip.chat.queue.allow")
-            Spacer(minLength: 4)
-        }
-        .accessibilityElement(children: .contain)
-    }
-}
-
-/// After a connector switch, the saved queue waits for the creator: one action runs it on the new connector, each request
-/// checked there before it goes out (#112).
-@MainActor struct AgentQueueRebindHeader: View {
-    let chat: AgentChatViewModel
-    let header: String
-    let action: String
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(header).font(.caption.weight(.medium))
-            Text("·").font(.caption).foregroundStyle(.secondary)
-            ChatAction(title: action, reason: chat.disabledReason) { chat.resumeQueued() }
+            if let header = runOn.header {
+                Text(header).font(.caption.weight(.medium))
+                Text("·").font(.caption).foregroundStyle(.secondary)
+            }
+            ChatAction(title: runOn.action, reason: chat.disabledReason) { chat.resumeQueued(binding: runOn.binding) }
                 .accessibilityIdentifier("voxclip.chat.queue.runOn")
             Spacer(minLength: 4)
         }

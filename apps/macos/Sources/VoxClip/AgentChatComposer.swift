@@ -230,13 +230,17 @@ import VoxClipCore
             Text(reason).font(.caption).foregroundStyle(.secondary)
             if !chat.editor.capabilities.writable {
                 Button("Save a Copy…") { chat.editor.document.saveAs(nil) }
-            } else if chat.provider == nil {
+            } else if chat.shownProvider == nil {
                 HStack {
                     Button("Set Up Claude Code…") { chat.setUp(.claudeCode) }
                     Button("Set Up Codex…") { chat.setUp(.codex) }
                 }
+                .disabled(chat.agentChangeReason != nil)
+                if let busy = chat.agentChangeReason { Text(busy).font(.caption).foregroundStyle(.secondary) }
             } else if chat.connectorDisabledReason != nil {
                 Button("Switch to Claude Code") { chat.switchToClaudeCode() }
+                    .disabled(chat.agentChangeReason != nil)
+                if let busy = chat.agentChangeReason { Text(busy).font(.caption).foregroundStyle(.secondary) }
             }
         }.controlSize(.small)
     }
@@ -267,7 +271,7 @@ import VoxClipCore
                 HStack { modeButton; agentButton; Spacer(minLength: 0); capLine }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 4) { HStack { modeButton; agentButton }; capLine }
             }
-            if let reason = chat.optionReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if let reason = chat.agentChangeReason ?? chat.optionReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
         .controlSize(.small)
     }
@@ -279,11 +283,9 @@ import VoxClipCore
     }
 
     private var agentButton: some View {
-        Button { toggle(.agent) } label: {
-            optionLabel(chat.provider.map { "\($0.choiceName) · \(chat.billing($0))" } ?? "No agent chosen")
-        }
-        .disabled(chat.optionReason != nil)
-        .accessibilityLabel("Agent: \(chat.provider?.choiceName ?? "No agent chosen")")
+        Button { toggle(.agent) } label: { optionLabel(chat.agentLabel) }
+            .disabled(chat.agentChangeReason != nil)
+            .accessibilityLabel("Agent: \(chat.shownProvider?.choiceName ?? "No agent chosen")")
     }
 
     private func optionLabel(_ text: String) -> some View {

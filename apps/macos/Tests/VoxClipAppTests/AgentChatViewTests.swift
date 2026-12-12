@@ -2426,14 +2426,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.isEmpty)
         await chat.respond(approval, allow: false)
         #expect(await connector.requests.isEmpty)
-        // Not Now closes the banner and drops nothing; the queue header offers Allow. A request sent now waits behind the
-        // queue for the same approval, and the banner asks again.
+        // Not Now ends the hold and drops nothing (#112): the queue waits for Run on, and a request sent now is saved behind it.
         #expect(chat.approvalBanner == nil)
-        #expect(chat.queueWaitsForApproval)
         await chat.send("First approved request")
-        #expect(chat.approvalBanner != nil)
+        #expect(chat.approvalBanner == nil)
         #expect(chat.queuedBubbles.map(\.text) == ["First attempt", "First approved request"])
-        await chat.allowWaitingRequests()
+        // Run on checks again: the banner asks, and Allow runs the queue in order.
+        let runOn = try #require(chat.queueRunOn)
+        chat.resumeQueued(binding: runOn.binding)
+        await chat.waitUntilIdle()
+        let again = try #require(chat.approvalBanner)
+        await chat.respond(again, allow: true)
         await chat.waitUntilIdle()
         #expect(chat.skillDraftReason(for: finished) == nil)
         await chat.send("Second approved request")
@@ -2441,7 +2444,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.map(\.request.text) == ["First attempt", "First approved request", "Second approved request"])
     }
 
-    @Test func theApprovalBannerShowsWhileRequestsWaitAndNotNowMovesAllowToTheQueueHeader() async throws {
+    @Test func notNowEndsTheHoldAndTheSavedQueueWaitsForRunOn() async throws {
         let connector = ScriptedConnector(id: .anthropic, replies: [])
         let editor = try open(connector)
         defer { editor.close() }
@@ -2449,27 +2452,28 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("First attempt")
         // The waiting request is an ordinary queued row; the banner carries the approval.
         #expect(chat.approvalBanner != nil)
-        #expect(!chat.queueWaitsForApproval)
+        #expect(chat.queueRunOn == nil)
         let scope = chat.queuedBubbles.first?.scopeLabel ?? ""
         #expect(chat.queuedBubbles.map(\.statusLabel) == ["Up next"])
         #expect(chat.queuedBubbles.map(\.workingRowLabel) == ["Queued · \(scope)"])
 
-        // Not Now closes the banner; the queue header offers Allow.
+        // Not Now ends the hold (#112): the banner goes, and the saved queue's header names where Run on would run it.
         let approval = try #require(chat.approvalBanner)
         await chat.respond(approval, allow: false)
         #expect(chat.approvalBanner == nil)
-        #expect(chat.queueWaitsForApproval)
+        let name = try #require(chat.provider?.shortName)
+        #expect(chat.queueRunOn?.header == "Waiting for you to run these on \(name)")
+        #expect(chat.queueRunOn?.action == "Run on \(name)")
         #expect(chat.queuedBubbles.map(\.text) == ["First attempt"])
 
         let waiting = try #require(chat.queuedBubbles.first)
         #expect(chat.removeQueued(id: waiting.id))
-        #expect(chat.approvalBanner == nil)
-        #expect(!chat.queueWaitsForApproval)
+        #expect(chat.queueRunOn == nil)
         #expect(chat.queuedBubbles.isEmpty)
         #expect(await connector.requests.isEmpty)
     }
 
-    @Test func choosingAnotherConnectorAfterNotNowRebindsTheQueueAndNeverSendsToTheOldOne() async throws {
+    @Test func aHeldQueueLeavesThePickerFreeAndAStaleRunOnIsRefused() async throws {
         let keyed = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
         let seat = ScriptedConnector(id: .codex, replies: [reply([]), reply([])])
         let editor = try open(keyed)
@@ -2479,41 +2483,37 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("First attempt")
         let approval = try #require(chat.approvalBanner)
         await chat.respond(approval, allow: false)
+        // Held work isn't busy (#112): the picker stays free.
+        #expect(chat.agentChangeReason == nil)
+        let stale = try #require(chat.queueRunOn)
         let replacement = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
         #expect(chat.providerReason(replacement) == nil)
-
-        // The old session goes with the old choice: its queue header's Allow can't reach the key it billed.
         chat.selectProvider(replacement)
-        #expect(chat.neededApproval == nil)
-        #expect(!chat.queueWaitsForApproval)
-        // The saved queue waits for the creator, with one inline action in its header that runs it on the new connector.
-        #expect(chat.queueRebindHeader == "Waiting for you to run these on Codex")
-        #expect(chat.queueRebindAction == "Run on Codex")
-        await chat.allowWaitingRequests()
-        await chat.send("Second attempt")
-        #expect(await keyed.requests.isEmpty)
-        #expect(chat.queuedBubbles.map(\.text) == ["First attempt", "Second attempt"])
-        #expect(chat.queueRebindAction == "Run on Codex")
-        #if DEBUG
-        #expect(editor.announcements.filter { $0.contains("run these on Codex") } == ["Waiting for you to run these on Codex."])
-        #endif
+        #expect(chat.queueRunOn?.action == "Run on Codex")
 
-        // One click runs the saved queue on the new connector, each request checked there before it goes out.
+        // A Run on that still names the old agent is refused, says why, and sends nothing.
+        chat.resumeQueued(binding: stale.binding)
+        #expect(chat.notice == AgentChatSession.agentChangedReason)
         #expect(chat.needsResumeQueued)
-        chat.resumeQueued()
+        await chat.send("Second attempt")
+        #expect(chat.queuedBubbles.map(\.text) == ["First attempt", "Second attempt"])
+
+        // The header's own Run on runs the saved queue on the agent it names, each request checked there first.
+        let runOn = try #require(chat.queueRunOn)
+        chat.resumeQueued(binding: runOn.binding)
         await chat.waitUntilIdle()
         #expect(await keyed.requests.isEmpty)
         #expect(await seat.requests.count == 2)
         #expect(chat.turns.map(\.request.text) == ["First attempt", "Second attempt"])
-        #expect(chat.queueRebindHeader == nil && chat.queueRebindAction == nil)
+        #expect(chat.queueRunOn == nil)
     }
 
-    @Test func aSettingsChangeClosesTheOpenQuestionAndItsAnswerNeverReachesTheOldConnector() async throws {
+    @Test func aSettingsChangeWhileAQuestionIsOpenLeavesItsAnswerWithTheAgentThatAsked() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
             "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
         ])
-        let old = ScriptedConnector(replies: [asking])
+        let old = ScriptedConnector(replies: [asking, reply([])])
         let new = ScriptedConnector(id: .codex, replies: [reply([])])
         let editor = try open(old)
         defer { editor.close() }
@@ -2522,20 +2522,24 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("Tighten the open clip")
         let question = try #require(chat.openQuestions.first)
 
-        // The default changes in Settings; the chat never chose a connector itself. The suggested answer goes nowhere.
+        // The default changes in Settings while the question is open: the busy period keeps its agent (#112).
         editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        #expect(chat.shownProvider?.id == ConnectorID.claudeCode.rawValue)
         await chat.answerQuestion(turnID: question.turnID, answer: "Crisp")
-        #expect(await old.requests.count == 1)
+        await chat.waitUntilIdle()
+        #expect(await old.requests.count == 2)
         #expect(await new.requests.isEmpty)
-        #expect(chat.openQuestions.isEmpty)
-        #expect(chat.turns.first { $0.request.text == "Tighten the open clip" }?.state == .stopped)
-        #expect(chat.draft == "Crisp")
-        #if DEBUG
-        #expect(editor.announcements.filter { $0 == "The agent changed, so its question was closed." }.count == 1)
-        #endif
+        #expect(chat.turns.first { $0.request.text == "Tighten the open clip" }?.state == .kept)
+
+        // Idle again: the first request after reads Settings.
+        #expect(chat.shownProvider?.id == ConnectorID.codex.rawValue)
+        await chat.send("Trim the pause")
+        await chat.waitUntilIdle()
+        #expect(await new.requests.count == 1)
+        #expect(await old.requests.count == 2)
     }
 
-    @Test func aSettingsChangeWhileAnotherRequestRunsStopsItAndSendsOnlyToTheNewConnector() async throws {
+    @Test func aSettingsChangeWhileBusyAppliesAtTheNextIdleEdge() async throws {
         actor Gate {
             var opened = false
             var waiters: [CheckedContinuation<Void, Never>] = []
@@ -2544,10 +2548,10 @@ private struct ChatTestKeys: ProviderKeyStore {
         }
         let gate = Gate()
         let done = reply([])
-        let old = ScriptedConnector(script: [{ _, model in
-            await gate.wait()
-            return RawCompletion(object: done, model: model, stop: .complete)
-        }])
+        let old = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ])
         let new = ScriptedConnector(id: .codex, replies: [reply([])])
         let editor = try open(old)
         defer { editor.close() }
@@ -2556,21 +2560,33 @@ private struct ChatTestKeys: ProviderKeyStore {
         let running = Task { await chat.send("Tighten the open clip") }
         let deadline = ContinuousClock.now + .seconds(10)
         while await old.requests.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
-        #expect(chat.isRunning)
+        #expect(chat.isRunning && chat.busy)
 
-        // The default changes in Settings while the first request runs; the next send stops it and goes to the new one.
+        // While busy the picker waits, and the labels and gates read the pinned agent, whatever Settings says now.
+        let codex = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
+        #expect(chat.providerReason(codex) == AgentChatViewModel.agentRunningReason)
         editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        #expect(chat.shownProvider?.id == ConnectorID.claudeCode.rawValue)
+        #expect(chat.agentLabel.hasPrefix(chat.shownProvider?.choiceName ?? "-"))
+        #expect(chat.disabledReason == nil)
+        // A follow-up sent now joins the busy period on the agent it began with.
         await chat.send("Trim the pause")
         await gate.open()
         await running.value
         await chat.waitUntilIdle()
-        #expect(await old.requests.count == 1)
+        #expect(await old.requests.count == 2)
+        #expect(await new.requests.isEmpty)
+
+        // Idle: the labels and the next request read Settings.
+        #expect(!chat.busy && chat.pinnedBinding == nil)
+        #expect(chat.shownProvider?.id == ConnectorID.codex.rawValue)
+        await chat.send("Cut the intro")
+        await chat.waitUntilIdle()
         #expect(await new.requests.count == 1)
-        #expect(chat.turns.first { $0.request.text == "Tighten the open clip" }?.state == .stopped)
-        #expect(chat.turns.first { $0.request.text == "Trim the pause" }?.state == .kept)
+        #expect(chat.turns.map(\.state) == [.kept, .kept, .kept])
     }
 
-    @Test func aSettingsChangeBeforeAllowNeverAllowsTheOldConnector() async throws {
+    @Test func aSettingsChangeBeforeAllowRefusesTheOldAgentsAllow() async throws {
         let keyed = ScriptedConnector(id: .anthropic, replies: [reply([])])
         let seat = ScriptedConnector(id: .codex, replies: [reply([])])
         let editor = try open(keyed)
@@ -2580,19 +2596,21 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("First attempt")
         let approval = try #require(chat.approvalBanner)
 
-        // The default changes in Settings before Allow: the banner's Allow reaches nothing, and the queue waits for the new one.
+        // The default changes in Settings before Allow: the banner's Allow is refused and the queue waits for the new agent.
         editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
         await chat.respond(approval, allow: true)
+        #expect(chat.notice == AgentChatSession.agentChangedReason)
         #expect(await keyed.requests.isEmpty)
         #expect(chat.approvalBanner == nil)
-        #expect(chat.queueRebindAction == "Run on Codex")
-        chat.resumeQueued()
+        let runOn = try #require(chat.queueRunOn)
+        #expect(runOn.action == "Run on Codex")
+        chat.resumeQueued(binding: runOn.binding)
         await chat.waitUntilIdle()
         #expect(await keyed.requests.isEmpty)
         #expect(await seat.requests.count == 1)
     }
 
-    @Test func anOpenQuestionKeepsItsConnectorUntilItIsAnsweredOrStopped() async throws {
+    @Test func anOpenQuestionKeepsItsAgentUntilItIsAnsweredOrStopped() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
             "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
@@ -2603,12 +2621,26 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("Tighten the open clip")
         let question = try #require(chat.openQuestions.first)
         let replacement = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
-        #expect(chat.providerReason(replacement) == "Answer or stop the open question first.")
+        #expect(chat.providerReason(replacement) == AgentChatViewModel.agentQuestionReason)
+        #expect(chat.agentChangeReason == AgentChatViewModel.agentQuestionReason)
         chat.selectProvider(replacement)
+        chat.switchToClaudeCode()
         #expect(chat.provider?.id == ConnectorID.claudeCode.rawValue)
 
         chat.stopQuestion(turnID: question.turnID, scopeLabel: chat.scopeLabel(question.scope))
         #expect(chat.providerReason(replacement) == nil)
+        #expect(chat.agentChangeReason == nil)
+    }
+
+    @Test func aModeChosenBeforeTheThreadExistsIsTheNewThreadsMode() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(editor.project.agentThread == nil)
+        chat.setMode(.claude)
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        #expect(editor.project.agentThread?.mode == .claude)
     }
 
     @Test func aPricedActionIsDisabledWhenTheChatHasNowhereDurableForItsReceipt() throws {
