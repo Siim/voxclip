@@ -223,18 +223,22 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;
-    /// <summary>A turn can still publish: it is running, checking before it starts, or parked on a question that an answer
-    /// resumes. Every decision on the project (Keep, Undo, choosing a version, effects, offers, settings, clips) waits for it;
-    /// the spinner and Working UI read <see cref="IsRunning"/> instead (#114).</summary>
-    internal bool TurnCanPublish => IsRunning || dispatching && Approval is null || Question is not null;
+    /// <summary>A turn can still publish: it is running or being checked before it starts, including an answer's Resume.
+    /// Every decision on the project (Keep, Undo, choosing a version, effects, offers, settings, clips) waits for it. A turn
+    /// paused on a question blocks nothing: its answer checks once that the project still matches and starts again if it
+    /// doesn't (#114 round 6).</summary>
+    internal bool TurnCanPublish => IsRunning || dispatching && Approval is null;
 
-    /// <summary>Why a decision waits for a turn that can still publish (#114): “Stop the running turn to …” while it runs or
-    /// checks, and “Answer or stop Claude's question to …” while it is parked on a question. Null when no turn can publish.</summary>
-    internal string? PublishReason(string action) => !TurnCanPublish ? null
-        : Question is null || dispatching ? $"Stop the running turn to {action}."
-        : $"Answer or stop {Turns.LastOrDefault()?.Agent ?? "Claude"}'s question to {action}.";
+    /// <summary>Why a decision waits for a running or checked turn (#114): “Stop the running turn to …”. Null when no turn can
+    /// publish.</summary>
+    internal string? PublishReason(string action) => TurnCanPublish ? $"Stop the running turn to {action}." : null;
 
-    internal const string RunningEditReason = "Stop the running turn to change this proposal.";
+    /// <summary>Ends a turn paused on a question while the project can still save it: before closing or switching the project,
+    /// closing the window or restarting. Its transcript stays and the steers that waited for it are quoted (#114 Z6).</summary>
+    internal void StopPausedTurn()
+    {
+        if (Question is not null && !dispatching) session?.Stop();
+    }
     internal string? EditReason => editReason() ?? PublishReason("change this proposal");
     internal string? SendReason => sendReason() ?? (session?.Status switch
     {
@@ -261,7 +265,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session.OnChange = SessionChanged;
         session.MarkCut = QueuedMarkCut;
         session.PicturesCapped = PicturesCapped;
-        session.Notice = NotSent;
+        session.Notice = ShowNotice;
         stepLabels = LoadStepLabels(activitySharedRoot);
         announcedActivityStep = null;
         announcedStatus = null;
@@ -296,7 +300,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     }
 
     /// <summary>Steers that never went out were dropped; the composer quotes them and says so once (#114 X1).</summary>
-    private void NotSent(string notice)
+    /// <summary>Shows and announces the session's notice once: steers that weren't sent, or an answer that started again
+    /// (#114 X1, round 6).</summary>
+    private void ShowNotice(string notice)
     {
         localNotice = new(notice);
         Announced?.Invoke(this, new(notice, "chat.message"));
@@ -557,6 +563,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             return steer ? current.SteerAsync(request, ct) : SendRequest();
         }
         lastRequest = request;
+        checkingAim = request.Aim;
         return DispatchAsync(SendRequest);
     }
 

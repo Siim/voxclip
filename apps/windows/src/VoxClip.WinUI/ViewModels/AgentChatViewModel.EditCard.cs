@@ -21,8 +21,14 @@ internal sealed partial class AgentChatViewModel
     internal event Action? ChangePreviewEnded;
     internal event Action<AgentProposalChange>? ChangePreviewRequested;
 
-    private (string Turn, string Change)? RevisingChange => IsRunning &&
-        project().AgentThread?.Turns.LastOrDefault()?.Request.Aim is { Kind: AgentAimKind.Change, TurnId: { } turn, ChangeId: { } change }
+    /// <summary>The aim of a request being checked before it starts (#114 Z11).</summary>
+    private AgentAim? checkingAim;
+
+    /// <summary>The row a Revise is working on: the running turn's aim, or while a send is checked before it starts, the aim
+    /// being sent, never a previous turn's (#114 Z11).</summary>
+    private (string Turn, string Change)? RevisingChange =>
+        (session?.Status is VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus.Running ? project().AgentThread?.Turns.LastOrDefault()?.Request.Aim
+            : dispatching ? checkingAim : null) is { Kind: AgentAimKind.Change, TurnId: { } turn, ChangeId: { } change }
             ? (turn, change) : null;
 
     private static (string Turn, string Change) Key(AgentProposalChange entry) => (entry.Turn.Id, entry.Change.Id);

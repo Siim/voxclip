@@ -660,7 +660,7 @@ internal sealed partial class AgentChatViewModel
             if (!work.IsCompleted) Refresh();
             await work;
         }
-        finally { dispatching = false; stopRequested = false; Refresh(); }
+        finally { dispatching = false; stopRequested = false; checkingAim = null; Refresh(); }
     }
 
     private void AnnounceSessionChange(AgentChatSession current)

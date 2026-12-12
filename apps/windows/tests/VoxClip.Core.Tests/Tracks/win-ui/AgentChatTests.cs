@@ -2844,53 +2844,105 @@ public sealed class AgentChatTests
         Assert.Equal(assetId, offer.AssetId);
     }
 
-    /// <summary>#114: a turn parked on a question can still publish, so every decision waits for it with the question's reason,
-    /// while auditioning (Tab) stays free. Answering frees the decisions.</summary>
-    [Fact]
-    public async Task EveryDecisionWaitsWhileATurnIsParkedOnAQuestion()
+    /// <summary>A two-version proposal whose turn is paused on a question, its row open on the card; the chat edits a live
+    /// project and records what it announces.</summary>
+    private static async Task<(AgentChatViewModel Chat, AgentChatSession Session, AgentChatViewModel.ReviewRow Row, List<string> Said,
+        Func<Project> Live)> PausedWithTwoVersionsAsync()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
         var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
         var section = replay["parkedVersions"]!;
         var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
-        var cancellation = TestContext.Current.CancellationToken;
-        await session.SendAsync(new(section["request"]!.GetValue<string>(), []), cancellation);
+        await session.SendAsync(new(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
         var live = session.Project;
         var chat = new AgentChatViewModel(() => live, (next, _) => { live = next; return true; });
         chat.AttachSession(session);
+        var said = new List<string>();
+        chat.Announced += (_, announcement) => said.Add(announcement.Text);
         var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
         chat.OpenReviewRow(row);
-        const string paused = "Answer or stop Claude's question to";
-        Assert.False(chat.IsRunning);
-        Assert.True(chat.TurnCanPublish);
-        Assert.Equal($"{paused} change this proposal.", chat.EditReason);
-        Assert.Equal($"{paused} change this proposal.", chat.KeepCardReason(row));
-        Assert.Equal($"{paused} change this proposal.", chat.UndoAction(row.Entry.Turn.Id, row.Change.Id).Reason);
-        Assert.Equal($"{paused} change this setting.", chat.OptionReason);
-        Assert.Equal($"{paused} change this proposal.", chat.EffectUndoReason([]));
+        return (chat, session, row, said, () => live);
+    }
 
+    /// <summary>#114 round 6: a turn paused on a question blocks nothing. Every decision on its rows is free, with no
+    /// reason.</summary>
+    [Fact]
+    public async Task APausedQuestionBlocksNoDecision()
+    {
+        var (chat, _, row, _, _) = await PausedWithTwoVersionsAsync();
+        Assert.NotNull(chat.Question);
+        Assert.False(chat.TurnCanPublish);
+        Assert.Null(chat.EditReason);
+        Assert.Null(chat.KeepCardReason(row));
+        Assert.Null(chat.UndoAction(row.Entry.Turn.Id, row.Change.Id).Reason);
+        Assert.Null(chat.OptionReason);
+        Assert.Equal("No effects from this turn can be undone.", chat.EffectUndoReason([]));
         Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
         Assert.Equal("B", chat.ActiveAlternateId(row));
         chat.KeepChangeCard(row);
-        chat.KeepSafeReviewRows();
-        chat.KeepPending();
-        chat.KeepAll();
-        chat.UndoChangeCard(row);
-        var waiting = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
-        Assert.Equal(AgentReviewState.NeedsYou, waiting.State);
-        Assert.Equal(2, waiting.Change.Alternates?.Count);
-        Assert.Null(chat.ChangeUndoConfirmation);
-
-        await session.SendAsync(new(section["answer"]!.GetValue<string>(), []), cancellation);
-        chat.UpdateProject();
-        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
-        Assert.False(chat.TurnCanPublish);
-        var freed = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
-        Assert.Null(chat.KeepCardReason(freed));
-        chat.OpenReviewRow(freed);
-        chat.KeepChangeCard(freed);
         Assert.Equal(AgentReviewState.Kept, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).State);
     }
+
+    /// <summary>#114 round 6: an answer given after a decision on the paused turn's rows starts again from the answer. The
+    /// paused turn keeps its transcript and the creator's decision, and the chat says why, once.</summary>
+    [Fact]
+    public async Task AnAnswerAfterADecisionStartsAgainFromIt()
+    {
+        var (chat, session, row, said, live) = await PausedWithTwoVersionsAsync();
+        var parked = live().AgentThread!.Turns[^1];
+        chat.KeepChangeCard(row);
+
+        await chat.SendAsync(new AgentRequest("No", []), ct: TestContext.Current.CancellationToken);
+        chat.UpdateProject();
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        var restarted = AgentChatSession.RestartNotice("Claude");
+        Assert.Equal(restarted, chat.Notice?.Text);
+        Assert.Single(said, text => text == restarted);
+        var turns = live().AgentThread!.Turns;
+        Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Id == parked.Id).State);
+        Assert.Equal(parked.Summary, turns.Single(turn => turn.Id == parked.Id).Summary);
+        Assert.NotEqual(parked.Id, turns[^1].Id);
+        Assert.Equal("No", turns[^1].Request.Text);
+    }
+
+    /// <summary>#114 round 6: an answer with nothing changed resumes the same turn; the chat's live copy of the project
+    /// matches what the turn parked over.</summary>
+    [Fact]
+    public async Task AnAnswerWithNothingChangedResumesThePausedTurn()
+    {
+        var (chat, session, _, _, live) = await PausedWithTwoVersionsAsync();
+        var parked = live().AgentThread!.Turns[^1];
+
+        await chat.SendAsync(new AgentRequest("No", []), ct: TestContext.Current.CancellationToken);
+        chat.UpdateProject();
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        Assert.Equal(parked.Id, live().AgentThread!.Turns[^1].Id);
+        Assert.Null(chat.Notice);
+    }
+
+    /// <summary>#114 Z6: leaving the project first stops a turn paused on a question, while the project can still save it.
+    /// The chat ends the turn, keeping its transcript and leaving its rows reviewable; the editor does this before its final
+    /// save.</summary>
+    [Fact]
+    public async Task LeavingStopsAPausedTurnBeforeTheFinalSave()
+    {
+        var (chat, _, _, said, live) = await PausedWithTwoVersionsAsync();
+        var parked = live().AgentThread!.Turns[^1];
+        Assert.Equal(AgentTurnState.Pending, parked.State);
+        chat.StopPausedTurn();
+        Assert.Equal(AgentTurnState.Pending, live().AgentThread!.Turns.Single(turn => turn.Id == parked.Id).State);
+        Assert.Null(chat.Question);
+        Assert.Contains("Claude stopped.", said);
+
+        var page = AppSource("Pages", "EditorPage.xaml.cs");
+        var leaving = page[page.IndexOf("internal async Task<bool> TrySaveBeforeLeavingAsync()", StringComparison.Ordinal)..];
+        var stop = leaving.IndexOf("agentChat?.StopPausedTurn();", StringComparison.Ordinal);
+        Assert.InRange(stop, 0, leaving.IndexOf("await SaveAsync(", StringComparison.Ordinal));
+        Assert.True(stop < leaving.IndexOf("IsEnabled = false;", StringComparison.Ordinal));
+    }
+
+    private static string AppSource(string directory, string name) =>
+        File.ReadAllText(Path.Combine(Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "..")), "apps", "windows", "src", "VoxClip.WinUI", directory, name));
 
     /// <summary>#114: while a Revise runs, its rows wait with main's running-turn reason; Tab still auditions the other
     /// version.</summary>
@@ -2931,8 +2983,8 @@ public sealed class AgentChatTests
             var aimed = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
             chat.OpenReviewRow(aimed);
             Assert.True(chat.IsRunning);
-            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.KeepCardReason(aimed));
-            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.UndoAction(aimed.Entry.Turn.Id, aimed.Change.Id).Reason);
+            Assert.Equal("Stop the running turn to change this proposal.", chat.KeepCardReason(aimed));
+            Assert.Equal("Stop the running turn to change this proposal.", chat.UndoAction(aimed.Entry.Turn.Id, aimed.Change.Id).Reason);
             Assert.Equal("Stop the running turn to change this setting.", chat.OptionReason);
             Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
             Assert.Equal("B", chat.ActiveAlternateId(aimed));
@@ -2973,28 +3025,80 @@ public sealed class AgentChatTests
         return (chat, waiting, said, () => live);
     }
 
-    /// <summary>#114: during a parked Revise, the card's K and X wait like its buttons; Tab still auditions.</summary>
+    /// <summary>#114 round 6: during a paused Revise, the card's K keeps the row like its button; nothing waits for the
+    /// question.</summary>
     [Fact]
-    public async Task CardKeysWaitDuringAParkedRevise()
+    public async Task CardKeysActDuringAPausedRevise()
     {
         var (chat, row, _, _) = await ParkedReviseAsync();
-        Assert.True(chat.HandleChangeKey("k"));
-        Assert.True(chat.HandleChangeKey("x"));
-        var waiting = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
-        Assert.Equal(AgentReviewState.NeedsYou, waiting.State);
-        Assert.Null(chat.ChangeUndoConfirmation);
         Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
-        Assert.Equal("B", chat.ActiveAlternateId(waiting));
+        Assert.True(chat.HandleChangeKey("k"));
+        Assert.Equal(AgentReviewState.Kept, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).State);
     }
 
-    /// <summary>#114: the proposal bar's Keep waits for a parked Revise and says why.</summary>
+    /// <summary>#114 round 6: the proposal bar's Keep works during a paused Revise.</summary>
     [Fact]
-    public async Task TheProposalBarWaitsDuringAParkedRevise()
+    public async Task TheProposalBarKeepsDuringAPausedRevise()
     {
         var (chat, row, _, live) = await ParkedReviseAsync();
-        Assert.Equal("Answer or stop Claude's question to change this proposal.", chat.EditReason);
+        Assert.Null(chat.EditReason);
         chat.KeepPending();
-        Assert.True(live().AgentThread!.Turns.Single(turn => turn.Id == row.Entry.Turn.Id).IsPending);
+        Assert.False(live().AgentThread!.Turns.Single(turn => turn.Id == row.Entry.Turn.Id).IsPending);
+    }
+
+    /// <summary>#114 Z11: “Revising…” follows the request going out. While a Revise is checked before it starts, its own row
+    /// says so; while a clip-only request is checked, the row the earlier Revise aimed at doesn't.</summary>
+    [Fact]
+    public async Task RevisingFollowsTheRequestBeingChecked()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["reviseAfterKeep"]!;
+        var done = replay["steerAfterKeep"]!["reviseReplies"]![0]!.DeepClone();
+        done["done"] = true;
+        var entered = new[] { new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var release = new[] { new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var connector = new ScriptedConnector(new JsonArray(section["initialReplies"]![0]!.DeepClone(), done.DeepClone(), done.DeepClone()))
+        {
+            StatusProbe = async (index, token) =>
+            {
+                if (index is 2 or 3)
+                {
+                    entered[index - 2].SetResult();
+                    await release[index - 2].Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, connector, "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        var live = session.Project;
+        var chat = new AgentChatViewModel(() => live, (next, _) => { live = next; return true; });
+        chat.AttachSession(session);
+        var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
+        try
+        {
+            var revising = chat.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], AgentAim.Change(row.Entry.Turn.Id, row.Change.Id)),
+                ct: cancellation);
+            await entered[0].Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.Equal(AgentReviewState.Revising, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).DisplayState);
+            release[0].SetResult();
+            await revising.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+
+            var clip = live.Edits.Clips[0].Id;
+            var tidying = chat.SendAsync(new AgentRequest("Tidy the ending.", [], AgentAim.Clip(clip)), ct: cancellation);
+            await entered[1].Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.True(chat.TurnCanPublish);
+            Assert.NotEqual(AgentReviewState.Revising, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).DisplayState);
+            release[1].SetResult();
+            await tidying.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        }
+        finally
+        {
+            release[0].TrySetResult();
+            release[1].TrySetResult();
+        }
     }
 
     /// <summary>#114 X3: Stop on the question card ends the parked turn, keeps its transcript, says so, and frees its
@@ -3004,7 +3108,6 @@ public sealed class AgentChatTests
     {
         var (chat, row, said, live) = await ParkedReviseAsync();
         var parked = live().AgentThread!.Turns[^1];
-        Assert.NotNull(chat.KeepCardReason(row));
 
         chat.StopQuestion();
         chat.UpdateProject();
