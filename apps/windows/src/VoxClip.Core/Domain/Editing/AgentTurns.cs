@@ -236,8 +236,43 @@ public static class AgentTurns
         var turns = thread.Turns.ToList();
         var index = turns.FindIndex(existing => existing.Id == turnId && existing.State == AgentTurnState.Queued);
         if (index < 0) return project;
+        var removed = turns[index];
         turns.RemoveAt(index);
+        // A paid receipt never leaves with a queued request: it moves to the history (#112).
+        FileReceipts(turns, [.. removed.Events.Where(entry => entry.Kind == AgentEventKind.Bought)], sourceTurnId: null);
         return Finish(project, thread with { Turns = turns }, pinned: pinned);
+    }
+
+    /// <summary>Records a paid charge that has no offer row, as a learning request (#113). The receipt goes on its source
+    /// turn while that turn is in the history, else on the latest history row, never on a queued request that × can remove
+    /// (#112). With no history row, a kept receipt row holds it, so a reopened editor still counts the charge against the
+    /// cap.</summary>
+    public static Project RecordCharge(Project project, AgentEvent receipt, string? sourceTurnId, AgentMode mode = AgentMode.Propose)
+    {
+        var thread = project.AgentThread ?? new AgentThread($"agent-{project.Id}", mode, []);
+        var turns = thread.Turns.ToList();
+        FileReceipts(turns, [receipt], sourceTurnId);
+        return project with { AgentThread = thread with { Turns = turns } };
+    }
+
+    private static void FileReceipts(List<AgentTurn> turns, IReadOnlyList<AgentEvent> receipts, string? sourceTurnId)
+    {
+        if (receipts.Count == 0) return;
+        var index = sourceTurnId is null ? -1 : turns.FindLastIndex(turn => turn.Id == sourceTurnId && turn.State != AgentTurnState.Queued);
+        if (index < 0) index = turns.FindLastIndex(turn => turn.State != AgentTurnState.Queued);
+        if (index < 0 && turns.Count >= AgentThreadWire.MaxTurns) index = turns.Count - 1;
+        if (index >= 0)
+        {
+            turns[index] = turns[index] with { Events = [.. turns[index].Events, .. receipts] };
+            return;
+        }
+        var first = receipts[0];
+        var label = first.UndoName.StartsWith("Bought: ", StringComparison.Ordinal) ? first.UndoName["Bought: ".Length..] : first.UndoName;
+        if (label.LastIndexOf(" · $", StringComparison.Ordinal) is var price and >= 0) label = label[..price];
+        var row = new AgentTurn($"run-{Guid.NewGuid():N}", AgentTurnKind.Run, first.At, new(label, []), "", "", "", [],
+            AgentTurnState.Kept, [], [], [.. receipts]) { CompletedAt = first.At };
+        var queued = turns.FindIndex(turn => turn.State == AgentTurnState.Queued);
+        turns.Insert(queued < 0 ? turns.Count : queued, row);
     }
 
     /// <summary><paramref name="automatic"/> is Claude mode's own keep: it records no creator decision (#113).</summary>

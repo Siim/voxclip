@@ -1693,6 +1693,58 @@ import VoxClipTestSupport
         #expect(turns.contains { $0.request.text == "Tighten clip one" && $0.state == .kept })
     }
 
+    @Test func aLearningReceiptSkipsTheQueuedRowAndCountsAfterItsRemovalAndReopening() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let asking = reply("One question first.", done: false, question: .object(["text": .string("Should I trim?"),
+                                                                                  "answers": .array([.string("Yes"), .string("No")])]))
+        let connector = ScriptedConnector(replies: [asking])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        // Clip 1 pauses on a question; a new request for Clip 1 queues behind it, so the last row is a removable request.
+        await session.send(.init(text: "Ask about clip one", aim: .clip(fixture.clip1)))
+        try #require(session.openQuestions.count == 1)
+        await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1)), startsNewTurn: true)
+        let queued = try #require(session.queuedRequests.first)
+        try #require(session.project.agentThread?.turns.last?.state == .queued)
+
+        // A priced learning whose source turn aged out of the history is approved: its receipt goes on a history row.
+        let receipt = AgentTurn.Event(kind: .bought, undoName: "$0.05", target: "Learning for Tighten", at: Date(timeIntervalSince1970: 1_795_790_000))
+        let charged = AgentTurns.recordCharge(receipt, sourceTurnId: "aged-out", in: session.project)
+        #expect(charged.agentThread?.turns.last?.events.isEmpty == true)
+        session.updateProject(charged)
+
+        #expect(session.removeQueued(id: queued.id))
+        let reopened = AgentTurns.recoveringAfterRelaunch(try ProjectJSON.decode(ProjectJSON.encode(session.project)))
+        #expect(AgentTurns.spentUSD(in: reopened) == Decimal(string: "0.05"))
+        session.close()
+    }
+
+    @Test func withNoHistoryRowALearningReceiptGetsItsOwnKeptRow() throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Tighten clip one"),
+                      connector: "claude-code", model: "fixture", state: .queued)
+        ])
+        let receipt = AgentTurn.Event(kind: .bought, undoName: "$0.05", target: "Learning for Tighten", at: Date(timeIntervalSince1970: 1_795_790_100))
+        var charged = AgentTurns.recordCharge(receipt, sourceTurnId: "aged-out", in: project)
+        let turns = charged.agentThread?.turns ?? []
+        #expect(turns.map(\.state) == [.kept, .queued])
+        #expect(turns.first?.kind == .run && turns.first?.request.text == "Learning for Tighten")
+        charged = try AgentTurns.removeQueued(charged, turnId: "t1")
+        let reopened = AgentTurns.recoveringAfterRelaunch(try ProjectJSON.decode(ProjectJSON.encode(charged)))
+        #expect(AgentTurns.spentUSD(in: reopened) == Decimal(string: "0.05"))
+        // A receipt a queued row still holds from an earlier version moves to the history when the row is removed.
+        var legacy = project
+        legacy.agentThread?.turns.insert(AgentTurn(id: "t0", createdAt: Date(timeIntervalSince1970: 1_795_789_000),
+                                                   request: .init(text: "Earlier"), connector: "claude-code", model: "fixture",
+                                                   state: .kept), at: 0)
+        legacy.agentThread?.turns[1].events = [receipt]
+        let removed = try AgentTurns.removeQueued(legacy, turnId: "t1")
+        #expect(removed.agentThread?.turns.map(\.id) == ["t0"])
+        #expect(AgentTurns.spentUSD(in: removed) == Decimal(string: "0.05"))
+    }
+
     @Test func aStoppedAnswerCheckReopensItsQuestionAndLeavesNothingRunning() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

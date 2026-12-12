@@ -106,8 +106,48 @@ public enum AgentTurns {
               let index = thread.turns.firstIndex(where: { $0.id == turnId && $0.state == .queued }) else {
             return project
         }
-        thread.turns.remove(at: index)
+        let removed = thread.turns.remove(at: index)
+        // A paid receipt never leaves with a queued request: it moves to the history (#112).
+        file(removed.events.filter { $0.kind == .bought }, sourceTurnId: nil, in: &thread)
         return try finish(project, thread, pinned: pinned)
+    }
+
+    /// Records a paid charge that has no offer row, as a learning request (#113). The receipt goes on its source turn while
+    /// that turn is in the history, else on the latest history row, never on a queued request that × can remove (#112).
+    /// With no history row, a kept receipt row holds it, so a reopened editor still counts the charge against the cap.
+    public static func recordCharge(_ receipt: AgentTurn.Event, sourceTurnId: String?, in project: Project,
+                                    mode: AgentThread.Mode = .propose) -> Project {
+        var next = project
+        var thread = project.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
+        file([receipt], sourceTurnId: sourceTurnId, in: &thread)
+        next.agentThread = thread
+        return next
+    }
+
+    /// The amount a paid receipt records, from its "$" amount.
+    public static func receiptAmount(_ event: AgentTurn.Event) -> Decimal? {
+        guard event.kind == .bought, let separator = event.undoName.lastIndex(of: "$") else { return nil }
+        return Decimal(string: String(event.undoName[event.undoName.index(after: separator)...]), locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    /// What the project's receipts add up to: the video's spend a reopened editor counts against its cap.
+    public static func spentUSD(in project: Project) -> Decimal {
+        (project.agentThread?.turns ?? []).flatMap(\.events).compactMap(receiptAmount).reduce(0, +)
+    }
+
+    private static func file(_ receipts: [AgentTurn.Event], sourceTurnId: String?, in thread: inout AgentThread) {
+        guard let first = receipts.first else { return }
+        let history = sourceTurnId.flatMap { id in thread.turns.lastIndex { $0.id == id && $0.state != .queued } }
+            ?? thread.turns.lastIndex { $0.state != .queued }
+        if let index = history ?? (thread.turns.count >= AgentThreadWire.maxTurns ? thread.turns.indices.last : nil) {
+            thread.turns[index].events += receipts
+            return
+        }
+        var row = AgentTurn(id: "run-\(UUID().uuidString)", kind: .run, createdAt: first.at, request: .init(text: first.target),
+                            connector: "", model: "", state: .kept)
+        row.completedAt = first.at
+        row.events = receipts
+        thread.turns.insert(row, at: thread.turns.firstIndex { $0.state == .queued } ?? thread.turns.endIndex)
     }
 
     /// Removes a turn that started but did nothing yet (no changes, offers or events), as when a CLI

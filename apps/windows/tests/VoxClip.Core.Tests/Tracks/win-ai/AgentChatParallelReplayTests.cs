@@ -2041,6 +2041,62 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task ALearningReceiptSkipsTheQueuedRowAndCountsAfterItsRemovalAndReopening()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var question = new JsonObject { ["text"] = "Should I trim?", ["answers"] = new JsonArray("Yes", "No") };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, ct) =>
+            Task.FromResult(new RawCompletion(null, Reply("One question first.", false, question: question.DeepClone()), model,
+                new StopKind.Complete(), null, null))) { AuthMethod = "plan" };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        // Clip 1 pauses on a question; a new request for Clip 1 queues behind it, so the last row is a removable request.
+        await session.SendAsync(new("Ask about clip one", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Single(session.OpenQuestions);
+        await session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation, startsNewTurn: true)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var queued = Assert.Single(session.QueuedRequests);
+        Assert.Equal(AgentTurnState.Queued, session.Project.AgentThread!.Turns[^1].State);
+
+        // A priced learning whose source turn aged out of the history is approved: its receipt goes on a history row.
+        var charged = AgentOffers.RecordCharge(session.Project, "aged-out", "Learning for Tighten", 0.05m, DateTimeOffset.UnixEpoch);
+        Assert.Empty(charged.AgentThread!.Turns[^1].Events);
+        session.UpdateProject(charged);
+
+        Assert.True(session.RemoveQueued(queued.Id));
+        var reopened = AgentTurns.RecoveringAfterRelaunch(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project)));
+        Assert.Equal(0.05m, AgentOffers.Spent(reopened));
+        session.Close();
+    }
+
+    [Fact]
+    public void WithNoHistoryRowALearningReceiptGetsItsOwnKeptRow()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var queued = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Tighten clip one", []), "claude-code", "fixture",
+            "", [], AgentTurnState.Queued, [], [], []);
+        project = project with { AgentThread = new AgentThread($"agent-{project.Id}", AgentMode.Propose, [queued]) };
+        var charged = AgentOffers.RecordCharge(project, "aged-out", "Learning for Tighten", 0.05m, DateTimeOffset.UnixEpoch.AddSeconds(100));
+        var turns = charged.AgentThread!.Turns;
+        Assert.Equal([AgentTurnState.Kept, AgentTurnState.Queued], turns.Select(turn => turn.State));
+        Assert.Equal(AgentTurnKind.Run, turns[0].Kind);
+        Assert.Equal("Learning for Tighten", turns[0].Request.Text);
+        charged = AgentTurns.RemoveQueued(charged, "t1");
+        var reopened = AgentTurns.RecoveringAfterRelaunch(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(charged)));
+        Assert.Equal(0.05m, AgentOffers.Spent(reopened));
+        // A receipt a queued row still holds from an earlier version moves to the history when the row is removed.
+        var earlier = new AgentTurn("t0", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Earlier", []), "claude-code", "fixture",
+            "", [], AgentTurnState.Kept, [], [], []);
+        var receipt = new AgentEvent(AgentEventKind.Bought, "Bought: Learning for Tighten · $0.05", "aged-out", DateTimeOffset.UnixEpoch);
+        var legacy = project with { AgentThread = project.AgentThread! with { Turns = [earlier, queued with { Events = [receipt] }] } };
+        var removed = AgentTurns.RemoveQueued(legacy, "t1");
+        Assert.Equal(["t0"], removed.AgentThread!.Turns.Select(turn => turn.Id));
+        Assert.Equal(0.05m, AgentOffers.Spent(removed));
+    }
+
+    [Fact]
     public async Task AStoppedAnswerCheckReopensItsQuestionAndLeavesNothingRunning()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
