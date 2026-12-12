@@ -1,0 +1,43 @@
+{
+  "about": "Timeline graphics (issue 136, doc/design.md section 5.2), read by the Swift and C# Core tests. Lanes: what collapses to a sliver until All tracks. Joins: the picture edit and the voice boundary (the edit plus audioOffsetSeconds), a picture transition's ramps centred on the edit, and the join row's and the screen reader's text. x is lane points (Mac pt, Windows epx) from the lane's left edge at `scale`. Seams: the closed cuts of a plan in samples, a part seam excepted (it is a join). Hatch: removed take ranges as lane spans, clipped to the lane and dropped under half a point. Synthetic numbers only.",
+  "defaultLanes": ["CC", "V1", "A1"],
+  "minimumHitTarget": { "mac": 24, "windows": 32 },
+  "lanes": [
+    { "allTracks": false, "keep": [], "collapsed": ["T1", "B1", "FX", "S1", "M1"] },
+    { "allTracks": false, "keep": ["B1", "M1"], "collapsed": ["T1", "FX", "S1"] },
+    { "allTracks": true, "keep": [], "collapsed": [] }
+  ],
+  "scale": { "origin": -1, "pointsPerSecond": 50 },
+  "joins": [
+    { "position": 1, "edit": 6, "transition": null, "transitionSeconds": null, "audioOffsetSeconds": -0.4,
+      "pictureX": 350, "voiceX": 330, "ramp": null, "label": "J · 0.4 s", "spoken": "J-cut, voice leads by 0.4 s into Part 2" },
+    { "position": 2, "edit": 12.5, "transition": null, "transitionSeconds": null, "audioOffsetSeconds": 0.25,
+      "pictureX": 675, "voiceX": 687.5, "ramp": null, "label": "L · 0.25 s", "spoken": "L-cut, voice trails by 0.25 s into Part 3" },
+    { "position": 1, "edit": 6, "transition": "dissolve", "transitionSeconds": 0.5, "audioOffsetSeconds": null,
+      "pictureX": 350, "voiceX": 350, "ramp": [337.5, 362.5], "label": "Dissolve · 0.5 s", "spoken": "Dissolve, 0.5 s into Part 2" },
+    { "position": 3, "edit": 20, "transition": "dissolve", "transitionSeconds": null, "audioOffsetSeconds": null,
+      "pictureX": 1050, "voiceX": 1050, "ramp": [1040, 1060], "label": "Dissolve · 0.4 s", "spoken": "Dissolve, 0.4 s into Part 4" },
+    { "position": 1, "edit": 6, "transition": null, "transitionSeconds": null, "audioOffsetSeconds": null,
+      "pictureX": 350, "voiceX": 350, "ramp": null, "label": "Cut", "spoken": "Cut into Part 2" },
+    { "position": 1, "edit": 6, "transition": "dipBlack", "transitionSeconds": 0.6, "audioOffsetSeconds": -0.2,
+      "pictureX": 350, "voiceX": 340, "ramp": [335, 365], "label": "Dip to black · 0.6 s, J · 0.2 s",
+      "spoken": "Dip to black, 0.6 s, J-cut, voice leads by 0.2 s into Part 2" },
+    { "position": 1, "edit": 6, "transition": "whip", "transitionSeconds": 1, "audioOffsetSeconds": 1,
+      "pictureX": 350, "voiceX": 400, "ramp": [325, 375], "label": "Whip · 1.0 s, L · 1.0 s",
+      "spoken": "Whip, 1.0 s, L-cut, voice trails by 1.0 s into Part 2" }
+  ],
+  "seams": {
+    "sampleRate": 100,
+    "kept": [[0, 200], [320, 500], [500, 600], [625, 700], [900, 1000]],
+    "partSeams": [555],
+    "expected": [
+      { "time": 2, "removed": 1.2, "spoken": "Cut, 1.2 s removed" },
+      { "time": 4.8, "removed": 0.25, "spoken": "Cut, 0.25 s removed" }
+    ]
+  },
+  "hatch": {
+    "removed": [[-3, -1.5], [1, 1.2], [2, 2.005], [10, 30]],
+    "width": 600,
+    "expected": [[100, 110], [550, 600]]
+  }
+}
