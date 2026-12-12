@@ -147,7 +147,7 @@ public sealed partial class EditorPage
         if (!SupportsChat(provider)) return (null, UnsupportedChatReason(provider));
         if (RemoteChatServerReason(provider) is { } remote) return (null, remote);
         var model = ChatModel(provider);
-        (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
+        var estimate = AgentChatViewModel.Estimate(model);
         var billing = agentChat?.Provider is { } shown && shown.Id == provider.Id ? shown.Billing : PresentChatAgent(provider).Billing;
         var binding = new AgentChatBinding(provider.Id, model, App.Services.Get("llm.cliPath." + provider.WireId, ""),
             App.Services.Get("llm.baseUrl." + provider.WireId, ""), Effort.High, estimate, billing, agentChat?.Mode ?? AgentMode.Propose);
@@ -307,7 +307,7 @@ public sealed partial class EditorPage
             throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The connector that ran this turn is unavailable.");
         // It sends on the agent its approval is checked for (#112).
         var through = agentChat?.RequestConnector(turn.Connector) ?? App.Services.Connector(connector);
-        return AgentSkillDraft.PrepareAsync(turn, shared, through, cancellationToken);
+        return AgentSkillDraft.PrepareAsync(turn, shared, through, cancellationToken, agentChat?.RequestBinding(turn.Connector, turn.Model));
     }
 
     private static void OpenSkillDraft(string markdown)

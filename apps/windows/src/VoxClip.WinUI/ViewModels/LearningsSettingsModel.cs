@@ -32,9 +32,15 @@ internal sealed record AgentLearningLine(string Id, string Skill, string Rule, L
 /// <summary>What Approve needs from the open project's chat: key approval, the video's cap, and the evidence's change card.</summary>
 internal interface ILearningsChat
 {
-    bool KeyApproved(ConnectorId connector);
+    /// <summary>Whether the thread approved <paramref name="binding"/>, the one a priced learning really sends to (#112).</summary>
+    bool KeyApproved(AgentChatBinding? binding);
     /// <summary>The connector a learning on <paramref name="connector"/> sends through, or null for Settings' (#112).</summary>
     ILlmConnector? RequestConnector(string connector) => null;
+    /// <summary>The binding a learning on <paramref name="connector"/> and <paramref name="model"/> sends to, or null when it
+    /// isn't the chat's agent (#112).</summary>
+    AgentChatBinding? RequestBinding(string connector, string model) => null;
+    /// <summary>A priced learning's edit: the Core sends it only when this thread approved its own binding (#112).</summary>
+    Task<JsonObject> SendEditAsync(AgentSkillDraft.Prepared prepared, AgentSkillDraft.Dispatch dispatch, CancellationToken ct);
     MakeItBudget? Cap { get; }
     bool IsRunning { get; }
     /// <summary>Why a priced action can't run: the chat has nowhere durable for its receipt (#112). Null when it has.</summary>
@@ -258,7 +264,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         if (usesKey is null) return "Select this agent in the chat to check how it’s signed in.";
         if (usesKey == false) return null;
         if (OpenChat(learning.ProjectId) is not { } chat) return OpenProjectReason;
-        return chat.KeyApproved(connector) ? null : AgentSkillDraft.KeyApprovalReason;
+        return chat.KeyApproved(chat.RequestBinding(learning.Connector, learning.Model)) ? null : AgentSkillDraft.KeyApprovalReason;
     }
 
     /// <summary>
@@ -287,7 +293,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     {
         if (Quote is not { } quote || quote.Id != learning.Id || quote.Prepared.MaximumUsd is not { } amount) return null;
         if (OpenChat(learning.ProjectId) is not { } chat) return OpenProjectReason;
-        if (!chat.KeyApproved(quote.Prepared.ConnectorId)) return AgentSkillDraft.KeyApprovalReason;
+        if (!chat.KeyApproved(quote.Prepared.Binding)) return AgentSkillDraft.KeyApprovalReason;
         if (chat.ReceiptRoomReason is { } full) return full;
         if (chat.Cap?.Remaining is not { } left || left < amount) return "This request would exceed the video's cap.";
         return chat.IsRunning ? "Wait until the running turn finishes." : null;
@@ -326,8 +332,13 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         {
             AgentSkillDraft.Prepared prepared;
             // It sends on the agent its approval is checked for (#112).
-            var through = OpenChat(learning.ProjectId)?.RequestConnector(learning.Connector) ?? connector(learning.Connector);
-            try { prepared = await AgentSkillDraft.PrepareLearningAsync(learning, skills, sharedRoot, through, cancellation.Token); }
+            var chat = OpenChat(learning.ProjectId);
+            var through = chat?.RequestConnector(learning.Connector) ?? connector(learning.Connector);
+            try
+            {
+                prepared = await AgentSkillDraft.PrepareLearningAsync(learning, skills, sharedRoot, through, cancellation.Token,
+                    chat?.RequestBinding(learning.Connector, learning.Model));
+            }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
             catch (Exception error) when (error is not OperationCanceledException)
             {
@@ -344,7 +355,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             var dispatch = new AgentSkillDraft.Dispatch();
             try
             {
-                var edit = await prepared.SendEditAsync(false, cancellation.Token, dispatch);
+                var edit = await prepared.SendEditAsync(false, null, cancellation.Token, dispatch);
                 cancellation.Token.ThrowIfCancellationRequested();
                 Complete(learning.Id, request, edit, skills);
             }
@@ -401,7 +412,6 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             quote.Prepared.MaximumUsd is not { } amount || sharedRoot is null || OpenChat(learning.ProjectId) is not { } chat ||
             chat.Cap?.ReservePurchase(amount) is not { } hold) return;
         var skills = new SkillEditorStore(sharedRoot, store.Data);
-        var keyApproved = chat.KeyApproved(quote.Prepared.ConnectorId);
         Quote = null;
         using (hold)
         {
@@ -430,7 +440,8 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             });
             try
             {
-                var edit = await quote.Prepared.SendEditAsync(true, cancellation.Token, dispatch, keyApproved);
+                // The Core sends only when the thread approved this request's own binding (#112).
+                var edit = await chat.SendEditAsync(quote.Prepared, dispatch, cancellation.Token);
                 cancellation.Token.ThrowIfCancellationRequested();
                 Complete(learning.Id, request, edit, skills);
             }

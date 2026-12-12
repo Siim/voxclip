@@ -1,5 +1,6 @@
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.LLM;
+using System.Text.Json.Nodes;
 
 namespace VoxClip.App.ViewModels;
 
@@ -61,8 +62,11 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
             Announced?.Invoke(this, new(LearningsSettingsModel.LineLabel(learning), "chat.learning"));
     }
 
-    bool ILearningsChat.KeyApproved(ConnectorId connector) => KeyApproved(connector);
+    bool ILearningsChat.KeyApproved(AgentChatBinding? binding) => KeyApproved(binding);
     ILlmConnector? ILearningsChat.RequestConnector(string connector) => RequestConnector(connector);
+    AgentChatBinding? ILearningsChat.RequestBinding(string connector, string model) => RequestBinding(connector, model);
+    Task<JsonObject> ILearningsChat.SendEditAsync(AgentSkillDraft.Prepared prepared, AgentSkillDraft.Dispatch dispatch, CancellationToken ct) =>
+        prepared.SendEditAsync(true, session, ct, dispatch);
     MakeItBudget? ILearningsChat.Cap => cap();
     bool ILearningsChat.IsRunning => IsRunning;
 

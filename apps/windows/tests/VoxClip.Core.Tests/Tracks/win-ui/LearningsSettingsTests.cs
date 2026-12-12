@@ -301,7 +301,9 @@ public sealed class LearningsSettingsTests
         public MakeItBudget? Cap { get; set; } = new(5m);
         public List<decimal> Charges { get; } = [];
         public bool IsRunning => false;
-        public bool KeyApproved(ConnectorId connector) => true;
+        public bool KeyApproved(AgentChatBinding? binding) => true;
+        public Task<JsonObject> SendEditAsync(AgentSkillDraft.Prepared prepared, AgentSkillDraft.Dispatch dispatch, CancellationToken ct) =>
+            prepared.SendEditAsync(true, ct, dispatch, keyApproved: true);
         public bool RevealChange(string turnId, string changeId) => false;
         public void RecordCharge(string turnId, string skill, decimal amount)
         {

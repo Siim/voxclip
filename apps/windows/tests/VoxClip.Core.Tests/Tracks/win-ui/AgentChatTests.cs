@@ -1794,7 +1794,45 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task AnAllowedKeyCoversOnlyItsAgentSoAChangedModelAsksAgainEverywhere()
+    public async Task APricedDraftOrLearningFromAnotherModelsTurnAsksForThatModelAndSendsNothing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        var keyed = new ScriptedConnector([done, done?.DeepClone()], ConnectorId.Anthropic);
+        AgentChatViewModel? chatRef = null;
+        var chat = chatRef = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, keyed, token,
+                chatRef!.RequestBinding(turn.Connector, turn.Model)),
+            OpenSkill = _ => { },
+        };
+        new Choice(keyed, "Anthropic") { Model = "model-y" }.Wire(chat, () => project);
+        await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.RespondAsync(Assert.IsType<AgentChatApproval>(chat.Approval), true, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        // The thread also holds a finished turn that ran on model X.
+        var thread = project.AgentThread!;
+        var onX = thread.Turns[^1] with { Id = "turn-on-x", Model = "model-x", Request = new AgentRequest("Tighten on X", []) };
+        project = project with { AgentThread = thread with { Turns = [.. thread.Turns, onX] } };
+        chat.UpdateProject();
+        var learnings = (ILearningsChat)chat;
+
+        // Allow was for Y (#112). A learning or a skill draft from the X turn sends to X, so each asks for X's approval.
+        Assert.True(learnings.KeyApproved(learnings.RequestBinding("anthropic", "model-y")));
+        Assert.False(learnings.KeyApproved(learnings.RequestBinding("anthropic", "model-x")));
+        Assert.Equal(AgentSkillDraft.KeyApprovalReason, chat.Turns.Single(row => row.Turn.Id == "turn-on-x").SkillDraft?.Reason);
+        await chat.PrepareSkillAsync(onX, ct);
+        // The Core's own guard: a quote for X never goes out on Y's approval.
+        var quote = await AgentSkillDraft.PrepareAsync(onX, FixtureLoader.SharedRoot, keyed, ct, chat.RequestBinding(onX.Connector, onX.Model));
+        Assert.NotNull(quote.MaximumUsd);
+        var refused = await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => learnings.SendEditAsync(quote, new(), ct));
+        Assert.Equal(AgentSkillDraft.KeyApprovalReason, refused.Message);
+        Assert.Single(keyed.Requests);
+    }
+
+    [Fact]
+    public async Task AnAllowedKeyCoversOnlyItsOwnModelSoAChangedModelAsksAgain()
     {
         var ct = TestContext.Current.CancellationToken;
         var project = FiveQuestions();
@@ -1812,15 +1850,18 @@ public sealed class AgentChatTests
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         var learnings = (ILearningsChat)chat;
         AgentSkillDraftRow? Draft() => chat.Turns.Single(row => row.Turn.Request.Text == "First attempt").SkillDraft;
+        var model = chat.Turns.Single(row => row.Turn.Request.Text == "First attempt").Turn.Model;
         // Allowed for this agent: a learning and a skill draft on it need no new approval.
-        Assert.True(learnings.KeyApproved(ConnectorId.Anthropic));
+        Assert.True(learnings.KeyApproved(learnings.RequestBinding("anthropic", model)));
         Assert.NotEqual(AgentSkillDraft.KeyApprovalReason, Draft()?.Reason);
 
-        // Idle, the model changes in Settings: that's another agent, so the chat, a learning and a skill draft ask again.
+        // Idle, the model changes in Settings: that's another agent, so the chat and a learning on the new model ask again.
+        // A draft from the turn on the allowed model still sends to that model (#112), which this thread allowed.
         choice.Model = "fixture-two";
         chat.Refresh();
-        Assert.False(learnings.KeyApproved(ConnectorId.Anthropic));
-        Assert.Equal(AgentSkillDraft.KeyApprovalReason, Draft()?.Reason);
+        Assert.False(learnings.KeyApproved(learnings.RequestBinding("anthropic", "fixture-two")));
+        Assert.True(learnings.KeyApproved(learnings.RequestBinding("anthropic", model)));
+        Assert.NotEqual(AgentSkillDraft.KeyApprovalReason, Draft()?.Reason);
         await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.IsType<AgentChatApproval>(chat.Approval);
         Assert.Single(keyed.Requests);

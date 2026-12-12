@@ -83,10 +83,19 @@ internal sealed partial class AgentChatViewModel
         ? "On send: one small marked frame goes to this connector if it accepts images. Otherwise, only the time and coordinates go."
         : "On send: only the mark’s time and coordinates go to this connector.";
 
-    /// <summary>Spending approval for a learning or a skill draft on <paramref name="connector"/> (#112): it runs on the agent
-    /// the chat shows, so it is approved only when that agent is this connector and the thread allowed that binding.</summary>
-    internal bool KeyApproved(ConnectorId connector) =>
-        GateBinding is { } gate && gate.ConnectorId == connector && session?.IsApproved(gate) == true;
+    /// <summary>Spending approval for a learning or a skill draft (#112): whether the thread allowed the binding it really
+    /// sends to.</summary>
+    internal bool KeyApproved(AgentChatBinding? binding) => binding is not null && session?.IsApproved(binding) == true;
+
+    /// <summary>The binding a learning or a skill draft from a turn on <paramref name="wireId"/> and <paramref name="model"/>
+    /// sends to (#112): the connector it goes through (<see cref="RequestConnector"/>) with that turn's model, never just the
+    /// model the chat shows. Null when that connector isn't the chat's, so it asks for approval.</summary>
+    internal AgentChatBinding? RequestBinding(string wireId, string model) =>
+        GateBinding is { } gate && Enum.TryParse<ConnectorId>(wireId.Replace("-", ""), true, out var id) && id == gate.ConnectorId
+            ? gate with { Model = model, EstimatedUSD = Estimate(model) } : null;
+
+    /// <summary>The per-reply estimate a binding on <paramref name="model"/> carries.</summary>
+    internal static (decimal Minimum, decimal Maximum)? Estimate(string model) => model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
 
     /// <summary>The connector a learning or a skill draft on <paramref name="wireId"/> sends through: the pinned one while
     /// busy, or null for Settings' connector while idle, so it is the binding its approval was checked for (#112).</summary>
