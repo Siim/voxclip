@@ -25,12 +25,12 @@ enum ProjectMigrations {
         return project.media.spokenSources != nil ? spokenSourcesVersion : 1
     }
 
-    /// Whether the project holds a v10 field: a queued chat turn (#112), a change row naming its clip or previous label or
+    /// Whether the project holds a v10 field: a queued or waiting chat turn (#112), a change row naming its clip or previous label or
     /// carrying the creator's decision stamp (#113), a turn aimed at a picture mark or any aim with a mark's shape or source
     /// time (a file another producer wrote may leave them on a clip aim), or a marked region on footage or a motion cue.
     static func usesAgentFields(_ project: Project) -> Bool {
         project.agentThread?.turns.contains(where: { turn in
-            turn.state == .queued || turn.request.aim.map(hasMarkFields) == true
+            turn.state == .queued || turn.continuation != nil || turn.request.aim.map(hasMarkFields) == true
                 || turn.changes.contains { $0.clipId != nil || $0.previousLabel != nil || $0.decidedAt != nil }
         }) == true ||
             project.media.footage.contains(where: { $0.region != nil }) || project.motionCues.contains(where: { $0.region != nil })

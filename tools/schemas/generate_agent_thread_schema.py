@@ -51,10 +51,11 @@ def populate(schema):
     defs = schema['$defs']
     defs['agentThread'] = obj({'id': identifier, 'mode': choice('propose', 'claude', 'askFirst'),
                                'turns': arr(ref('agentTurn'), maxItems=200)})
+    request = obj({'text': text, 'context': arr(ref('agentContext'))},
+                  {'aim': ref('agentAim'), 'skill': obj({'name': text, 'text': text}), 'styleKit': ref('styleKit')})
     defs['agentTurn'] = obj({
         'id': identifier, 'kind': choice('agent', 'run', 'outside'), 'createdAt': ref('timestamp'),
-        'request': obj({'text': text, 'context': arr(ref('agentContext'))},
-                       {'aim': ref('agentAim'), 'skill': obj({'name': text, 'text': text}), 'styleKit': ref('styleKit')}),
+        'request': request,
         'connector': text, 'model': text, 'summary': {**text, 'maxLength': 600},
         'steps': arr(obj({'tool': text, 'ok': boolean, 'digest': text, 'ms': integer}), maxItems=24),
         'state': choice('queued', 'running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),
@@ -62,7 +63,10 @@ def populate(schema):
     }, {'completedAt': ref('timestamp'), 'revisionOf': nullable(text),
         'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
         'proposedClips': arr(obj({'id': identifier, 'number': positive, 'title': text}, {'wasKept': boolean})),
-        'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
+        'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24),
+        'continuation': {**obj({}, {'answer': request}),
+                         'description': 'Schema v10 and later (#112): the turn waits for the thread\'s spending approval '
+                                        'and resumes after Allow, with the answer to its question when it has one.'}})
     unit = {'type': 'number', 'minimum': 0, 'maximum': 1}
     size = {**unit, 'minimum': 0.01}
     defs['frameMark'] = {'oneOf': [
@@ -105,7 +109,7 @@ def populate(schema):
     })
     defs['agentEvent'] = obj({'kind': choice('hand', 'keep', 'undo', 'redo', 'bought'), 'undoName': text,
                               'target': text, 'at': ref('timestamp')}, {'patch': nullable(patch)})
-    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Optional in schema v8 and later. Queued turns require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
+    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Optional in schema v8 and later. Queued turns and continuations require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
     seconds = {'type': 'number', 'minimum': 0}
     defs['recordingNote'] = obj({'id': identifier, 'recordingKey': identifier, 'seconds': seconds,
                                  'text': identifier, 'spoken': boolean, 'createdAt': ref('timestamp')},
@@ -128,10 +132,10 @@ def populate(schema):
     without_region = {'items': {'not': {'required': ['region']}}}
     change_fields = {'not': {'anyOf': [{'required': ['clipId']}, {'required': ['previousLabel']}, {'required': ['decidedAt']}]}}
     agent_fields_rule = {
-        '$comment': 'Change-row clips (ADR-R60), change-row decision stamps (#113), picture marks (ADR-R61) and queued turns (#112) need v10.',
+        '$comment': 'Change-row clips (ADR-R60), change-row decision stamps (#113), picture marks (ADR-R61), queued turns and waiting continuations (#112) need v10.',
         'if': {'properties': {'schemaVersion': {'maximum': 9}}},
         'then': {'properties': {
-            'agentThread': {'properties': {'turns': {'items': {'properties': {
+            'agentThread': {'properties': {'turns': {'items': {'not': {'required': ['continuation']}, 'properties': {
                 'state': {'not': {'const': 'queued'}},
                 'request': {'properties': {
                     'aim': {'not': {'required': ['kind'], 'properties': {'kind': {'const': 'mark'}}}}}},

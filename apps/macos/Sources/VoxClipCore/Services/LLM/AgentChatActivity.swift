@@ -58,17 +58,23 @@ public struct AgentChatActivity: Equatable, Sendable {
     }
 
     public struct QueuedTurn: Equatable, Sendable, Identifiable {
+        /// Why a waiting request can't start while the thread needs spending approval (#112): the banner is open, or the
+        /// creator chose Not Now and the row offers its own Allow.
+        public enum Approval: Equatable, Sendable { case waiting, notNow }
+
         public let id: String
         public let request: AgentTurn.Request
         public let scope: AgentChatScope
         public let placement: AgentChatScheduler.Placement
+        public let approval: Approval?
 
         public init(id: String, request: AgentTurn.Request, scope: AgentChatScope,
-                    placement: AgentChatScheduler.Placement) {
+                    placement: AgentChatScheduler.Placement, approval: Approval? = nil) {
             self.id = id
             self.request = request
             self.scope = scope
             self.placement = placement
+            self.approval = approval
         }
     }
 
@@ -78,12 +84,16 @@ public struct AgentChatActivity: Equatable, Sendable {
         public let requestID: String
         public let scope: AgentChatScope
         public let question: AgentChatSession.Question
+        /// The answer the creator gave, back in the question after its check failed or was cancelled.
+        public let draftAnswer: AgentTurn.Request?
 
-        public init(turnID: String, requestID: String, scope: AgentChatScope, question: AgentChatSession.Question) {
+        public init(turnID: String, requestID: String, scope: AgentChatScope, question: AgentChatSession.Question,
+                    draftAnswer: AgentTurn.Request? = nil) {
             self.turnID = turnID
             self.requestID = requestID
             self.scope = scope
             self.question = question
+            self.draftAnswer = draftAnswer
         }
     }
 
@@ -100,11 +110,18 @@ public struct AgentChatActivity: Equatable, Sendable {
     public let pausedQuestions: [PausedQuestion]
     /// Requests Stop all cancels: the running turns and those still checking their connector (spec/agent-chat-activity.md).
     public let stoppableRequestCount: Int
+    /// The inline spending-approval banner (#112): the thread is unapproved, a check found metered billing, at least one
+    /// request waits for approval, and the creator hasn't chosen Not Now.
+    public let approvalBanner: AgentChatApproval?
+    /// The approval the thread needs while requests wait for it, banner shown or not; each waiting row's Allow answers it.
+    public let neededApproval: AgentChatApproval?
 
     init(state: AgentChatSession.Status, turnID: String?, startedAt: Date?, endedAt: Date?, activeStep: Step?,
          finishedSteps: [FinishedStep], workers: [Worker], thoughtSummary: String = "",
          runningTurns: [RunningTurn] = [], queuedTurns: [QueuedTurn] = [], pausedQuestions: [PausedQuestion] = [],
-         stoppableRequestCount: Int = 0) {
+         stoppableRequestCount: Int = 0, approvalBanner: AgentChatApproval? = nil, neededApproval: AgentChatApproval? = nil) {
+        self.approvalBanner = approvalBanner
+        self.neededApproval = neededApproval
         self.state = state
         self.turnID = turnID
         self.startedAt = startedAt

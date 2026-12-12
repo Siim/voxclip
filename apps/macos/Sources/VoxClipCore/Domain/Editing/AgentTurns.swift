@@ -110,6 +110,34 @@ public enum AgentTurns {
         return try finish(project, thread, pinned: pinned)
     }
 
+    /// The requests waiting to start or resume, in queue order: turns waiting for spending approval, then queued requests
+    /// (#112). Each shows in Up next and can be removed.
+    public static func waitingTurns(in project: Project) -> [AgentTurn] {
+        let turns = project.agentThread?.turns ?? []
+        return turns.filter { $0.continuation != nil && $0.state != .queued } + turns.filter { $0.state == .queued }
+    }
+
+    /// Saves or clears a started turn's wait for spending approval (#112). A queued request needs none: its row already waits.
+    public static func setContinuation(_ project: Project, turnId: String, _ continuation: AgentTurn.Continuation?,
+                                       pinned: Set<String> = []) throws -> Project {
+        var thread = try thread(in: project)
+        let index = try index(of: turnId, in: thread)
+        guard thread.turns[index].state != .queued else { throw Refusal.notPending }
+        thread.turns[index].continuation = continuation
+        return try finish(project, thread, pinned: pinned)
+    }
+
+    /// Removes a waiting request (#112). A queued request's row goes; a turn waiting for spending approval ends as stopped,
+    /// keeping its transcript and changes, and no longer holds its row.
+    public static func removeWaiting(_ project: Project, turnId: String, pinned: Set<String> = []) throws -> Project {
+        guard var thread = project.agentThread, let index = thread.turns.firstIndex(where: { $0.id == turnId }) else { return project }
+        if thread.turns[index].state == .queued { return try removeQueued(project, turnId: turnId, pinned: pinned) }
+        guard thread.turns[index].continuation != nil else { return project }
+        thread.turns[index].continuation = nil
+        if thread.turns[index].state == .running { thread.turns[index].state = .stopped }
+        return try finish(project, thread, pinned: pinned)
+    }
+
     /// Removes a turn that started but did nothing yet (no changes, offers or events), as when a CLI
     /// couldn't reach VoxClip's tools. Any other turn stays.
     public static func removeUnstarted(_ project: Project, turnId: String, pinned: Set<String> = []) throws -> Project {
@@ -234,7 +262,10 @@ public enum AgentTurns {
     public static func recoveringAfterRelaunch(_ project: Project) -> Project {
         var project = project
         guard var thread = project.agentThread else { return project }
-        for index in thread.turns.indices where thread.turns[index].state == .running { thread.turns[index].state = .stopped }
+        // A turn waiting for spending approval resumes from the queue (#112); any other running turn stopped with the app.
+        for index in thread.turns.indices where thread.turns[index].state == .running && thread.turns[index].continuation == nil {
+            thread.turns[index].state = .stopped
+        }
         project.agentThread = thread
         return project
     }
@@ -544,6 +575,8 @@ public enum AgentTurns {
                                decidedAt: Date? = nil) throws -> Project {
         var thread = source
         stampDecisions(&thread, before: project.agentThread, at: decidedAt)
+        // A turn waiting for spending approval stays whole until it resumes or is removed (#112).
+        let pinned = pinned.union(thread.turns.filter { $0.continuation != nil }.map(\.id))
         func retained(_ turn: AgentTurn) -> Bool {
             turn.isPending || turn.state == .running || turn.state == .queued || pinned.contains(turn.id)
         }

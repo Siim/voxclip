@@ -348,7 +348,13 @@
             "Caption style is installed"
           ]
         },
-        "events": []
+        "events": [],
+        "continuation": {
+          "answer": {
+            "text": "Yes, keep the closer corner",
+            "context": []
+          }
+        }
       },
       {
         "id": "t2",

@@ -608,6 +608,65 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task MarkCutWhileTheRequestIsBuiltIsCheckedAgainBeforeItGoesOut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var later = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        // Two steers mark frames of the same clip: an earlier one (source 6.0 s, in the word that starts it) and the fixture's.
+        var earlier = later with { Text = "And this.", Aim = later.Aim! with { Seconds = later.Aim.Seconds - 0.5, SourceSeconds = 6.0 } };
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Which part should I blur?"), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        void StartAt(string wordId)
+        {
+            var project = session.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = wordId } : clip).ToArray() } });
+        }
+        var frames = 0;
+        session.MarkedFrame = (_, _) =>
+        {
+            // The earlier frame is trimmed out while its picture decodes, after its own check.
+            if (++frames == 1) StartAt("w11");
+            return Task.FromResult<LlmImage?>(new($"Marked {frames}", "image/jpeg", [255, 216, 255, 217], 320, 180));
+        };
+        var cuts = 0;
+        // Hearing about that cut while the request is built, the creator trims the later marked frame too.
+        session.MarkCut = () =>
+        {
+            if (++cuts == 1) StartAt(fixture["cut"]!["startWordId"]!.GetValue<string>());
+        };
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(earlier, Cancellation);
+            await session.SteerAsync(later, Cancellation);
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Equal(2, frames);
+        Assert.Empty(connector.Requests[1].Images);
+        Assert.DoesNotContain("\"kind\":\"mark\"", connector.Requests[1].Instruction);
+        Assert.DoesNotContain("\"sourceSeconds\"", connector.Requests[1].Instruction);
+        Assert.Equal(2, cuts);
+    }
+
+    [Fact]
     public async Task MarkCutDuringANetworkRetryIsDroppedFromTheRetry()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;

@@ -89,6 +89,16 @@ import VoxClipTestSupport
             }
         }
 
+        /// Waits for the gate, failing rather than hanging: false when it didn't open within `limit`.
+        func wait(upTo limit: Duration) async -> Bool {
+            let deadline = ContinuousClock.now + limit
+            while !state.withLock({ $0.opened }) {
+                guard ContinuousClock.now < deadline else { return false }
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            return true
+        }
+
         func open() {
             let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
                 s.opened = true
@@ -1060,7 +1070,7 @@ import VoxClipTestSupport
         })
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
-        await enteredFirst.wait()
+        try #require(await enteredFirst.wait(upTo: .seconds(10)), "Clip 1 never reached its connector")
         await session.send(.init(text: "Clip one follow-up", aim: .clip(fixture.clip1)))
         await connector.setAuthMethod("api_key")
         await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
@@ -1095,7 +1105,7 @@ import VoxClipTestSupport
         #expect(log.all.count == 3)
     }
 
-    @Test func decliningSpendDropsTheRequestThatAskedAndKeepsTheRestQueued() async throws {
+    @Test func notNowKeepsEveryWaitingRequestAndAllowStillRunsThem() async throws {
         let (session, log) = try await approvalPendingWhenClipOneFinishes()
         guard case .approvalRequired(let approval) = session.status else {
             Issue.record("Expected spending approval after clip one, got \(session.status)")
@@ -1103,12 +1113,22 @@ import VoxClipTestSupport
         }
         await session.respond(to: approval, allow: false)
 
-        #expect(session.queuedRequests.map(\.request.text) == ["Clip one follow-up"])
-        let turns = session.project.agentThread?.turns ?? []
-        #expect(turns.filter { $0.state == .queued }.map(\.request.text) == ["Clip one follow-up"])
-        #expect(!turns.contains { $0.request.text == "Tighten clip two" })
+        // Not Now closes the banner and drops nothing: both requests wait, saved, for the thread's approval.
+        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip two", "Clip one follow-up"])
+        let waiting = session.project.agentThread?.turns ?? []
+        #expect(waiting.filter { $0.state == .queued }.map(\.request.text).sorted() == ["Clip one follow-up", "Tighten clip two"])
+        if case .approvalRequired = session.status { Issue.record("Not Now left the banner open") }
         #expect(!session.isRunning)
         #expect(log.all.count == 1)
+
+        // A waiting row's Allow answers the same thread approval.
+        await session.respond(to: approval, allow: true)
+        await session.waitUntilIdle()
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(turns.contains { $0.request.text == "Clip one follow-up" && $0.state == .kept })
+        #expect(turns.contains { $0.request.text == "Tighten clip two" && $0.state == .kept })
+        #expect(session.queuedRequests.isEmpty)
+        #expect(log.all.count == 3)
     }
 
     /// Clip 1 waits on a question while Clip 2's first reply is held at a gate. Every instruction sent is logged.
@@ -1372,30 +1392,30 @@ import VoxClipTestSupport
         #expect(log.all.filter { $0.contains("Plan clip one") }.count == 2)
     }
 
-    @Test func aResumeWhoseRowWasEvictedBeforeItStartsIsRefused() async throws {
+    @Test func aResumeWaitingForApprovalKeepsItsRowWhenTheChatFillsUp() async throws {
         let log = CallLog()
-        let (session, connector, stoppedID, _, clip3) = try await fullChatWithAResumableStop(gate: StatusGate(), log: log,
-                                                                                            clip3Entered: AsyncGate())
-        // The CLI now bills a key, so Resume stops at the spending approval card.
+        let (session, connector, stoppedID, keptID, clip3) = try await fullChatWithAResumableStop(gate: StatusGate(), log: log,
+                                                                                                 clip3Entered: AsyncGate())
+        // The CLI now bills a key, so Resume waits for the thread's spending approval.
         await connector.setAuthMethod("api_key")
         await session.resume()
         guard case .approvalRequired(let approval) = session.status else {
             Issue.record("Expected spending approval on Resume, got \(session.status)")
             return
         }
-        // A request sent while the card is up is saved as queued, and its row evicts the stopped one.
-        await session.send(.init(text: "Trim clip three", aim: .clip(clip3)))
-        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.id == stoppedID })
+        #expect(session.queuedRequests.map(\.request.text) == ["Plan clip one"])
+        // A request sent now is saved too; the oldest row that isn't held gives way, never the waiting Resume.
+        #expect(await session.send(.init(text: "Trim clip three", aim: .clip(clip3))) == nil)
+        let saved = session.project.agentThread?.turns ?? []
+        #expect(saved.contains { $0.id == stoppedID })
+        #expect(!saved.contains { $0.id == keptID })
 
         await session.respond(to: approval, allow: true)
         await session.waitUntilIdle()
+        #expect(log.all.filter { $0.contains("Plan clip one") }.count == 2)
         let turns = session.project.agentThread?.turns ?? []
-        #expect(!turns.contains { $0.id == stoppedID || $0.request.text == "Plan clip one" })
-        #expect(log.all.filter { $0.contains("Plan clip one") }.count == 1)
         #expect(turns.contains { $0.request.text == "Trim clip three" && $0.state == .kept })
-        let refused = session.takeRefusedRequests()
-        #expect(refused.map(\.request.text) == ["Plan clip one"])
-        #expect(refused.map(\.reason) == [AgentChatSession.staleResumeReason])
+        #expect(session.takeRefusedRequests().isEmpty)
     }
 
     @Test func sendWithCancellationAlreadyRequestedNeverStartsAParallelTurn() async throws {
@@ -1537,9 +1557,9 @@ import VoxClipTestSupport
 
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
-        await firstChecking.wait()
+        try #require(await firstChecking.wait(upTo: .seconds(10)), "Clip 1's check never started")
         await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
-        await secondChecking.wait()
+        try #require(await secondChecking.wait(upTo: .seconds(10)), "Clip 2's check never started")
         releaseFirst.open()
         await first.value
         guard case .approvalRequired(let approval) = session.status else {
@@ -1560,7 +1580,7 @@ import VoxClipTestSupport
         #expect(turns.contains { $0.request.text == "Tighten clip two" && $0.state == .kept })
         #expect(session.queuedRequests.isEmpty)
     }
-    @Test func decliningOverlappingChecksDropsOnlyTheRequestThatOpenedTheCard() async throws {
+    @Test func overlappingChecksWaitForOneThreadApprovalAndNotNowDropsNeither() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
         let firstChecking = AsyncGate()
@@ -1569,11 +1589,13 @@ import VoxClipTestSupport
         let releaseSecond = AsyncGate()
         let probeCalls = Mutex(0)
         let log = CallLog()
-        let done = reply("Clip two done.")
-        let connector = ScriptedConnector(id: .anthropic, script: [{ request, model in
-            log.add(Self.currentMessage(in: request.instruction))
-            return RawCompletion(object: done, model: model, stop: .complete)
-        }], availability: {
+        let done = reply("Done.")
+        let connector = ScriptedConnector(id: .anthropic, script: (0..<2).map { _ in
+            { request, model in
+                log.add(Self.currentMessage(in: request.instruction))
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        }, availability: {
             let count = probeCalls.withLock { n -> Int in n += 1; return n }
             if count == 1 {
                 firstChecking.open()
@@ -1588,47 +1610,38 @@ import VoxClipTestSupport
 
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
-        await firstChecking.wait()
+        try #require(await firstChecking.wait(upTo: .seconds(10)), "Clip 1's check never started")
         await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
-        await secondChecking.wait()
+        try #require(await secondChecking.wait(upTo: .seconds(10)), "Clip 2's check never started")
         releaseFirst.open()
         await first.value
         guard case .approvalRequired(let approval) = session.status else {
-            Issue.record("Expected the first clip to ask for spending approval, got \(session.status)")
+            Issue.record("Expected the thread to need spending approval, got \(session.status)")
             releaseSecond.open()
             return
         }
-        // The second check returns while the card is open: it waits behind the card without joining it.
+        // The second check returns while the banner is open: it waits for the same approval.
         releaseSecond.open()
         let checked = ContinuousClock.now + .seconds(5)
         while session.isRunning && ContinuousClock.now < checked { try await Task.sleep(for: .milliseconds(5)) }
         #expect(session.queuedRequests.map(\.request.text).sorted() == ["Tighten clip one", "Tighten clip two"])
 
         await session.respond(to: approval, allow: false)
-        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip two"])
+        #expect(session.queuedRequests.map(\.request.text).sorted() == ["Tighten clip one", "Tighten clip two"])
         let turns = session.project.agentThread?.turns ?? []
-        #expect(turns.filter { $0.state == .queued }.map(\.request.text) == ["Tighten clip two"])
-        #expect(!turns.contains { $0.request.text == "Tighten clip one" })
+        #expect(turns.filter { $0.state == .queued }.map(\.request.text).sorted() == ["Tighten clip one", "Tighten clip two"])
         #expect(log.all.isEmpty)
 
-        // Promoted, it checks again and asks on its own card.
-        session.resumeQueued()
-        let asked = ContinuousClock.now + .seconds(5)
-        while session.isRunning && ContinuousClock.now < asked { try await Task.sleep(for: .milliseconds(5)) }
-        guard case .approvalRequired(let second) = session.status else {
-            Issue.record("Expected the second clip to ask again, got \(session.status)")
-            return
-        }
-        await session.respond(to: second, allow: true)
+        await session.respond(to: approval, allow: true)
         await session.waitUntilIdle()
-        #expect(session.project.agentThread?.turns.contains { $0.request.text == "Tighten clip two" && $0.state == .kept } == true)
-        #expect(log.all.count == 1)
+        let finished = session.project.agentThread?.turns ?? []
+        #expect(finished.filter { $0.state == .kept }.map(\.request.text).sorted() == ["Tighten clip one", "Tighten clip two"])
+        #expect(log.all.count == 2)
     }
 
-    @Test func decliningLeavesAnotherClipsAnswerWhoseCheckIsStillRunning() async throws {
+    @Test func anAnswerTypedWhileTheThreadNeedsApprovalWaitsInItsRowUntilAllow() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
-        let gate = StatusGate()
         let log = CallLog()
         let asking = reply("One question first.", question: .object(["text": .string("Should I trim?"),
                                                                      "answers": .array([.string("Yes"), .string("No")])]))
@@ -1637,35 +1650,84 @@ import VoxClipTestSupport
             { request, model in
                 log.add(request.instruction)
                 let answered = request.instruction.contains("Yes, trim the pause")
+                    || Self.currentMessage(in: request.instruction).contains("Tighten clip one")
                 return RawCompletion(object: answered ? trimmed : asking, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        // Clip 3 asks on a CLI seat; then the seat becomes an API key and Clip 1's check finds metered billing.
+        await session.send(.init(text: "Ask about clip three", aim: .clip(fixture.clip3)))
+        let question = try #require(session.openQuestions.first)
+        await connector.setAuthMethod("api_key")
+        await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1)))
+        guard case .approvalRequired(let approval) = session.status else {
+            Issue.record("Expected the thread to need spending approval, got \(session.status)")
+            return
+        }
+        // Even back on the plan, nothing new starts until Allow: the answer waits in Clip 3's row, keeping its slot.
+        await connector.setAuthMethod("plan")
+        await session.answer(turnID: question.turnID, answer: .init(text: "Yes, trim the pause"))
+        #expect(session.openQuestions.isEmpty)
+        #expect(answerIndex(log) == nil)
+        #expect(session.queuedRequests.map(\.request.text) == ["Yes, trim the pause", "Tighten clip one"])
+
+        await session.respond(to: approval, allow: true)
+        await session.waitUntilIdle()
+        #expect(answerIndex(log) != nil)
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(turns.first { $0.id == question.turnID }?.state == .kept)
+        #expect(turns.contains { $0.request.text == "Tighten clip one" && $0.state == .kept })
+    }
+
+    @Test func aStoppedAnswerCheckReopensItsQuestionAndLeavesNothingRunning() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let gate = StatusGate()
+        let log = CallLog()
+        let asking = reply("One question first.", question: .object(["text": .string("Should I trim?"),
+                                                                     "answers": .array([.string("Yes"), .string("No")])]))
+        let connector = ScriptedConnector(script: (0..<2).map { _ in
+            { request, model in
+                log.add(request.instruction)
+                return RawCompletion(object: asking, model: model, stop: .complete)
             }
         }, availability: {
             await gate.check()
             return .ready
         })
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
-        // Clip 3 asks on a CLI seat; then the seat becomes an API key and Clip 1's check opens the card.
         await session.send(.init(text: "Ask about clip three", aim: .clip(fixture.clip3)))
         let question = try #require(session.openQuestions.first)
-        await connector.setAuthMethod("api_key")
-        await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1)))
-        guard case .approvalRequired(let approval) = session.status else {
-            Issue.record("Expected Clip 1 to ask for spending approval, got \(session.status)")
-            return
-        }
-        // The seat is back on the plan: Clip 3's answer needs no card, and its check is still running when Decline lands.
-        await connector.setAuthMethod("plan")
         gate.arm()
         let answering = Task { await session.answer(turnID: question.turnID, answer: .init(text: "Yes, trim the pause")) }
-        await gate.entered.wait()
-        await session.respond(to: approval, allow: false)
+        try #require(await gate.entered.wait(upTo: .seconds(10)), "The answer's check never started")
+        session.stop()
         gate.release.open()
         await answering.value
         await session.waitUntilIdle()
 
-        #expect(log.all.contains { $0.contains("Yes, trim the pause") })
-        let turns = session.project.agentThread?.turns ?? []
-        #expect(turns.first { $0.id == question.turnID }?.state == .kept)
-        #expect(!turns.contains { $0.request.text == "Tighten clip one" })
+        #expect(session.openQuestions.map(\.turnID) == [question.turnID])
+        #expect(!session.isRunning)
+        #expect(answerIndex(log) == nil)
     }
+
+    @Test func aFullChatRefusesANewRequestOnItsOwnLineEvenWithAFreeSlot() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...200).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "ollama", model: "fixture", state: .pending)
+        })
+        let connector = ScriptedConnector(id: .ollama, authMethod: nil, replies: [reply("Done.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let request = AgentTurn.Request(text: "Tighten clip one", aim: .clip(fixture.clip1))
+
+        await session.send(request)
+        await session.waitUntilIdle()
+        #expect(session.takeRefusedRequests() == [.init(request: request, reason: AgentChatSession.chatFullReason)])
+        #expect(await connector.requests.isEmpty)
+        #expect(session.project.agentThread?.turns.count == 200)
+        if case .failed(let reason) = session.status { Issue.record("The refusal showed as a failed turn: \(reason)") }
+    }
+
 }

@@ -214,7 +214,7 @@
     },
     "agentThread": {
       "$ref": "#/$defs/agentThread",
-      "description": "Optional in schema v8 and later. Queued turns require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap."
+      "description": "Optional in schema v8 and later. Queued turns and continuations require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap."
     },
     "notes": {
       "type": "array",
@@ -747,7 +747,7 @@
       }
     },
     {
-      "$comment": "Change-row clips (ADR-R60), change-row decision stamps (#113), picture marks (ADR-R61) and queued turns (#112) need v10.",
+      "$comment": "Change-row clips (ADR-R60), change-row decision stamps (#113), picture marks (ADR-R61), queued turns and waiting continuations (#112) need v10.",
       "if": {
         "properties": {
           "schemaVersion": {
@@ -761,6 +761,11 @@
             "properties": {
               "turns": {
                 "items": {
+                  "not": {
+                    "required": [
+                      "continuation"
+                    ]
+                  },
                   "properties": {
                     "state": {
                       "not": {
@@ -5958,6 +5963,55 @@
           },
           "minItems": 1,
           "maxItems": 24
+        },
+        "continuation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "answer": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "text",
+                "context"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "context": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/agentContext"
+                  }
+                },
+                "aim": {
+                  "$ref": "#/$defs/agentAim"
+                },
+                "skill": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "text"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "styleKit": {
+                  "$ref": "#/$defs/styleKit"
+                }
+              }
+            }
+          },
+          "description": "Schema v10 and later (#112): the turn waits for the thread's spending approval and resumes after Allow, with the answer to its question when it has one."
         }
       }
     },

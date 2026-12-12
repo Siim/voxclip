@@ -65,7 +65,7 @@ take_cases = {case["id"]: case["recordings"] for case in
 thread = json.loads((ROOT / "agent-chat/pending-turn.voxclip").read_text())["agentThread"]
 track = json.loads((ROOT / "music/music-project.voxclip").read_text())["music"][0]
 
-# The v10 step (ADR-R60, ADR-R61, #113's decidedAt, #112's queued turns): a project holding every field older builds refuse, plus v9 recording notes
+# The v10 step (ADR-R60, ADR-R61, #113's decidedAt, #112's queued and waiting turns): a project holding every field older builds refuse, plus v9 recording notes
 # (ADR-R59). Each case keeps some of them; the rest are removed by JSON pointer. The writer picks the lowest version the kept fields need: 10 with
 # any v10 field, 9 with notes alone and the v8 frame otherwise. A file at an older version reads only when that is enough.
 v10 = deepcopy(json.loads((ROOT / "recordings/two-recordings.voxclip").read_text()))
@@ -90,8 +90,11 @@ v10["notes"] = [dict(id="note-mark", recordingKey=v10_key, seconds=0.3, text="Tr
 v10["agentThread"]["turns"].append(dict(
     id="t2", kind="agent", createdAt="2026-11-27T14:13:00Z", request=dict(text="Then tighten the intro", context=[]),
     connector="claude-code", model="default", summary="", steps=[], state="queued", changes=[], offers=[], events=[]))
+# The first turn's question was answered while the thread needed spending approval (#112): it waits with its answer.
+v10["agentThread"]["turns"][0]["continuation"] = dict(answer=dict(text="Yes, keep the closer corner", context=[]))
 write(ROOT / "agent-chat/v10-project.voxclip", v10)
 noncanonical = deepcopy(v10)
+del noncanonical["agentThread"]["turns"][0]["continuation"]
 del noncanonical["agentThread"]["turns"][1]
 del noncanonical["notes"]
 del noncanonical["media"]["footage"][0]["region"]
@@ -103,7 +106,8 @@ noncanonical["agentThread"]["turns"][0]["request"]["aim"] = dict(
 write(ROOT / "agent-chat/v10-noncanonical.json", noncanonical)
 v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/media/footage/0/region",
                   motionCueRegion="/motionCues/0/region", changeClip="/agentThread/turns/0/changes/0/clipId",
-                  changeDecided="/agentThread/turns/0/changes/0/decidedAt", queuedTurn="/agentThread/turns/1", notes="/notes")
+                  changeDecided="/agentThread/turns/0/changes/0/decidedAt", queuedTurn="/agentThread/turns/1",
+                  waitingTurn="/agentThread/turns/0/continuation", notes="/notes")
 write(ROOT / "agent-chat/v10-cases.json", dict(
     project="agent-chat/v10-project.voxclip", version=10, previous=9, fields=v10_fields,
     cases=[dict(name=name, keep=keep, writes=10 if set(keep) - {"notes"} else 9 if keep else 8) for name, keep in [
@@ -116,6 +120,7 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         ("a change row's clip", ["changeClip"]),
         ("a change row's decidedAt only", ["changeDecided"]),
         ("a queued turn only", ["queuedTurn"]),
+        ("a turn waiting for approval only", ["waitingTurn"]),
         ("no v10 field", []),
     ]],
     # A file another producer wrote: a clip aim left with a mark's source time or shape, and no other v10 field. Either one

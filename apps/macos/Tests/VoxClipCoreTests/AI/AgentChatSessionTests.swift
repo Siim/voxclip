@@ -434,6 +434,34 @@ import VoxClipTestSupport
         #expect(cuts == 1)
     }
 
+    @Test func markCutWhileTheRequestIsBuiltIsCheckedAgainBeforeItGoesOut() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let connector = ScriptedConnector(replies: [reply("Which part should I blur?")])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        var trimmed = session.project
+        let index = try #require(trimmed.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        trimmed.edits.clips[index].startWordId = replay.cut.startWordId
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        // The frame decodes and passes its check; the creator trims it out while the request digest is being built.
+        session.markedFrame = { [weak session] _ in
+            Task { @MainActor in session?.updateProject(trimmed) }
+            return image
+        }
+        var cuts = 0
+        session.onMarkCut = { cuts += 1 }
+
+        await session.send(replay.request)
+        let requests = await connector.requests
+        #expect(requests.count == 1, "Chat stopped at \(session.status)")
+        #expect(requests.first?.images.isEmpty == true)
+        #expect(requests.first?.instruction.contains("\"kind\":\"mark\"") == false)
+        #expect(requests.first?.instruction.contains("\"sourceSeconds\"") == false)
+        #expect(cuts == 1)
+    }
+
     @Test func markWhoseFrameWasCutIsDroppedAndNoImageGoesOut() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
