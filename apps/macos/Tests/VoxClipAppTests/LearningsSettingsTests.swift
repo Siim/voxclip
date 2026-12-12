@@ -493,6 +493,8 @@ import VoxClipTestSupport
         let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue, connector: connector)
         defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
         fixture.app.set("llm.connector", .string(connector.id.rawValue))
+        // The chat runs on the learning's own model, so one Allow covers both (#112).
+        fixture.app.set("llm.model.claude-code", .string(fixture.learning.model))
         let chat = fixture.chat
         await chat.send("Tighten the open clip")
         guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected key approval, got \(chat.status) \(chat.disabledReason ?? "-")"); return }
@@ -510,6 +512,37 @@ import VoxClipTestSupport
         #expect(chat.skillDraftReason(for: turn) == AgentSkillDraft.keyApprovalReason)
         await chat.send("Trim the pause")
         guard case .approvalRequired = chat.status else { Issue.record("Expected key approval again"); return }
+        #expect(await connector.requests.count == 1)
+    }
+
+    @Test func aPricedDraftOrLearningFromAnotherModelsTurnAsksForThatModelAndSendsNothing() async throws {
+        let done: JSONValue = .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+        let connector = ScriptedConnector(authMethod: CLISignIn.apiKey.rawValue, replies: [done])
+        // The learning and the saved turn t1 ran on model X ("default"); the chat now runs on Y.
+        let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue, connector: connector, model: "default")
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.app.set("llm.connector", .string(connector.id.rawValue))
+        fixture.app.set("llm.model.claude-code", .string("model-y"))
+        let chat = fixture.chat
+        await chat.send("Tighten the open clip")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected key approval, got \(chat.status)"); return }
+        await chat.respond(approval, allow: true)
+        await chat.waitUntilIdle()
+        #expect(chat.keyApproved(chat.requestBinding(for: connector.id.rawValue, model: "model-y")))
+        let onX = try #require(chat.turns.first { $0.id == "t1" })
+        #expect(onX.model == "default")
+
+        // Allow was for Y (#112). A learning or a skill draft from an X turn sends to X, so each asks for X's approval first.
+        #expect(fixture.app.learnings.approveReason(fixture.learning) == AgentSkillDraft.keyApprovalReason)
+        #expect(chat.skillDraftReason(for: onX) == AgentSkillDraft.keyApprovalReason)
+        #expect(fixture.app.learnings.approve(fixture.learning) == nil)
+        #expect(chat.prepareSkillDraft(onX) == nil)
+        // The Core's own guard: a quote for X never goes out on Y's approval.
+        let quote = try await AgentSkillDraft.prepare(onX, shared: try SharedResources.locate(), connector: connector,
+                                                      binding: chat.requestBinding(for: onX.connector, model: onX.model))
+        #expect(quote.maximumUSD != nil && !chat.keyApproved(quote))
+        let refused = await #expect(throws: SkillEditorStore.EditError.self) { _ = try await chat.sendEdit(quote, dispatch: .init()) }
+        #expect(refused?.message == AgentSkillDraft.keyApprovalReason)
         #expect(await connector.requests.count == 1)
     }
 

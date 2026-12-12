@@ -161,12 +161,23 @@ import VoxClipMedia
 
     @ObservationIgnored private let learningProject: String
 
-    /// Whether this thread approved the connector's API key; Approve for a learning needs it, as Save as skill does.
-    /// Spending approval for a learning or a skill draft on `connector` (#112): it runs on the agent the chat shows, so it is
-    /// approved only when that agent is this connector and the thread allowed that binding.
-    func keyApproved(for connector: ConnectorID) -> Bool {
-        guard let binding = gateBinding, binding.connectorID == connector else { return false }
+    /// Spending approval for a learning or a skill draft (#112): whether the thread allowed the binding it really sends to.
+    func keyApproved(_ binding: AgentChatBinding?) -> Bool {
+        guard let binding else { return false }
         return session?.isApproved(binding) == true
+    }
+
+    /// Whether the thread approved this priced request's own binding; the Core checks it again when it sends.
+    func keyApproved(_ prepared: AgentSkillDraft.Prepared) -> Bool { prepared.keyApproved(in: session) }
+
+    /// The binding a learning or a skill draft from a turn on `id` and `model` sends to (#112): the connector it goes
+    /// through (`requestConnector(for:)`) with that turn's model, never just the model the chat shows. Nil when that
+    /// connector isn't the chat's, so it asks for approval.
+    func requestBinding(for id: String, model: String) -> AgentChatBinding? {
+        guard var binding = gateBinding, binding.connectorID.rawValue == id else { return nil }
+        binding.model = model
+        binding.estimatedUSD = Self.estimate(model: model)
+        return binding
     }
 
     /// The model an approval banner names: the one its binding runs (#112), whatever the picker says now.
@@ -312,15 +323,19 @@ import VoxClipMedia
         }
         if let reason = localChatReason(provider) { return .failure(.init(reason: reason)) }
         let model = editor.app.effectiveModel(for: provider)
-        let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
         let binding = AgentChatBinding(connectorID: id, model: model, cliPath: editor.app.string("llm.cliPath.\(provider.id)"),
                                        baseURL: editor.app.string("llm.baseUrl.\(provider.id)", fallback: provider.baseUrl ?? ""),
-                                       effort: provider.decisionEffort ?? .high, estimatedUSD: estimate, billing: billing(provider),
+                                       effort: provider.decisionEffort ?? .high, estimatedUSD: Self.estimate(model: model), billing: billing(provider),
                                        defaultMode: mode)
         return .success((binding, provider))
     }
 
     struct ProvisionRefusal: Error { let reason: String }
+
+    /// The per-reply estimate a binding on `model` carries.
+    static func estimate(model: String) -> ClosedRange<Decimal>? {
+        model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
+    }
 
     /// The session's provider (#112).
     private func provision() -> AgentChatProvision {
@@ -411,16 +426,16 @@ import VoxClipMedia
         case .claudeCode, .codex:
             if case .approvalRequired(let approval) = status, approval.connector == connector { return AgentSkillDraft.keyApprovalReason }
             guard let signIn = editor.app.cliSignIn(connector) else { return "Select this agent to check how it’s signed in." }
-            if signIn == .apiKey && !keyApproved(for: connector) { return AgentSkillDraft.keyApprovalReason }
+            if signIn == .apiKey && !keyApproved(requestBinding(for: turn.connector, model: turn.model)) { return AgentSkillDraft.keyApprovalReason }
         case .ollama, .lmstudio, .appleFoundation: break
         default:
-            if !keyApproved(for: connector) { return AgentSkillDraft.keyApprovalReason }
+            if !keyApproved(requestBinding(for: turn.connector, model: turn.model)) { return AgentSkillDraft.keyApprovalReason }
         }
         return skillDraftReason
     }
 
     var skillDraftPriceReason: String? {
-        if let prepared = skillDraftQuote, !keyApproved(for: prepared.connectorID) {
+        if let prepared = skillDraftQuote, !keyApproved(prepared) {
             return AgentSkillDraft.keyApprovalReason
         }
         guard let amount = skillDraftQuote?.maximumUSD, let left = capLeft, left >= amount else {
@@ -441,10 +456,11 @@ import VoxClipMedia
             guard let self else { return }
             defer { skillDraftBusy = false; skillDraftTask = nil }
             do {
-                let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: requestConnector(for: turn.connector))
+                let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: requestConnector(for: turn.connector),
+                                                                 binding: requestBinding(for: turn.connector, model: turn.model))
                 try Task.checkCancellation()
                 if prepared.maximumUSD != nil {
-                    guard keyApproved(for: prepared.connectorID) else {
+                    guard keyApproved(prepared) else {
                         skillDraftError = AgentSkillDraft.keyApprovalReason
                         return
                     }
@@ -485,9 +501,13 @@ import VoxClipMedia
 
     func cancelSkillDraftQuote() { skillDraftQuote = nil }
 
+    /// A priced learning's edit, sent only when this thread approved its own binding (#112).
+    func sendEdit(_ prepared: AgentSkillDraft.Prepared, dispatch: AgentSkillDraft.Dispatch) async throws -> JSONValue {
+        try await prepared.sendEdit(approved: true, approvedIn: session, dispatch: dispatch)
+    }
+
     private func openSkillDraft(_ prepared: AgentSkillDraft.Prepared, approved: Bool, dispatch: AgentSkillDraft.Dispatch? = nil) async throws {
-        let markdown = try await prepared.send(approved: approved, keyApproved: keyApproved(for: prepared.connectorID),
-                                               dispatch: dispatch)
+        let markdown = try await prepared.send(approved: approved, approvedIn: session, dispatch: dispatch)
         try Task.checkCancellation()
         guard !closed, let shared = editor.app.shared else { return }
         let store = SkillEditorStore(shared: shared.root, data: editor.app.locations.root)
