@@ -193,6 +193,23 @@ public sealed class AgentChatBindingTests
     }
 
     [Fact]
+    public async Task MakingASessionNeverReadsTheProvider()
+    {
+        var reads = 0;
+        var a = new ScriptedConnector([Done()]);
+        var choice = new Choice(Bound(a, "model-a"));
+        var clips = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(clips["project"]!.GetValue<string>()));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, () => { Interlocked.Increment(ref reads); return choice.Current; });
+        // The chat opening reads nothing (#112): the first send's idle → busy edge is the one read.
+        Assert.Equal(0, reads);
+        Assert.Null(await session.SendAsync(Ask("Tighten clip one", clips["clip1"]!.GetValue<string>()), Cancellation));
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Equal(1, reads);
+        Assert.Single(a.Requests);
+    }
+
+    [Fact]
     public async Task EveryStartInABusyPeriodRunsOnTheBindingItBeganWith()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

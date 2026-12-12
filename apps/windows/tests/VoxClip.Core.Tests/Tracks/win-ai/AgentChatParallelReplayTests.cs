@@ -2099,7 +2099,7 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
-    public async Task AnAnswerTypedWhileTheThreadNeedsApprovalStaysInItsQuestionsField()
+    public async Task AnAnswerTypedWhileTheThreadNeedsApprovalComesBackToTheComposer()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
@@ -2128,10 +2128,11 @@ public sealed class AgentChatParallelReplayTests
         // Even back on the plan, nothing is sent until Allow: the answer stays in the question's field, and nothing is saved
         // for it.
         connector.AuthMethod = "plan";
-        await session.AnswerAsync(questionTurnId, new("Yes, trim the pause", [], null), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        // Nothing is sent until Allow: the answer is refused so it comes back to the composer (#112), and the question stays open.
+        var refusal = await session.AnswerAsync(questionTurnId, new("Yes, trim the pause", [], null), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(AgentChatSession.AnswerAfterApprovalReason, refusal);
         var open = Assert.Single(session.OpenQuestions);
         Assert.Equal(questionTurnId, open.TurnId);
-        Assert.Equal("Yes, trim the pause", open.DraftAnswer?.Text);
         lock (instructions) Assert.DoesNotContain(instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
         Assert.Equal(["Tighten clip one"], session.QueuedRequests.Select(item => item.Request.Text));
         Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
@@ -2206,7 +2207,7 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
-    public async Task AStoppedAnswerCheckReopensItsQuestionAndLeavesNothingRunning()
+    public async Task AStopDuringAnAnswersCheckEndsTheQuestionAndHandsTheAnswerBack()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
@@ -2235,8 +2236,13 @@ public sealed class AgentChatParallelReplayTests
         await answering.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
 
-        Assert.Equal([questionTurnId], session.OpenQuestions.Select(item => item.TurnId));
+        // One Stop reaches idle (#112): the question ends with its turn, and the answer comes back on the composer line.
+        Assert.Empty(session.OpenQuestions);
         Assert.False(session.IsRunning);
+        Assert.False(session.IsBusy);
+        Assert.Equal(AgentTurnState.Stopped, session.Project.AgentThread!.Turns.Single(turn => turn.Id == questionTurnId).State);
+        Assert.Equal([("Yes, trim the pause", AgentChatSession.StoppedBeforeSentReason)],
+            session.TakeRefusedRequests().Select(item => (item.Request.Text, item.Reason)));
         lock (instructions) Assert.DoesNotContain(instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
     }
 

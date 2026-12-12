@@ -63,6 +63,37 @@ import VoxClipTestSupport
         #expect(session.queuedRequests.map(\.request.text) == ["Then trim clip one"])
     }
 
+    @Test func aDocumentReloadMatchesTheHeldQueueToTheFilesSavedRows() async throws {
+        let gate = Gate()
+        let done = Self.done
+        let a = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            reply(Self.done),
+        ])
+        let (session, clips) = try session(a)
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitForRequest(a)
+        #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) == nil)
+        session.stop()
+        await gate.open()
+        await first.value
+        await session.waitUntilIdle()
+        let withRow = session.project
+        let held = try #require(session.queuedRequests.first)
+        #expect(session.removeQueued(id: held.id))
+        let withoutRow = session.project
+        #expect(session.queuedRequests.isEmpty && !session.needsResume)
+
+        // File › Revert to the version that still has the row (#112): it comes back held behind Run on, and nothing sends.
+        session.reloadProject(withRow)
+        #expect(session.queuedRequests.map(\.request.text) == ["Then trim clip one"])
+        #expect(session.needsResume && !session.isBusy)
+        // Reverting to the version without it takes it out of the queue, so Run on can't send it.
+        session.reloadProject(withoutRow)
+        #expect(session.queuedRequests.isEmpty && !session.needsResume)
+        #expect(await a.requests.count == 1)
+    }
+
     @Test func oneStopEndsAnOpenQuestionToo() async throws {
         let a = ScriptedConnector(script: [reply(Self.asking)])
         let (session, clips) = try session(a)
@@ -109,6 +140,33 @@ import VoxClipTestSupport
         await session.waitUntilIdle()
         #expect(await a.requests.isEmpty)
         #expect(session.project.agentThread?.turns.first?.state == .stopped)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aCheckThatFailsHandsBackItsQueuedRequestAndTheNextRuns() async throws {
+        let first = Gate()
+        let checks = Count()
+        let done = Self.done
+        let a = ScriptedConnector(script: [
+            { _, model in await first.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            reply(Self.done),
+        ], availability: {
+            // The first follower's check finds the agent down for a moment; the next one's finds it back.
+            await checks.next() == 2 ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        let (session, clips) = try session(a)
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitForRequest(a)
+        #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) == nil)
+        #expect(await session.send(.init(text: "Then cut the intro", aim: .clip(clips.clip1))) == nil)
+        await first.open()
+        await running.value
+        await session.waitUntilIdle()
+
+        // The saved request whose check failed comes back with a reason (#112); the next one still runs.
+        #expect(session.takeRefusedRequests().map { [$0.request.text, $0.reason] }
+                == [["Then trim clip one", AgentChatSession.checkFailedReason]])
+        #expect(await a.requests.count == 2)
+        #expect(session.project.agentThread?.turns.contains { $0.request.text == "Then trim clip one" } == false)
     }
 
     @Test func aStopDuringAStepCheckNeverWaitsForApproval() async throws {

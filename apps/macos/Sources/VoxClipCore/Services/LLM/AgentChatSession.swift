@@ -77,8 +77,7 @@ import Foundation
                 turnID: paused.run.turn.id,
                 requestID: paused.run.requestID,
                 scope: paused.run.scope,
-                question: question,
-                draftAnswer: paused.draftAnswer
+                question: question
             )
         }
     }
@@ -302,7 +301,6 @@ import Foundation
         /// needs spending approval reopens that question with the answer back in its field (#112).
         var pendingAnswer: AgentTurn.Request?
         var answeredQuestion: Question?
-        var draftAnswer: AgentTurn.Request?
         /// The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands them
         /// back to the composer with the pending ones (#112).
         var undispatched: [AgentTurn.Request] = []
@@ -324,13 +322,8 @@ import Foundation
                 delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 agentWorkers: AgentChatWorkers = .init()) throws {
         self.project = project; self.shared = shared; self.provider = provider
-        switch provider() {
-        case .bound(let first, let firstConnector):
-            connector = firstConnector; model = first.model; effort = first.effort; defaultMode = first.defaultMode
-            estimatedUSD = first.estimatedUSD; lastBinding = first
-        case .refused(let reason):
-            connector = UnboundConnector(reason: reason); model = ""; effort = .high; defaultMode = .propose; estimatedUSD = nil
-        }
+        // It starts unbound: only an idle → busy edge reads the provider (#112).
+        connector = UnboundConnector(reason: ""); model = ""; effort = .high; defaultMode = .propose; estimatedUSD = nil
         self.agentWorkers = agentWorkers
         self.scheduler = AgentChatScheduler(maxConcurrent: AgentChatScheduler.defaultMaxConcurrent)
         self.stepBudget = max(1, stepBudget); self.storedContext = context
@@ -447,15 +440,44 @@ import Foundation
 
     /// An answer's check failed, was cancelled or needs spending approval: the turn goes back to its open question, in the
     /// slot it kept, with the answer back in the question's field. Nothing is left running or saved for later.
-    private func reopenQuestion(_ live: LiveRun, id: String) {
+    /// The answer's check failed or found the thread needs approval: the question opens again and the answer comes back on
+    /// the composer line with `reason` (#112), never kept where nothing shows it.
+    private func reopenQuestion(_ live: LiveRun, id: String, reason: String) {
         resumingRuns.removeValue(forKey: id)
         guard scheduler.running.contains(where: { $0.id == id }) else { return }
         scheduler.pause(id: id)
+        handBackAnswer(live, reason: reason)
         live.pendingQuestion = live.answeredQuestion
-        live.draftAnswer = live.pendingAnswer
         live.answeredQuestion = nil
-        live.pendingAnswer = nil
         pausedRuns[id] = live
+    }
+
+    /// Stop or cancellation during an answer's check (#112): the question ends with its turn, and the answer and any steers
+    /// come back on the composer line. Returns what starts in its place.
+    private func endAnswering(_ live: LiveRun, id: String) -> [AgentChatScheduler.Entry] {
+        resumingRuns.removeValue(forKey: id)
+        handBackAnswer(live, reason: Self.stoppedBeforeSentReason)
+        handBackSteers(live)
+        live.answeredQuestion = nil
+        if var current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }), current.state == .running {
+            current.state = .stopped
+            _ = try? save(current)
+        }
+        lastTerminalStatus = .stopped
+        if approvalNeeded == nil && !awaitingResume { return scheduler.stop(id: id) }
+        scheduler.stopWithoutScheduling(id: id)
+        return []
+    }
+
+    private func handBackAnswer(_ live: LiveRun, reason: String) {
+        if let answer = live.pendingAnswer { refuse(answer, reason: reason) }
+        live.pendingAnswer = nil
+    }
+
+    private func handBackSteers(_ live: LiveRun) {
+        for item in live.undispatched + live.pendingSteering { refuse(item, reason: Self.stoppedBeforeSentReason) }
+        live.undispatched.removeAll()
+        live.pendingSteering.removeAll()
     }
 
     public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
@@ -463,6 +485,10 @@ import Foundation
     public static let stoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again."
     /// An answer to a question that is no longer open (#112).
     public static let questionClosedReason = "This question is no longer open, so nothing was sent."
+    /// A request or answer whose connector check failed comes back with this on its composer line (#112).
+    public static let checkFailedReason = "The agent couldn't take this, so nothing was sent. Send it again."
+    /// An answer sent while the thread needs spending approval comes back with this (#112).
+    public static let answerAfterApprovalReason = "Answer the key approval first, then send this again."
     public static let markCutReason = "The marked frame was cut. Mark it again."
     public static let staleBuildReason = "The project kept changing while this request was prepared, so nothing was sent. Try again."
 
@@ -520,6 +546,35 @@ import Foundation
             project = live
             projectRevision &+= 1
         }
+    }
+
+    /// An explicit document reload (File › Revert, #112): the same session keeps going, and its queue matches the reloaded
+    /// file's saved rows by ID. A request whose row the file no longer has leaves the queue; a row the file has that the
+    /// queue doesn't comes back held behind Run on, as when the chat opened. Nothing is orphaned or resurrected.
+    public func reloadProject(_ live: Project) {
+        guard live.id == project.id else { return }
+        updateProject(live)
+        let saved = (project.agentThread?.turns ?? []).filter { $0.state == .queued }
+        let savedIDs = Set(saved.map(\.id))
+        var changed = false
+        for entry in scheduler.queued where !entry.isResume {
+            guard let turnID = pendingRequests[entry.id]?.turnID, !savedIDs.contains(turnID),
+                  scheduler.removeQueuedWithoutScheduling(id: entry.id) else { continue }
+            pendingRequests.removeValue(forKey: entry.id)
+            changed = true
+        }
+        let known = Set(pendingRequests.values.compactMap(\.turnID))
+        for turn in saved where !known.contains(turn.id) {
+            let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
+            pendingRequests[turn.id] = (turn.request, turn.id)
+            scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope))
+            awaitingResume = true
+            changed = true
+        }
+        guard changed else { return }
+        if scheduler.queued.isEmpty { awaitingResume = false }
+        finishIdleIfNeeded()
+        refreshStatusAndNotify()
     }
 
     /// Returns the reason when the request is refused inline and nothing was queued or sent. `startsNewTurn` (an edit sent
@@ -717,7 +772,9 @@ import Foundation
         pausedRuns.removeValue(forKey: paused.run.requestID)
         paused.pendingQuestion = nil
         paused.answeredQuestion = nil
-        paused.draftAnswer = nil
+        // Steers sent while it was asking, and an answer kept for it, come back on the composer line (#112).
+        handBackAnswer(paused, reason: Self.stoppedBeforeSentReason)
+        handBackSteers(paused)
         if var current = project.agentThread?.turns.first(where: { $0.id == paused.run.turn.id }), current.state == .running {
             current.state = .stopped
             _ = try? save(current)
@@ -731,7 +788,7 @@ import Foundation
     }
 
     /// Answers an open question. Returns the reason when the answer is refused and nothing was sent; nil once it is accepted
-    /// (#112): sent, or kept in the question's field while the thread needs approval.
+    /// and sent (#112). While the thread needs spending approval it is refused, so it comes back to the composer.
     @discardableResult
     public func answer(turnID: String, answer: AgentTurn.Request) async -> String? {
         // A cancelled caller leaves the question open and sends nothing.
@@ -739,17 +796,12 @@ import Foundation
         guard let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID && $0.pendingQuestion != nil }),
               let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return Self.questionClosedReason }
         paused.run.turn = current
-        if approvalNeeded != nil {
-            // The thread needs spending approval: nothing is sent, and the answer stays in the question's field (#112).
-            paused.draftAnswer = answer
-            refreshStatusAndNotify()
-            return nil
-        }
+        // The thread needs spending approval: nothing is sent, and the answer comes back to the composer (#112).
+        if approvalNeeded != nil { return Self.answerAfterApprovalReason }
         let shouldWait = !isRunning
         pausedRuns.removeValue(forKey: paused.run.requestID)
         paused.answeredQuestion = paused.pendingQuestion
         paused.pendingQuestion = nil
-        paused.draftAnswer = nil
         paused.pendingAnswer = answer
         // The paused turn kept its slot, so the answer resumes at once and never queues.
         guard let resumed = scheduler.resume(id: paused.run.requestID) else { return nil }
@@ -985,9 +1037,14 @@ import Foundation
 
         if wasStopping || Task.isCancelled {
             if let answering = resumingRuns[entry.id], answering.answeredQuestion != nil {
-                // A cancelled answer goes back to its open question, with the answer in it.
-                reopenQuestion(answering, id: entry.id)
+                // Stopped during the answer's check (#112): the question ends and the answer comes back.
+                let nextEntries = endAnswering(answering, id: entry.id)
+                clearApprovalIfIdle()
                 setPreflightStatus(.stopped)
+                if !nextEntries.isEmpty {
+                    launch(nextEntries)
+                    refreshStatusAndNotify()
+                }
                 finishIdleIfNeeded()
                 return
             }
@@ -1020,8 +1077,8 @@ import Foundation
                 awaitApproval(approval)
                 shown = nil
                 if let answering = resumingRuns[entry.id], answering.answeredQuestion != nil {
-                    // An answer goes back to its open question, in the slot it kept, with the answer in its field.
-                    reopenQuestion(answering, id: entry.id)
+                    // An answer goes back to its open question, in the slot it kept, and the answer comes back.
+                    reopenQuestion(answering, id: entry.id, reason: Self.answerAfterApprovalReason)
                 } else if let resuming = resumingRuns.removeValue(forKey: entry.id) {
                     // A Resume stays stopped and resumable, as main does, and Allow resumes it.
                     scheduler.stopWithoutScheduling(id: entry.id)
@@ -1039,16 +1096,18 @@ import Foundation
                 clearApprovalIfIdle()
                 nextEntries = scheduler.schedule()
             } else if let answering = resumingRuns[entry.id], answering.answeredQuestion != nil {
-                // The answer's check failed: the turn goes back to its open question, with the answer in it.
-                reopenQuestion(answering, id: entry.id)
+                // The answer's check failed: the turn goes back to its open question and the answer comes back.
+                reopenQuestion(answering, id: entry.id, reason: Self.checkFailedReason)
             } else {
                 if approvalNeeded == nil && !awaitingResume {
                     nextEntries = scheduler.stop(id: entry.id)
                 } else {
                     scheduler.stopWithoutScheduling(id: entry.id)
                 }
-                if let pending = pendingRequests.removeValue(forKey: entry.id), let turnID = pending.turnID {
-                    removePersistedQueuedTurn(turnID)
+                if let pending = pendingRequests.removeValue(forKey: entry.id) {
+                    // A request whose check failed comes back on the composer line, never consumed (#112).
+                    refuse(pending.request, reason: Self.checkFailedReason)
+                    if let turnID = pending.turnID { removePersistedQueuedTurn(turnID) }
                 }
                 if let resuming = resumingRuns.removeValue(forKey: entry.id) {
                     // A Resume whose check failed stays stopped where it was; Resume tries it again.
@@ -1122,7 +1181,6 @@ import Foundation
             if let answer = resuming.pendingAnswer { resuming.pendingSteering.insert(answer, at: 0) }
             resuming.pendingAnswer = nil
             resuming.answeredQuestion = nil
-            resuming.draftAnswer = nil
             live = resuming
         } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
             let turnID = pending.turnID ?? allocateTurnID()

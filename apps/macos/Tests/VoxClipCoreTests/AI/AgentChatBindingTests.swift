@@ -34,6 +34,23 @@ import VoxClipTestSupport
         AgentChatBinding(connectorID: connector.id, model: model).key
     }
 
+    @Test func makingASessionNeverReadsTheProvider() async throws {
+        final class Reads { var count = 0 }
+        let reads = Reads()
+        let a = ScriptedConnector(replies: [Self.done])
+        let choice = Choice(bound(a, "model-a"))
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+                                           provider: { reads.count += 1; return choice.current })
+        // The chat opening reads nothing (#112): the first send's idle → busy edge is the one read.
+        #expect(reads.count == 0)
+        #expect(await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) == nil)
+        await session.waitUntilIdle()
+        #expect(reads.count == 1)
+        #expect(await a.requests.count == 1)
+    }
+
     @Test func everyStartInABusyPeriodRunsOnTheBindingItBeganWith() async throws {
         let gate = Gate()
         let done = Self.done

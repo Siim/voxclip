@@ -104,6 +104,7 @@ import VoxClipTestSupport
         var session = try AgentChatSession(project: ProjectJSON.decode(FixtureLoader.data(clips.project)),
                                            shared: SharedResources.locate(), connector: connector, model: "fixture")
         let label = testCase.name
+        var handedBack: [AgentChatSession.RefusedRequest] = []
         for (index, op) in testCase.ops.enumerated() {
             let name = op[ai: "op"].aiString ?? ""
             let at = "\(label), op \(index) \(name)"
@@ -123,7 +124,13 @@ import VoxClipTestSupport
                 let question = try #require(session.openQuestions.first, "\(at): no open question")
                 let text = op[ai: "text"].aiString ?? ""
                 let current = session
-                try await bounded(at) { await current.answer(turnID: question.turnID, answer: .init(text: text)) }
+                let returned = Returned()
+                try await bounded(at) {
+                    if let refusal = await current.answer(turnID: question.turnID, answer: .init(text: text)) {
+                        returned.items.append(.init(request: .init(text: text), reason: refusal))
+                    }
+                }
+                handedBack.append(contentsOf: returned.items)
             case "allow":
                 let approval = try #require(session.neededApproval, "\(at): nothing needs approval")
                 let current = session
@@ -159,7 +166,8 @@ import VoxClipTestSupport
                 let saved = AgentTurns.recoveringAfterRelaunch(try ProjectJSON.decode(ProjectJSON.encode(session.project)))
                 session = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: connector, model: "fixture")
             case "expect":
-                await expect(op, session: session, connector: connector, script: script, at: at)
+                await expect(op, session: session, connector: connector, script: script, at: at, returned: handedBack)
+                handedBack.removeAll()
             default:
                 Issue.record("\(at): unknown op")
             }
@@ -167,7 +175,11 @@ import VoxClipTestSupport
         session.close()
     }
 
-    private func expect(_ op: JSONValue, session: AgentChatSession, connector: ScriptedConnector, script: Script, at: String) async {
+    /// What an answer returned as refused, which reaches the app like a handed-back request (#112).
+    @MainActor private final class Returned { var items: [AgentChatSession.RefusedRequest] = [] }
+
+    private func expect(_ op: JSONValue, session: AgentChatSession, connector: ScriptedConnector, script: Script, at: String,
+                        returned: [AgentChatSession.RefusedRequest]) async {
         if case .bool(let banner) = op[ai: "banner"] {
             #expect((session.approvalBanner != nil) == banner, "\(at): banner")
             #expect((session.activity.approvalBanner != nil) == banner, "\(at): activity banner")
@@ -182,8 +194,12 @@ import VoxClipTestSupport
         if case .array(let questions) = op[ai: "questions"] {
             #expect(session.openQuestions.map(\.question.text) == questions.compactMap(\.aiString), "\(at): questions")
         }
-        if let draft = op[ai: "draft"].aiString {
-            #expect(session.openQuestions.first?.draftAnswer?.text == draft, "\(at): draft answer")
+        if case .object(let back) = op[ai: "handedBack"] {
+            // An answer that isn't sent comes back on the composer line with its reason (#112).
+            let reasons = ["answerAfterApproval": AgentChatSession.answerAfterApprovalReason, "checkFailed": AgentChatSession.checkFailedReason]
+            let taken = returned + session.takeRefusedRequests()
+            #expect(taken.map(\.request.text) == [back["text"]?.aiString].compactMap { $0 }, "\(at): handed back")
+            #expect(taken.map(\.reason) == [reasons[back["reason"]?.aiString ?? ""]].compactMap { $0 }, "\(at): its reason")
             #expect(!session.isRunning && session.runningTurns.isEmpty, "\(at): nothing is left running")
         }
         if let calls = op[ai: "calls"].aiInt {

@@ -18,8 +18,8 @@ public sealed record AgentChatActivity(
     /// <summary>The inline spending-approval banner (#112): a check found metered billing on this unapproved thread, work
     /// waits for it, and the creator hasn't chosen Not Now.</summary>
     public AgentChatApproval? ApprovalBanner { get; init; }
-    /// <summary>The approval the thread needs while work waits for it, banner shown or not; the queue header's Allow
-    /// answers it.</summary>
+    /// <summary>The approval the thread needs while work waits for it. Not Now ends the hold, so this is always the
+    /// banner's; the saved queue then waits for Run on (#112).</summary>
     public AgentChatApproval? NeededApproval { get; init; }
 
     public sealed record Step(int Ordinal, HarnessTool? Kind, string LabelKey, string? TargetClipId, DateTimeOffset StartedAt);
@@ -37,10 +37,7 @@ public sealed record AgentChatActivity(
     public sealed record QueuedTurn(
         string Id, AgentRequest Request, AgentChatScope Scope, AgentChatScheduler.QueuePlacement Placement);
 
-    /// <summary><paramref name="DraftAnswer"/> is the answer the creator gave, back in the question after its check failed or
-    /// was cancelled.</summary>
-    public sealed record PausedQuestion(
-        string TurnId, string RequestId, AgentChatScope Scope, AgentChatSession.Question Question, AgentRequest? DraftAnswer = null);
+    public sealed record PausedQuestion(string TurnId, string RequestId, AgentChatScope Scope, AgentChatSession.Question Question);
 }
 
 public sealed class AgentChatWorkers

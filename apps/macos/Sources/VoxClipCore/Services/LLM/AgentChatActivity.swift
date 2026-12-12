@@ -78,16 +78,12 @@ public struct AgentChatActivity: Equatable, Sendable {
         public let requestID: String
         public let scope: AgentChatScope
         public let question: AgentChatSession.Question
-        /// The answer the creator gave, back in the question after its check failed or was cancelled.
-        public let draftAnswer: AgentTurn.Request?
 
-        public init(turnID: String, requestID: String, scope: AgentChatScope, question: AgentChatSession.Question,
-                    draftAnswer: AgentTurn.Request? = nil) {
+        public init(turnID: String, requestID: String, scope: AgentChatScope, question: AgentChatSession.Question) {
             self.turnID = turnID
             self.requestID = requestID
             self.scope = scope
             self.question = question
-            self.draftAnswer = draftAnswer
         }
     }
 
@@ -107,7 +103,8 @@ public struct AgentChatActivity: Equatable, Sendable {
     /// The inline spending-approval banner (#112): a check found metered billing on this unapproved thread, work waits for
     /// it, and the creator hasn't chosen Not Now.
     public let approvalBanner: AgentChatApproval?
-    /// The approval the thread needs while work waits for it, banner shown or not; the queue header's Allow answers it.
+    /// The approval the thread needs while work waits for it. Not Now ends the hold, so this is always the banner's;
+    /// the saved queue then waits for Run on (#112).
     public let neededApproval: AgentChatApproval?
 
     init(state: AgentChatSession.Status, turnID: String?, startedAt: Date?, endedAt: Date?, activeStep: Step?,

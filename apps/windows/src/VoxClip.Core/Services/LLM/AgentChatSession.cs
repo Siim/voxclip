@@ -176,6 +176,10 @@ public sealed partial class AgentChatSession : IDisposable
     /// status was about (#112).</summary>
     public AgentChatBinding? LastBinding { get { lock (gate) return lastBinding; } }
 
+    private AgentRequest? failedRequest;
+    /// <summary>The request whose run produced the failure the status shows, for Try Again (#112); null without one.</summary>
+    public AgentRequest? FailedRequest { get { lock (gate) return lastTerminalStatus is SessionStatus.Failed ? failedRequest : null; } }
+
     /// <summary>Whether the thread allowed metered billing for the binding approval checks read.</summary>
     /// <summary>The busy period's own binding is what its requests run on.</summary>
     private bool KeyApprovedLocked => binding is { } pinned && IsApprovedLocked(pinned);
@@ -228,7 +232,9 @@ public sealed partial class AgentChatSession : IDisposable
 
     /// <summary>Whether any work waits for the thread's approval: a queued request, an open question, or a turn its check
     /// stopped.</summary>
-    private bool HasApprovalWaitersLocked => scheduler.Queued.Count > 0 || pausedRuns.Count > 0 || approvalStoppedRuns.Count > 0;
+    // A turn that published its approval stop counts until it registers (#112), so no refresh meanwhile ends the hold.
+    private bool HasApprovalWaitersLocked => scheduler.Queued.Count > 0 || pausedRuns.Count > 0 || approvalStoppedRuns.Count > 0 ||
+        activeRuns.Values.Any(item => item.WaitsForApproval);
 
     private AgentChatApproval? NeededApprovalLocked =>
         approvalNeeded is { } needed && !keyApprovedBindings.Contains(ApprovalKeyLocked(needed.BindingKey)) && HasApprovalWaitersLocked ? needed : null;
@@ -256,19 +262,48 @@ public sealed partial class AgentChatSession : IDisposable
         approvalNeeded = null;
     }
 
-    /// <summary>An answer's check failed, was cancelled or needs spending approval: the turn goes back to its open
-    /// question, in the slot it kept, with the answer back in the question's field. Nothing is left running or saved for
-    /// later.</summary>
-    private void ReopenQuestionLocked(LiveRun live, string id)
+    /// <summary>The answer's check failed or found the thread needs approval: the question opens again and the answer comes
+    /// back on the composer line with <paramref name="reason"/> (#112), never kept where nothing shows it.</summary>
+    private void ReopenQuestionLocked(LiveRun live, string id, string reason)
     {
         resumingRuns.Remove(id);
         if (!scheduler.Running.Any(entry => entry.Id == id)) return;
         scheduler.Pause(id);
+        HandBackAnswerLocked(live, reason);
         live.PendingQuestion = live.AnsweredQuestion;
-        live.DraftAnswer = live.PendingAnswer;
         live.AnsweredQuestion = null;
-        live.PendingAnswer = null;
         pausedRuns[id] = live;
+    }
+
+    /// <summary>Stop or cancellation during an answer's check (#112): the question ends with its turn, and the answer and any
+    /// steers come back on the composer line. Returns what starts in its place.</summary>
+    private IReadOnlyList<AgentChatScheduler.Entry> EndAnsweringLocked(LiveRun live, string id)
+    {
+        resumingRuns.Remove(id);
+        HandBackAnswerLocked(live, StoppedBeforeSentReason);
+        HandBackSteersLocked(live);
+        live.AnsweredQuestion = null;
+        if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is { State: AgentTurnState.Running } current)
+        {
+            try { RecordLocked(current with { State = AgentTurnState.Stopped }); } catch (Exception) { }
+        }
+        lastTerminalStatus = new SessionStatus.Stopped();
+        if (approvalNeeded is null && !awaitingResume) return scheduler.Stop(id);
+        scheduler.StopWithoutScheduling(id);
+        return [];
+    }
+
+    private void HandBackAnswerLocked(LiveRun live, string reason)
+    {
+        if (live.PendingAnswer is { } answer) refusedRequests.Add(new(answer, reason));
+        live.PendingAnswer = null;
+    }
+
+    private void HandBackSteersLocked(LiveRun live)
+    {
+        refusedRequests.AddRange(live.Undispatched.Concat(live.Run.PendingSteering).Select(item => new RefusedRequest(item, StoppedBeforeSentReason)));
+        live.Undispatched.Clear();
+        live.Run.PendingSteering.Clear();
     }
 
     /// <summary>Ends a turn paused on its question: it stops, keeps its transcript, and frees its slot for the next
@@ -278,7 +313,9 @@ public sealed partial class AgentChatSession : IDisposable
         pausedRuns.Remove(paused.Run.RequestId);
         paused.PendingQuestion = null;
         paused.AnsweredQuestion = null;
-        paused.DraftAnswer = null;
+        // Steers sent while it was asking, and an answer kept for it, come back on the composer line (#112).
+        HandBackAnswerLocked(paused, StoppedBeforeSentReason);
+        HandBackSteersLocked(paused);
         if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == paused.Run.Turn.Id) is { State: AgentTurnState.Running } current)
         {
             try { RecordLocked(current with { State = AgentTurnState.Stopped }); } catch (Exception) { }
@@ -327,6 +364,8 @@ public sealed partial class AgentChatSession : IDisposable
     {
         internal Run Run = run;
         internal bool Stopping;
+        // Published its approval stop and hasn't registered yet (#112).
+        internal bool WaitsForApproval;
         internal string Progress = "";
         internal int Step = 1;
         internal DateTimeOffset StartedAt = startedAt;
@@ -343,7 +382,6 @@ public sealed partial class AgentChatSession : IDisposable
         /// cancelled or needs spending approval reopens that question with the answer back in its field (#112).</summary>
         internal AgentRequest? PendingAnswer;
         internal Question? AnsweredQuestion;
-        internal AgentRequest? DraftAnswer;
         /// <summary>The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands
         /// them back to the composer with the pending ones (#112).</summary>
         internal readonly List<AgentRequest> Undispatched = [];
@@ -382,25 +420,11 @@ public sealed partial class AgentChatSession : IDisposable
         scheduler = new(AgentChatScheduler.DefaultMaxConcurrent);
         this.sharedRoot = sharedRoot;
         this.provider = provider;
-        switch (provider())
-        {
-            case AgentChatProvision.Bound first:
-                connector = first.Connector;
-                model = first.Binding.Model;
-                effort = first.Binding.Effort;
-                defaultMode = first.Binding.DefaultMode;
-                estimatedUSD = first.Binding.EstimatedUSD;
-                lastBinding = first.Binding;
-                break;
-            case AgentChatProvision.Refused refused:
-                connector = new UnboundConnector(refused.Reason);
-                model = "";
-                effort = Effort.High;
-                defaultMode = AgentMode.Propose;
-                break;
-            default:
-                throw new ArgumentException("Unknown provision.", nameof(provider));
-        }
+        // It starts unbound: only an idle → busy edge reads the provider (#112).
+        connector = new UnboundConnector("");
+        model = "";
+        effort = Effort.High;
+        defaultMode = AgentMode.Propose;
         this.stepBudget = Math.Max(1, stepBudget);
         LiveContext = context ?? new();
         this.projectPath = projectPath;
@@ -524,11 +548,8 @@ public sealed partial class AgentChatSession : IDisposable
             }
         }
 
-        if (answerTurnId is not null)
-        {
-            await AnswerAsync(answerTurnId, request, ct);
-            return null;
-        }
+        // An answer it turned into keeps its refusal (#112), as when the question closed meanwhile.
+        if (answerTurnId is not null) return await AnswerAsync(answerTurnId, request, ct);
         if (refusal is not null)
         {
             Launch(started);
@@ -781,7 +802,7 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// <summary>Answers an open question. Returns the reason when the answer is refused and nothing was sent; null once it is
-    /// accepted (#112): sent, or kept in the question's field while the thread needs approval.</summary>
+    /// accepted and sent (#112). While the thread needs spending approval it is refused, so it comes back to the composer.</summary>
     public async Task<string?> AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default)
     {
         // A cancelled caller leaves the question open and sends nothing.
@@ -796,24 +817,17 @@ public sealed partial class AgentChatSession : IDisposable
                 project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is not { } current)
                 return QuestionClosedReason;
             paused.Run.Turn = current;
-            if (approvalNeeded is not null)
-            {
-                // The thread needs spending approval: nothing is sent, and the answer stays in the question's field (#112).
-                paused.DraftAnswer = answer;
-            }
-            else
-            {
-                // The paused turn kept its slot, so the answer resumes at once and never queues.
-                if (scheduler.Resume(paused.Run.RequestId) is not { } entry) return null;
-                resumed = entry;
-                shouldWait = !IsRunningLocked;
-                pausedRuns.Remove(paused.Run.RequestId);
-                paused.AnsweredQuestion = paused.PendingQuestion;
-                paused.PendingQuestion = null;
-                paused.DraftAnswer = null;
-                paused.PendingAnswer = answer;
-                resumingRuns[paused.Run.RequestId] = paused;
-            }
+            // The thread needs spending approval: nothing is sent, and the answer comes back to the composer (#112).
+            if (approvalNeeded is not null) return AnswerAfterApprovalReason;
+            // The paused turn kept its slot, so the answer resumes at once and never queues.
+            if (scheduler.Resume(paused.Run.RequestId) is not { } entry) return null;
+            resumed = entry;
+            shouldWait = !IsRunningLocked;
+            pausedRuns.Remove(paused.Run.RequestId);
+            paused.AnsweredQuestion = paused.PendingQuestion;
+            paused.PendingQuestion = null;
+            paused.PendingAnswer = answer;
+            resumingRuns[paused.Run.RequestId] = paused;
         }
         if (resumed is null)
         {
@@ -1179,7 +1193,7 @@ public sealed partial class AgentChatSession : IDisposable
         foreach (var entry in scheduler.Paused)
         {
             if (pausedRuns.TryGetValue(entry.Id, out var paused) && paused.PendingQuestion is { } question)
-                list.Add(new(paused.Run.Turn.Id, paused.Run.RequestId, paused.Run.Scope, question, paused.DraftAnswer));
+                list.Add(new(paused.Run.Turn.Id, paused.Run.RequestId, paused.Run.Scope, question));
         }
         return list;
     }
@@ -1283,8 +1297,8 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     if (resumingRuns.TryGetValue(entry.Id, out var answering) && answering.AnsweredQuestion is not null)
                     {
-                        // A cancelled answer goes back to its open question, with the answer in it.
-                        ReopenQuestionLocked(answering, entry.Id);
+                        // Stopped during the answer's check (#112): the question ends and the answer comes back.
+                        nextEntries = EndAnsweringLocked(answering, entry.Id);
                     }
                     else
                     {
@@ -1332,7 +1346,7 @@ public sealed partial class AgentChatSession : IDisposable
                         {
                             // Stopped while it waited for this gate: never save it for approval or keep it to resume.
                             if (resumingRuns.TryGetValue(entry.Id, out var answering) && answering.AnsweredQuestion is not null)
-                                ReopenQuestionLocked(answering, entry.Id);
+                                nextEntries = EndAnsweringLocked(answering, entry.Id);
                             else
                             {
                                 if (approvalNeeded is null && !awaitingResume)
@@ -1359,8 +1373,8 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                     else if (resumingRuns.TryGetValue(entry.Id, out var answering) && answering.AnsweredQuestion is not null)
                     {
-                        // The answer's check failed: the turn goes back to its open question, with the answer in it.
-                        ReopenQuestionLocked(answering, entry.Id);
+                        // The answer's check failed: the turn goes back to its open question and the answer comes back.
+                        ReopenQuestionLocked(answering, entry.Id, CheckFailedReason);
                     }
                     else
                     {
@@ -1368,7 +1382,12 @@ public sealed partial class AgentChatSession : IDisposable
                             nextEntries = scheduler.Stop(entry.Id);
                         else
                             scheduler.StopWithoutScheduling(entry.Id);
-                        if (pendingRequests.Remove(entry.Id, out var pending)) removedTurnId = pending.TurnId;
+                        if (pendingRequests.Remove(entry.Id, out var pending))
+                        {
+                            removedTurnId = pending.TurnId;
+                            // A request whose check failed comes back on the composer line, never consumed (#112).
+                            refusedRequests.Add(new(pending.Request, CheckFailedReason));
+                        }
                         // A Resume whose check failed stays stopped where it was; Resume tries it again.
                         if (resumingRuns.Remove(entry.Id, out var resuming)) resumableRun = resuming;
                         ClearApprovalIfIdleLocked();
@@ -1467,7 +1486,6 @@ public sealed partial class AgentChatSession : IDisposable
                         if (resuming.PendingAnswer is { } answer) resuming.Run.PendingSteering.Insert(0, answer);
                         resuming.PendingAnswer = null;
                         resuming.AnsweredQuestion = null;
-                        resuming.DraftAnswer = null;
                         live = resuming;
                     }
                 }
@@ -1587,6 +1605,7 @@ public sealed partial class AgentChatSession : IDisposable
                                 // it, and Allow resumes it (#112).
                                 AwaitApprovalLocked(approval.Approval);
                                 waitsForApproval = true;
+                                live.WaitsForApproval = true;
                             }
                         }
                     }
@@ -1834,7 +1853,8 @@ public sealed partial class AgentChatSession : IDisposable
                     var selfResume = false;
                     if (resumable && !saveFailed)
                     {
-                        if (waitsForApproval)
+                        // A row the creator stopped while it settled stays stopped (#112): Allow never resumes it.
+                        if (waitsForApproval && !live.Stopping)
                         {
                             // Allow can land after this turn published its wait and before it joins the list: then it sees the
                             // thread approved and resumes itself through Allow's path. After Not Now it is an ordinary stopped
@@ -1844,6 +1864,7 @@ public sealed partial class AgentChatSession : IDisposable
                         }
                         resumableRun = live;
                     }
+                    live.WaitsForApproval = false;
                     var undelivered = live.Undispatched.Concat(live.Run.PendingSteering).ToArray();
                     var droppedSteering = new List<AgentRequest>();
                     live.Undispatched.Clear();
@@ -1874,6 +1895,8 @@ public sealed partial class AgentChatSession : IDisposable
                     refusedRequests.AddRange(droppedSteering.Select(item => new RefusedRequest(item, ChatFullReason)));
                     // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                     lastTerminalStatus = waitsForApproval ? new SessionStatus.Stopped() : outcome;
+                    // Try Again resends the request whose run failed, never another that ran beside it (#112).
+                    if (outcome is SessionStatus.Failed) failedRequest = live.Run.Turn.Request;
                     if (selfResume)
                     {
                         approvalStoppedRuns.Add(live);
@@ -2154,7 +2177,7 @@ public sealed partial class AgentChatSession : IDisposable
         if (resumingRuns.TryGetValue(entryId, out var answering) && answering.AnsweredQuestion is not null)
         {
             // An answer goes back to its open question, in the slot it kept, with the answer in its field.
-            ReopenQuestionLocked(answering, entryId);
+            ReopenQuestionLocked(answering, entryId, AnswerAfterApprovalReason);
         }
         else if (resumingRuns.Remove(entryId, out var resuming))
         {
@@ -2223,6 +2246,12 @@ public sealed partial class AgentChatSession : IDisposable
     public const string StoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again.";
     /// <summary>An answer to a question that is no longer open (#112).</summary>
     public const string QuestionClosedReason = "This question is no longer open, so nothing was sent.";
+
+    /// <summary>A request or answer whose connector check failed comes back with this on its composer line (#112).</summary>
+    public const string CheckFailedReason = "The agent couldn't take this, so nothing was sent. Send it again.";
+
+    /// <summary>An answer sent while the thread needs spending approval comes back with this (#112).</summary>
+    public const string AnswerAfterApprovalReason = "Answer the key approval first, then send this again.";
     public const string MarkCutReason = "The marked frame was cut. Mark it again.";
     public const string StaleBuildReason = "The project kept changing while this request was prepared, so nothing was sent. Try again.";
 

@@ -1,5 +1,5 @@
 {
-  "$comment": "Thread-level spending approval (#112): queueing and parallel work run only on a thread that needs no approval. Both Cores replay every case on the parallel-clips project with a scripted CLI connector. Billing 'plan' needs no approval; 'key' is metered. A connector reply is the first rule whose 'when' text appears in the request outside its THREAD HISTORY line; its steps go out in order. 'billingAfter' switches billing once that step is sent. Ops run one after another; each send, answer, allow, resume and resumeTurn waits until the session is idle. 'resume' is the queue's Run on, after reopen or after Not Now, which ends the hold: the requests stay saved and each checks again when Run on starts them; 'resumeTurn' is main's Resume of a stopped turn; 'stop' is the creator's Stop on a turn, by request text. Allow resumes, in the order they stopped, the turns a check stopped for approval, then runs the queue. 'banner' is the inline approval banner; 'waiting' is the approval the queue header's Allow answers, banner shown or not. 'queue' lists Up next by request text, in order. 'sent' lists the rule each connector call matched, in order. 'rows' checks saved turns by request text: their state, or null when gone. Nothing about approval is saved in a row.",
+  "$comment": "Thread-level spending approval (#112): queueing and parallel work run only on a thread that needs no approval. Both Cores replay every case on the parallel-clips project with a scripted CLI connector. Billing 'plan' needs no approval; 'key' is metered. A connector reply is the first rule whose 'when' text appears in the request outside its THREAD HISTORY line; its steps go out in order. 'billingAfter' switches billing once that step is sent. Ops run one after another; each send, answer, allow, resume and resumeTurn waits until the session is idle. 'resume' is the queue's Run on, after reopen or after Not Now, which ends the hold: the requests stay saved and each checks again when Run on starts them; 'resumeTurn' is main's Resume of a stopped turn; 'stop' is the creator's Stop on a turn, by request text. Allow resumes, in the order they stopped, the turns a check stopped for approval, then runs the queue. 'banner' is the inline approval banner; 'waiting' is the approval the thread needs while work waits for it; Not Now ends the hold, so it always matches 'banner'. 'queue' lists Up next by request text, in order. 'sent' lists the rule each connector call matched, in order. 'rows' checks saved turns by request text: their state, or null when gone. Nothing about approval is saved in a row.",
   "fixture": "fixtures/agent-chat/replays/parallel-clips.json",
   "replies": [
     { "when": "Yes, trim the pause", "steps": [{ "say": "Trimmed the pause.", "done": true }] },
@@ -110,7 +110,7 @@
       ]
     },
     {
-      "name": "an answer typed while the thread needs approval stays in its question's field and nothing is sent",
+      "name": "an answer typed while the thread needs approval comes back to the composer and nothing is sent",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Ask about clip three", "clip": "clip3" },
@@ -118,7 +118,7 @@
         { "op": "billing", "value": "key" },
         { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
         { "op": "answer", "text": "Yes, trim the pause" },
-        { "op": "expect", "banner": true, "questions": ["Should I trim?"], "draft": "Yes, trim the pause", "calls": 1,
+        { "op": "expect", "banner": true, "questions": ["Should I trim?"], "handedBack": { "text": "Yes, trim the pause", "reason": "answerAfterApproval" }, "calls": 1,
           "queue": ["Tighten clip one"], "rows": { "Ask about clip three": "running", "Tighten clip one": "queued" } },
         { "op": "allow" },
         { "op": "expect", "banner": false, "questions": ["Should I trim?"], "queue": [], "calls": 2, "rows": { "Tighten clip one": "kept" } },
@@ -127,26 +127,26 @@
       ]
     },
     {
-      "name": "an answer whose own check finds metered billing goes back to its question with the answer in it, and isn't saved across reopen",
+      "name": "an answer whose own check finds metered billing goes back to its question and the answer comes back, and isn't saved across reopen",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Ask about clip three", "clip": "clip3" },
         { "op": "billing", "value": "key" },
         { "op": "answer", "text": "Yes, trim the pause" },
-        { "op": "expect", "banner": true, "waiting": true, "questions": ["Should I trim?"], "draft": "Yes, trim the pause", "queue": [], "calls": 1,
+        { "op": "expect", "banner": true, "waiting": true, "questions": ["Should I trim?"], "handedBack": { "text": "Yes, trim the pause", "reason": "answerAfterApproval" }, "queue": [], "calls": 1,
           "rows": { "Ask about clip three": "running" } },
         { "op": "reopen" },
         { "op": "expect", "banner": false, "waiting": false, "questions": [], "queue": [], "calls": 1, "rows": { "Ask about clip three": "stopped" } }
       ]
     },
     {
-      "name": "an answer whose check fails goes back to its open question with the answer in it",
+      "name": "an answer whose check fails goes back to its open question and the answer comes back",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Ask about clip three", "clip": "clip3" },
         { "op": "available", "value": false },
         { "op": "answer", "text": "Yes, trim the pause" },
-        { "op": "expect", "banner": false, "queue": [], "questions": ["Should I trim?"], "draft": "Yes, trim the pause", "calls": 1,
+        { "op": "expect", "banner": false, "queue": [], "questions": ["Should I trim?"], "handedBack": { "text": "Yes, trim the pause", "reason": "checkFailed" }, "calls": 1,
           "rows": { "Ask about clip three": "running" } },
         { "op": "available", "value": true },
         { "op": "answer", "text": "Yes, trim the pause" },

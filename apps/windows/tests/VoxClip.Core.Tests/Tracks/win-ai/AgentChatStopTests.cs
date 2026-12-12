@@ -126,6 +126,52 @@ public sealed class AgentChatStopTests
     }
 
     [Fact]
+    public async Task ACheckThatFailsHandsBackItsQueuedRequestAndTheNextRuns()
+    {
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var a = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, ct) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1) await first.Task.WaitAsync(ct);
+            return Completion(Done(), model);
+        })
+        {
+            // The first follower's check finds the agent down for a moment; the next one's finds it back.
+            StatusProbe = (n, _) => Task.FromResult<ConnectorStatus>(n == 2 ? new ConnectorStatus.Unavailable("Down for a moment.") : new ConnectorStatus.Ready()),
+        };
+        var (project, clip1) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        var running = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await WaitForRequestAsync(a);
+        Assert.Null(await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation));
+        Assert.Null(await session.SendAsync(Ask("Then cut the intro", clip1), Cancellation).WaitAsync(Bound, Cancellation));
+        first.SetResult();
+        await running.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+
+        // The saved request whose check failed comes back with a reason (#112); the next one still runs.
+        Assert.Equal([("Then trim clip one", AgentChatSession.CheckFailedReason)],
+            session.TakeRefusedRequests().Select(item => (item.Request.Text, item.Reason)));
+        Assert.Equal(2, a.Requests.Count);
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Then trim clip one");
+    }
+
+    [Fact]
+    public async Task AStopWhileASendIsBeingAcceptedSendsNothingAndHoldsIt()
+    {
+        var a = new ScriptedConnector([Done()]);
+        var (project, clip1) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        // Stop lands after admission and before the request launches (#112): it still fences it.
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation, onAccepted: session.Stop).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Empty(a.Requests);
+        Assert.False(session.IsBusy);
+        Assert.True(session.NeedsResume);
+        Assert.Equal(["Tighten clip one"], session.QueuedRequests.Select(item => item.Request.Text));
+    }
+
+    [Fact]
     public async Task AStopDuringAStepCheckNeverWaitsForApproval()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

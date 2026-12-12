@@ -1779,12 +1779,12 @@ import VoxClipTestSupport
             Issue.record("Expected the thread to need spending approval, got \(session.status)")
             return
         }
-        // Even back on the plan, nothing is sent until Allow: the answer stays in the question's field, and nothing is
-        // saved for it.
+        // Even back on the plan, nothing is sent until Allow: the answer is refused so it comes back to the composer
+        // (#112), the question stays open, and nothing is saved for it.
         await connector.setAuthMethod("plan")
-        await session.answer(turnID: question.turnID, answer: .init(text: "Yes, trim the pause"))
+        let refusal = await session.answer(turnID: question.turnID, answer: .init(text: "Yes, trim the pause"))
+        #expect(refusal == AgentChatSession.answerAfterApprovalReason)
         #expect(session.openQuestions.map(\.turnID) == [question.turnID])
-        #expect(session.openQuestions.first?.draftAnswer?.text == "Yes, trim the pause")
         #expect(answerIndex(log) == nil)
         #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip one"])
         if case .approvalRequired = session.status {} else { Issue.record("The banner should still ask, got \(session.status)") }
@@ -1854,7 +1854,7 @@ import VoxClipTestSupport
         #expect(AgentTurns.spentUSD(in: removed) == Decimal(string: "0.05"))
     }
 
-    @Test func aStoppedAnswerCheckReopensItsQuestionAndLeavesNothingRunning() async throws {
+    @Test func aStopDuringAnAnswersCheckEndsTheQuestionAndHandsTheAnswerBack() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
         let gate = StatusGate()
@@ -1881,8 +1881,12 @@ import VoxClipTestSupport
         await answering.value
         await session.waitUntilIdle()
 
-        #expect(session.openQuestions.map(\.turnID) == [question.turnID])
-        #expect(!session.isRunning)
+        // One Stop reaches idle (#112): the question ends with its turn, and the answer comes back on the composer line.
+        #expect(session.openQuestions.isEmpty)
+        #expect(!session.isRunning && !session.isBusy)
+        #expect(session.project.agentThread?.turns.first { $0.id == question.turnID }?.state == .stopped)
+        #expect(session.takeRefusedRequests().map { [$0.request.text, $0.reason] }
+                == [["Yes, trim the pause", AgentChatSession.stoppedBeforeSentReason]])
         #expect(answerIndex(log) == nil)
     }
 
