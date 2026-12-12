@@ -329,6 +329,51 @@ import VoxClipTestSupport
         #expect(notices.count == 1)
     }
 
+    /// #114 R11: a promoted steer's turn reaches the project only when its request goes out, so no save or undo snapshot
+    /// taken while its picture is prepared holds the unsent steer.
+    @Test func aPromotedSteerStaysOutOfTheProjectUntilItGoesOut() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let doneStep = reply("Tidied the clip.")
+        let laterStep = reply("Blurred the marked screen.")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: doneStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: laterStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector, budget: 1)
+        var published: [Project] = []
+        session.onChange = { published.append(session.project) }
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return image
+        }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.request.aim?.clipId))) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        release.yield(())
+        for await _ in framing { break }
+        let holdsSteer = { (project: Project) in project.agentThread?.turns.contains { $0.request.text == replay.request.text } == true }
+        #expect(!holdsSteer(session.project))
+        #expect(!published.contains(where: holdsSteer))
+
+        finishFrame.yield(())
+        finishFrame.finish()
+        await sending.value
+        #expect(await connector.requests.count == 2)
+        #expect(session.project.agentThread?.turns.last?.request.text == replay.request.text)
+    }
+
     @Test func markOnASpedUpClipNamesOneFrameAndItsEditedTime() throws {
         struct Vector: Decodable {
             let project: String, clipId: String, speed: Double, seconds: Double, shape: FrameMark

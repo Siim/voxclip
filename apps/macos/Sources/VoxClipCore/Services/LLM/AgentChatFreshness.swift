@@ -1,0 +1,84 @@
+import CryptoKit
+import Foundation
+
+/// What a turn paused on a question parked over: a hash of the whole project as the save writes it (#114 round 7). Any
+/// change anywhere starts the answer again; only the paused turn's own row is left out, because its question and answer
+/// change when the creator answers, and so are the stamps every save writes. Windows hashes the same canonical text, so
+/// both apps agree on what changed (shared/fixtures/agent-chat/freshness-cases.json).
+enum ProjectFreshness {
+    /// Top-level members every save stamps: when and by which app, never what the project holds.
+    static let saveStamps: Set<String> = ["modifiedAt", "savedBy"]
+    /// Arrays that hold a set: their order never changes the project.
+    static let unordered: Set<[String]> = [["edits", "cutWordIds"], ["edits", "cutPauseIds"], ["edits", "keptPauseIds"]]
+
+    /// The hex SHA-256 of the canonical text, or nil when the project can't be written (then any answer starts again).
+    static func digest(_ project: Project, excludingTurn turnID: String?) -> String? {
+        guard let text = canonicalText(project, excludingTurn: turnID) else { return nil }
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The saved bytes read back as JSON and written again canonically: members sorted by their UTF-8 bytes, null and empty
+    /// members left out, set-like arrays sorted, numbers in one shortest form, and the paused turn's row removed.
+    static func canonicalText(_ project: Project, excludingTurn turnID: String?) -> String? {
+        guard let data = try? JSONProjectStore.encodeForSave(project),
+              let value = try? ProjectJSON.decoder().decode(JSONValue.self, from: data) else { return nil }
+        return canonical(value, path: [], turnID: turnID) ?? "{}"
+    }
+
+    /// Nil stands for an absent member: null, an empty array or an empty object.
+    private static func canonical(_ value: JSONValue, path: [String], turnID: String?) -> String? {
+        switch value {
+        case .null: return nil
+        case .bool(let flag): return flag ? "true" : "false"
+        case .number(let number): return canonicalNumber(number)
+        case .string(let text): return quoted(text)
+        case .array(var items):
+            if path == ["agentThread", "turns"], let turnID {
+                items.removeAll { if case .object(let turn) = $0, case .string(turnID)? = turn["id"] { true } else { false } }
+            }
+            var parts: [String] = items.map { canonical($0, path: path, turnID: turnID) ?? "null" }
+            if unordered.contains(path) { parts.sort { $0.utf8.lexicographicallyPrecedes($1.utf8) } }
+            return parts.isEmpty ? nil : "[" + parts.joined(separator: ",") + "]"
+        case .object(let members):
+            var parts: [(key: String, text: String)] = []
+            for (key, member) in members where !(path.isEmpty && saveStamps.contains(key)) {
+                guard let text = canonical(member, path: path + [key], turnID: turnID) else { continue }
+                parts.append((key, quoted(key) + ":" + text))
+            }
+            parts.sort { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
+            return parts.isEmpty ? nil : "{" + parts.map(\.text).joined(separator: ",") + "}"
+        }
+    }
+
+    private static func quoted(_ text: String) -> String {
+        var out = "\""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            default:
+                if scalar.value < 0x20 { out += "\\" + "u" + String(format: "%04x", scalar.value) }
+                else { out.unicodeScalars.append(scalar) }
+            }
+        }
+        return out + "\""
+    }
+
+    /// Whole numbers below 10^15 as integers; anything else as its shortest round-trip digits, `d.ddde<exponent>`.
+    static func canonicalNumber(_ value: Double) -> String {
+        if value == 0 { return "0" }
+        if value == value.rounded(), abs(value) < 1e15 { return String(Int64(value)) }
+        var text = "\(value)"
+        let negative = text.hasPrefix("-")
+        if negative { text.removeFirst() }
+        let pieces = text.lowercased().split(separator: "e", maxSplits: 1)
+        let mantissa = pieces[0].split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let whole = String(mantissa[0]), fraction = mantissa.count > 1 ? String(mantissa[1]) : ""
+        var exponent = (pieces.count > 1 ? Int(pieces[1]) ?? 0 : 0) + whole.count - 1
+        var digits = Substring(whole + fraction)
+        while digits.first == "0" { digits.removeFirst(); exponent -= 1 }
+        while digits.last == "0" { digits.removeLast() }
+        let head = digits.prefix(1), tail = digits.dropFirst()
+        return (negative ? "-" : "") + head + (tail.isEmpty ? "" : "." + tail) + "e" + String(exponent)
+    }
+}

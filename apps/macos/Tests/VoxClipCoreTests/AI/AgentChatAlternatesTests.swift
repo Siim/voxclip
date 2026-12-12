@@ -648,14 +648,18 @@ import VoxClipTestSupport
     }
 
     /// A turn parked on `answerAfterChange`'s question, with its steer waiting behind it when `steer` is set.
-    private func pausedQuestion(_ section: JSONValue, steer: Bool = false, extraReplies: [JSONValue] = [], gates: Set<Int> = [0])
+    private func pausedQuestion(_ section: JSONValue, steer: Bool = false, extraReplies: [JSONValue] = [], gates: Set<Int> = [0],
+                                answerReplies: [JSONValue]? = nil,
+                                availability: @escaping @Sendable () async -> ConnectorStatus = { .ready },
+                                prepare: (inout Project) -> Void = { _ in })
         async throws -> (session: AgentChatSession, connector: ScriptedConnector, notices: () -> [String],
                          entered: AsyncStream<Void>, release: AsyncStream<Void>.Continuation) {
-        let gated = gatedScript([section[ai: "question"]] + section[ai: "answerReplies"].aiArray + extraReplies, gates: gates)
-        let connector = ScriptedConnector(script: gated.script)
+        let gated = gatedScript([section[ai: "question"]] + (answerReplies ?? section[ai: "answerReplies"].aiArray) + extraReplies, gates: gates)
+        let connector = ScriptedConnector(script: gated.script, availability: availability)
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
-        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)),
-                                           shared: SharedResources.locate(), connector: connector, model: "fixture")
+        var project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        prepare(&project)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         final class Notices { var said: [String] = [] }
         let notices = Notices()
         session.onNotice = { notices.said.append($0) }
@@ -748,6 +752,221 @@ import VoxClipTestSupport
         #expect(turns.first { $0.id == parked.id }?.state == .stopped)
         #expect(turns.last?.request.text == answer)
         #expect(notices() == [try #require(section[ai: "restartNotice"].aiString)])
+    }
+
+    /// A thread-safe count of status checks, so a test can answer each check in turn.
+    private final class Checks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func next() -> Int { lock.lock(); defer { lock.unlock() }; count += 1; return count }
+    }
+
+    /// A picture mark on the replay project's first clip, at its first word.
+    private func markOnFirstClip(_ project: Project) throws -> AgentAim {
+        let clip = try #require(project.edits.clips.first)
+        let word = try #require(ProjectClock.build(project).words.first { $0.id == clip.startWordId })
+        let json = """
+        {"kind":"mark","clipId":"\(clip.id)","seconds":0,"shape":{"kind":"box","x":0.25,"y":0.25,"w":0.5,"h":0.5},\
+        "recordingKey":"\(project.media.source.footageKey)","sourceSeconds":\(word.start + 0.05)}
+        """
+        return try JSONDecoder().decode(AgentAim.self, from: Data(json.utf8))
+    }
+
+    /// #114 R10: the answer checks the project at its handoff, in the same step as the send. An edit made while its marked
+    /// picture is prepared starts it again, and the steer that waited behind the question never leaves.
+    @Test func anEditWhileTheAnswersPictureIsPreparedStartsItAgain() async throws {
+        let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
+        let (session, connector, notices, _, _) = try await pausedQuestion(section, steer: true)
+        await connector.setImageSupport(true)
+        let parked = try #require(session.project.agentThread?.turns.last)
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        }
+        let answer = try #require(section[ai: "answer"].aiString)
+        let mark = try markOnFirstClip(session.project)
+        let answering = Task { await session.send(.init(text: answer, aim: mark)) }
+        for await _ in framing { break }
+        var changed = session.project
+        changed.edits.cutWordIds.append(try #require(section[ai: "cutWordId"].aiString))
+        session.updateProject(changed)
+        finishFrame.yield(())
+        finishFrame.finish()
+        await answering.value
+
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains(try #require(section[ai: "restartMessage"].aiString)) == true)
+        #expect(requests.last?.instruction.contains(try #require(section[ai: "steerRequest"].aiString)) == false)
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(turns.first { $0.id == parked.id }?.state == .stopped)
+        #expect(turns.last?.request.text == answer)
+        #expect(notices() == [try #require(section[ai: "expectedNotice"].aiString)])
+    }
+
+    /// #114 R4: a post caption is part of the project, so editing only it starts the answer again and the steer that waited
+    /// behind the question never leaves.
+    @Test func aPostCaptionEditStartsTheAnswerAgain() async throws {
+        let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
+        let (session, connector, notices, _, _) = try await pausedQuestion(section, steer: true)
+        var changed = session.project
+        changed.share.captions["full"] = "A post caption the creator wrote."
+        session.updateProject(changed)
+
+        await session.send(.init(text: try #require(section[ai: "answer"].aiString)))
+        let steer = try #require(section[ai: "steerRequest"].aiString)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains(try #require(section[ai: "restartMessage"].aiString)) == true)
+        #expect(requests.contains { $0.instruction.contains(steer) } == false)
+        #expect(notices() == [try #require(section[ai: "expectedNotice"].aiString)])
+    }
+
+    /// #114 R13: the same cuts in another order are the same project, so the answer resumes its turn.
+    @Test func theSameCutsInAnotherOrderResumeTheAnswer() async throws {
+        let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
+        let (session, connector, notices, _, _) = try await pausedQuestion(section, prepare: { project in
+            project.edits.cutWordIds = ["w2", "w3"]
+        })
+        let parked = try #require(session.project.agentThread?.turns.last)
+        var reordered = session.project
+        reordered.edits.cutWordIds = ["w3", "w2"]
+        session.updateProject(reordered)
+
+        await session.send(.init(text: try #require(section[ai: "answer"].aiString)))
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains(try #require(section[ai: "restartMessage"].aiString)) == false)
+        #expect(session.project.agentThread?.turns.map(\.id) == [parked.id])
+        #expect(notices().isEmpty)
+    }
+
+    /// #114 R2: an answer goes only to the question it was given for, and only once. A second click while the first is out
+    /// does nothing, and a card left from another question does nothing either.
+    @Test func aSecondAnswerToTheSameQuestionIsIgnored() async throws {
+        let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
+        let (session, connector, _, entered, release) = try await pausedQuestion(section, gates: [0, 1])
+        let parked = try #require(session.pausedTurnID)
+        let answer = try #require(section[ai: "answer"].aiString)
+        let first = Task { await session.answer(.init(text: answer), toQuestionOf: parked) }
+        for await _ in entered { break }
+        await session.answer(.init(text: "Result"), toQuestionOf: parked)
+        release.yield(())
+        await first.value
+        #expect(await connector.requests.count == 2)
+        #expect(session.status == .finished)
+        await session.answer(.init(text: "Result"), toQuestionOf: parked)
+        #expect(await connector.requests.count == 2)
+    }
+
+    /// #114 R12: a failed status check between the answer's steps drops the steer that waited behind the question and quotes
+    /// it, so a later resume never sends it as a request of its own.
+    @Test func aFailedCheckBetweenAnswerStepsDropsTheWaitingSteer() async throws {
+        let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
+        let checks = Checks()
+        let more: JSONValue = .object(["say": .string("Looking at the opening."), "calls": .array([]), "done": .bool(false)])
+        let done: JSONValue = .object(["say": .string("Opening on the takeaway."), "calls": .array([]), "done": .bool(true)])
+        let (session, connector, notices, _, _) = try await pausedQuestion(
+            section, steer: true, answerReplies: [more, done],
+            availability: { checks.next() == 3 ? .unavailable(reason: "Signed out for a moment.") : .ready })
+        await session.send(.init(text: try #require(section[ai: "answer"].aiString)))
+        let steer = try #require(section[ai: "steerRequest"].aiString)
+        guard case .unavailable = session.status else { Issue.record("Expected the failed check, got \(session.status)"); return }
+        #expect(notices() == [AgentChatSession.notSentNotice([steer])])
+
+        await session.resume()
+        let requests = await connector.requests
+        #expect(requests.contains { $0.instruction.contains(steer) } == false)
+        #expect(session.project.agentThread?.turns.contains { $0.request.text == steer } == false)
+    }
+
+    /// #114 R6: the billing changed to an API key while the question waited. The question stays open behind the approval,
+    /// with its answer neither sent nor quoted; after Allow it opens again, and answering again checks the project.
+    @Test func aBillingChangeKeepsTheQuestionOpenBehindTheApproval() async throws {
+        let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
+        let (session, connector, notices, _, _) = try await pausedQuestion(section, steer: true)
+        let parked = try #require(session.pausedTurnID)
+        await connector.setSignIn("api_key")
+        var changed = session.project
+        changed.edits.cutWordIds.append(try #require(section[ai: "cutWordId"].aiString))
+        session.updateProject(changed)
+
+        let answer = try #require(section[ai: "answer"].aiString)
+        await session.answer(.init(text: answer), toQuestionOf: parked)
+        guard case .approvalRequired(let approval) = session.status else { Issue.record("Expected approval, got \(session.status)"); return }
+        #expect(await connector.requests.count == 1)
+        #expect(notices().isEmpty)
+        #expect(session.pausedTurnID == parked)
+
+        await session.respond(to: approval, allow: true)
+        #expect(session.status == .question(.init(text: "Open on the takeaway or the result?", answers: ["Takeaway", "Result"])))
+        #expect(await connector.requests.count == 1)
+
+        await session.answer(.init(text: answer), toQuestionOf: parked)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains(try #require(section[ai: "restartMessage"].aiString)) == true)
+        #expect(notices() == [try #require(section[ai: "expectedNotice"].aiString)])
+    }
+
+    /// #114 R6: declining the approval ends the paused turn cleanly: nothing goes out and the waiting steer is quoted.
+    @Test func decliningTheApprovalEndsThePausedTurn() async throws {
+        let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
+        let (session, connector, notices, _, _) = try await pausedQuestion(section, steer: true)
+        let parked = try #require(session.pausedTurnID)
+        await connector.setSignIn("api_key")
+        await session.answer(.init(text: try #require(section[ai: "answer"].aiString)), toQuestionOf: parked)
+        guard case .approvalRequired(let approval) = session.status else { Issue.record("Expected approval, got \(session.status)"); return }
+
+        await session.respond(to: approval, allow: false)
+        #expect(session.status == .idle)
+        #expect(session.pausedTurnID == nil)
+        #expect(session.project.agentThread?.turns.first { $0.id == parked }?.state == .stopped)
+        #expect(await connector.requests.count == 1)
+        #expect(notices() == [AgentChatSession.notSentNotice([try #require(section[ai: "steerRequest"].aiString)])])
+    }
+
+    /// #114 R1: a paused turn whose row is gone, such as after an earlier snapshot came back, ends at once and quotes its
+    /// waiting steer; no answer can reach it.
+    @Test func aPausedTurnWhoseRowIsGoneEnds() async throws {
+        let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
+        let (session, connector, notices, _, _) = try await pausedQuestion(section, steer: true)
+        let parked = try #require(session.pausedTurnID)
+        var restored = session.project
+        restored.agentThread?.turns.removeAll { $0.id == parked }
+        session.updateProject(restored)
+
+        #expect(session.status == .stopped)
+        #expect(session.pausedTurnID == nil)
+        #expect(notices() == [AgentChatSession.notSentNotice([try #require(section[ai: "steerRequest"].aiString)])])
+        await session.answer(.init(text: try #require(section[ai: "answer"].aiString)), toQuestionOf: parked)
+        #expect(await connector.requests.count == 1)
+    }
+
+    /// #114 R8: while an answer's check runs, the working aim is the answer's, so Revising follows it.
+    @Test func theWorkingAimFollowsTheAnswerBeingChecked() async throws {
+        let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
+        let checks = Checks()
+        let (checking, checkStarted) = AsyncStream<Void>.makeStream()
+        let (checked, finishCheck) = AsyncStream<Void>.makeStream()
+        let (session, _, _, _, _) = try await pausedQuestion(section, availability: {
+            guard checks.next() == 2 else { return .ready }
+            checkStarted.yield(())
+            for await _ in checked { break }
+            return .ready
+        })
+        let parked = try #require(session.pausedTurnID)
+        let aim = AgentAim.clip("clip-other")
+        let answering = Task { await session.answer(.init(text: "Result", aim: aim), toQuestionOf: parked) }
+        for await _ in checking { break }
+        #expect(session.workingAim == aim)
+        finishCheck.yield(())
+        finishCheck.finish()
+        await answering.value
+        #expect(session.workingAim == nil)
     }
 
     /// Z3: Stop while the answer's request is out ends the resumed turn. The steer that waited behind the question is

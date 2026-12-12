@@ -35,7 +35,10 @@ package actor ScriptedConnector: LLMConnector {
     }
 
     package func status() async -> ConnectorStatus { await availability() }
-    package func knownCLIAuthMethod() -> String? { authMethod }
+    /// The sign-in the connector reports now; a test changes it to model billing changed outside the app.
+    private var signIn: String??
+    package func setSignIn(_ method: String?) { signIn = .some(method) }
+    package func knownCLIAuthMethod() -> String? { signIn ?? authMethod }
     package func models(refresh: Bool) -> [LLMModel] { [] }
     package func contextTokens(model: String) -> Int? { contextSize }
 
