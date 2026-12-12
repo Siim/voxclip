@@ -121,10 +121,13 @@ import VoxClipCore
                 if chat.queueWaitsForApproval {
                     AgentQueueApprovalHeader(chat: chat)
                 }
+                if !queuedRows.isEmpty, let header = chat.queueRebindHeader, let action = chat.queueRebindAction {
+                    AgentQueueRebindHeader(chat: chat, header: header, action: action)
+                }
                 ForEach(queuedRows) { item in
                     AgentQueuedWorkingRowView(chat: chat, item: item)
                 }
-                if chat.needsResumeQueued, !queuedRows.isEmpty {
+                if chat.needsResumeQueued, !queuedRows.isEmpty, chat.queueRebindAction == nil {
                     ChatAction(title: "Resume", reason: chat.disabledReason) {
                         chat.resumeQueued()
                     }

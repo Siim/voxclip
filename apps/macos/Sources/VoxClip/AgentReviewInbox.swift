@@ -173,7 +173,7 @@ extension AgentChatViewModel {
         if !running.isEmpty || !queued.isEmpty {
             HStack {
                 heading("Working", running.count)
-                if chat.needsResumeQueued, !queued.isEmpty {
+                if chat.needsResumeQueued, !queued.isEmpty, chat.queueRebindAction == nil {
                     Spacer()
                     ChatAction(title: "Resume", reason: chat.disabledReason) {
                         chat.resumeQueued()
@@ -186,6 +186,9 @@ extension AgentChatViewModel {
             }
             if chat.queueWaitsForApproval {
                 AgentQueueApprovalHeader(chat: chat)
+            }
+            if !queued.isEmpty, let header = chat.queueRebindHeader, let action = chat.queueRebindAction {
+                AgentQueueRebindHeader(chat: chat, header: header, action: action)
             }
             ForEach(queued) { item in
                 AgentQueuedWorkingRowView(chat: chat, item: item)
@@ -305,6 +308,25 @@ extension AgentChatViewModel {
             Text("·").font(.caption).foregroundStyle(.secondary)
             ChatAction(title: "Allow", reason: chat.disabledReason) { Task { await chat.allowWaitingRequests() } }
                 .accessibilityIdentifier("voxclip.chat.queue.allow")
+            Spacer(minLength: 4)
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// After a connector switch, the saved queue waits for the creator: one action runs it on the new connector, each request
+/// checked there before it goes out (#112).
+@MainActor struct AgentQueueRebindHeader: View {
+    let chat: AgentChatViewModel
+    let header: String
+    let action: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(header).font(.caption.weight(.medium))
+            Text("·").font(.caption).foregroundStyle(.secondary)
+            ChatAction(title: action, reason: chat.disabledReason) { chat.resumeQueued() }
+                .accessibilityIdentifier("voxclip.chat.queue.runOn")
             Spacer(minLength: 4)
         }
         .accessibilityElement(children: .contain)

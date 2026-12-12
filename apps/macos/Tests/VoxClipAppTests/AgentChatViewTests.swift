@@ -2486,18 +2486,26 @@ private struct ChatTestKeys: ProviderKeyStore {
         chat.selectProvider(replacement)
         #expect(chat.neededApproval == nil)
         #expect(!chat.queueWaitsForApproval)
+        // The saved queue waits for the creator, with one inline action in its header that runs it on the new connector.
+        #expect(chat.queueRebindHeader == "Waiting for you to run these on Codex")
+        #expect(chat.queueRebindAction == "Run on Codex")
         await chat.allowWaitingRequests()
         await chat.send("Second attempt")
         #expect(await keyed.requests.isEmpty)
         #expect(chat.queuedBubbles.map(\.text) == ["First attempt", "Second attempt"])
+        #expect(chat.queueRebindAction == "Run on Codex")
+        #if DEBUG
+        #expect(editor.announcements.filter { $0.contains("run these on Codex") } == ["Waiting for you to run these on Codex."])
+        #endif
 
-        // Resume runs the saved queue on the new connector, each request checked there before it goes out.
+        // One click runs the saved queue on the new connector, each request checked there before it goes out.
         #expect(chat.needsResumeQueued)
         chat.resumeQueued()
         await chat.waitUntilIdle()
         #expect(await keyed.requests.isEmpty)
         #expect(await seat.requests.count == 2)
         #expect(chat.turns.map(\.request.text) == ["First attempt", "Second attempt"])
+        #expect(chat.queueRebindHeader == nil && chat.queueRebindAction == nil)
     }
 
     @Test func anOpenQuestionKeepsItsConnectorUntilItIsAnsweredOrStopped() async throws {

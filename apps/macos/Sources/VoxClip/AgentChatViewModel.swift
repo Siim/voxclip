@@ -136,6 +136,8 @@ import VoxClipMedia
     private(set) var modeMenuRevision = 0
     @ObservationIgnored private var consumedModeMenuRevision = 0
     private(set) var selectedProviderID: String?
+    /// The connector a switch left the saved queue waiting to run on, until the creator runs it there (#112).
+    private(set) var queueRebindConnector: String?
     private var sending = 0
     private var closed = false
     private var allowedTopUps: [String: Decimal] = [:]
@@ -223,6 +225,8 @@ import VoxClipMedia
     private func refreshActivity() {
         let snapshot = session?.activity(withWorkers: workerActivity) ?? .idle(workers: workerActivity)
         if activity != snapshot { activity = snapshot }
+        // The switch's Run on action goes once the saved queue has run or emptied.
+        if queueRebindConnector != nil, !needsResumeQueued { queueRebindConnector = nil }
         guard let turnID = snapshot.turnID, let step = snapshot.activeStep, let label = currentStepLabel else { return }
         let key = "\(turnID):\(step.ordinal)"
         guard announcedActivityStep != key else { return }
@@ -988,6 +992,7 @@ import VoxClipMedia
     func resumeQueued() {
         guard !closed, disabledReason == nil, needsResumeQueued,
               let session = currentSession() else { return }
+        queueRebindConnector = nil
         session.resumeQueued()
         refreshActivity()
     }
@@ -1030,14 +1035,24 @@ import VoxClipMedia
     }
 
     /// Another connector was chosen (#112): the old session closes at once, so nothing it holds (its queue, its approval
-    /// banner or the header's Allow) can send to the connector the creator left. Its queued rows stay saved and wait for
-    /// Resume, which checks each request's billing on the new connector before it goes out.
+    /// banner or the header's Allow) can send to the connector the creator left. Its queued rows stay saved, and the queue
+    /// header waits for the creator to run them on the new connector, whose check reads each request's billing before it
+    /// goes out.
     private func rebindForNewConnector() {
         sessionKey = nil
-        guard let session, !session.isRunning else { return }
-        session.close()
-        self.session = nil
-        refreshActivity()
+        if let session {
+            guard !session.isRunning else { return }
+            session.close()
+            self.session = nil
+            refreshActivity()
+        }
+        guard let name = provider?.shortName, !persistedQueuedTurns.isEmpty else {
+            queueRebindConnector = nil
+            return
+        }
+        guard queueRebindConnector != name else { return }
+        queueRebindConnector = name
+        editor.announce("Waiting for you to run these on \(name).")
     }
 
     private func currentSession() -> AgentChatSession? {
