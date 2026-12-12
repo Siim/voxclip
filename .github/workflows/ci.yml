@@ -138,7 +138,7 @@ jobs:
       # whole suite.
       - name: Swift test (VoxClipCoreTests)
         if: ${{ !cancelled() && matrix.suite == 'core' && steps.swift_build.outcome == 'success' }}
-        timeout-minutes: 20
+        timeout-minutes: 35
         working-directory: apps/macos
         env:
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared

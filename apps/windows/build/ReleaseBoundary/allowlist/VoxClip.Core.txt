@@ -20960,6 +20960,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_Next(Sys
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_Project(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_Status(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public .ctor(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.Effort,int,VoxClip.Core.Domain.Editing.AgentMode,System.Nullable`1<System.ValueTuple`2<System.Decimal,System.Decimal>>,VoxClip.Core.Services.LLM.AgentChatSession+Context,string,string,System.Func`4<string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessFrame>>,VoxClip.Core.Services.Project.HarnessMusicLibrary,System.Func`4<VoxClip.Core.Domain.Shared.Project,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Text.Json.JsonElement>,System.Func`1<System.DateTimeOffset>,System.Func`3<System.TimeSpan,System.Threading.CancellationToken,System.Threading.Tasks.Task>,VoxClip.Core.Services.LLM.AgentChatWorkers)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public ChatAvailability(VoxClip.Core.Services.LLM.ConnectorStatus,VoxClip.Core.Services.LLM.ConnectorId,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public GetActivity(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatActivity+Worker>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public HasKeyApproval(VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public RespondAsync(VoxClip.Core.Services.LLM.AgentChatApproval,bool,System.Threading.CancellationToken)
@@ -21952,6 +21953,7 @@ member VoxClip.Core.Services.LLM.ConnectorId :: field public Ollama
 member VoxClip.Core.Services.LLM.ConnectorId :: field public OpenAI
 member VoxClip.Core.Services.LLM.ConnectorId :: field public Xai
 member VoxClip.Core.Services.LLM.ConnectorId :: field public value__
+member VoxClip.Core.Services.LLM.ConnectorIdExtensions :: method internal IsLocalServer(VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.ConnectorStatus :: method protected .ctor()
 member VoxClip.Core.Services.LLM.ConnectorStatus :: method protected .ctor(VoxClip.Core.Services.LLM.ConnectorStatus)
 member VoxClip.Core.Services.LLM.ConnectorStatus :: method protected PrintMembers(System.Text.StringBuilder)
@@ -26715,6 +26717,7 @@ type VoxClip.Core.Services.LLM.ClipFinderRequest
 type VoxClip.Core.Services.LLM.ClipListenThrough
 type VoxClip.Core.Services.LLM.ClipPrompts
 type VoxClip.Core.Services.LLM.ConnectorId
+type VoxClip.Core.Services.LLM.ConnectorIdExtensions
 type VoxClip.Core.Services.LLM.ConnectorStatus
 type VoxClip.Core.Services.LLM.ConnectorStatus+CliMissing
 type VoxClip.Core.Services.LLM.ConnectorStatus+CliSignedOut

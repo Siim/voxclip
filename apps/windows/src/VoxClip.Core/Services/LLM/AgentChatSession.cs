@@ -571,13 +571,21 @@ public sealed partial class AgentChatSession
         _ => new SessionStatus.Failed("The chat step failed. The project and paid output are intact.")
     };
 
+    /// <summary>
+    /// What agent chat can do with a connector in <paramref name="status"/> and the selected <paramref name="model"/>.
+    /// Preflight and the chat composer both read it, so a send the session would refuse is disabled before the draft leaves the composer.
+    /// A ready local server with no model selected reads as <see cref="ConnectorStatus.NoModels"/> ("Choose a model for …").
+    /// </summary>
+    public static ConnectorStatus ChatAvailability(ConnectorStatus status, ConnectorId connector, string? model) =>
+        status is ConnectorStatus.Ready && connector.IsLocalServer() && string.IsNullOrWhiteSpace(model) ? new ConnectorStatus.NoModels() : status;
+
     private async Task<SessionStatus?> PreflightAsync(CancellationToken ct)
     {
         if (connector.Id is not (ConnectorId.ClaudeCode or ConnectorId.Codex or ConnectorId.Anthropic or ConnectorId.OpenAI or ConnectorId.Ollama or ConnectorId.LmStudio))
             return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("This connector isn't available for agent chat."));
-        var availability = await connector.GetStatusAsync(ct);
+        var availability = ChatAvailability(await connector.GetStatusAsync(ct), connector.Id, model);
         if (availability is not ConnectorStatus.Ready) return new SessionStatus.Unavailable(availability);
-        if (connector.Id is ConnectorId.Ollama or ConnectorId.LmStudio) return null;
+        if (connector.Id.IsLocalServer()) return null;
         var usesKey = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : true;
         if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
         return usesKey == true && !keyApprovedThreads.Contains(ThreadId) ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadId)) : null;
