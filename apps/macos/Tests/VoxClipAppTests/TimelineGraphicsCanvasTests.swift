@@ -450,6 +450,68 @@ private actor GraphicsTestSettings: SettingsStore {
         #expect(model.project.edits.cutWordIds.isEmpty, "the open V1 row restores the cut word under the pointer")
     }
 
+    /// M2: on Source only a drawn hatch restores. Fitted Full Take keeps a blank second of lane before the take, and a
+    /// double-click there restores nothing, though the cut first word starts at 0; inside that word's hatch it restores.
+    @Test func aDoubleClickBesideTheTakeOnSourceRestoresNothing() throws {
+        var project = try project()
+        project.edits.cutWordIds = ["t0"]
+        project.edits.activeClipId = nil
+        let model = editor(try app(), project: project)
+        model.showsCuts = true
+        let (canvas, window) = windowed(model)
+        defer { window.close(); canvas.tearDown(); model.close() }
+        canvas.renderContent()
+        canvas.layout()
+        canvas.fitClip()
+        #expect(canvas.content.axis == .source && canvas.viewport.origin == -1)
+        let y: CGFloat = canvas.trackRows[TimelineItemLane.video.index].y + 8
+        func doubleClick(at time: Double) throws {
+            let point = NSPoint(x: canvas.headerWidth + CGFloat(canvas.viewport.x(time)), y: y)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, point, in: canvas, clicks: 2))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, point, in: canvas, clicks: 2))
+        }
+        try doubleClick(at: -0.5)
+        #expect(model.project.edits.cutWordIds == ["t0"], "the blank lane before the take restores nothing")
+        try doubleClick(at: 0.4)
+        #expect(model.project.edits.cutWordIds.isEmpty, "the hatch over the cut first word restores it")
+    }
+
+    /// M3: the seams the lanes show, VoiceOver reads and a double-click restores follow the width the lanes draw and clip
+    /// to. At 2× (a canvas outside a window), narrowing the lane by one device pixel, 944 to 943.5 pt, clips the last pixel
+    /// of a coral that ends at x 944, so that seam leaves; growing the lane back brings it back.
+    @Test func aOneDevicePixelResizeMovesTheSeamsWithTheLane() throws {
+        let model = editor(try app(), project: try project())
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown(); model.close() }
+        let height: CGFloat = TimelineMetrics.height
+        func resize(lane: CGFloat) {
+            canvas.setFrameSize(NSSize(width: TimelineMetrics.header + lane, height: height))
+            canvas.layout()
+        }
+        resize(lane: 944)
+        canvas.renderContent()
+        canvas.layout()
+        #expect(canvas.headerWidth == TimelineMetrics.header)
+        let cut = try #require(TimelineGraphics.closedCuts(canvas.content.pieces).first)
+        let pps: Double = 40
+        canvas.auditViewport(TimelineViewport(axis: .edited, ptPerSecond: pps, origin: cut.time - 944 / pps, width: canvas.viewport.width))
+        func shown() -> Bool { canvas.seamMarks.contains { $0.cut == cut } }
+        func read() -> Bool {
+            (canvas.accessibilityChildren() ?? []).contains { ($0 as? NSAccessibilityElement)?.accessibilityLabel()?.hasPrefix("Cut, ") == true }
+        }
+        let point = NSPoint(x: TimelineMetrics.header + 943, y: canvas.trackRows[TimelineItemLane.voice.index].y + 8)
+        #expect(canvas.viewport.width == 944 && shown() && read())
+        resize(lane: 943.5)
+        #expect(canvas.viewport.width == 943.5)
+        #expect(!shown() && !read(), "a coral whose last device pixel the lane clips is not a seam")
+        canvas.restoreCut(at: point)
+        #expect(model.project.edits.cutWordIds == ["t14", "t15"], "nor does a double-click restore it")
+        resize(lane: 944)
+        #expect(shown() && read(), "the whole coral shows again")
+        canvas.restoreCut(at: point)
+        #expect(model.project.edits.cutWordIds.isEmpty)
+    }
+
     /// K7: a pan never hands one join's control to another: the surviving control is the same one and opens its own part.
     @Test func aPanKeepsEachJoinsOwnControl() throws {
         let model = editor(try app(), project: try storyProject())

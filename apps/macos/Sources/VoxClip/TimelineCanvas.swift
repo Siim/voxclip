@@ -410,7 +410,9 @@ struct TimelineContent: Equatable {
         overlay.placeLine(y: rulerRow.maxY - 1, height: lineHeight)
         overlay.frame = bounds
         itemOverlay.frame = bounds
-        if abs(viewport.width - laneWidth) > 0.5 {
+        // The viewport carries the width the lanes draw and clip to, to the device pixel (M3): every mark, seam, element
+        // and restore is decided at that one width.
+        if viewport.width != laneWidth {
             viewport = fitted ? fittedViewport(for: content) : TimelineViewport(axis: viewport.axis, ptPerSecond: viewport.ptPerSecond, origin: viewport.origin, width: laneWidth)
         }
         apply()
@@ -790,7 +792,7 @@ struct TimelineContent: Equatable {
     /// What a double-click at `point` restores, on either axis (K2, L1): the one rule. Only the open V1 and A1 rows restore,
     /// by lane, as they show: a collapsed strip, the join row or a row scrolled out of the tracks restores nothing. In
     /// those rows Edited restores the drawn seam within reach, the one VoiceOver reads, and Source the cut word or pause
-    /// under the pointer, drawn hatched.
+    /// under the pointer, only where its hatch is drawn (M2): the blank lane before or after the take restores nothing.
     func restoreCut(at point: NSPoint) {
         guard let lane = openLane(at: point), lane == .video || lane == .voice else { return }
         let x = Double(point.x - headerWidth)
@@ -799,6 +801,8 @@ struct TimelineContent: Equatable {
             guard let seam = TimelineGraphics.seamMark(near: x, in: seamMarks, reach: Double(TimelineMetrics.seamReach)) else { return }
             model.restoreCut(at: seam.cut.time, on: .edited, tolerance: 0.5 / viewport.ptPerSecond)
         case .source:
+            let hatches: [ClosedRange<CGFloat>] = lane == .video ? video.marks.hatches : audio.marks.hatches
+            guard hatches.contains(where: { $0.contains(point.x) }) else { return }
             model.restoreCut(at: viewport.time(atX: x), on: .source, tolerance: Double(TimelineMetrics.seamReach) / viewport.ptPerSecond)
         }
     }
