@@ -945,6 +945,23 @@ write(replays / "alternates.json", dict(
         nextRequest="Tighten the ending.",
         nextReplies=[step("The ending is already tight.", done=True)],
     ),
+    # A paused question blocks nothing (#114 round 6). The answer checks once that the project still matches what the turn
+    # parked over: its edits plus every row's review state, chosen version and kept/undone. Unchanged, the turn resumes with
+    # the answer. Changed (here a cut; a Keep, a version or a competing turn count too), the paused turn stops with its
+    # transcript, the steers that waited behind it are quoted, and the answer starts a new request that carries the question.
+    answerAfterChange=dict(
+        request="Give me two ways to open this clip.",
+        question=dict(step("Should it open on the takeaway or the result?", done=False),
+                      question=dict(text="Open on the takeaway or the result?", answers=["Takeaway", "Result"])),
+        steerRequest="Use the upbeat bed instead.",
+        answer="Takeaway",
+        cutWordId="w3",
+        answerReplies=[step("Opening on the takeaway.", done=True)],
+        restartNotice="You changed the project while Claude was waiting, so it started again from your answer.",
+        expectedNotice="You changed the project while Claude was waiting, so it started again from your answer. "
+                       "Not sent: “Use the upbeat bed instead.”",
+        restartMessage="You asked: “Open on the takeaway or the result?” My answer: Takeaway",
+    ),
     # A turn proposes two versions, then parks on a question (#114). While it can still publish, the apps block every
     # decision on its rows (Keep, Undo, choosing a version); auditioning stays free. Answer or Stop frees them.
     parkedVersions=dict(

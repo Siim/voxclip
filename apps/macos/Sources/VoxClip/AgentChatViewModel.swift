@@ -926,7 +926,7 @@ import VoxClipMedia
         session?.stop()
         session?.onChange = nil
         session?.saveProposal = nil
-        session?.onNotSent = nil
+        session?.onNotice = nil
         session = nil
         sessionKey = nil
     }
@@ -951,7 +951,7 @@ import VoxClipMedia
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
             session.onMarkCut = { [weak self] in self?.notice = Self.markCutNotice }
             session.onPicturesCapped = { [weak self] in self?.notice = Self.picturesCappedNotice }
-            session.onNotSent = { [weak self] notSent in
+            session.onNotice = { [weak self] notSent in
                 self?.notice = notSent
                 self?.editor.announce(notSent)
             }

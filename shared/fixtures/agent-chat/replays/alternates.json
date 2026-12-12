@@ -1169,6 +1169,34 @@
       }
     ]
   },
+  "answerAfterChange": {
+    "request": "Give me two ways to open this clip.",
+    "question": {
+      "say": "Should it open on the takeaway or the result?",
+      "calls": [],
+      "done": false,
+      "question": {
+        "text": "Open on the takeaway or the result?",
+        "answers": [
+          "Takeaway",
+          "Result"
+        ]
+      }
+    },
+    "steerRequest": "Use the upbeat bed instead.",
+    "answer": "Takeaway",
+    "cutWordId": "w3",
+    "answerReplies": [
+      {
+        "say": "Opening on the takeaway.",
+        "calls": [],
+        "done": true
+      }
+    ],
+    "restartNotice": "You changed the project while Claude was waiting, so it started again from your answer.",
+    "expectedNotice": "You changed the project while Claude was waiting, so it started again from your answer. Not sent: “Use the upbeat bed instead.”",
+    "restartMessage": "You asked: “Open on the takeaway or the result?” My answer: Takeaway"
+  },
   "parkedVersions": {
     "request": "Give me two ways to open this clip.",
     "replies": [

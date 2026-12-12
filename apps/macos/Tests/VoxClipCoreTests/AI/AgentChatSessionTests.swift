@@ -257,7 +257,7 @@ import VoxClipTestSupport
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector)
         var notices: [String] = []
-        session.onNotSent = { notices.append($0) }
+        session.onNotice = { notices.append($0) }
         let (framing, frameStarted) = AsyncStream<Void>.makeStream()
         let (framed, finishFrame) = AsyncStream<Void>.makeStream()
         let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
@@ -277,6 +277,56 @@ import VoxClipTestSupport
         #expect(session.status == .stopped)
         #expect(await connector.requests.count == 1)
         #expect(notices == [AgentChatSession.notSentNotice([replay.request.text])])
+    }
+
+    /// #114 Z7: a marked steer that arrived during the last step becomes its own follow-up turn. It counts as sent only when
+    /// that turn's request goes out: stopped while its picture is prepared, it is dropped and quoted once, leaves no turn
+    /// behind, and never reaches a later request as the creator's message.
+    @Test func aPromotedMarkedSteerStoppedWhileItsPictureIsPreparedIsQuotedAndNeverSent() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let doneStep = reply("Tidied the clip.")
+        let laterStep = reply("The ending is already tight.")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: doneStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: laterStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector, budget: 1)
+        var notices: [String] = []
+        session.onNotice = { notices.append($0) }
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return image
+        }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.request.aim?.clipId))) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        release.yield(())
+        for await _ in framing { break }
+        session.stop()
+        finishFrame.yield(())
+        await sending.value
+        #expect(session.status == .stopped)
+        #expect(await connector.requests.count == 1)
+        #expect(notices == [AgentChatSession.notSentNotice([replay.request.text])])
+        #expect(session.project.agentThread?.turns.contains { $0.request.text == replay.request.text } == false)
+
+        await session.send(.init(text: "Tighten the ending."))
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains(replay.request.text) == false)
+        #expect(notices.count == 1)
     }
 
     @Test func markOnASpedUpClipNamesOneFrameAndItsEditedTime() throws {
@@ -888,9 +938,9 @@ import VoxClipTestSupport
                                     model: "fixture", stepBudget: budget, delay: delay)
     }
 
-    private func syntheticSession(_ connector: ScriptedConnector,
+    private func syntheticSession(_ connector: ScriptedConnector, budget: Int = 8,
                                   delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws -> AgentChatSession {
-        let session = try session(connector, delay: delay)
+        let session = try session(connector, budget: budget, delay: delay)
         var project = session.project
         for index in project.transcript?.words.indices ?? 0..<0 {
             project.transcript?.words[index].text = "moon"
