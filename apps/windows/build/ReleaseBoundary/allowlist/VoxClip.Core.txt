@@ -9936,6 +9936,7 @@ member VoxClip.Core.Domain.Editing.TimelineCutSeam :: method public Deconstruct(
 member VoxClip.Core.Domain.Editing.TimelineCutSeam :: method public Equals(VoxClip.Core.Domain.Editing.TimelineCutSeam)
 member VoxClip.Core.Domain.Editing.TimelineCutSeam :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.TimelineCutSeam :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TimelineCutSeam :: method public Spoken(VoxClip.Core.Domain.Editing.TimelineSpeech)
 member VoxClip.Core.Domain.Editing.TimelineCutSeam :: method public ToString()
 member VoxClip.Core.Domain.Editing.TimelineCutSeam :: method public get_AccessibilityLabel()
 member VoxClip.Core.Domain.Editing.TimelineCutSeam :: method public get_RemovedSeconds()
@@ -10458,13 +10459,22 @@ member VoxClip.Core.Domain.Editing.TimelineEntry :: method public set_OwnLength(
 member VoxClip.Core.Domain.Editing.TimelineEntry :: method public set_Points(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.GainPoint>)
 member VoxClip.Core.Domain.Editing.TimelineEntry :: method public set_Scoped(bool)
 member VoxClip.Core.Domain.Editing.TimelineEntry :: method public set_Span(VoxClip.Core.Domain.Shared.TimeRange)
+member VoxClip.Core.Domain.Editing.TimelineGraphics :: field public JoinGap
 member VoxClip.Core.Domain.Editing.TimelineGraphics :: field public MinimumHitTarget
+member VoxClip.Core.Domain.Editing.TimelineGraphics :: field public SeamSpacing
 member VoxClip.Core.Domain.Editing.TimelineGraphics :: method private .cctor()
+member VoxClip.Core.Domain.Editing.TimelineGraphics :: method private Cut(VoxClip.Core.Domain.Editing.TimelinePieces,int)
 member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public ClosedCuts(VoxClip.Core.Domain.Editing.TimelinePieces)
 member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public CollapsedLanes(bool,System.Collections.Generic.IReadOnlySet`1<VoxClip.Core.Domain.Editing.TimelineLane>)
 member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public HatchSpans(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,double,double,double)
 member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public HitSpan(double,double)
+member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public JoinRow(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TimelineJoinControl>,double)
+member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public Joins(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>,System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<int,double>>)
+member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public Removed(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>)
+member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public SeamMark(double,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TimelineSeamMark>,double)
+member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public SeamMarks(VoxClip.Core.Domain.Editing.TimelinePieces,double,double,double)
 member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public Seconds(double)
+member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public Seconds(double,System.IFormatProvider)
 member VoxClip.Core.Domain.Editing.TimelineGraphics :: method public get_DefaultLanes()
 member VoxClip.Core.Domain.Editing.TimelineItem :: method private .ctor(VoxClip.Core.Domain.Editing.TimelineItem)
 member VoxClip.Core.Domain.Editing.TimelineItem :: method private PrintMembers(System.Text.StringBuilder)
@@ -10544,27 +10554,64 @@ member VoxClip.Core.Domain.Editing.TimelineItems :: field public CutDropCopy
 member VoxClip.Core.Domain.Editing.TimelineItems :: method public DropHint(double,VoxClip.Core.Domain.Editing.TimelineAxis,VoxClip.Core.Domain.Editing.EditPlan)
 member VoxClip.Core.Domain.Editing.TimelineItems :: method public Layout(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.EditPlan,string,VoxClip.Core.Domain.Editing.TimelineAxis,System.Nullable`1<double>)
 member VoxClip.Core.Domain.Editing.TimelineItems :: method public SourceAnchor(double,VoxClip.Core.Domain.Editing.TimelineAxis,VoxClip.Core.Domain.Editing.EditPlan)
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public .ctor(double,double,double)
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public Deconstruct(double&,double&,double&)
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public Equals(VoxClip.Core.Domain.Editing.TimelineJoinControl)
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public ToString()
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public get_Centre()
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public get_Short()
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public get_Width()
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public op_Equality(VoxClip.Core.Domain.Editing.TimelineJoinControl,VoxClip.Core.Domain.Editing.TimelineJoinControl)
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public op_Inequality(VoxClip.Core.Domain.Editing.TimelineJoinControl,VoxClip.Core.Domain.Editing.TimelineJoinControl)
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public set_Centre(double)
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public set_Short(double)
+member VoxClip.Core.Domain.Editing.TimelineJoinControl :: method public set_Width(double)
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method private .ctor(VoxClip.Core.Domain.Editing.TimelineJoinGraphic)
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method private get_EqualityContract()
-member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method private get_PictureName()
+member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method private get_PictureKey()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public .ctor(VoxClip.Core.Domain.Editing.ClipPart,int,double)
+member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public Compact(VoxClip.Core.Domain.Editing.TimelineSpeech)
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public Equals(VoxClip.Core.Domain.Editing.TimelineJoinGraphic)
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public Row(VoxClip.Core.Domain.Editing.TimelineSpeech)
+member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public Spoken(VoxClip.Core.Domain.Editing.TimelineSpeech)
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public ToString()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public Xs(double,double)
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_AccessibilityLabel()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_AudioOffset()
+member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_Extent()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_Label()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_PictureTime()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_Position()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_Ramp()
+member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_RowLabel()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_Transition()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_TransitionSeconds()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public get_VoiceTime()
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public op_Equality(VoxClip.Core.Domain.Editing.TimelineJoinGraphic,VoxClip.Core.Domain.Editing.TimelineJoinGraphic)
 member VoxClip.Core.Domain.Editing.TimelineJoinGraphic :: method public op_Inequality(VoxClip.Core.Domain.Editing.TimelineJoinGraphic,VoxClip.Core.Domain.Editing.TimelineJoinGraphic)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public .ctor(double,double,int,bool)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public Deconstruct(double&,double&,int&,bool&)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public Equals(VoxClip.Core.Domain.Editing.TimelineJoinSlot)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public ToString()
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public get_Left()
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public get_Line()
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public get_Short()
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public get_Width()
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public op_Equality(VoxClip.Core.Domain.Editing.TimelineJoinSlot,VoxClip.Core.Domain.Editing.TimelineJoinSlot)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public op_Inequality(VoxClip.Core.Domain.Editing.TimelineJoinSlot,VoxClip.Core.Domain.Editing.TimelineJoinSlot)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public set_Left(double)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public set_Line(int)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public set_Short(bool)
+member VoxClip.Core.Domain.Editing.TimelineJoinSlot :: method public set_Width(double)
 member VoxClip.Core.Domain.Editing.TimelineLane :: field public A1
 member VoxClip.Core.Domain.Editing.TimelineLane :: field public B1
 member VoxClip.Core.Domain.Editing.TimelineLane :: field public CC
@@ -10621,6 +10668,23 @@ member VoxClip.Core.Domain.Editing.TimelineRuler :: method public SubsecondTicks
 member VoxClip.Core.Domain.Editing.TimelineRuler :: method public Ticks(VoxClip.Core.Domain.Shared.TimeRange,double)
 member VoxClip.Core.Domain.Editing.TimelineRuler :: method public get_MajorSteps()
 member VoxClip.Core.Domain.Editing.TimelineRuler :: method public get_MinorSteps()
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public .ctor(VoxClip.Core.Domain.Editing.TimelineCutSeam,double,int)
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public Deconstruct(VoxClip.Core.Domain.Editing.TimelineCutSeam&,double&,int&)
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public Equals(VoxClip.Core.Domain.Editing.TimelineSeamMark)
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public Spoken(VoxClip.Core.Domain.Editing.TimelineSpeech)
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public ToString()
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public get_AccessibilityLabel()
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public get_Cut()
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public get_Hidden()
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public get_X()
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public op_Equality(VoxClip.Core.Domain.Editing.TimelineSeamMark,VoxClip.Core.Domain.Editing.TimelineSeamMark)
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public op_Inequality(VoxClip.Core.Domain.Editing.TimelineSeamMark,VoxClip.Core.Domain.Editing.TimelineSeamMark)
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public set_Cut(VoxClip.Core.Domain.Editing.TimelineCutSeam)
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public set_Hidden(int)
+member VoxClip.Core.Domain.Editing.TimelineSeamMark :: method public set_X(double)
 member VoxClip.Core.Domain.Editing.TimelineSnapKind :: field public GainPoint
 member VoxClip.Core.Domain.Editing.TimelineSnapKind :: field public Item
 member VoxClip.Core.Domain.Editing.TimelineSnapKind :: field public PartSeam
@@ -10645,6 +10709,47 @@ member VoxClip.Core.Domain.Editing.TimelineSnapTarget :: method public op_Inequa
 member VoxClip.Core.Domain.Editing.TimelineSnapTarget :: method public set_Item(System.Nullable`1<VoxClip.Core.Domain.Editing.TimelineItemId>)
 member VoxClip.Core.Domain.Editing.TimelineSnapTarget :: method public set_Kind(VoxClip.Core.Domain.Editing.TimelineSnapKind)
 member VoxClip.Core.Domain.Editing.TimelineSnapTarget :: method public set_Time(double)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method internal Part(int)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method private .cctor()
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method private .ctor(VoxClip.Core.Domain.Editing.TimelineSpeech)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public .ctor(System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Editing.TimelineSpeechKey,string>,System.Func`2<double,string>)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public Deconstruct(System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Editing.TimelineSpeechKey,string>&,System.Func`2<double,string>&)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public Equals(VoxClip.Core.Domain.Editing.TimelineSpeech)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public Text(VoxClip.Core.Domain.Editing.TimelineSpeechKey,System.ValueTuple`2<string,string>[])
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public ToString()
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public get_English()
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public get_EnglishTemplates()
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public get_Seconds()
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public get_Templates()
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public op_Equality(VoxClip.Core.Domain.Editing.TimelineSpeech,VoxClip.Core.Domain.Editing.TimelineSpeech)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public op_Inequality(VoxClip.Core.Domain.Editing.TimelineSpeech,VoxClip.Core.Domain.Editing.TimelineSpeech)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public set_Seconds(System.Func`2<double,string>)
+member VoxClip.Core.Domain.Editing.TimelineSpeech :: method public set_Templates(System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Editing.TimelineSpeechKey,string>)
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public DipBlack
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public DipWhite
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public Dissolve
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public Push
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public RowBoth
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public RowCut
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public RowInto
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public RowJ
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public RowL
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public RowPicture
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public Seam
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public SeamAndMore
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public SeamAndOne
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public SpokenCut
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public SpokenJ
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public SpokenL
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public SpokenPicture
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public SpokenPictureJ
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public SpokenPictureL
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public Whip
+member VoxClip.Core.Domain.Editing.TimelineSpeechKey :: field public value__
 member VoxClip.Core.Domain.Editing.TimelineTick :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.TimelineTick :: method public .ctor(double,bool)
 member VoxClip.Core.Domain.Editing.TimelineTick :: method public Deconstruct(double&,bool&)
@@ -25871,15 +25976,20 @@ type VoxClip.Core.Domain.Editing.TimelineItemId
 type VoxClip.Core.Domain.Editing.TimelineItemLayout
 type VoxClip.Core.Domain.Editing.TimelineItemType
 type VoxClip.Core.Domain.Editing.TimelineItems
+type VoxClip.Core.Domain.Editing.TimelineJoinControl
 type VoxClip.Core.Domain.Editing.TimelineJoinGraphic
+type VoxClip.Core.Domain.Editing.TimelineJoinSlot
 type VoxClip.Core.Domain.Editing.TimelineLane
 type VoxClip.Core.Domain.Editing.TimelineNudge
 type VoxClip.Core.Domain.Editing.TimelinePiece
 type VoxClip.Core.Domain.Editing.TimelinePieceKind
 type VoxClip.Core.Domain.Editing.TimelinePieces
 type VoxClip.Core.Domain.Editing.TimelineRuler
+type VoxClip.Core.Domain.Editing.TimelineSeamMark
 type VoxClip.Core.Domain.Editing.TimelineSnapKind
 type VoxClip.Core.Domain.Editing.TimelineSnapTarget
+type VoxClip.Core.Domain.Editing.TimelineSpeech
+type VoxClip.Core.Domain.Editing.TimelineSpeechKey
 type VoxClip.Core.Domain.Editing.TimelineTick
 type VoxClip.Core.Domain.Editing.TranscriptionSpot
 type VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge
