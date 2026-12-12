@@ -380,6 +380,8 @@ import Foundation
             return reason
         case .bound(let next, let nextConnector):
             if let expected, expected != next.key { return Self.agentChangedReason }
+            // A local server with no model selected can't chat: the request comes back unaccepted and the status stays.
+            if Self.needsModel(nextConnector.id, model: next.model) { return Self.needsModelReason }
             binding = next; lastBinding = next; connector = nextConnector
             model = next.model; effort = next.effort; defaultMode = next.defaultMode; estimatedUSD = next.estimatedUSD
             if case .unavailable = lastTerminalStatus { lastTerminalStatus = .idle }
@@ -480,6 +482,8 @@ import Foundation
         live.pendingSteering.removeAll()
     }
 
+    /// A local server with no model selected (#139); the composer never offers Send then, and this is its backstop.
+    public static let needsModelReason = "Choose a model for this local server in Settings › AI."
     public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
     /// A steer or answer a stop caught before it went out comes back with this (#112).
     public static let stoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again."
@@ -628,6 +632,11 @@ import Foundation
             if !removeQueued(id: requestID) { stopEntry(id: requestID) }
         }
         return nil
+    }
+
+    /// Ollama and LM Studio have no default model: chat with one needs a selected model, whatever the server reports.
+    public static func needsModel(_ id: ConnectorID, model: String) -> Bool {
+        id.isLocalServer && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
@@ -1633,9 +1642,9 @@ import Foundation
         }
         let availability = await connector.status()
         guard availability == .ready else { return .unavailable(availability) }
+        if connector.id.isLocalServer { return nil }
         let signIn: CLISignIn
         switch connector.id {
-        case .ollama, .lmstudio: return nil
         case .claudeCode, .codex:
             guard let billing = CLISignIn.agentChatBilling(await connector.knownCLIAuthMethod(), connector: connector.id) else {
                 return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in."))

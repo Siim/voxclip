@@ -232,6 +232,7 @@ public sealed partial class EditorPage
                 try { status = await connector.GetStatusAsync(lifetime.Token); }
                 catch (Exception) when (!lifetime.IsCancellationRequested) { status = new ConnectorStatus.Unavailable($"The connector isn't ready. Choose another in {SettingsSections.ProviderSettingsPath}."); }
                 if (disposed || revision != chatProbeRevision) return;
+                status = AgentChatSession.ChatAvailability(status, provider.Id, ChatModel(provider));
                 chatAvailability = status;
                 probingChat = false;
                 if (status is ConnectorStatus.Ready) chat.ConnectorReady();

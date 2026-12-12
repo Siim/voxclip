@@ -54,6 +54,10 @@ private final class TestTaskResult<Value: Sendable>: Sendable {
     let value = Mutex<Result<Value, any Error>?>(nil)
 }
 enum TestDeadline {
+    /// For waits on the preview installing a render timeline: a real composition build that loaded local and hosted
+    /// runners can take well past the 10 s default to finish.
+    static let previewInstall: Duration = .seconds(60)
+
     @discardableResult static func until(timeout: Duration = .seconds(10),
         isolation: isolated (any Actor)? = #isolation, sourceLocation: SourceLocation = #_sourceLocation,
         _ condition: () async -> Bool) async -> Bool {

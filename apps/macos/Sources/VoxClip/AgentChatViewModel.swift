@@ -633,6 +633,10 @@ import VoxClipMedia
         guard let provider = shownProvider else { return nil }
         guard Self.supports(provider) else { return unsupportedReason(provider) }
         if let reason = localChatReason(provider) { return reason }
+        if let id = ConnectorID(rawValue: provider.id), AgentChatSession.needsModel(id, model: editor.app.effectiveModel(for: provider)) {
+            // A local server with no model selected can't chat, whatever its probe says; Send stays off and the draft stays.
+            return connectorReason(.noModels, provider: provider)
+        }
         if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
         if case .unavailable(let status) = self.status, unavailableIsCurrent { return connectorReason(status, provider: provider) }
         return nil
