@@ -847,9 +847,10 @@ public sealed partial class TimelineView : UserControl
         handle.PointerPressed += (_, args) =>
         {
             if (model?.State?.ActiveClipId is not { } id || model.IsStoryClip || model.IsReadOnly || model.Busy || renderingBlocked || !args.GetCurrentPoint(handle).Properties.IsLeftButtonPressed) return;
+            InterruptScopeAnimation();
             var clip = model.Clips.First(clip => clip.Id == id);
             trimId = id; trimFirst = model.Index(clip.Clip.StartWordId); trimLast = model.Index(clip.Clip.EndWordId);
-            trimSession = new(model, id); trimming = true; trimStart = start; animation.Stop();
+            trimSession = new(model, id); trimming = true; trimStart = start;
             trimOriginX = args.GetCurrentPoint(track).Position.X; trimMoved = false;
             handle.Focus(FocusState.Pointer); handle.CapturePointer(args.Pointer); args.Handled = true;
         };
@@ -1464,6 +1465,14 @@ public sealed partial class TimelineView : UserControl
         AutomationProperties.SetName(selectionLength, rangeLength.Text);
     }
 
+    /// <summary>Stops a scope animation that a press interrupts and draws once at the view it stopped on, as
+    /// <see cref="ChangeWindow"/> does, before the drag starts: the animation hid the seams, and nothing else draws them again
+    /// until the drag ends (M4).</summary>
+    private void InterruptScopeAnimation()
+    {
+        if (!animation.IsEnabled) return;
+        animation.Stop(); Draw();
+    }
     private void ChangeWindow(TimelineWindow next)
     {
         animation.Stop(); CancelTrim();

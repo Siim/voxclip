@@ -450,6 +450,50 @@ public sealed class TimelineGraphicsUiTests
         Assert.Equal([300, 301], shown.Leaving(new HashSet<int>()).Order());
     }
 
+    /// <summary>M1: the join row looks up the open join only when the selection or the story changes, never on a redraw. With
+    /// nothing open, or after Done, a redraw or a pan reads no part; with Part 301 of a 301-part story open, a redraw of the
+    /// same story reads none and one of a new story reads only the part it had, so its work never grows with the story.</summary>
+    [Fact]
+    public void TheJoinRowReadsNoPartsOnARedraw()
+    {
+        var parts = new CountedParts(Enumerable.Range(0, 301).Select(n => new ClipPart($"p{n}", "a", "b")).ToArray());
+        var selection = new TimelineJoinSelection();
+        var story = new object();
+        ClipPart? Redraw(object revision) => selection.Current(revision, "story", () => parts);
+        for (var draw = 0; draw < 5; draw++) Assert.Null(Redraw(draw % 2 == 0 ? story : new object()));
+        Assert.Equal(0, parts.Reads);
+        selection.Toggle("story", "p300", 300);
+        Assert.Equal("p300", Redraw(story)?.Id);
+        var reads = new List<int>();
+        for (var draw = 0; draw < 6; draw++)
+        {
+            var before = parts.Reads;
+            Assert.Equal("p300", Redraw(draw < 3 ? story : new object())?.Id);
+            reads.Add(parts.Reads - before);
+        }
+        Assert.Equal([0, 0, 0, 1, 1, 1], reads);
+        Assert.Null(selection.Current(story, "other clip", () => parts));
+        selection.Close();
+        parts.Reads = 0;
+        for (var draw = 0; draw < 5; draw++) Assert.Null(Redraw(draw % 2 == 0 ? story : new object()));
+        Assert.Equal(0, parts.Reads);
+        selection.Toggle("story", "p300", 300);
+        selection.Toggle("story", "p300", 300);
+        Assert.Null(Redraw(new object()));
+        Assert.Equal(0, parts.Reads);
+        // A part that moved is still found, once; one that left closes nothing but shows no row.
+        selection.Toggle("story", "p300", 300);
+        var moved = new CountedParts([.. parts.Items.Take(5), parts.Items[300], .. parts.Items.Skip(5).Take(295)]);
+        Assert.Equal("p300", selection.Current(new object(), "story", () => moved)?.Id);
+        Assert.Null(selection.Current(new object(), "story", () => new CountedParts(parts.Items.Take(300).ToArray())));
+        var joins = ControlSource("TimelineView.StoryJoins.cs");
+        AssertInOrder(joins, "done.Click += (_, _) => { joinSelection.Close(); RefreshStoryJoinRow(); };",
+            "joinSelection.Toggle(clip.Id, parts[partNumber - 1].Id, partNumber - 1);",
+            "private ClipPart? CurrentStoryJoin => joinSelection.Current(story, model?.State?.ActiveClipId,", "private void RefreshStoryJoinRow()",
+            "if (CurrentStoryJoin is not { } part)");
+        Assert.DoesNotContain("joinPartId", joins);
+    }
+
     /// <summary>K11, L9: the control itself stacks V1's seams over the populated filmstrip over the video pieces, keys each join's
     /// content by the live theme so a theme switch rebuilds its glyph's brush, keeps one set of seam targets across draws, and
     /// shows a join control again when it returns from Collapsed. A WinUI control cannot be created in this test process, so
@@ -486,6 +530,36 @@ public sealed class TimelineGraphicsUiTests
         AssertInOrder(view, "rendered = animation.IsEnabled ?", "var tile = scene.Tiles.Get(", "var seamsShown = !animation.IsEnabled;",
             "mediaPaths[6].Visibility = videoSeams.Visibility = audioSeamEdges.Visibility = videoSeamEdges.Visibility =",
             "seamsShown ? Visibility.Visible : Visibility.Collapsed;");
+    }
+
+    /// <summary>M4: a trim handle or item press that interrupts a scope animation stops it and draws once at the view it
+    /// stopped on, as <c>ChangeWindow</c> does, before the drag starts. That draw is not animating, so it shows the seams the
+    /// animation hid while the drag is held. Natural completion is <see cref="SeamsWaitForTheEndOfAScopeAnimation"/>.</summary>
+    [Fact]
+    public void APressThatStopsAScopeAnimationShowsTheSeams()
+    {
+        var view = ControlSource("TimelineView.cs");
+        AssertInOrder(view, "private void InterruptScopeAnimation()", "if (!animation.IsEnabled) return;", "animation.Stop(); Draw();");
+        AssertInOrder(view, "handle.PointerPressed += (_, args) =>", "InterruptScopeAnimation();", "trimSession = new(model, id); trimming = true;",
+            "handle.CapturePointer(args.Pointer);", "handle.PointerMoved +=");
+        AssertInOrder(view, "rendered = animation.IsEnabled ?", "var seamsShown = !animation.IsEnabled;");
+        AssertInOrder(ControlSource("TimelineView.Items.cs"), "private bool ItemPressed(",
+            "InterruptScopeAnimation(); slider.Focus(FocusState.Pointer); slider.CapturePointer(args.Pointer);", "private bool ItemMoved(");
+        Assert.DoesNotContain("trimStart = start; animation.Stop();", view);
+    }
+
+    /// <summary>A story's parts that count each part read, by index or in a loop.</summary>
+    private sealed class CountedParts(IReadOnlyList<ClipPart> parts) : IReadOnlyList<ClipPart>
+    {
+        public int Reads;
+        public IReadOnlyList<ClipPart> Items => parts;
+        public int Count => parts.Count;
+        public ClipPart this[int index] { get { Reads++; return parts[index]; } }
+        public IEnumerator<ClipPart> GetEnumerator()
+        {
+            foreach (var part in parts) { Reads++; yield return part; }
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static string ControlSource(string file) =>

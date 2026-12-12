@@ -83,3 +83,49 @@ internal sealed class TimelineKeyedTargets<TKey, TTarget> where TKey : notnull w
             if (!targets.ContainsKey(key)) targets[key] = create(key);
     }
 }
+
+/// <summary>The join open in the story's join row (G3, M1): the clip and part a join control opened, until Done or the same
+/// control closes it. Its part is looked up only when the selection or the story changes, never on a redraw: with nothing open
+/// there is nothing to look up, and a new story first tries the part's last position, so a redraw reads at most one part.</summary>
+internal sealed class TimelineJoinSelection
+{
+    private string? clipId;
+    private string? partId;
+    private int position;
+    private object? story;
+    private ClipPart? part;
+
+    /// <summary>Opens the join into <paramref name="partId"/>, at <paramref name="at"/> in <paramref name="clip"/>'s parts,
+    /// or closes it when it is the one open.</summary>
+    internal void Toggle(string clip, string partId, int at)
+    {
+        if (clipId == clip && this.partId == partId) { Close(); return; }
+        clipId = clip; this.partId = partId; position = at;
+        story = null; part = null;
+    }
+
+    /// <summary>Closes the join, as Done does: nothing is left to look up.</summary>
+    internal void Close()
+    {
+        clipId = partId = null; story = null; part = null;
+    }
+
+    /// <summary>The open join's part in <paramref name="revision"/>, the story the timeline shows, while
+    /// <paramref name="activeClipId"/> is the clip it was opened in. The revision is an immutable snapshot (the timeline makes a
+    /// new story on every project change, as <see cref="TimelineJoinCache"/> relies on), so the same one reads no part.</summary>
+    internal ClipPart? Current(object? revision, string? activeClipId, Func<IReadOnlyList<ClipPart>?> parts)
+    {
+        if (partId is null || revision is null || activeClipId != clipId) return null;
+        if (ReferenceEquals(story, revision)) return part;
+        story = revision; part = null;
+        if (parts() is not { } list) return null;
+        if (position >= 1 && position < list.Count && list[position] is { } at && at.Id == partId) return part = at;
+        for (var index = 1; index < list.Count; index++)
+        {
+            if (list[index] is not { } candidate || candidate.Id != partId) continue;
+            position = index;
+            return part = candidate;
+        }
+        return null;
+    }
+}
