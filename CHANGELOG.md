@@ -4,7 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
-- Keep, undo or pick a version of a chat change at any time, even while Claude is still working on it: your choice wins, the chat says when Claude's later update wasn't applied, steers that never went out are quoted as not sent, and on the Mac a tall change card scrolls with only its buttons pinned.
+- While Claude is working or waiting on a question, keeping, undoing and picking versions wait and say why (you can still listen to every version), a question has its own Stop, steers that never went out are quoted as not sent, and on the Mac a tall change card scrolls with only its buttons pinned.
 - Versions on a chat change are free changes you can hear and keep at once (paid voice and music versions come later), and a new music bed costs the same on Windows as on Mac.
 - Hear up to three versions of a taste-call chat edit on the change card, cycle them with Tab or A/B/C pills without saving, and keep the one you want in a single undo step.
 - Tab cycles versions only while focus is inside a multi-version change card, clean versions show no warning from another version, reopening a card resets the preview to the applied version, and Windows keeps focus, wrapping and Narrator selection state on the card.
