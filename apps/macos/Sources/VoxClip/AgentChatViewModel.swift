@@ -186,11 +186,17 @@ import VoxClipMedia
     /// The question cards of this chat, by turn instance. Each sits under its turn; a session built for another connector or
     /// model takes them over, so an answer still carries its question (#114 round 9).
     private(set) var questions: [AgentChatSession.TurnKey: AgentChatSession.Question] = [:]
+    /// The question cards already said aloud (#114 W4).
+    @ObservationIgnored private var announcedQuestions: Set<AgentChatSession.TurnKey> = []
     /// The turn the session still runs; a restored snapshot keeps only it running (#114 round 7).
     var liveTurnID: String? { session?.liveTurnID }
 
-    /// The question a turn ended with in this chat, if any: the card under that turn shows it.
-    func question(for turn: AgentTurn) -> AgentChatSession.Question? { questions[.init(turn)] }
+    /// The question a turn ended with in this chat, if any: the card under that turn shows it. The project decides: only a
+    /// copy of the turn that ended with the question has a card (#114 W5).
+    func question(for turn: AgentTurn) -> AgentChatSession.Question? {
+        guard let question = questions[.init(turn)], AgentChatSession.ended(turn, with: question) else { return nil }
+        return question
+    }
 
     /// The one rule for answering a question card (#114 round 9). It answers only while its turn is the thread's latest,
     /// nothing runs or is checked, no request waits (such as an answer behind a key approval) and the chat can send. The
@@ -713,6 +719,7 @@ import VoxClipMedia
         validateWordAim()
         validateMarkAim()
         session?.updateProject(editor.project)
+        announceAnswerableQuestion()
         if effectAdjustment != nil && adjustingEffectCard == nil { endEffectAdjustment() }
     }
 
@@ -754,7 +761,6 @@ import VoxClipMedia
         if !aimNotice { notice = nil }
         let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
         sending += 1
-        defer { sending -= 1 }
         if steer { await session.steer(request) }
         else {
             await session.send(request, startsNewTurn: startsNewTurn) {
@@ -762,6 +768,8 @@ import VoxClipMedia
                 syncProject()
             }
         }
+        sending -= 1
+        announceAnswerableQuestion()
     }
 
     /// A question card's answer is an ordinary request: the option's text with the composer's aim and attached context, while
@@ -949,8 +957,9 @@ import VoxClipMedia
     func respond(_ approval: AgentChatApproval, allow: Bool) async {
         guard let session else { return }
         if allow { sending += 1 }
-        defer { if allow { sending -= 1 } }
         await session.respond(to: approval, allow: allow)
+        if allow { sending -= 1 }
+        announceAnswerableQuestion()
     }
 
     func setMode(_ mode: AgentThread.Mode) {
@@ -1053,10 +1062,17 @@ import VoxClipMedia
                 editor.announce("\(turn.displayAgent) proposed \(change.label), pending. Keep, Undo.")
             } else { editor.announce("\(turn.displayAgent) finished.") }
         case .stopped: editor.announce("\(turn.displayAgent) stopped.")
-        // The question is said once, when the turn ends with it (#114 V8).
-        case .question(let question): editor.announce("\(turn.displayAgent) asks: \(question.text)")
+        // A question is said when its card can answer, not when its turn ends (#114 W4).
         default: break
         }
+    }
+
+    /// Says the latest question once, when its card first can answer: after the request that asked it, and anything queued
+    /// behind it, settle. A question a later request superseded at once is never said, and a session taking the cards over
+    /// says nothing new (#114 V8, W4).
+    private func announceAnswerableQuestion() {
+        guard let last = turns.last, let question = reviewQuestion, announcedQuestions.insert(.init(last)).inserted else { return }
+        editor.announce("\(last.displayAgent) asks: \(question.text)")
     }
 
     func keep(_ id: String) {

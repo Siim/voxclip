@@ -3118,6 +3118,115 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.reviewQuestion?.text == "Louder?")
     }
 
+    /// #114 W5, the review's case: a turn asks while a hand cut is made, and its answer asks again. Undoing the cut restores
+    /// the turn as it was before it asked, stopped: no card, no inbox entry, and the next send carries no question.
+    @Test func undoToASnapshotFromBeforeAQuestionShowsNoCard() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let again: JSONValue = .object([
+            "say": .string("Opened on the result."), "done": .bool(false), "calls": .array([]),
+            "question": .object(["text": .string("Louder?"), "answers": .array([.string("Yes"), .string("No")])])])
+        let connector = ScriptedConnector(script: [held(Self.openingQuestion, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: again, model: model, stop: .complete) },
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        release.yield()
+        release.finish()
+        await running.value
+        guard case .question = chat.status else { Issue.record("Expected a question, got \(chat.status)"); return }
+        await chat.answer("Yes")
+        #expect(chat.reviewQuestion?.text == "Louder?")
+
+        undo.undo()
+        let restored = try #require(editor.project.agentThread?.turns.last)
+        #expect(restored.id == turn.id)
+        #expect(restored.state == .stopped)
+        #expect(chat.question(for: restored) == nil)
+        #expect(chat.reviewQuestion == nil)
+        #expect(chat.needsYouCount == chat.waitingReviewRows.count)
+        await chat.send("Add a warm music bed.")
+        #expect(await connector.requests.count == 3)
+        #expect(await connector.requests.last?.instruction.contains("You asked:") == false)
+    }
+
+    /// #114 W2: Stop while an answer is checked, with a message queued behind it, quotes that message back and leaves
+    /// nothing waiting: the card answers again, and its answer carries the question.
+    @Test func aStoppedAnswerLeavesTheCardAnswerable() async throws {
+        let (checking, checkStarted) = AsyncStream<Void>.makeStream()
+        let (checked, finishCheck) = AsyncStream<Void>.makeStream()
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+        }
+        let checks = Count()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }],
+                                          availability: {
+            guard checks.next() == 2 else { return .ready }
+            checkStarted.yield(())
+            for await _ in checked { break }
+            return .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .question = chat.status else { Issue.record("Expected a question, got \(chat.status)"); return }
+        let asked = try #require(chat.turns.last)
+        let answering = Task { await chat.answer("Yes") }
+        for await _ in checking { break }
+        await chat.send("Make it shorter.")
+        chat.stop()
+        finishCheck.yield(())
+        finishCheck.finish()
+        await answering.value
+        #expect(chat.notice?.contains("Make it shorter.") == true)
+        #expect(chat.questionReason(for: asked) == nil)
+        #expect(chat.reviewQuestion?.text == "Open on the result?")
+
+        await chat.answer("No")
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("You asked: “Open on the result?” My answer: No") == true)
+        #expect(requests.contains { $0.instruction.contains("Make it shorter.") } == false)
+    }
+
+    #if DEBUG
+    /// #114 W4: a question is said when its card first can answer. One a queued request supersedes at once is never said.
+    @Test func aQuestionSupersededByAQueuedRequestIsNeverAnnounced() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let editor = try open(ScriptedConnector(script: [held(Self.openingQuestion, entered: started, released: released),
+                                                         { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Add a warm music bed.")
+        release.yield()
+        release.finish()
+        await running.value
+        #expect(chat.turns.last?.request.text == "Add a warm music bed.")
+        #expect(chat.reviewQuestion == nil)
+        #expect(editor.announcements.contains { $0.contains(" asks: ") } == false)
+    }
+    #endif
+
     /// #114 T5, round 8: a typed answer with a picture mark, a word selection and a second clip meets the key approval.
     /// The composer clears as for any send, the request waits in the queue as it was sent, and after Allow it goes out
     /// carrying all three and the question.
