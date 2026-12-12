@@ -67,7 +67,7 @@ public enum AgentTurns {
                               turnId: String? = nil) throws -> AgentChange? {
         let patch = try diff(before, after)
         guard !patch.isEmpty else { return nil }
-        let targetTurn = turnId.flatMap { target in before.agentThread?.turns.first { $0.id == target } } ?? before.agentThread?.turns.last
+        let targetTurn = turnId.flatMap { target in before.agentThread?.turns.first { $0.id == target } } ?? before.agentThread?.turns.last { $0.state != .queued }
         let order = targetTurn.flatMap { $0.state == .running ? latestHandOrder($0) : nil }
         let orderedID = order.flatMap { UTCTimestamp.string(milliseconds: $0) }.map { id + handOrderMarker + $0 } ?? id
         return AgentChange(id: orderedID, label: label, undoName: undoName, patch: patch)
@@ -241,7 +241,8 @@ public enum AgentTurns {
 
     public static func logHandEdit(from before: Project, to after: Project, undoName: String, target: String, at: Date,
                                    openClipID: String? = nil, pinned: Set<String> = []) throws -> Project {
-        guard var thread = before.agentThread, let last = thread.turns.indices.last else { return after }
+        // Hand edits belong to the history, never to a queued request: removing that request must not take them along.
+        guard var thread = before.agentThread, let last = thread.turns.lastIndex(where: { $0.state != .queued }) else { return after }
         let watched = thread.turns.flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
         let openClip = openClipID.flatMap { id in
             thread.turns.contains(where: \.isPending) ? before.edits.clips.first { $0.id == id } : nil

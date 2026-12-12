@@ -220,6 +220,24 @@ public sealed class AgentTurnsTests
     }
 
     [Fact]
+    public void AHandEditGoesOnTheLatestHistoryRowAndSurvivesRemovingAQueuedRequest()
+    {
+        var basis = Basis();
+        var first = Setting(JsonNode.Parse("""{"captions":{"styleId":"off"}}""")!, basis);
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(basis, first, "first", "Style", "Style"));
+        var project = AgentTurns.Record(Turn("t1", [change]) with { State = AgentTurnState.Running }, first, "th-test");
+        project = AgentTurns.Record(Turn("t2", []) with { State = AgentTurnState.Queued, Summary = "" }, project, "th-test");
+
+        var hand = AgentTurns.LogHandEdit(project, Setting(JsonNode.Parse("""{"captions":{"styleId":"vox-bold"}}""")!, project), "Hand style", "Captions", At);
+        Assert.Equal(["Hand style"], hand.AgentThread!.Turns.Single(turn => turn.Id == "t1").Events.Select(item => item.UndoName));
+        Assert.Empty(hand.AgentThread!.Turns.Single(turn => turn.Id == "t2").Events);
+
+        var removed = AgentTurns.RemoveQueued(hand, "t2");
+        Assert.Equal(["t1"], removed.AgentThread!.Turns.Select(turn => turn.Id));
+        Assert.Contains(removed.AgentThread!.Turns[0].Events, item => item.Kind == AgentEventKind.Hand && item.UndoName == "Hand style");
+    }
+
+    [Fact]
     public void QueuedSnapshotNeverReplacesAStartedTurn()
     {
         var queued = Turn("t1", []) with { State = AgentTurnState.Queued, Summary = "" };

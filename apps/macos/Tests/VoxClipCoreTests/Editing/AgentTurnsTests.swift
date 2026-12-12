@@ -276,6 +276,27 @@ import Testing
         #expect(undone.agentThread?.turns.first?.events.contains { $0.kind == .hand && $0.undoName == "Hand style" } == true)
     }
 
+    @Test func aHandEditGoesOnTheLatestHistoryRowAndSurvivesRemovingAQueuedRequest() throws {
+        let basis = try Self.base()
+        let first = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: basis)
+        let change = try #require(try AgentTurns.change(from: basis, to: first, id: "first", label: "Style", undoName: "Style"))
+        let proposed = AgentTurn(id: "t1", createdAt: Self.at, request: .init(text: "Edit this"), connector: "claude-code",
+                                 model: "default", summary: "Changed the edit", state: .running, changes: [change])
+        let queued = AgentTurn(id: "t2", createdAt: Self.at, request: .init(text: "Tighten clip two"), connector: "claude-code",
+                               model: "default", state: .queued)
+        var project = try AgentTurns.record(proposed, in: first, threadId: "th-test")
+        project = try AgentTurns.record(queued, in: project, threadId: "th-test")
+        let edited = try Self.setting(.object(["captions": .object(["styleId": .string("vox-bold")])]), in: project)
+
+        let hand = try AgentTurns.logHandEdit(from: project, to: edited, undoName: "Hand style", target: "Captions", at: Self.at)
+        #expect(hand.agentThread?.turns.first { $0.id == "t1" }?.events.map(\.undoName) == ["Hand style"])
+        #expect(hand.agentThread?.turns.first { $0.id == "t2" }?.events.isEmpty == true)
+
+        let removed = try AgentTurns.removeQueued(hand, turnId: "t2")
+        #expect(removed.agentThread?.turns.map(\.id) == ["t1"])
+        #expect(removed.agentThread?.turns.first?.events.contains { $0.kind == .hand && $0.undoName == "Hand style" } == true)
+    }
+
     @Test func redoOfTheOnlyRegionalEditAfterUndoSavesV10() throws {
         let before = try Self.base()
         var after = before

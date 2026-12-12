@@ -170,7 +170,7 @@ public static class AgentTurns
         var patch = Diff(before, after);
         var turn = turnId is not null
             ? before.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId)
-            : before.AgentThread?.Turns.LastOrDefault();
+            : before.AgentThread?.Turns.LastOrDefault(item => item.State != AgentTurnState.Queued);
         if (turn is { State: AgentTurnState.Running } && LatestHandOrder(turn) is { } order)
             id += HandOrderMarker + UtcTimestamp.Format(order);
         return patch.Count == 0 ? null : new(id, label, undoName, AgentChangeState.Applied, patch);
@@ -302,9 +302,12 @@ public static class AgentTurns
         var patch = Diff(before, after).Select(item => AgentPatchPath.HandFields(item, watched)).OfType<AgentPatch>().ToArray();
         if (patch.Length == 0) return after;
         var turns = thread.Turns.ToArray();
+        // Hand edits belong to the history, never to a queued request: removing that request must not take them along.
+        var last = Array.FindLastIndex(turns, turn => turn.State != AgentTurnState.Queued);
+        if (last < 0) return after;
         if (UtcTimestamp.TryRound(at, out var rounded))
-            at = LatestHandOrder(turns[^1]) is { } order && rounded <= order ? order.AddMilliseconds(1) : rounded;
-        turns[^1] = turns[^1] with { Events = [.. turns[^1].Events, new(AgentEventKind.Hand, undoName, target, at, patch)] };
+            at = LatestHandOrder(turns[last]) is { } order && rounded <= order ? order.AddMilliseconds(1) : rounded;
+        turns[last] = turns[last] with { Events = [.. turns[last].Events, new(AgentEventKind.Hand, undoName, target, at, patch)] };
         return Finish(after, thread with { Turns = turns }, pinned: pinned);
     }
 
