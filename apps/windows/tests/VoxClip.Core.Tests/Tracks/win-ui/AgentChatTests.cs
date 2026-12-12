@@ -3473,6 +3473,82 @@ public sealed class AgentChatTests
         Assert.Contains("model.TakeAnswer(card.Turn, answer)", AppSource("Controls", "AgentChatView.Inbox.cs"), StringComparison.Ordinal);
     }
 
+    /// <summary>#114 W5: a card needs the project's copy of its turn to have ended with the question. A project holding the
+    /// same turn stopped before it asked, as a restored in-flight snapshot does, shows no card and no inbox entry, and the
+    /// next send carries no question.</summary>
+    [Fact]
+    public async Task ARestoredCopyOfTheTurnFromBeforeItAskedShowsNoCard()
+    {
+        var done = JsonNode.Parse("""{"say":"Added a warm bed.","calls":[],"done":true}""")!;
+        var (editor, chat, _, connector, _) = await EditorAskedAsync(answer: (_, model, _) => Task.FromResult(Completion(done, model)));
+        var thread = editor.Project.AgentThread!;
+        var asked = thread.Turns[^1];
+        Assert.NotNull(chat.QuestionCard(asked));
+        var before = asked with { State = AgentTurnState.Stopped, CompletedAt = null, Summary = "" };
+        Assert.True(editor.ReplaceProject(editor.Project with { AgentThread = thread with { Turns = [.. thread.Turns.SkipLast(1), before] } }, "Undo"));
+        chat.UpdateProject();
+        Assert.Null(chat.QuestionCard(editor.Project.AgentThread!.Turns[^1]));
+        Assert.Null(chat.Question);
+        Assert.Equal(chat.ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou), chat.NeedsYouCount);
+
+        await chat.SendAsync(new AgentRequest("Add a warm music bed.", []), ct: TestContext.Current.CancellationToken);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.DoesNotContain("You asked:", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+    }
+
+    /// <summary>#114 W4: a question is said when its card first can answer. One a queued request supersedes at once is never
+    /// said.</summary>
+    [Fact]
+    public async Task AQuestionSupersededByAQueuedRequestIsNeverAnnounced()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var section = replay["answerAfterChange"]!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var question = section["question"]!.DeepClone();
+        var done = JsonNode.Parse("""{"say":"Added a warm bed.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(question, model);
+            },
+            (_, model, _) => Task.FromResult(Completion(done, model)),
+        });
+        var editor = new EditorViewModel(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var said = new List<string>();
+        chat.Announced += (_, announcement) => said.Add(announcement.Text);
+        var cancellation = TestContext.Current.CancellationToken;
+        var asking = chat.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), ct: cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try { await chat.SendAsync(new AgentRequest("Add a warm music bed.", []), ct: cancellation); }
+        finally { release.TrySetResult(); }
+        await asking.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        chat.UpdateProject();
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Null(chat.Question);
+        Assert.DoesNotContain(said, text => text.Contains(" asks: ", StringComparison.Ordinal));
+    }
+
+    /// <summary>#114 XR5: a question card's buttons are keyed by their turn and answer and stay focusable while disabled, and
+    /// focus returns to them, or to the composer, when the card renders again.</summary>
+    [Fact]
+    public void AQuestionCardKeepsKeyboardFocusWhenItRendersAgain()
+    {
+        var view = AppSource("Controls", "AgentChatView.xaml.cs");
+        var inbox = AppSource("Controls", "AgentChatView.Inbox.cs");
+        Assert.Contains("var cardFocus = focused is null ? null : FocusedCard(focused);", view, StringComparison.Ordinal);
+        Assert.Contains("if (cardFocus is { } held) RestoreCardFocus(held.Turn, held.ActionId, held.State);", view, StringComparison.Ordinal);
+        Assert.Contains("else Composer.Focus(focus);", view, StringComparison.Ordinal);
+        Assert.Contains("\"Chat.Question\")}.{card.Turn.Id}.{card.Turn.CreatedAtMs}.{index}", inbox, StringComparison.Ordinal);
+        Assert.Contains("button.AllowFocusWhenDisabled = true;", inbox, StringComparison.Ordinal);
+    }
+
     /// <summary>#114 R8: “Revising…” follows the request actually being checked: a clip-only request queued behind a Revise
     /// doesn't keep the Revise's row revising while its own check runs.</summary>
     [Fact]

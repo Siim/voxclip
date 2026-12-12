@@ -188,10 +188,14 @@ public sealed partial class AgentChatView
             var answer = question.Answers[index];
             // An answer is an ordinary request with the composer's aim and attachments; the card answers only by the rule its
             // reason gives (#114 R2, V4, V7).
-            panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", card.Reason, () =>
+            // Each button is keyed by its card's turn and its answer, and stays focusable while disabled, so focus survives the
+            // card rendering again with a new reason (#114 XR5).
+            var row = ActionRow($"{(char)('A' + index)} · {answer}", card.Reason, () =>
             {
                 if (model.TakeAnswer(card.Turn, answer) is { } request) _ = send(request, false);
-            }));
+            }, actionId: $"{(inbox ? "Chat.InboxQuestion" : "Chat.Question")}.{card.Turn.Id}.{card.Turn.CreatedAtMs}.{index}");
+            if (row.Children[0] is Button button) button.AllowFocusWhenDisabled = true;
+            panel.Children.Add(row);
         }
     }
 }

@@ -257,7 +257,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// <summary>The card under a turn that ended with a question, with why it can't answer now. The reason is part of the
     /// card, so its row renders again when the reason changes (#114 V2).</summary>
     internal AgentChatQuestionCard? QuestionCard(AgentTurn turn) =>
-        Questions.TryGetValue(AgentChatSession.TurnKey.Of(turn), out var question)
+        Questions.TryGetValue(AgentChatSession.TurnKey.Of(turn), out var question) && AgentChatSession.Ended(turn, question)
             ? new(AgentChatSession.TurnKey.Of(turn), question, QuestionReason(AgentChatSession.TurnKey.Of(turn))) : null;
 
     /// <summary>The turn the session still runs; a restored snapshot keeps only it running (#114 round 7).</summary>
@@ -298,8 +298,6 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         lastObservedTurn = next.Project.AgentThread?.Turns.LastOrDefault()?.Id;
         foreach (var turn in project().AgentThread?.Turns ?? [])
             foreach (var offer in turn.Offers) announcedOffers.Add((turn.Id, offer.Id));
-        // A question is announced once, when it is asked, not again when a session takes it over (#114 V8).
-        announcedQuestions.UnionWith(Questions.Keys);
         Refresh();
     }
 
@@ -407,6 +405,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         };
         Notice = localNotice ?? sessionNotice ?? (aimResetNotice is { } reset ? new(reset) : null);
         Changed?.Invoke(this, EventArgs.Empty);
+        AnnounceAnswerableQuestion();
     }
 
     private AgentChatTurnRow Present(AgentTurn turn, int index, int count, bool showBulkActions, AgentChatTurnRow? sameProjectRow)

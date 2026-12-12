@@ -74,6 +74,9 @@ public sealed partial class AgentChatView : UserControl
         if (model.Notice is { } notice) next.Add(notice);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
+        // A focused question card button keeps focus when its card renders again, and focus goes to the composer when the
+        // card is gone (#114 XR5).
+        var cardFocus = focused is null ? null : FocusedCard(focused);
         while (ThreadItems.Count > next.Count) ThreadItems.RemoveAt(ThreadItems.Count - 1);
         for (var index = 0; index < next.Count; index++)
         {
@@ -91,6 +94,7 @@ public sealed partial class AgentChatView : UserControl
                 if (matchingRow is not null) RestoreActionFocus(index, matchingRow, actionId!, focusState);
             }
         }
+        if (cardFocus is { } held) RestoreCardFocus(held.Turn, held.ActionId, held.State);
         if (stickToBottom && Visibility == Visibility.Visible)
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true));
     }
@@ -212,6 +216,42 @@ public sealed partial class AgentChatView : UserControl
                 if (notice.Action is { } action) panel.Children.Add(ActionRow(action, null, () => _ = act(action)));
                 break;
         }
+    }
+
+    /// <summary>The question card holding the focused button, with the button's automation ID and focus state.</summary>
+    private (AgentChatSession.TurnKey Turn, string ActionId, FocusState State)? FocusedCard(Button focused)
+    {
+        for (var index = 0; index < ThreadItems.Count; index++)
+            if (ThreadItems[index] is AgentChatQuestionCard card && ThreadRows.TryGetElement(index) is { } element && ContainsElement(element, focused))
+                return (card.Turn, AutomationProperties.GetAutomationId(focused), focused.FocusState);
+        return null;
+    }
+
+    /// <summary>Puts focus back on the card's button once the card has rendered again, enabled or not, or on the composer
+    /// when the card is gone, unless focus moved elsewhere meanwhile (#114 XR5).</summary>
+    private void RestoreCardFocus(AgentChatSession.TurnKey turn, string actionId, FocusState state)
+    {
+        if (ThreadRows.XamlRoot is not { } root) return;
+        var fallbackFocus = FocusManager.GetFocusedElement(root);
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (!ReferenceEquals(ThreadRows.XamlRoot, root) || !ReferenceEquals(FocusManager.GetFocusedElement(root), fallbackFocus)) return;
+            var focus = state == FocusState.Unfocused ? FocusState.Programmatic : state;
+            Button? button = null;
+            for (var index = 0; index < ThreadItems.Count && button is null; index++)
+                if (ThreadItems[index] is AgentChatQuestionCard card && card.Turn == turn && ThreadRows.TryGetElement(index) is { } panel)
+                    button = FindButton(panel, actionId);
+            if (button is not null) button.Focus(focus);
+            else Composer.Focus(focus);
+        });
+    }
+
+    private static Button? FindButton(DependencyObject element, string actionId)
+    {
+        if (element is Button button && AutomationProperties.GetAutomationId(button) == actionId) return button;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+            if (FindButton(VisualTreeHelper.GetChild(element, index), actionId) is { } child) return child;
+        return null;
     }
 
     private static bool ContainsElement(DependencyObject container, DependencyObject element)

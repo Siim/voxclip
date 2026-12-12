@@ -372,7 +372,7 @@ internal sealed partial class AgentChatViewModel
     /// draft stays as typed. Null when the card can't answer now (#114 V4, XW1).</summary>
     internal AgentRequest? TakeAnswer(AgentChatSession.TurnKey turn, string answer)
     {
-        if (!Questions.ContainsKey(turn) || QuestionReason(turn) is not null) return null;
+        if (ReviewQuestion is not { } card || card.Turn != turn) return null;
         ValidateAim();
         var request = new AgentRequest(answer, attachments.ToArray(), CurrentAim);
         attachments.Clear();
@@ -665,6 +665,15 @@ internal sealed partial class AgentChatViewModel
         finally { dispatching = false; stopRequested = false; Refresh(); }
     }
 
+    /// <summary>Says the latest question once, when its card first can answer: after the request that asked it, and anything
+    /// queued behind it, settle. A question a later request superseded at once is never said, and a session taking the cards
+    /// over says nothing new (#114 V8, W4).</summary>
+    private void AnnounceAnswerableQuestion()
+    {
+        if (ReviewQuestion is not { } card || !announcedQuestions.Add(card.Turn) || Turns.LastOrDefault() is not { } row) return;
+        Announced?.Invoke(this, new($"{row.Agent} asks: {card.Question.Text}", "chat.progress"));
+    }
+
     private void AnnounceSessionChange(AgentChatSession current)
     {
         if (Turns.LastOrDefault() is not { } row) return;
@@ -676,7 +685,6 @@ internal sealed partial class AgentChatViewModel
                 Status.Running running when announcedProgress != (row.Turn.Id, running.Step) => $"{row.Agent} is working, step {running.Step}.",
                 Status.Finished when row.Turn.IsPending && row.Turn.Changes.FirstOrDefault() is { } change => $"{row.Agent} proposed {change.Label}, pending. Keep, Undo.",
                 Status.Finished => $"{row.Agent} finished.",
-                Status.Waiting waiting when announcedQuestions.Add(AgentChatSession.TurnKey.Of(row.Turn)) => $"{row.Agent} asks: {waiting.Question.Text}",
                 Status.Stopped => $"{row.Agent} stopped.",
                 _ => null,
             };
