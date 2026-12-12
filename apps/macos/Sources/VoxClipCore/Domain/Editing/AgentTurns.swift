@@ -73,7 +73,6 @@ public enum AgentTurns {
         return AgentChange(id: orderedID, label: label, undoName: undoName, patch: patch)
     }
 
-    /// Records a turn checkpoint. Retention never evicts, prunes or trims a `pinned` row, as a turn that is resuming.
     /// A resumed turn's row as it goes out again (#112): its new state and stamp replace the saved row through the same
     /// bounded pass as a recorded turn, so a row the thread can't hold is refused and the saved checkpoint stays.
     public static func resume(_ turn: AgentTurn, in project: Project, pinned: Set<String> = []) throws -> Project {
@@ -84,6 +83,7 @@ public enum AgentTurns {
         return try finish(project, thread, pinned: pinned)
     }
 
+    /// Records a turn checkpoint. Retention never evicts, prunes or trims a `pinned` row, as a turn that is resuming.
     public static func record(_ turn: AgentTurn, in project: Project, threadId: String, pinned: Set<String> = []) throws -> Project {
         var thread = project.agentThread ?? AgentThread(id: threadId)
         guard thread.id == threadId else { throw Refusal.wrongProject }

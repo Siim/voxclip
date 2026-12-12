@@ -170,11 +170,9 @@ import Foundation
     private let provider: @MainActor () -> AgentChatProvision
     /// The binding pinned for the current busy period; nil while idle (#112). While busy the app shows it.
     public private(set) var binding: AgentChatBinding?
-    /// The binding of the latest busy period, or the provider's when the session was made: what approval checks read, and
-    /// what the last check's status was about.
+    /// The binding of the latest busy period, nil until the first one: what the last check's status and billing were about.
     public private(set) var lastBinding: AgentChatBinding?
 
-    /// Whether the thread allowed metered billing for the binding approval checks read.
     /// Spending approval (#112), its one owner: whether this thread allowed metered billing for this binding. The chat's
     /// checks pass the pinned binding; the app passes the binding it shows for a learning or a skill draft.
     public func isApproved(_ binding: AgentChatBinding) -> Bool { keyApprovedBindings.contains(approvalKey(binding.key)) }
@@ -297,8 +295,8 @@ import Foundation
         var harnessTask: Task<RawCompletion, Error>?
         var task: Task<Void, Never>?
         var pendingQuestion: Question?
-        /// The answer going out as the turn resumes, and the question it answers, so a check that fails, is cancelled or
-        /// needs spending approval reopens that question with the answer back in its field (#112).
+        /// The answer going out as the turn resumes, and the question it answers (#112). A check that fails or needs spending
+        /// approval reopens the question; Stop ends it. Either way the answer comes back on the composer line.
         var pendingAnswer: AgentTurn.Request?
         var answeredQuestion: Question?
         /// The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands them
@@ -440,8 +438,6 @@ import Foundation
         return blocker
     }
 
-    /// An answer's check failed, was cancelled or needs spending approval: the turn goes back to its open question, in the
-    /// slot it kept, with the answer back in the question's field. Nothing is left running or saved for later.
     /// The answer's check failed or found the thread needs approval: the question opens again and the answer comes back on
     /// the composer line with `reason` (#112), never kept where nothing shows it.
     private func reopenQuestion(_ live: LiveRun, id: String, reason: String) {

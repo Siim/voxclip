@@ -172,8 +172,8 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>The binding pinned for the current busy period; null while idle (#112). While busy the app shows it.</summary>
     public AgentChatBinding? Binding { get { lock (gate) return binding; } }
 
-    /// <summary>The binding of the latest busy period, or the provider's when the session was made: what the last check's
-    /// status was about (#112).</summary>
+    /// <summary>The binding of the latest busy period, null until the first one: what the last check's status and billing
+    /// were about (#112).</summary>
     public AgentChatBinding? LastBinding { get { lock (gate) return lastBinding; } }
 
     private AgentRequest? failedRequest;
@@ -399,8 +399,9 @@ public sealed partial class AgentChatSession : IDisposable
         internal CancellationTokenSource? HarnessCancellation;
         internal CancellationTokenSource? RunCancellation;
         internal Question? PendingQuestion;
-        /// <summary>The answer going out as the turn resumes, and the question it answers, so a check that fails, is
-        /// cancelled or needs spending approval reopens that question with the answer back in its field (#112).</summary>
+        /// <summary>The answer going out as the turn resumes, and the question it answers (#112). A check that fails or
+        /// needs spending approval reopens the question; Stop ends it. Either way the answer comes back on the composer
+        /// line.</summary>
         internal AgentRequest? PendingAnswer;
         internal Question? AnsweredQuestion;
         /// <summary>The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands
@@ -2205,15 +2206,16 @@ public sealed partial class AgentChatSession : IDisposable
         _ => new SessionStatus.Failed("The chat step failed. The project and paid output are intact.")
     };
 
-    /// <summary>The thread needs spending approval (#112): nothing new starts until Allow. An answer goes back to its open
-    /// question with the answer in its field, a Resume stays stopped for Allow to resume, and a request is requeued at the
-    /// front and saved as an ordinary queued row, or refused when the chat can't hold it. Returns what starts instead.</summary>
+    /// <summary>The thread needs spending approval (#112): nothing new starts until Allow. An answer's question opens again
+    /// and the answer comes back on the composer line, a Resume stays stopped for Allow to resume, and a request is
+    /// requeued at the front and saved as an ordinary queued row, or refused when the chat can't hold it. Returns what
+    /// starts instead.</summary>
     private IReadOnlyList<AgentChatScheduler.Entry> HoldForApprovalLocked(string entryId, AgentChatApproval approval)
     {
         AwaitApprovalLocked(approval);
         if (resumingRuns.TryGetValue(entryId, out var answering) && answering.AnsweredQuestion is not null)
         {
-            // An answer goes back to its open question, in the slot it kept, with the answer in its field.
+            // The question opens again in the slot it kept, and the answer comes back on the composer line.
             ReopenQuestionLocked(answering, entryId, AnswerAfterApprovalReason);
         }
         else if (resumingRuns.Remove(entryId, out var resuming))
@@ -2369,7 +2371,6 @@ public sealed partial class AgentChatSession : IDisposable
         return true;
     }
 
-    /// Rows history retention must keep: a resume's row from the moment Resume is accepted until its run ends.
     /// <summary>
     /// Rows history retention must keep whole: a resume's row from the moment Resume is accepted until its run ends, and
     /// every running turn's row. Every save of this thread passes them, the app's edits included.
@@ -2379,10 +2380,6 @@ public sealed partial class AgentChatSession : IDisposable
     private HashSet<string> PinnedTurnIdsLocked =>
         resumingRuns.Values.Select(live => live.Run.Turn.Id).Concat(activeRuns.Values.Select(live => live.Run.Turn.Id)).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>Saves a new or promoted turn's running row now, under the commit gate and the gate and before anything is
-    /// sent, on both the step loop and the CLI session, so two requests can't claim the same last free row (#112). A promoted
-    /// row keeps what its saved queued row holds. A transition that can't be saved never sends: false for any save failure.
-    /// A run that ends without a saved terminal state settles its row again.</summary>
     /// <summary>A resume's stamped row, through the same bounded pass as a fresh turn's, with the row pinned while it is
     /// saved (#112).</summary>
     private bool AdmitResumeLocked(string requestId, LiveRun resuming, AgentTurn stamped)
@@ -2395,6 +2392,10 @@ public sealed partial class AgentChatSession : IDisposable
         return true;
     }
 
+    /// <summary>Saves a new or promoted turn's running row now, under the commit gate and the gate and before anything is
+    /// sent, on both the step loop and the CLI session, so two requests can't claim the same last free row (#112). A promoted
+    /// row keeps what its saved queued row holds. A transition that can't be saved never sends: false for any save failure.
+    /// A run that ends without a saved terminal state settles its row again.</summary>
     private bool AdmitRowLocked(AgentTurn turn)
     {
         if (project.AgentThread?.Turns.FirstOrDefault(existing => existing.Id == turn.Id) is { } current)
