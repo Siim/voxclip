@@ -3227,7 +3227,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         finishCheck.yield(())
         finishCheck.finish()
         await answering.value
-        #expect(chat.notice?.contains("Make it shorter.") == true)
+        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
         #expect(chat.questionReason(for: asked) == nil)
         #expect(chat.reviewQuestion?.text == "Open on the result?")
 
