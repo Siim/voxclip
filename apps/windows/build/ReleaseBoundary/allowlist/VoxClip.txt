@@ -1577,7 +1577,6 @@ member VoxClip.App.Controls.TimelineView :: field private itemWaveformRequest
 member VoxClip.App.Controls.TimelineView :: field private itemWaveforms
 member VoxClip.App.Controls.TimelineView :: field private joinButtons
 member VoxClip.App.Controls.TimelineView :: field private joinCache
-member VoxClip.App.Controls.TimelineView :: field private joinClipId
 member VoxClip.App.Controls.TimelineView :: field private joinDuration
 member VoxClip.App.Controls.TimelineView :: field private joinHeaderId
 member VoxClip.App.Controls.TimelineView :: field private joinHeaderName
@@ -1585,9 +1584,9 @@ member VoxClip.App.Controls.TimelineView :: field private joinKind
 member VoxClip.App.Controls.TimelineView :: field private joinLines
 member VoxClip.App.Controls.TimelineView :: field private joinMarkers
 member VoxClip.App.Controls.TimelineView :: field private joinOffset
-member VoxClip.App.Controls.TimelineView :: field private joinPartId
 member VoxClip.App.Controls.TimelineView :: field private joinPlaces
 member VoxClip.App.Controls.TimelineView :: field private joinRow
+member VoxClip.App.Controls.TimelineView :: field private joinSelection
 member VoxClip.App.Controls.TimelineView :: field private joinSizer
 member VoxClip.App.Controls.TimelineView :: field private joinTextWidths
 member VoxClip.App.Controls.TimelineView :: field private keptWordCache
@@ -1825,6 +1824,7 @@ member VoxClip.App.Controls.TimelineView :: method private InitializeItemBar(Mic
 member VoxClip.App.Controls.TimelineView :: method private InitializeItemEditing(Microsoft.UI.Xaml.Controls.Grid)
 member VoxClip.App.Controls.TimelineView :: method private InitializeStoryJoinControls(Microsoft.UI.Xaml.Controls.Grid)
 member VoxClip.App.Controls.TimelineView :: method private InitializeTimelineGraphics()
+member VoxClip.App.Controls.TimelineView :: method private InterruptScopeAnimation()
 member VoxClip.App.Controls.TimelineView :: method private ItemAt(Windows.Foundation.Point)
 member VoxClip.App.Controls.TimelineView :: method private ItemMoved(Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
 member VoxClip.App.Controls.TimelineView :: method private ItemPressed(Windows.Foundation.Point,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
@@ -11983,6 +11983,15 @@ member VoxClip.App.ViewModels.TimelineJoinPlace :: method public set_Join(VoxCli
 member VoxClip.App.ViewModels.TimelineJoinPlace :: method public set_Slot(VoxClip.Core.Domain.Editing.TimelineJoinSlot)
 member VoxClip.App.ViewModels.TimelineJoinPlace :: method public set_Spoken(string)
 member VoxClip.App.ViewModels.TimelineJoinPlace :: method public set_Text(string)
+member VoxClip.App.ViewModels.TimelineJoinSelection :: field private clipId
+member VoxClip.App.ViewModels.TimelineJoinSelection :: field private part
+member VoxClip.App.ViewModels.TimelineJoinSelection :: field private partId
+member VoxClip.App.ViewModels.TimelineJoinSelection :: field private position
+member VoxClip.App.ViewModels.TimelineJoinSelection :: field private story
+member VoxClip.App.ViewModels.TimelineJoinSelection :: method internal Close()
+member VoxClip.App.ViewModels.TimelineJoinSelection :: method internal Current(object,string,System.Func`1<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>>)
+member VoxClip.App.ViewModels.TimelineJoinSelection :: method internal Toggle(string,string,int)
+member VoxClip.App.ViewModels.TimelineJoinSelection :: method public .ctor()
 member VoxClip.App.ViewModels.TimelineKeyedTargets`2 :: field private targets
 member VoxClip.App.ViewModels.TimelineKeyedTargets`2 :: method internal Update(System.Collections.Generic.IReadOnlyCollection`1<!0>,System.Func`2<!0,!1>,System.Action`1<!1>)
 member VoxClip.App.ViewModels.TimelineKeyedTargets`2 :: method internal get_Targets()
@@ -13962,6 +13971,7 @@ type VoxClip.App.ViewModels.TimelineItemEditor
 type VoxClip.App.ViewModels.TimelineItemGesture
 type VoxClip.App.ViewModels.TimelineJoinCache
 type VoxClip.App.ViewModels.TimelineJoinPlace
+type VoxClip.App.ViewModels.TimelineJoinSelection
 type VoxClip.App.ViewModels.TimelineKeyedTargets`2
 type VoxClip.App.ViewModels.TimelineKeys
 type VoxClip.App.ViewModels.TimelineLayout
