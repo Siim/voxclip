@@ -1603,7 +1603,7 @@ import VoxClipTestSupport
             refused = session.takeRefusedRequests()
             if refused.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         }
-        #expect(refused == [.init(request: clip2, reason: AgentChatSession.chatFullReason)])
+        #expect(refused.map(\.request) == [clip2] && refused.map(\.reason) == [AgentChatSession.chatFullReason])
         #expect(session.status != .failed(AgentChatSession.chatFullReason))
 
         releaseFirst.open()
@@ -1903,7 +1903,8 @@ import VoxClipTestSupport
 
         await session.send(request)
         await session.waitUntilIdle()
-        #expect(session.takeRefusedRequests() == [.init(request: request, reason: AgentChatSession.chatFullReason)])
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request) == [request] && refused.map(\.reason) == [AgentChatSession.chatFullReason])
         #expect(await connector.requests.isEmpty)
         #expect(session.project.agentThread?.turns.count == 200)
         if case .failed(let reason) = session.status { Issue.record("The refusal showed as a failed turn: \(reason)") }

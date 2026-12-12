@@ -127,7 +127,7 @@ import VoxClipTestSupport
                 let returned = Returned()
                 try await bounded(at) {
                     if let refusal = await current.answer(turnID: question.turnID, answer: .init(text: text)) {
-                        returned.items.append(.init(request: .init(text: text), reason: refusal))
+                        returned.items.append(.init(request: .init(text: text), reason: refusal, key: AgentChatSession.answerKey(question.turnID), sequence: 0))
                     }
                 }
                 handedBack.append(contentsOf: returned.items)

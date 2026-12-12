@@ -59,6 +59,17 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public var aim: AgentAim?
         public var skill: ResolvedSkill?
         public var styleKit: StyleKit?
+        /// The order the live chat accepted this request in (#112), stamped by the session so whatever it hands back is
+        /// shown in that order. Memory only: it is never saved and never makes two requests differ.
+        public var acceptance: UInt64? = nil
+
+        private enum CodingKeys: String, CodingKey { case text, context, aim, skill, styleKit }
+
+        public static func == (left: Request, right: Request) -> Bool {
+            left.text == right.text && left.context == right.context && left.aim == right.aim && left.skill == right.skill
+                && left.styleKit == right.styleKit
+        }
+
         public init(text: String, context: [Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil, styleKit: StyleKit? = nil) {
             self.text = text
             self.context = context

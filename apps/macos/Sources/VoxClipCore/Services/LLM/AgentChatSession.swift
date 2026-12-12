@@ -472,7 +472,7 @@ import Foundation
     }
 
     private func handBackAnswer(_ live: LiveRun, reason: String) {
-        if let answer = live.pendingAnswer { refuse(answer, reason: reason) }
+        if let answer = live.pendingAnswer { refuse(answer, reason: reason, key: Self.answerKey(live.run.turn.id)) }
         live.pendingAnswer = nil
     }
 
@@ -508,21 +508,50 @@ import Foundation
 
     /// A request refused after `send` returned, as when its preflight can't save it while it waits. The app shows the
     /// reason on that request's own composer line and restores its text; it never shares a status with other turns.
+    /// `key` names the request for as long as the app shows it (an answer by its question, so a retry replaces it), and
+    /// `sequence` is the order the chat accepted it in (#112).
     public struct RefusedRequest: Equatable, Sendable {
         public let request: AgentTurn.Request
         public let reason: String
+        public let key: String
+        public let sequence: UInt64
+
+        public init(request: AgentTurn.Request, reason: String, key: String, sequence: UInt64) {
+            self.request = request
+            self.reason = reason
+            self.key = key
+            self.sequence = sequence
+        }
     }
 
     private var refusedRequests: [RefusedRequest] = []
+    private var acceptanceClock: UInt64 = 0
 
-    /// The requests refused since the last call, oldest first.
-    public func takeRefusedRequests() -> [RefusedRequest] {
-        defer { refusedRequests.removeAll() }
-        return refusedRequests
+    /// The next number in the order the chat accepts requests in (#112). The app takes one for a request refused before
+    /// it was accepted, so everything handed back shares one order.
+    public func nextSequence() -> UInt64 {
+        acceptanceClock &+= 1
+        return acceptanceClock
     }
 
-    private func refuse(_ request: AgentTurn.Request, reason: String) {
-        refusedRequests.append(.init(request: request, reason: reason))
+    private func accepted(_ request: AgentTurn.Request) -> AgentTurn.Request {
+        var request = request
+        if request.acceptance == nil { request.acceptance = nextSequence() }
+        return request
+    }
+
+    /// The key the app shows an unsent answer to `turnID`'s question under.
+    public static func answerKey(_ turnID: String) -> String { "answer-\(turnID)" }
+
+    /// The requests refused since the last call, in the order the chat accepted them.
+    public func takeRefusedRequests() -> [RefusedRequest] {
+        defer { refusedRequests.removeAll() }
+        return refusedRequests.enumerated().sorted { ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset) }.map(\.element)
+    }
+
+    private func refuse(_ request: AgentTurn.Request, reason: String, key: String? = nil) {
+        let sequence = request.acceptance ?? nextSequence()
+        refusedRequests.append(.init(request: request, reason: reason, key: key ?? "request-\(sequence)", sequence: sequence))
     }
 
     /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
@@ -603,7 +632,7 @@ import Foundation
         // a suspension, so this is checked again right before admitting the request and once more after launch.
         guard !Task.isCancelled else { return nil }
         let shouldWait = !isRunning
-        var stamped = request
+        var stamped = accepted(request)
         stamped.aim = stamped.aim ?? .clip(openClipID)
         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
 
@@ -661,7 +690,7 @@ import Foundation
         if stamped.aim == nil, let open = openClipID { stamped.aim = .clip(open) }
         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
         if let target = steeringTarget(for: scope) {
-            target.pendingSteering.append(request)
+            target.pendingSteering.append(accepted(request))
             return nil
         }
         return await send(request)
@@ -824,7 +853,7 @@ import Foundation
         pausedRuns.removeValue(forKey: paused.run.requestID)
         paused.answeredQuestion = paused.pendingQuestion
         paused.pendingQuestion = nil
-        paused.pendingAnswer = answer
+        paused.pendingAnswer = accepted(answer)
         // The paused turn kept its slot, so the answer resumes at once and never queues.
         guard let resumed = scheduler.resume(id: paused.run.requestID) else { return nil }
         resumingRuns[resumed.id] = paused

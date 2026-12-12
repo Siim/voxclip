@@ -295,13 +295,13 @@ public sealed partial class AgentChatSession : IDisposable
 
     private void HandBackAnswerLocked(LiveRun live, string reason)
     {
-        if (live.PendingAnswer is { } answer) refusedRequests.Add(new(answer, reason));
+        if (live.PendingAnswer is { } answer) RefuseLocked(answer, reason, AnswerKey(live.Run.Turn.Id));
         live.PendingAnswer = null;
     }
 
     private void HandBackSteersLocked(LiveRun live)
     {
-        refusedRequests.AddRange(live.Undispatched.Concat(live.Run.PendingSteering).Select(item => new RefusedRequest(item, StoppedBeforeSentReason)));
+        foreach (var item in live.Undispatched.Concat(live.Run.PendingSteering)) RefuseLocked(item, StoppedBeforeSentReason);
         live.Undispatched.Clear();
         live.Run.PendingSteering.Clear();
     }
@@ -504,7 +504,7 @@ public sealed partial class AgentChatSession : IDisposable
         {
             shouldWait = !IsRunningLocked;
             var open = OpenClipIdLocked;
-            var stamped = request with { Aim = request.Aim ?? AgentAim.Clip(open) };
+            var stamped = AcceptedLocked(request) with { Aim = request.Aim ?? AgentAim.Clip(open) };
             var scope = AgentChatScope.Resolve(stamped, project, open);
 
             if (!startsNewTurn && stamped.Skill is null && stamped.StyleKit is null && MatchingPausedQuestionLocked(scope) is { } paused)
@@ -593,7 +593,7 @@ public sealed partial class AgentChatSession : IDisposable
             if (SteeringTargetLocked(scope) is { } target)
             {
                 if (ct.IsCancellationRequested) return Task.FromResult<string?>(null);
-                target.Run.PendingSteering.Add(request);
+                target.Run.PendingSteering.Add(AcceptedLocked(request));
                 return Task.FromResult<string?>(null);
             }
         }
@@ -826,7 +826,7 @@ public sealed partial class AgentChatSession : IDisposable
             pausedRuns.Remove(paused.Run.RequestId);
             paused.AnsweredQuestion = paused.PendingQuestion;
             paused.PendingQuestion = null;
-            paused.PendingAnswer = answer;
+            paused.PendingAnswer = AcceptedLocked(answer);
             resumingRuns[paused.Run.RequestId] = paused;
         }
         if (resumed is null)
@@ -900,7 +900,7 @@ public sealed partial class AgentChatSession : IDisposable
             if (ReferenceEquals(resumableRun, live)) resumableRun = null;
             if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current)
             {
-                refusedRequests.Add(new(live.Run.Turn.Request, StaleResumeReason));
+                RefuseLocked(live.Run.Turn.Request, StaleResumeReason);
                 continue;
             }
             live.Run.Turn = current;
@@ -948,7 +948,7 @@ public sealed partial class AgentChatSession : IDisposable
                     // Its row left the history: the Resume is stale, and nothing is saved or put back.
                     resumableRun = null;
                     approvalStoppedRuns.Remove(live);
-                    refusedRequests.Add(new(live.Run.Turn.Request, StaleResumeReason));
+                    RefuseLocked(live.Run.Turn.Request, StaleResumeReason);
                     refreshOnly = true;
                 }
                 else
@@ -1386,7 +1386,7 @@ public sealed partial class AgentChatSession : IDisposable
                         {
                             removedTurnId = pending.TurnId;
                             // A request whose check failed comes back on the composer line, never consumed (#112).
-                            refusedRequests.Add(new(pending.Request, CheckFailedReason));
+                            RefuseLocked(pending.Request, CheckFailedReason);
                         }
                         // A Resume whose check failed stays stopped where it was; Resume tries it again.
                         if (resumingRuns.Remove(entry.Id, out var resuming)) resumableRun = resuming;
@@ -1457,7 +1457,7 @@ public sealed partial class AgentChatSession : IDisposable
                         else
                             scheduler.StopWithoutScheduling(entry.Id);
                         entryCancellations.Remove(entry.Id);
-                        refusedRequests.Add(new(resuming.Run.Turn.Request, StaleResumeReason));
+                        RefuseLocked(resuming.Run.Turn.Request, StaleResumeReason);
                     }
                     else if (!AdmitResumeLocked(entry.Id, resuming, turns[idx] with
                              {
@@ -1473,8 +1473,8 @@ public sealed partial class AgentChatSession : IDisposable
                         else
                             scheduler.StopWithoutScheduling(entry.Id);
                         entryCancellations.Remove(entry.Id);
-                        refusedRequests.Add(new(resuming.PendingAnswer ?? resuming.Run.Turn.Request, ChatFullReason));
-                        refusedRequests.AddRange(resuming.Run.PendingSteering.Select(steer => new RefusedRequest(steer, ChatFullReason)));
+                        RefuseLocked(resuming.PendingAnswer ?? resuming.Run.Turn.Request, ChatFullReason);
+                        foreach (var steer in resuming.Run.PendingSteering) RefuseLocked(steer, ChatFullReason);
                         resuming.Run.PendingSteering.Clear();
                     }
                     else
@@ -1504,7 +1504,7 @@ public sealed partial class AgentChatSession : IDisposable
                         // The chat can't save the running row: refuse the request on its own composer line before anything
                         // is sent, even with a free slot, so the app restores or quotes it. A saved queued row goes with
                         // it, so nothing on disk waits for an entry the scheduler no longer has.
-                        refusedRequests.Add(new(pending.Request, ChatFullReason));
+                        RefuseLocked(pending.Request, ChatFullReason);
                         refusedTurnId = pending.TurnId;
                         fullAtStart = true;
                         fallbackNext = scheduler.Stop(entry.Id);
@@ -1871,7 +1871,7 @@ public sealed partial class AgentChatSession : IDisposable
                     live.Run.PendingSteering.Clear();
                     // A stop hands back every steer and answer it caught before they went out, on the composer line (#112).
                     if (outcome is SessionStatus.Stopped)
-                        refusedRequests.AddRange(undelivered.Select(item => new RefusedRequest(item, StoppedBeforeSentReason)));
+                        foreach (var item in undelivered) RefuseLocked(item, StoppedBeforeSentReason);
                     if (undelivered.Length > 0 && outcome is not SessionStatus.Stopped)
                     {
                         for (var idx = undelivered.Length - 1; idx >= 0; idx--)
@@ -1892,7 +1892,7 @@ public sealed partial class AgentChatSession : IDisposable
                         }
                     }
                     // Steering the chat can't hold is refused on its own line, not in this turn's status.
-                    refusedRequests.AddRange(droppedSteering.Select(item => new RefusedRequest(item, ChatFullReason)));
+                    foreach (var item in droppedSteering) RefuseLocked(item, ChatFullReason);
                     // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                     lastTerminalStatus = waitsForApproval ? new SessionStatus.Stopped() : outcome;
                     // Try Again resends the request whose run failed, never another that ran beside it (#112).
@@ -2194,7 +2194,7 @@ public sealed partial class AgentChatSession : IDisposable
                 // The chat can't hold it while it waits; drop it rather than keep it only in memory, and refuse it on its
                 // own line so another turn's status can't hide the reason.
                 scheduler.RemoveQueuedWithoutScheduling(entryId);
-                if (pendingRequests.Remove(entryId, out var dropped)) refusedRequests.Add(new(dropped.Request, ChatFullReason));
+                if (pendingRequests.Remove(entryId, out var dropped)) RefuseLocked(dropped.Request, ChatFullReason);
             }
         }
         ClearApprovalIfIdleLocked();
@@ -2281,16 +2281,34 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>A request refused after <see cref="SendAsync"/> returned, as when its preflight can't save it while it
     /// waits. The app shows the reason on that request's own composer line and restores its text; it never shares a status
     /// with other turns.</summary>
-    public sealed record RefusedRequest(AgentRequest Request, string Reason);
+    /// <summary><paramref name="Key"/> names the request for as long as the app shows it (an answer by its question, so a retry
+    /// replaces it), and <paramref name="Sequence"/> is the order the chat accepted it in (#112).</summary>
+    public sealed record RefusedRequest(AgentRequest Request, string Reason, string Key, long Sequence);
 
     private readonly List<RefusedRequest> refusedRequests = [];
+    private long acceptanceClock;
 
-    /// <summary>The requests refused since the last call, oldest first.</summary>
+    /// <summary>The next number in the order the chat accepts requests in (#112). The app takes one for a request refused
+    /// before it was accepted, so everything handed back shares one order.</summary>
+    public long NextSequence() => Interlocked.Increment(ref acceptanceClock);
+
+    private AgentRequest AcceptedLocked(AgentRequest request) => request.Acceptance is null ? request with { Acceptance = NextSequence() } : request;
+
+    /// <summary>The key the app shows an unsent answer to <paramref name="turnId"/>'s question under.</summary>
+    public static string AnswerKey(string turnId) => "answer-" + turnId;
+
+    private void RefuseLocked(AgentRequest request, string reason, string? key = null)
+    {
+        var sequence = request.Acceptance ?? NextSequence();
+        refusedRequests.Add(new(request, reason, key ?? "request-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), sequence));
+    }
+
+    /// <summary>The requests refused since the last call, in the order the chat accepted them.</summary>
     public IReadOnlyList<RefusedRequest> TakeRefusedRequests()
     {
         lock (gate)
         {
-            var taken = refusedRequests.ToArray();
+            var taken = refusedRequests.OrderBy(item => item.Sequence).ToArray();
             refusedRequests.Clear();
             return taken;
         }

@@ -96,7 +96,7 @@ public sealed class AgentChatThreadApprovalTests
                     var answer = new AgentRequest(op["text"]!.GetValue<string>(), []);
                     var answering = session.AnswerAsync(question.TurnId, answer, Cancellation);
                     await Bounded(at, answering);
-                    if (answering.Result is { } refusal) handedBack.Add(new(answer, refusal));
+                    if (answering.Result is { } refusal) handedBack.Add(new(answer, refusal, AgentChatSession.AnswerKey(question.TurnId), 0));
                     break;
                 case "allow":
                     var needed = session.NeededApproval ?? throw new Xunit.Sdk.XunitException($"{at}: nothing needs approval");
