@@ -2632,6 +2632,35 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.agentChangeReason == nil)
     }
 
+    @Test func aStopWithTwoSteersAndADraftQuotesBothAndLeavesTheDraft() async throws {
+        actor Gate {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+            func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+        }
+        let gate = Gate()
+        let done = reply([])
+        let a = ScriptedConnector(script: [{ _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) }])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
+        await chat.send("Keep the music low", steer: true)
+        await chat.send("And trim the pause", steer: true)
+        chat.draft = "A new idea"
+
+        // One Stop (#112): both steers come back in one notice, in the order they were sent, and the draft being typed stays.
+        chat.stop()
+        await gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.draft == "A new idea")
+        #expect(chat.notice == "\(AgentChatSession.stoppedBeforeSentReason) Your requests: “Keep the music low” · “And trim the pause”")
+        #expect(await a.requests.count == 1)
+    }
+
     @Test func aQuestionAloneStillOffersTheComposerStop() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
@@ -2987,10 +3016,10 @@ private struct ChatTestKeys: ProviderKeyStore {
         chat.draft = "Tighten Clip 2"
         await chat.submitDraft()
         try #require(await TestDeadline.until { chat.notice != nil })
-        // The Clip 2 aim chip is still on the composer, so the request isn't restored: the notice quotes it instead.
-        let refusal = "This chat is full. Start a new chat or remove queued requests. Your request: “Tighten Clip 2”"
+        // The composer holds only the Clip 2 aim the request itself kept, so the whole request comes back (#112).
+        let refusal = AgentChatSession.chatFullReason
         #expect(chat.notice == refusal)
-        #expect(chat.draft.isEmpty)
+        #expect(chat.draft == "Tighten Clip 2" && chat.aim == .clip("fq-clip-2"))
 
         release.open()
         await running.value
@@ -3171,8 +3200,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
         await chat.send("Follow-up on Clip 1")
 
-        // The aim chip is still in the composer, so the request isn't restored into it: the notice quotes it instead.
-        #expect(chat.notice == "This chat is full. Start a new chat or remove queued requests. Your request: “Follow-up on Clip 1”")
+        // The composer holds only the aim the request itself kept, so the whole request comes back into it (#112).
+        #expect(chat.notice == AgentChatSession.chatFullReason && chat.draft == "Follow-up on Clip 1")
         #expect(chat.queuedBubbles.isEmpty)
         release.open()
         await running.value

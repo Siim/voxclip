@@ -198,7 +198,7 @@ import VoxClipMedia
     var persistedQueuedTurns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state == .queued } }
     /// The one inline spending-approval banner, derived from the session's state (#112).
     var approvalBanner: AgentChatApproval? { hasLiveSession ? activity.approvalBanner : nil }
-    /// The approval waiting work needs, banner shown or not; the queue header's Allow answers it.
+    /// The approval waiting work needs; Not Now ends the hold, so it is always the banner's (#112).
     var neededApproval: AgentChatApproval? { hasLiveSession ? activity.neededApproval : nil }
     var hasLiveSession: Bool { session != nil }
     var needsResumeQueued: Bool { session?.needsResume ?? !persistedQueuedTurns.isEmpty }
@@ -803,6 +803,8 @@ import VoxClipMedia
     }
 
     func resetOnReload() {
+        // The reloaded file's saved queue replaces the one in memory, matched by ID (#112).
+        session?.reloadProject(editor.project)
         endEffectAdjustment()
         effectEditRedo = nil
         retargetedEffectKeys.removeAll()
@@ -839,25 +841,55 @@ import VoxClipMedia
             && chosenSkill == nil && chosenStyleKit == nil
     }
 
-    /// A request Core refused, at admission or after it was sent: its reason goes on the composer line, never in a status
-    /// another turn can hide. The whole request (text, attachments, aim, skill or kit) comes back only into an empty
-    /// composer; otherwise the notice quotes its text so the creator can copy it, and the two drafts are never mixed.
-    private func showRefusal(_ request: AgentTurn.Request, reason: String) {
-        if composerIsEmpty {
-            let generated = request.skill.map { "/\($0.name)" } ?? request.styleKit.map { "Apply @\($0.mentionName)." }
-            draft = request.text == generated ? "" : request.text
-            draftSelection = nil
-            attachments = request.context
-            selectionAttachments = []
-            aim = request.aim
-            chosenSkill = request.skill
-            chosenStyleKit = request.styleKit
-            notice = reason
-        } else {
-            notice = "\(reason) Your request: “\(request.text)”"
-        }
-        editor.announce(notice ?? reason)
+    /// The composer can take this request back: it holds nothing but, at most, the aim the request itself kept (#112).
+    private func composerTakes(_ request: AgentTurn.Request) -> Bool {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && (aim == nil || aim == request.aim)
+            && chosenSkill == nil && chosenStyleKit == nil
     }
+
+    private var notSent: [(request: AgentTurn.Request, reason: String, restored: Bool)] = []
+    private var notSentNotice: String?
+
+    /// Everything the session hands back (#112), its one owner: a refused request, a stopped steer, an unsent answer. Its
+    /// reason goes on the composer line, never in a status another turn can hide. Each joins one "Not sent" notice in the
+    /// order it was accepted, so nothing shown before is overwritten. The first comes back whole (text, attachments, aim,
+    /// skill or kit) only into an empty composer; the rest are quoted so the creator can copy them, and two drafts are never
+    /// mixed.
+    private func handBack(_ items: [(request: AgentTurn.Request, reason: String)]) {
+        guard !items.isEmpty else { return }
+        // A notice the creator has moved on from (a send was accepted, another notice replaced it) starts a new list.
+        if notice == nil || notice != notSentNotice { notSent.removeAll() }
+        for item in items {
+            let request = item.request
+            let restore = !notSent.contains(where: \.restored) && composerTakes(request)
+            if restore {
+                let generated = request.skill.map { "/\($0.name)" } ?? request.styleKit.map { "Apply @\($0.mentionName)." }
+                draft = request.text == generated ? "" : request.text
+                draftSelection = nil
+                attachments = request.context
+                selectionAttachments = []
+                aim = request.aim
+                chosenSkill = request.skill
+                chosenStyleKit = request.styleKit
+            }
+            notSent.append((request, item.reason, restore))
+        }
+        var reasons: [String] = []
+        for item in notSent where !reasons.contains(item.reason) { reasons.append(item.reason) }
+        let quoted = notSent.filter { !$0.restored }.map { "“\($0.request.text)”" }
+        let joined = reasons.joined(separator: " ")
+        let text: String
+        switch quoted.count {
+        case 0: text = joined
+        case 1: text = "\(joined) Your request: \(quoted[0])"
+        default: text = "\(joined) Your requests: \(quoted.joined(separator: " · "))"
+        }
+        notice = text
+        notSentNotice = text
+        editor.announce(text)
+    }
+
+    private func showRefusal(_ request: AgentTurn.Request, reason: String) { handBack([(request, reason)]) }
 
     func submitDraft(steer: Bool = false) async {
         // The draft keeps the skill's name; its effective text is read at send, so a Save or Restore in Settings reaches it.
@@ -1059,7 +1091,7 @@ import VoxClipMedia
         editor.announce("Stopped \(scopeLabel).")
     }
 
-    /// The queue header's Allow after Not Now: it approves the thread, as the banner's Allow does (#112).
+    /// A queued row's ×: the request leaves the queue and its saved row goes (#112).
     @discardableResult
     func removeQueued(id: String) -> Bool {
         if let session {
@@ -1160,7 +1192,7 @@ import VoxClipMedia
                 self.status = session.status
                 self.refreshActivity()
                 self.next = session.next
-                for refused in session.takeRefusedRequests() { self.showRefusal(refused.request, reason: refused.reason) }
+                self.handBack(session.takeRefusedRequests().map { ($0.request, $0.reason) })
                 let projectChanged = session.projectRevision != self.syncedSessionProjectRevision
                 if projectChanged {
                     self.syncedSessionProjectRevision = session.projectRevision
