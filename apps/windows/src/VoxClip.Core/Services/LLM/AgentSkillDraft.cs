@@ -34,16 +34,33 @@ public static class AgentSkillDraft
         /// <summary>For a learning: the SHA-256 of the recipe this request quotes (<see cref="SkillPassages.Hash"/>).</summary>
         public string? Recipe { get; internal set; }
         public ConnectorId ConnectorId => connector.Id;
+        /// <summary>The binding this request sends to (#112): its source turn's connector and model on the path it goes
+        /// through. Key approval is checked for this binding, never the one the chat shows; null when none matches, so it
+        /// asks.</summary>
+        public AgentChatBinding? Binding { get; }
 
-        internal Prepared(ILlmConnector connector, string model, LlmRequest request, decimal? maximumUsd)
+        internal Prepared(ILlmConnector connector, string model, LlmRequest request, decimal? maximumUsd, AgentChatBinding? binding = null)
         {
             this.connector = connector;
             this.model = model;
             this.request = request;
             MaximumUsd = maximumUsd;
+            Binding = binding;
         }
 
-        public async Task<string> SendAsync(bool approved, CancellationToken cancellationToken, Dispatch? dispatch = null, bool keyApproved = false)
+        /// <summary>Whether <paramref name="session"/> approved the binding this request really sends to.</summary>
+        public bool KeyApproved(AgentChatSession? session) => Binding is { } binding && session?.IsApproved(binding) == true;
+
+        /// <summary>Sends a priced request only when <paramref name="approvedIn"/> approved this request's own binding (#112).</summary>
+        public Task<string> SendAsync(bool approved, AgentChatSession? approvedIn, CancellationToken cancellationToken, Dispatch? dispatch = null) =>
+            SendAsync(approved, cancellationToken, dispatch, KeyApproved(approvedIn));
+
+        /// <summary>A <c>learn-into-skill-v1</c> reply, sent only when <paramref name="approvedIn"/> approved this request's own
+        /// binding (#112).</summary>
+        public Task<JsonObject> SendEditAsync(bool approved, AgentChatSession? approvedIn, CancellationToken cancellationToken, Dispatch? dispatch = null) =>
+            SendEditAsync(approved, cancellationToken, dispatch, KeyApproved(approvedIn));
+
+        internal async Task<string> SendAsync(bool approved, CancellationToken cancellationToken, Dispatch? dispatch = null, bool keyApproved = false)
         {
             var output = await CompleteAsync(approved, cancellationToken, dispatch, keyApproved);
             if (output?["markdown"] is not JsonValue field || !field.TryGetValue<string>(out var markdown) || SkillLibrary.DraftName(markdown) is null)
@@ -52,7 +69,7 @@ public static class AgentSkillDraft
         }
 
         /// <summary>A <c>learn-into-skill-v1</c> reply, unvalidated: <see cref="LearningsStore.Approve"/> applies it or records why it couldn't.</summary>
-        public async Task<JsonObject> SendEditAsync(bool approved, CancellationToken cancellationToken, Dispatch? dispatch = null, bool keyApproved = false) =>
+        internal async Task<JsonObject> SendEditAsync(bool approved, CancellationToken cancellationToken, Dispatch? dispatch = null, bool keyApproved = false) =>
             await CompleteAsync(approved, cancellationToken, dispatch, keyApproved)
                 ?? throw new SkillEditorStore.EditException(SkillPassages.Reason(SkillPassages.Failure.Invalid));
 
@@ -81,7 +98,10 @@ public static class AgentSkillDraft
         }
     }
 
-    public static async Task<Prepared> PrepareAsync(AgentTurn turn, string shared, ILlmConnector connector, CancellationToken cancellationToken)
+    /// <summary><paramref name="binding"/> is the one the request goes through (#112); it is kept only when it names this turn's
+    /// connector and model.</summary>
+    public static async Task<Prepared> PrepareAsync(AgentTurn turn, string shared, ILlmConnector connector, CancellationToken cancellationToken,
+        AgentChatBinding? binding = null)
     {
         if (!CanDraft(turn)) throw new SkillEditorStore.EditException("Wait until the turn finishes.");
         var evidence = new JsonObject
@@ -91,7 +111,7 @@ public static class AgentSkillDraft
             ["changes"] = new JsonArray(turn.Changes.Select(change => (JsonNode?)JsonValue.Create(change.Label)).ToArray())
         };
         return await PrepareAsync(evidence, "save-as-skill", "save-as-skill-v1", "This turn is too long to save as a skill.", turn.Connector, turn.Model,
-            shared, connector, cancellationToken);
+            shared, connector, binding, cancellationToken);
     }
 
     /// <summary>
@@ -99,19 +119,20 @@ public static class AgentSkillDraft
     /// turn that offered it, priced and capped exactly as Save as skill.
     /// </summary>
     public static async Task<Prepared> PrepareLearningAsync(Learning learning, SkillEditorStore skills, string shared, ILlmConnector connector,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, AgentChatBinding? binding = null)
     {
         var recipe = skills.Library().Entries.FirstOrDefault(entry => entry.Name == learning.Skill)?.Markdown
             ?? throw new SkillEditorStore.EditException("This skill is no longer in your library.");
         var prepared = await PrepareAsync(new JsonObject { ["recipe"] = recipe, ["rule"] = learning.Rule }, "learn-into-skill", "learn-into-skill-v1",
-            "This skill is too long to edit here.", learning.Connector, learning.Model, shared, connector, cancellationToken);
+            "This skill is too long to edit here.", learning.Connector, learning.Model, shared, connector, binding, cancellationToken);
         prepared.Recipe = SkillPassages.Hash(recipe);
         return prepared;
     }
 
     private static async Task<Prepared> PrepareAsync(JsonObject evidenceValue, string promptName, string tag, string tooLong, string wire, string model,
-        string shared, ILlmConnector connector, CancellationToken cancellationToken)
+        string shared, ILlmConnector connector, AgentChatBinding? binding, CancellationToken cancellationToken)
     {
+        if (binding is not null && (binding.ConnectorId != connector.Id || binding.Model != model)) binding = null;
         if (LlmCatalog.WireId(connector.Id) != wire || string.IsNullOrWhiteSpace(model))
             throw new SkillEditorStore.EditException("The connector that ran this turn is unavailable.");
         if (await connector.GetStatusAsync(cancellationToken) is not ConnectorStatus.Ready)
@@ -133,7 +154,7 @@ public static class AgentSkillDraft
         var request = new LlmRequest(LlmFeature.AgentChat, prompt["system"]!.GetValue<string>(), null, evidence,
             prompt["schemaName"]!.GetValue<string>(), prompt["schema"]!.AsObject(), prompt["maxOutputTokens"]!.GetValue<int>(), Effort.Low,
             TimeSpan.FromSeconds(prompt["timeoutSeconds"]!.GetValue<int>()), null, tag) { ExactSingleSend = true };
-        if (!usesKey) return new(connector, model, request, null);
+        if (!usesKey) return new(connector, model, request, null, binding);
 
         var prices = JsonNode.Parse(File.ReadAllText(Path.Combine(shared, "catalog", "llm-image-prices.json")));
         var priced = connector.Id == ConnectorId.ClaudeCode ? ConnectorId.Anthropic : connector.Id;
@@ -143,6 +164,6 @@ public static class AgentSkillDraft
         var rate = rates[model] is { } exact ? Rate(exact) : rates.Max(pair => Rate(pair.Value));
         var input = bytes + Encoding.UTF8.GetByteCount(request.System) + Encoding.UTF8.GetByteCount(request.Schema.ToJsonString()) + 2048;
         var estimate = decimal.Ceiling((input * 1.25m + request.MaxOutputTokens * 10) * rate / 10000) / 100;
-        return new(connector, model, request, estimate);
+        return new(connector, model, request, estimate, binding);
     }
 }

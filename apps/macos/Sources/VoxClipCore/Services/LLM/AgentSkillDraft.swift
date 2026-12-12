@@ -33,10 +33,32 @@ public enum AgentSkillDraft {
         let connector: any LLMConnector
         let model: String
         let request: LLMRequest
+        /// The binding this request sends to (#112): its source turn's connector and model on the path it goes through.
+        /// Key approval is checked for this binding, never the one the chat shows; nil when none matches, so it asks.
+        public internal(set) var binding: AgentChatBinding?
 
         public var connectorID: ConnectorID { connector.id }
 
-        public func send(approved: Bool, keyApproved: Bool = false, dispatch: Dispatch? = nil) async throws -> String {
+        /// Sends a priced request only when `session` approved this request's own binding (#112).
+        @MainActor
+        public func send(approved: Bool, approvedIn session: AgentChatSession?, dispatch: Dispatch? = nil) async throws -> String {
+            try await send(approved: approved, keyApproved: keyApproved(in: session), dispatch: dispatch)
+        }
+
+        /// A `learn-into-skill-v1` reply, sent only when `session` approved this request's own binding (#112).
+        @MainActor
+        public func sendEdit(approved: Bool, approvedIn session: AgentChatSession?, dispatch: Dispatch? = nil) async throws -> JSONValue {
+            try await sendEdit(approved: approved, keyApproved: keyApproved(in: session), dispatch: dispatch)
+        }
+
+        /// Whether `session` approved the binding this request really sends to.
+        @MainActor
+        public func keyApproved(in session: AgentChatSession?) -> Bool {
+            guard let binding, let session else { return false }
+            return session.isApproved(binding)
+        }
+
+        func send(approved: Bool, keyApproved: Bool = false, dispatch: Dispatch? = nil) async throws -> String {
             let output = try await complete(approved: approved, keyApproved: keyApproved, dispatch: dispatch)
             guard let markdown = output?[ai: "markdown"].aiString, SkillLibrary.draftName(markdown) != nil else {
                 throw SkillEditorStore.EditError(message: "This skill has an invalid header.")
@@ -45,7 +67,7 @@ public enum AgentSkillDraft {
         }
 
         /// A `learn-into-skill-v1` reply, unvalidated: `LearningsStore.approve` applies it or records why it couldn't.
-        public func sendEdit(approved: Bool, keyApproved: Bool = false, dispatch: Dispatch? = nil) async throws -> JSONValue {
+        func sendEdit(approved: Bool, keyApproved: Bool = false, dispatch: Dispatch? = nil) async throws -> JSONValue {
             guard let output = try await complete(approved: approved, keyApproved: keyApproved, dispatch: dispatch), output.aiObject != nil else {
                 throw SkillEditorStore.EditError(message: SkillPassages.Failure.invalid.reason)
             }
@@ -77,32 +99,35 @@ public enum AgentSkillDraft {
         turn.kind == .agent && turn.completedAt != nil && ![.running, .failed, .stopped].contains(turn.state)
     }
 
-    public static func prepare(_ turn: AgentTurn, shared: SharedResources, connector: any LLMConnector) async throws -> Prepared {
+    /// `binding` is the one the request goes through (#112); it is kept only when it names this turn's connector and model.
+    public static func prepare(_ turn: AgentTurn, shared: SharedResources, connector: any LLMConnector,
+                               binding: AgentChatBinding? = nil) async throws -> Prepared {
         guard canDraft(turn) else { throw SkillEditorStore.EditError(message: "Wait until the turn finishes.") }
         let evidence = JSONValue.object([
             "request": .string(turn.request.text), "summary": .string(turn.summary),
             "changes": .array(turn.changes.map { .string($0.label) }),
         ])
         return try await prepare(evidence, prompt: "save-as-skill", tag: "save-as-skill-v1", tooLong: "This turn is too long to save as a skill.",
-                                 wire: turn.connector, model: turn.model, shared: shared, connector: connector)
+                                 wire: turn.connector, model: turn.model, shared: shared, connector: connector, binding: binding)
     }
 
     /// Approve for a learning (#113): one skill-edit request with the recipe and the rule, on the connector and model
     /// of the turn that offered it, priced and capped exactly as Save as skill.
     public static func prepareLearning(_ learning: Learning, skills: SkillEditorStore, shared: SharedResources,
-                                       connector: any LLMConnector) async throws -> Prepared {
+                                       connector: any LLMConnector, binding: AgentChatBinding? = nil) async throws -> Prepared {
         guard let recipe = skills.library().entries.first(where: { $0.name == learning.skill })?.markdown else {
             throw SkillEditorStore.EditError(message: "This skill is no longer in your library.")
         }
         let evidence = JSONValue.object(["recipe": .string(recipe), "rule": .string(learning.rule)])
         var prepared = try await prepare(evidence, prompt: "learn-into-skill", tag: "learn-into-skill-v1", tooLong: "This skill is too long to edit here.",
-                                         wire: learning.connector, model: learning.model, shared: shared, connector: connector)
+                                         wire: learning.connector, model: learning.model, shared: shared, connector: connector, binding: binding)
         prepared.recipe = SkillPassages.hash(recipe)
         return prepared
     }
 
     private static func prepare(_ evidenceValue: JSONValue, prompt name: String, tag: String, tooLong: String, wire: String, model: String,
-                                shared: SharedResources, connector: any LLMConnector) async throws -> Prepared {
+                                shared: SharedResources, connector: any LLMConnector, binding: AgentChatBinding?) async throws -> Prepared {
+        let binding = binding.flatMap { $0.connectorID == connector.id && $0.model == model ? $0 : nil }
         guard connector.id.rawValue == wire, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SkillEditorStore.EditError(message: "The connector that ran this turn is unavailable.")
         }
@@ -129,7 +154,7 @@ public enum AgentSkillDraft {
                                  schemaName: prompt.schemaName, schema: prompt.schema, maxOutputTokens: prompt.maxOutputTokens,
                                  effort: .low, timeout: .seconds(prompt.timeoutSeconds), tag: tag)
         request.exactSingleSend = true
-        guard usesKey else { return Prepared(maximumUSD: nil, connector: connector, model: model, request: request) }
+        guard usesKey else { return Prepared(maximumUSD: nil, connector: connector, model: model, request: request, binding: binding) }
         let priced: ConnectorID = connector.id == .claudeCode ? .anthropic : connector.id
         let prices = try ClipAutopilotImagePrices(shared: shared)
         guard let rate = prices.usd(tokens: 1_000_000, connector: priced, model: model) else {
@@ -139,6 +164,6 @@ public enum AgentSkillDraft {
         var estimate = (Decimal(input) * 5 / 4 + Decimal(request.maxOutputTokens) * 10) * rate / 1_000_000
         var maximum = Decimal()
         NSDecimalRound(&maximum, &estimate, 2, .up)
-        return Prepared(maximumUSD: maximum, connector: connector, model: model, request: request)
+        return Prepared(maximumUSD: maximum, connector: connector, model: model, request: request, binding: binding)
     }
 }
