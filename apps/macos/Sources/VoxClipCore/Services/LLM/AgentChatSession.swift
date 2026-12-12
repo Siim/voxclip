@@ -83,7 +83,7 @@ import Foundation
     public var onPicturesCapped: (@MainActor () -> Void)?
     /// The most marked pictures one request carries (ADR-R48).
     public static let maxMarkPictures = 3
-    private let model: String
+    public let model: String
     private let effort: Effort
     private let stepBudget: Int
     private let defaultMode: AgentThread.Mode
@@ -536,7 +536,12 @@ import Foundation
     /// read it, so a send the session would refuse is disabled before the draft leaves the composer.
     /// A ready local server with no model selected reads as `.noModels` ("Choose a model for …").
     public static func chatAvailability(_ status: ConnectorStatus, connector id: ConnectorID, model: String) -> ConnectorStatus {
-        status == .ready && id.isLocalServer && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .noModels : status
+        status == .ready && needsModel(id, model: model) ? .noModels : status
+    }
+
+    /// Ollama and LM Studio have no default model: chat with one needs a selected model, whatever the server reports.
+    public static func needsModel(_ id: ConnectorID, model: String) -> Bool {
+        id.isLocalServer && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func preflight() async -> Status? {

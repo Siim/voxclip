@@ -635,6 +635,40 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.agentThread?.turns.last?.model == "second-chat")
     }
 
+    @Test func modelOnlyChangeKeepsAnEndpointRejectionAndTheDraft() async throws {
+        let rejection = "LM Studio rejected the request (400)."
+        let server = ChatServerStatus(.unavailable(reason: rejection))
+        let connector = ScriptedConnector(id: .lmstudio, script: [], availability: { await server.value })
+        await connector.append(.object(["say": .string("Ready"), "calls": .array([]), "done": .bool(true)]))
+        let editor = try open(connector)
+        defer { editor.close() }
+        editor.app.detectedConnectorStatus[ConnectorID.lmstudio.rawValue] = .ready
+        editor.app.set("llm.model.lmstudio", .string("first-chat"))
+        editor.agentChat.draft = "Tighten the opening"
+        await editor.agentChat.submitDraft()
+        #expect(editor.agentChat.status == .unavailable(.unavailable(reason: rejection)))
+
+        editor.app.set("llm.model.lmstudio", .string("second-chat"))
+
+        #expect(editor.agentChat.disabledReason == rejection)
+        editor.agentChat.draft = "Try the second model"
+        await editor.agentChat.submitDraft()
+        #expect(editor.agentChat.draft == "Try the second model")
+        #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func committingTheShownDefaultServerKeepsTheStatusRefreshKey() throws {
+        let editor = try open(ScriptedConnector(id: .lmstudio, replies: []))
+        defer { editor.close() }
+        let provider = try #require(editor.agentChat.provider)
+        let shown = try #require(provider.baseUrl)
+        let before = editor.agentChat.statusRefreshKey
+        editor.app.set("llm.baseUrl.lmstudio", .string(shown))
+        #expect(editor.agentChat.statusRefreshKey == before)
+        editor.app.set("llm.model.lmstudio", .string("local-chat"))
+        #expect(editor.agentChat.statusRefreshKey != before)
+    }
+
     @Test func anOlderProbeFinishingLastNeverOverwritesTheCurrentEndpoint() async throws {
         let older = ProbeGate(), newer = ProbeGate()
         let portA = ScriptedConnector(id: .lmstudio, script: [], availability: { await older.pass(); return .noModels })
