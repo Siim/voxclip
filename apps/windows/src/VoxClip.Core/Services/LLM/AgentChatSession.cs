@@ -175,26 +175,28 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly Dictionary<string, CancellationTokenRegistration> requestBindings = new(StringComparer.Ordinal);
     private AgentChatApproval? approvalNeededValue;
     /// <summary>The thread's spending approval (#112): a check found metered billing on this unapproved thread. While it is
-    /// set nothing new starts; every waiting request stays saved and resumes in queue order after Allow.</summary>
+    /// set nothing new starts: queued requests stay ordinary saved rows and run in order after Allow.</summary>
     private AgentChatApproval? approvalNeeded
     {
         get => approvalNeededValue;
         set { approvalNeededValue = value; SyncPromotionHoldLocked(); }
     }
-    /// <summary>Not Now closed the banner. Nothing is dropped: each waiting row keeps its own Allow and ×.</summary>
+    /// <summary>Not Now closed the banner. Nothing is dropped; the queue header offers Allow until the next request needs
+    /// it.</summary>
     private bool approvalDeferred;
 
     private void SyncPromotionHoldLocked() => scheduler.HoldsPromotion = approvalNeededValue is not null || awaitingResumeValue;
 
-    /// <summary>Whether any request waits for the thread's approval: the queue, or an answer held in its turn's slot.</summary>
-    private bool HasApprovalWaitersLocked => scheduler.Queued.Count > 0 || pausedRuns.Values.Any(live => live.PendingAnswer is not null);
+    /// <summary>Whether any work waits for the thread's approval: a queued request, an open question, or a turn its check
+    /// stopped.</summary>
+    private bool HasApprovalWaitersLocked => scheduler.Queued.Count > 0 || pausedRuns.Count > 0 || resumableRun?.StoppedForApproval == true;
 
     private AgentChatApproval? NeededApprovalLocked =>
         approvalNeeded is { } needed && !keyApprovedThreads.Contains(ThreadIdLocked) && HasApprovalWaitersLocked ? needed : null;
 
     private AgentChatApproval? ApprovalBannerLocked => approvalDeferred ? null : NeededApprovalLocked;
 
-    /// <summary>The approval the thread needs while requests wait for it (#112).</summary>
+    /// <summary>The approval the thread needs while work waits for it (#112).</summary>
     public AgentChatApproval? NeededApproval { get { lock (gate) return NeededApprovalLocked; } }
 
     /// <summary>The one inline approval banner, derived from state: the thread needs approval and the creator hasn't chosen
@@ -202,7 +204,12 @@ public sealed partial class AgentChatSession : IDisposable
     public AgentChatApproval? ApprovalBanner { get { lock (gate) return ApprovalBannerLocked; } }
 
     /// <summary>A check found metered billing on this unapproved thread: nothing new starts until Allow (#112).</summary>
-    private void AwaitApprovalLocked(AgentChatApproval approval) => approvalNeeded ??= approval;
+    private void AwaitApprovalLocked(AgentChatApproval approval)
+    {
+        if (approvalNeeded is not null) return;
+        approvalNeeded = approval;
+        approvalDeferred = false;
+    }
 
     /// <summary>Once nothing waits for approval, the banner and the hold go; the next request checks again.</summary>
     private void ClearApprovalIfIdleLocked()
@@ -212,69 +219,14 @@ public sealed partial class AgentChatSession : IDisposable
         approvalDeferred = false;
     }
 
-    /// <summary>Saves the turn's wait for spending approval in its row so it survives close and reopen (#112). False when
-    /// the chat can't hold it. The caller holds the commit gate and the gate.</summary>
-    private bool SaveContinuationLocked(LiveRun live, AgentRequest? answer)
-    {
-        var continuation = new AgentContinuation(answer);
-        try { project = AgentTurns.SetContinuation(project, live.Run.Turn.Id, continuation, PinnedTurnIdsLocked); }
-        catch (Exception) { return false; }
-        projectRevision++;
-        live.Run.Turn = live.Run.Turn with { Continuation = continuation };
-        return true;
-    }
-
-    /// <summary>Ends a turn that waited for spending approval: it stops, keeps its transcript and no longer holds its row
-    /// (#112). The caller holds the commit gate and the gate.</summary>
-    private void EndContinuationLocked(LiveRun live)
-    {
-        live.Run.Turn = live.Run.Turn with { Continuation = null };
-        live.PendingAnswer = null;
-        try
-        {
-            var next = AgentTurns.RemoveWaiting(project, live.Run.Turn.Id, PinnedTurnIdsLocked);
-            if (ReferenceEquals(next, project)) return;
-            project = next;
-            projectRevision++;
-        }
-        catch (Exception) { }
-    }
-
-    /// <summary>A paused turn's answer waits in its row for spending approval, keeping the turn's slot (#112). When the
-    /// chat can't hold it, the question stays open and the answer comes back on its own composer line.</summary>
-    private void HoldAnswerLocked(AgentRequest answer, Question? question, LiveRun paused)
-    {
-        if (!SaveContinuationLocked(paused, answer))
-        {
-            paused.PendingQuestion ??= question;
-            paused.DraftAnswer = answer;
-            refusedRequests.Add(new(answer, ChatFullReason));
-            return;
-        }
-        paused.PendingQuestion = null;
-        paused.AnsweredQuestion = question;
-        paused.PendingAnswer = answer;
-        paused.DraftAnswer = null;
-    }
-
-    /// <summary>An answer's check failed or was cancelled: the turn goes back to its open question, in the slot it kept,
-    /// with the answer back in the question. Nothing is left running.</summary>
+    /// <summary>An answer's check failed, was cancelled or needs spending approval: the turn goes back to its open
+    /// question, in the slot it kept, with the answer back in the question's field. Nothing is left running or saved for
+    /// later.</summary>
     private void ReopenQuestionLocked(LiveRun live, string id)
     {
         resumingRuns.Remove(id);
         if (!scheduler.Running.Any(entry => entry.Id == id)) return;
         scheduler.Pause(id);
-        if (live.Run.Turn.Continuation is not null ||
-            project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == live.Run.Turn.Id)?.Continuation is not null)
-        {
-            live.Run.Turn = live.Run.Turn with { Continuation = null };
-            try
-            {
-                project = AgentTurns.SetContinuation(project, live.Run.Turn.Id, null, PinnedTurnIdsLocked);
-                projectRevision++;
-            }
-            catch (Exception) { }
-        }
         live.PendingQuestion = live.AnsweredQuestion;
         live.DraftAnswer = live.PendingAnswer;
         live.AnsweredQuestion = null;
@@ -282,16 +234,15 @@ public sealed partial class AgentChatSession : IDisposable
         pausedRuns[id] = live;
     }
 
-    /// <summary>Ends a turn paused on its question, or holding an answer for spending approval: it stops, keeps its
-    /// transcript, and frees its slot for the next request. Returns what starts in its place.</summary>
+    /// <summary>Ends a turn paused on its question: it stops, keeps its transcript, and frees its slot for the next
+    /// request. Returns what starts in its place.</summary>
     private IReadOnlyList<AgentChatScheduler.Entry> StopPausedLocked(LiveRun paused)
     {
         pausedRuns.Remove(paused.Run.RequestId);
         paused.PendingQuestion = null;
         paused.AnsweredQuestion = null;
         paused.DraftAnswer = null;
-        if (paused.PendingAnswer is not null || paused.Run.Turn.Continuation is not null) EndContinuationLocked(paused);
-        else if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == paused.Run.Turn.Id) is { State: AgentTurnState.Running } current)
+        if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == paused.Run.Turn.Id) is { State: AgentTurnState.Running } current)
         {
             try { RecordLocked(current with { State = AgentTurnState.Stopped }); } catch (Exception) { }
         }
@@ -351,11 +302,14 @@ public sealed partial class AgentChatSession : IDisposable
         internal CancellationTokenSource? HarnessCancellation;
         internal CancellationTokenSource? RunCancellation;
         internal Question? PendingQuestion;
-        /// <summary>An answer waiting to go out when the turn resumes (#112), and the question it answers, so a check that
-        /// fails or is cancelled reopens that question with the answer back in it.</summary>
+        /// <summary>The answer going out as the turn resumes, and the question it answers, so a check that fails, is
+        /// cancelled or needs spending approval reopens that question with the answer back in its field (#112).</summary>
         internal AgentRequest? PendingAnswer;
         internal Question? AnsweredQuestion;
         internal AgentRequest? DraftAnswer;
+        /// <summary>Its check found metered billing on the unapproved thread, so it stopped at a step boundary, as main
+        /// stops a turn.</summary>
+        internal bool StoppedForApproval;
     }
 
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
@@ -389,25 +343,13 @@ public sealed partial class AgentChatSession : IDisposable
 
     private void RestorePersistedQueuedTurns()
     {
-        var waiting = AgentTurns.WaitingTurns(project);
-        if (waiting.Count == 0) return;
-        foreach (var turn in waiting)
+        var queuedTurns = (project.AgentThread?.Turns ?? []).Where(turn => turn.State == AgentTurnState.Queued).ToArray();
+        if (queuedTurns.Length == 0) return;
+        foreach (var turn in queuedTurns)
         {
             var scope = AgentChatScope.Resolve(turn.Request, project, OpenClipIdLocked);
-            if (turn.State == AgentTurnState.Queued)
-            {
-                pendingRequests[turn.Id] = (turn.Request, turn.Id);
-                scheduler.EnqueueWithoutScheduling(new(turn.Id, scope));
-                continue;
-            }
-            // A turn that waited for spending approval resumes from Up next, with its saved answer (#112).
-            var requestId = AllocateRequestIdLocked();
-            var live = new LiveRun(new Run(turn, AgentAimBounds.ResolveRange(turn.Request.Aim, project), requestId, scope), now())
-            {
-                PendingAnswer = turn.Continuation?.Answer,
-            };
-            resumingRuns[requestId] = live;
-            scheduler.EnqueueWithoutScheduling(new(requestId, scope, IsResume: true));
+            pendingRequests[turn.Id] = (turn.Request, turn.Id);
+            scheduler.EnqueueWithoutScheduling(new(turn.Id, scope));
         }
         awaitingResume = true;
     }
@@ -482,6 +424,9 @@ public sealed partial class AgentChatSession : IDisposable
                 var entry = new AgentChatScheduler.Entry(requestId, scope);
                 if (approvalNeeded is not null || awaitingResume)
                 {
+                    // Nothing new starts while the thread needs spending approval; Not Now's banner comes back for the new
+                    // request.
+                    if (approvalNeeded is not null) approvalDeferred = false;
                     scheduler.EnqueueWithoutScheduling(entry);
                 }
                 else
@@ -558,53 +503,29 @@ public sealed partial class AgentChatSession : IDisposable
         return SendAsync(request, ct);
     }
 
-    /// <summary>Removes a waiting request: a queued one is deleted; a turn waiting for spending approval ends, keeping its
-    /// transcript, and an answer held in its turn's slot ends that turn and frees the slot (#112).</summary>
     public bool RemoveQueued(string id)
     {
-        IReadOnlyList<AgentChatScheduler.Entry> started = [];
+        IReadOnlyList<AgentChatScheduler.Entry> started;
         string? removedTurnId = null;
-        bool ends;
         lock (gate)
         {
-            ends = pausedRuns.TryGetValue(id, out var paused) && paused.PendingAnswer is not null || resumingRuns.ContainsKey(id);
-            if (!ends)
+            bool removed;
+            if (awaitingResume)
             {
-                // A queued request leaves at once, never behind another clip's save; its saved row goes after.
-                bool removed;
-                if (awaitingResume)
-                {
-                    removed = scheduler.RemoveQueuedWithoutScheduling(id);
-                }
-                else
-                {
-                    var result = scheduler.RemoveQueued(id);
-                    removed = result.Removed;
-                    started = result.Started;
-                }
-                if (!removed) return false;
-                if (pendingRequests.Remove(id, out var pending)) removedTurnId = pending.TurnId;
-                if (scheduler.Queued.Count == 0) awaitingResume = false;
-                ClearApprovalIfIdleLocked();
-                started = [.. started, .. scheduler.Schedule()];
+                removed = scheduler.RemoveQueuedWithoutScheduling(id);
+                started = [];
             }
-        }
-        if (ends)
-        {
-            // Ending a waiting turn changes its row, so it commits like a save.
-            lock (commitGate)
-            lock (gate)
+            else
             {
-                if (pausedRuns.TryGetValue(id, out var paused) && paused.PendingAnswer is not null) started = StopPausedLocked(paused);
-                else if (resumingRuns.ContainsKey(id) && scheduler.RemoveQueuedWithoutScheduling(id) && resumingRuns.Remove(id, out var waiting))
-                {
-                    EndContinuationLocked(waiting);
-                    if (scheduler.Queued.Count == 0) awaitingResume = false;
-                    ClearApprovalIfIdleLocked();
-                    started = scheduler.Schedule();
-                }
-                else return false;
+                var result = scheduler.RemoveQueued(id);
+                removed = result.Removed;
+                started = result.Started;
             }
+            if (!removed) return false;
+            if (pendingRequests.Remove(id, out var pending)) removedTurnId = pending.TurnId;
+            if (scheduler.Queued.Count == 0) awaitingResume = false;
+            ClearApprovalIfIdleLocked();
+            started = [.. started, .. scheduler.Schedule()];
         }
         if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
         Launch(started);
@@ -763,8 +684,9 @@ public sealed partial class AgentChatSession : IDisposable
             paused.Run.Turn = current;
             if (approvalNeeded is not null)
             {
-                // The thread needs spending approval: the answer waits in the row, holding its slot, until Allow (#112).
-                HoldAnswerLocked(answer, paused.PendingQuestion, paused);
+                // The thread needs spending approval: nothing is sent, and the answer stays in the question's field (#112).
+                paused.DraftAnswer = answer;
+                approvalDeferred = false;
             }
             else
             {
@@ -792,12 +714,11 @@ public sealed partial class AgentChatSession : IDisposable
         if (shouldWait) await WaitForEntryAsync(resumed.Id, resumed.Scope, ct);
     }
 
-    /// <summary>Answers the thread's spending approval (#112). Allow approves the thread, and waiting work resumes in queue
-    /// order: answers in the slots they kept, then Up next. Not Now closes the banner and drops nothing; each waiting row
-    /// keeps its own Allow and ×.</summary>
+    /// <summary>Answers the thread's spending approval (#112). Allow approves the thread and the queue runs in order; a
+    /// turn its check stopped stays stopped until Resume. Not Now closes the banner and drops nothing.</summary>
     public async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
     {
-        List<AgentChatScheduler.Entry> started = [];
+        IReadOnlyList<AgentChatScheduler.Entry> started = [];
         lock (gate)
         {
             // Another clip can still be checking its connector when the creator answers; the answer
@@ -810,15 +731,7 @@ public sealed partial class AgentChatSession : IDisposable
                 keyApprovedThreads.Add(approval.ThreadId);
                 approvalNeeded = null;
                 approvalDeferred = false;
-                foreach (var entry in scheduler.Paused.ToArray())
-                {
-                    if (!pausedRuns.TryGetValue(entry.Id, out var paused) || paused.PendingAnswer is null ||
-                        scheduler.Resume(entry.Id) is not { } resumed) continue;
-                    pausedRuns.Remove(entry.Id);
-                    resumingRuns[resumed.Id] = paused;
-                    started.Add(resumed);
-                }
-                started.AddRange(scheduler.Schedule());
+                started = scheduler.Schedule();
             }
         }
         if (!allow)
@@ -836,7 +749,7 @@ public sealed partial class AgentChatSession : IDisposable
     {
         string? pausedTurnId = null;
         LiveRun? resumable = null;
-        var stale = false;
+        var refreshOnly = false;
         lock (gate)
         {
             if (SnapshotOpenQuestionsLocked().FirstOrDefault() is { } firstQuestion)
@@ -847,24 +760,32 @@ public sealed partial class AgentChatSession : IDisposable
             else
             {
                 if (IsRunningLocked || resumableRun is not { } live) return;
-                if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current)
+                if (approvalNeeded is not null)
+                {
+                    // Nothing starts while the thread needs spending approval: the banner asks again and the turn stays
+                    // resumable.
+                    approvalDeferred = false;
+                    refreshOnly = true;
+                }
+                else if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current)
                 {
                     // Its row left the history: the Resume is stale, and nothing is saved or put back.
                     resumableRun = null;
                     refusedRequests.Add(new(live.Run.Turn.Request, StaleResumeReason));
-                    stale = true;
+                    refreshOnly = true;
                 }
                 else
                 {
                     if (status is SessionStatus.Waiting && answer is null) return;
                     resumableRun = null;
+                    live.StoppedForApproval = false;
                     live.Run.Turn = current;
                     if (answer is not null) live.Run.PendingSteering.Add(answer);
                     resumable = live;
                 }
             }
         }
-        if (stale) RefreshStatusAndNotify();
+        if (refreshOnly) RefreshStatusAndNotify();
         else if (pausedTurnId is not null && answer is not null) await AnswerAsync(pausedTurnId, answer, ct);
         else if (resumable is not null) await ResumeLiveAsync(resumable, ct);
     }
@@ -1019,22 +940,15 @@ public sealed partial class AgentChatSession : IDisposable
         return list;
     }
 
-    /// <summary>Up next: answers waiting for spending approval in the slots they kept, then the queue (#112). Each can be
-    /// removed.</summary>
     private IReadOnlyList<AgentChatActivity.QueuedTurn> SnapshotQueuedRequestsLocked()
     {
         var list = new List<AgentChatActivity.QueuedTurn>();
-        AgentChatActivity.ApprovalWait? approval = NeededApprovalLocked is null ? null
-            : approvalDeferred ? AgentChatActivity.ApprovalWait.NotNow : AgentChatActivity.ApprovalWait.Waiting;
-        foreach (var entry in scheduler.Paused)
-            if (pausedRuns.TryGetValue(entry.Id, out var paused) && paused.PendingAnswer is { } answer)
-                list.Add(new(entry.Id, answer, entry.Scope, new AgentChatScheduler.QueuePlacement.UpNext(), approval));
         foreach (var item in scheduler.QueuedItems())
         {
             if (pendingRequests.TryGetValue(item.Entry.Id, out var pending))
-                list.Add(new(item.Entry.Id, pending.Request, item.Entry.Scope, item.Placement, approval));
+                list.Add(new(item.Entry.Id, pending.Request, item.Entry.Scope, item.Placement));
             else if (resumingRuns.TryGetValue(item.Entry.Id, out var resuming))
-                list.Add(new(item.Entry.Id, resuming.PendingAnswer ?? resuming.Run.Turn.Request, item.Entry.Scope, item.Placement, approval));
+                list.Add(new(item.Entry.Id, resuming.Run.Turn.Request, item.Entry.Scope, item.Placement));
         }
         return list;
     }
@@ -1148,7 +1062,7 @@ public sealed partial class AgentChatSession : IDisposable
                         else
                             scheduler.StopWithoutScheduling(entry.Id);
                         if (pendingRequests.Remove(entry.Id, out var pending)) removedTurnId = pending.TurnId;
-                        if (resumingRuns.Remove(entry.Id, out var resuming)) EndContinuationLocked(resuming);
+                        resumingRuns.Remove(entry.Id);
                         ClearApprovalIfIdleLocked();
                     }
                     entryCancellations.Remove(entry.Id);
@@ -1195,7 +1109,7 @@ public sealed partial class AgentChatSession : IDisposable
                                 else
                                     scheduler.StopWithoutScheduling(entry.Id);
                                 if (pendingRequests.Remove(entry.Id, out var cancelled)) removedTurnId = cancelled.TurnId;
-                                if (resumingRuns.Remove(entry.Id, out var resuming)) EndContinuationLocked(resuming);
+                                resumingRuns.Remove(entry.Id);
                                 ClearApprovalIfIdleLocked();
                             }
                             shown = new SessionStatus.Stopped();
@@ -1207,28 +1121,21 @@ public sealed partial class AgentChatSession : IDisposable
                         }
                         else
                         {
-                            // The thread needs spending approval: nothing new starts, and this request waits, saved, until
-                            // Allow (#112).
+                            // The thread needs spending approval: nothing new starts until Allow (#112).
                             AwaitApprovalLocked(approval.Approval);
                             shown = null;
                             requeuedSaved = true;
-                            if (resumingRuns.TryGetValue(entry.Id, out var answering) && answering.AnsweredQuestion is { } question &&
-                                answering.PendingAnswer is { } answer)
+                            if (resumingRuns.TryGetValue(entry.Id, out var answering) && answering.AnsweredQuestion is not null)
                             {
-                                // An answer waits in its turn's row, keeping the slot its question held.
+                                // An answer goes back to its open question, in the slot it kept, with the answer in its field.
                                 ReopenQuestionLocked(answering, entry.Id);
-                                if (pausedRuns.TryGetValue(entry.Id, out var paused)) HoldAnswerLocked(answer, question, paused);
                             }
-                            else if (resumingRuns.TryGetValue(entry.Id, out var resuming))
+                            else if (resumingRuns.Remove(entry.Id, out var resuming))
                             {
-                                // A Resume or a turn that stopped at a step boundary waits in Up next as a saved continuation.
-                                scheduler.RequeueFront(entry.Id);
-                                if (!SaveContinuationLocked(resuming, resuming.PendingAnswer))
-                                {
-                                    scheduler.RemoveQueuedWithoutScheduling(entry.Id);
-                                    resumingRuns.Remove(entry.Id);
-                                    refusedRequests.Add(new(resuming.PendingAnswer ?? resuming.Run.Turn.Request, ChatFullReason));
-                                }
+                                // A Resume stays stopped and resumable, as main does.
+                                scheduler.StopWithoutScheduling(entry.Id);
+                                resuming.StoppedForApproval = true;
+                                resumableRun = resuming;
                             }
                             else
                             {
@@ -1257,14 +1164,8 @@ public sealed partial class AgentChatSession : IDisposable
                         else
                             scheduler.StopWithoutScheduling(entry.Id);
                         if (pendingRequests.Remove(entry.Id, out var pending)) removedTurnId = pending.TurnId;
-                        if (resumingRuns.Remove(entry.Id, out var resuming))
-                        {
-                            // A waiting turn whose check failed stops where it was; Resume tries it again, answer included.
-                            var answer = resuming.PendingAnswer;
-                            EndContinuationLocked(resuming);
-                            if (answer is not null) resuming.Run.PendingSteering.Insert(0, answer);
-                            resumableRun = resuming;
-                        }
+                        // A Resume whose check failed stays stopped where it was; Resume tries it again.
+                        if (resumingRuns.Remove(entry.Id, out var resuming)) resumableRun = resuming;
                         ClearApprovalIfIdleLocked();
                     }
                     if (!approvedMeanwhile) entryCancellations.Remove(entry.Id);
@@ -1313,9 +1214,8 @@ public sealed partial class AgentChatSession : IDisposable
                     var idx = Array.FindIndex(turns, item => item.Id == resuming.Run.Turn.Id);
                     if (idx < 0)
                     {
-                        // Its row left the history before the Resume could start (it was evicted while the Resume waited
-                        // for spending approval): refuse the stale Resume. Nothing is saved, so no old row or bought
-                        // event comes back.
+                        // Its row left the history before the Resume could start: refuse the stale Resume. Nothing is
+                        // saved, so no old row or bought event comes back.
                         staleResume = true;
                         if (approvalNeeded is null && !awaitingResume)
                             fallbackNext = scheduler.Stop(entry.Id);
@@ -1328,12 +1228,12 @@ public sealed partial class AgentChatSession : IDisposable
                     {
                         resuming.Stopping = false;
                         resuming.RunCancellation = cts;
-                        resuming.Run.Turn = turns[idx] with { State = AgentTurnState.Running, Continuation = null };
+                        resuming.Run.Turn = turns[idx] with { State = AgentTurnState.Running };
                         turns[idx] = resuming.Run.Turn;
                         project = project with { AgentThread = project.AgentThread! with { Turns = turns } };
                         projectRevision++;
-                        // A held answer goes out first, ahead of anything steered in meanwhile.
-                        if (resuming.PendingAnswer is { } heldAnswer) resuming.Run.PendingSteering.Insert(0, heldAnswer);
+                        // The answer goes out first, ahead of anything steered in meanwhile.
+                        if (resuming.PendingAnswer is { } answer) resuming.Run.PendingSteering.Insert(0, answer);
                         resuming.PendingAnswer = null;
                         resuming.AnsweredQuestion = null;
                         resuming.DraftAnswer = null;
@@ -1446,7 +1346,8 @@ public sealed partial class AgentChatSession : IDisposable
                             if (keyApprovedThreads.Contains(ThreadIdLocked)) approvedMeanwhile = true;
                             else
                             {
-                                // The thread needs spending approval: stop at this step boundary and wait, saved, until Allow.
+                                // The thread needs spending approval: the turn stops at this step boundary, as main stops
+                                // it, and Resume continues it after Allow (#112).
                                 AwaitApprovalLocked(approval.Approval);
                                 waitsForApproval = true;
                             }
@@ -1455,11 +1356,8 @@ public sealed partial class AgentChatSession : IDisposable
                     if (!approvedMeanwhile)
                     {
                         outcome = blocker;
-                        if (!waitsForApproval)
-                        {
-                            resumable = true;
-                            Finish(live, blocker);
-                        }
+                        resumable = true;
+                        Finish(live, blocker);
                         return;
                     }
                 }
@@ -1659,17 +1557,6 @@ public sealed partial class AgentChatSession : IDisposable
             IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
             bool shouldLaunchNext = false;
             var steeringSaved = false;
-            // A turn whose check found metered billing waits at its step boundary as a saved continuation (#112).
-            var parked = false;
-            if (waitsForApproval && pausedOnQuestion is null)
-            {
-                parked = ParkForApproval(live);
-                if (!parked)
-                {
-                    outcome = new SessionStatus.Failed(ChatFullReason);
-                    try { Finish(live, outcome); } catch (Exception) { saveFailed = true; }
-                }
-            }
             lock (commitGate)
             lock (gate)
             {
@@ -1707,11 +1594,15 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 else
                 {
-                    if (resumable && !saveFailed && !parked) resumableRun = live;
+                    if (resumable && !saveFailed)
+                    {
+                        live.StoppedForApproval = waitsForApproval;
+                        resumableRun = live;
+                    }
                     var undelivered = live.Run.PendingSteering.ToArray();
                     var droppedSteering = new List<AgentRequest>();
                     live.Run.PendingSteering.Clear();
-                    if (undelivered.Length > 0 && (parked || outcome is not SessionStatus.Stopped))
+                    if (undelivered.Length > 0 && outcome is not SessionStatus.Stopped)
                     {
                         for (var idx = undelivered.Length - 1; idx >= 0; idx--)
                         {
@@ -1732,22 +1623,10 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                     // Steering the chat can't hold is refused on its own line, not in this turn's status.
                     refusedRequests.AddRange(droppedSteering.Select(item => new RefusedRequest(item, ChatFullReason)));
-                    if (parked)
-                    {
-                        // Ahead of its own undelivered steering: it resumes first after Allow, in the order it started. When
-                        // Allow already landed, it starts again at once.
-                        scheduler.StopWithoutScheduling(live.Run.RequestId);
-                        resumingRuns[live.Run.RequestId] = live;
-                        scheduler.EnqueueFrontWithoutScheduling(new(live.Run.RequestId, live.Run.Scope, IsResume: true));
-                        nextEntries = scheduler.Schedule();
-                        shouldLaunchNext = nextEntries.Count > 0;
-                    }
-                    else
-                    {
-                        lastTerminalStatus = outcome;
-                        nextEntries = scheduler.Finish(live.Run.RequestId);
-                        shouldLaunchNext = nextEntries.Count > 0 && approvalNeeded is null;
-                    }
+                    // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
+                    lastTerminalStatus = waitsForApproval ? new SessionStatus.Stopped() : outcome;
+                    nextEntries = scheduler.Finish(live.Run.RequestId);
+                    shouldLaunchNext = nextEntries.Count > 0 && approvalNeeded is null;
                 }
             }
 
@@ -2042,21 +1921,6 @@ public sealed partial class AgentChatSession : IDisposable
         return true;
     }
 
-    /// <summary>Saves a turn that stopped at a step boundary for spending approval as a continuation in its row (#112). False
-    /// when the chat can't hold it.</summary>
-    private bool ParkForApproval(LiveRun live)
-    {
-        var turn = live.Run.Turn with
-        {
-            State = live.Run.Turn.Changes.Count == 0 ? AgentTurnState.Running : AgentTurnState.Pending,
-            Continuation = new AgentContinuation(),
-        };
-        try { Save(turn); }
-        catch (Exception) { return false; }
-        live.Run.Turn = turn;
-        return true;
-    }
-
     private void RecordLocked(AgentTurn turn)
     {
         var thread = project.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
@@ -2150,6 +2014,7 @@ public sealed partial class AgentChatSession : IDisposable
     {
         lock (gate)
         {
+            ClearApprovalIfIdleLocked();
             if (PrimaryLiveRunLocked() is { } primary)
                 status = new SessionStatus.Running(primary.Progress, primary.Step);
             else if (ApprovalBannerLocked is { } banner)

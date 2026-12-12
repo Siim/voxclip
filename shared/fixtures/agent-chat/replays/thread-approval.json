@@ -1,5 +1,5 @@
 {
-  "$comment": "Thread-level spending approval (#112). Both Cores replay every case on the parallel-clips project with a scripted CLI connector. Billing 'plan' needs no approval; 'key' is metered. A connector reply is the first rule whose 'when' text appears in the request outside its THREAD HISTORY line; its steps go out in order. 'billingAfter' switches billing once that step is sent. Ops run one after another; each send, answer, allow and resume waits until the session is idle. 'queue' lists Up next in order with each row's approval wait (null when none). 'rows' checks saved turns by request text: state, and continuation (false: none, true: a plain wait, or its answer text).",
+  "$comment": "Thread-level spending approval (#112): queueing and parallel work run only on a thread that needs no approval. Both Cores replay every case on the parallel-clips project with a scripted CLI connector. Billing 'plan' needs no approval; 'key' is metered. A connector reply is the first rule whose 'when' text appears in the request outside its THREAD HISTORY line; its steps go out in order. 'billingAfter' switches billing once that step is sent. Ops run one after another; each send, answer, allow, resume and resumeTurn waits until the session is idle. 'resume' is the queue's Resume after reopen; 'resumeTurn' is main's Resume of a stopped turn. 'banner' is the inline approval banner; 'waiting' is the approval the queue header's Allow answers, banner shown or not. 'queue' lists Up next by request text, in order. 'rows' checks saved turns by request text: their state, or null when gone. Nothing about approval is saved in a row.",
   "fixture": "fixtures/agent-chat/replays/parallel-clips.json",
   "replies": [
     { "when": "Yes, trim the pause", "steps": [{ "say": "Trimmed the pause.", "done": true }] },
@@ -9,14 +9,13 @@
   ],
   "cases": [
     {
-      "name": "a request whose check finds metered billing waits, saved, and runs after Allow",
+      "name": "a request whose check finds metered billing stays an ordinary queued row and runs after Allow",
       "ops": [
         { "op": "billing", "value": "key" },
         { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
-        { "op": "expect", "banner": true, "queue": [{ "text": "Tighten clip one", "approval": "waiting" }], "calls": 0,
-          "rows": { "Tighten clip one": { "state": "queued", "continuation": false } } },
+        { "op": "expect", "banner": true, "waiting": true, "queue": ["Tighten clip one"], "calls": 0, "rows": { "Tighten clip one": "queued" } },
         { "op": "allow" },
-        { "op": "expect", "banner": false, "queue": [], "calls": 1, "rows": { "Tighten clip one": { "state": "kept", "continuation": false } } }
+        { "op": "expect", "banner": false, "waiting": false, "queue": [], "calls": 1, "rows": { "Tighten clip one": "kept" } }
       ]
     },
     {
@@ -26,56 +25,74 @@
         { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Tighten clip two", "clip": "clip2" },
-        { "op": "expect", "banner": true, "calls": 0,
-          "queue": [{ "text": "Tighten clip one", "approval": "waiting" }, { "text": "Tighten clip two", "approval": "waiting" }] },
+        { "op": "expect", "banner": true, "calls": 0, "queue": ["Tighten clip one", "Tighten clip two"] },
         { "op": "notNow" },
-        { "op": "expect", "banner": false, "calls": 0,
-          "queue": [{ "text": "Tighten clip one", "approval": "notNow" }, { "text": "Tighten clip two", "approval": "notNow" }],
-          "rows": { "Tighten clip one": { "state": "queued", "continuation": false }, "Tighten clip two": { "state": "queued", "continuation": false } } },
+        { "op": "expect", "banner": false, "waiting": true, "calls": 0, "queue": ["Tighten clip one", "Tighten clip two"],
+          "rows": { "Tighten clip one": "queued", "Tighten clip two": "queued" } },
         { "op": "allow" },
-        { "op": "expect", "banner": false, "queue": [], "calls": 2,
-          "rows": { "Tighten clip one": { "state": "kept", "continuation": false }, "Tighten clip two": { "state": "kept", "continuation": false } } }
+        { "op": "expect", "banner": false, "waiting": false, "queue": [], "calls": 2, "rows": { "Tighten clip one": "kept", "Tighten clip two": "kept" } }
       ]
     },
     {
-      "name": "removing the last waiting request removes the banner, and the next request checks again",
+      "name": "after Not Now the next request brings the banner back and waits behind the queue",
+      "ops": [
+        { "op": "billing", "value": "key" },
+        { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
+        { "op": "notNow" },
+        { "op": "send", "text": "Tighten clip two", "clip": "clip2" },
+        { "op": "expect", "banner": true, "calls": 0, "queue": ["Tighten clip one", "Tighten clip two"] }
+      ]
+    },
+    {
+      "name": "removing the last queued request removes the banner, and the next request checks again",
       "ops": [
         { "op": "billing", "value": "key" },
         { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
         { "op": "remove", "text": "Tighten clip one" },
-        { "op": "expect", "banner": false, "queue": [], "calls": 0, "rows": { "Tighten clip one": null } },
+        { "op": "expect", "banner": false, "waiting": false, "queue": [], "calls": 0, "rows": { "Tighten clip one": null } },
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Tighten clip two", "clip": "clip2" },
-        { "op": "expect", "banner": false, "queue": [], "calls": 1, "rows": { "Tighten clip two": { "state": "kept", "continuation": false } } }
+        { "op": "expect", "banner": false, "queue": [], "calls": 1, "rows": { "Tighten clip two": "kept" } }
       ]
     },
     {
-      "name": "a running turn whose next check finds metered billing waits at its step boundary, survives reopen and resumes after Allow",
+      "name": "queued rows survive reopen without the approval, and Resume checks each again",
       "ops": [
-        { "op": "billing", "value": "plan" },
-        { "op": "send", "text": "Plan clip two", "clip": "clip2" },
-        { "op": "expect", "banner": true, "calls": 1, "queue": [{ "text": "Plan clip two", "approval": "waiting" }],
-          "rows": { "Plan clip two": { "state": "running", "continuation": true } } },
+        { "op": "billing", "value": "key" },
+        { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
         { "op": "reopen" },
-        { "op": "expect", "banner": false, "calls": 1, "queue": [{ "text": "Plan clip two", "approval": null }],
-          "rows": { "Plan clip two": { "state": "running", "continuation": true } } },
+        { "op": "expect", "banner": false, "waiting": false, "queue": ["Tighten clip one"], "calls": 0, "rows": { "Tighten clip one": "queued" } },
         { "op": "resume" },
-        { "op": "expect", "banner": true, "calls": 1, "queue": [{ "text": "Plan clip two", "approval": "waiting" }] },
+        { "op": "expect", "banner": true, "queue": ["Tighten clip one"], "calls": 0 },
         { "op": "allow" },
-        { "op": "expect", "banner": false, "queue": [], "calls": 2, "rows": { "Plan clip two": { "state": "kept", "continuation": false } } }
+        { "op": "expect", "banner": false, "queue": [], "calls": 1, "rows": { "Tighten clip one": "kept" } }
       ]
     },
     {
-      "name": "removing a waiting continuation ends its turn, keeps its transcript and releases its row",
+      "name": "a running turn whose next check finds metered billing stops as main stops it, and only Resume continues it",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Plan clip two", "clip": "clip2" },
-        { "op": "remove", "text": "Plan clip two" },
-        { "op": "expect", "banner": false, "queue": [], "calls": 1, "rows": { "Plan clip two": { "state": "stopped", "continuation": false } } }
+        { "op": "expect", "banner": true, "waiting": true, "calls": 1, "queue": [], "rows": { "Plan clip two": "stopped" } },
+        { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
+        { "op": "expect", "banner": true, "calls": 1, "queue": ["Tighten clip one"] },
+        { "op": "allow" },
+        { "op": "expect", "banner": false, "waiting": false, "queue": [], "calls": 2, "rows": { "Plan clip two": "stopped", "Tighten clip one": "kept" } },
+        { "op": "resumeTurn" },
+        { "op": "expect", "banner": false, "queue": [], "calls": 3, "rows": { "Plan clip two": "kept" } }
       ]
     },
     {
-      "name": "an answer typed while the thread needs approval waits in its row, keeps its slot, survives reopen and resumes after Allow",
+      "name": "a turn stopped for approval is not saved for later: reopen leaves it stopped with nothing queued",
+      "ops": [
+        { "op": "billing", "value": "plan" },
+        { "op": "send", "text": "Plan clip two", "clip": "clip2" },
+        { "op": "reopen" },
+        { "op": "expect", "banner": false, "waiting": false, "queue": [], "calls": 1, "rows": { "Plan clip two": "stopped" } }
+      ]
+    },
+    {
+      "name": "an answer typed while the thread needs approval stays in its question's field and nothing is sent",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Ask about clip three", "clip": "clip3" },
@@ -83,31 +100,25 @@
         { "op": "billing", "value": "key" },
         { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
         { "op": "answer", "text": "Yes, trim the pause" },
-        { "op": "expect", "banner": true, "questions": [], "calls": 1,
-          "queue": [{ "text": "Yes, trim the pause", "approval": "waiting" }, { "text": "Tighten clip one", "approval": "waiting" }],
-          "rows": { "Ask about clip three": { "state": "running", "continuation": "Yes, trim the pause" }, "Tighten clip one": { "state": "queued", "continuation": false } } },
-        { "op": "reopen" },
-        { "op": "expect", "banner": false, "questions": [],
-          "queue": [{ "text": "Yes, trim the pause", "approval": null }, { "text": "Tighten clip one", "approval": null }],
-          "rows": { "Ask about clip three": { "state": "running", "continuation": "Yes, trim the pause" } } },
-        { "op": "resume" },
-        { "op": "expect", "banner": true, "calls": 1 },
+        { "op": "expect", "banner": true, "questions": ["Should I trim?"], "draft": "Yes, trim the pause", "calls": 1,
+          "queue": ["Tighten clip one"], "rows": { "Ask about clip three": "running", "Tighten clip one": "queued" } },
         { "op": "allow" },
-        { "op": "expect", "banner": false, "queue": [], "questions": [], "calls": 3,
-          "rows": { "Ask about clip three": { "state": "kept", "continuation": false }, "Tighten clip one": { "state": "kept", "continuation": false } } }
+        { "op": "expect", "banner": false, "questions": ["Should I trim?"], "queue": [], "calls": 2, "rows": { "Tighten clip one": "kept" } },
+        { "op": "answer", "text": "Yes, trim the pause" },
+        { "op": "expect", "questions": [], "calls": 3, "rows": { "Ask about clip three": "kept" } }
       ]
     },
     {
-      "name": "removing a waiting answer ends its turn and frees its slot",
+      "name": "an answer whose own check finds metered billing goes back to its question with the answer in it, and isn't saved across reopen",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Ask about clip three", "clip": "clip3" },
         { "op": "billing", "value": "key" },
-        { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
         { "op": "answer", "text": "Yes, trim the pause" },
-        { "op": "remove", "text": "Yes, trim the pause" },
-        { "op": "expect", "banner": true, "questions": [], "calls": 1, "queue": [{ "text": "Tighten clip one", "approval": "waiting" }],
-          "rows": { "Ask about clip three": { "state": "stopped", "continuation": false } } }
+        { "op": "expect", "banner": true, "waiting": true, "questions": ["Should I trim?"], "draft": "Yes, trim the pause", "queue": [], "calls": 1,
+          "rows": { "Ask about clip three": "running" } },
+        { "op": "reopen" },
+        { "op": "expect", "banner": false, "waiting": false, "questions": [], "queue": [], "calls": 1, "rows": { "Ask about clip three": "stopped" } }
       ]
     },
     {
@@ -118,10 +129,10 @@
         { "op": "available", "value": false },
         { "op": "answer", "text": "Yes, trim the pause" },
         { "op": "expect", "banner": false, "queue": [], "questions": ["Should I trim?"], "draft": "Yes, trim the pause", "calls": 1,
-          "rows": { "Ask about clip three": { "state": "running", "continuation": false } } },
+          "rows": { "Ask about clip three": "running" } },
         { "op": "available", "value": true },
         { "op": "answer", "text": "Yes, trim the pause" },
-        { "op": "expect", "questions": [], "calls": 2, "rows": { "Ask about clip three": { "state": "kept", "continuation": false } } }
+        { "op": "expect", "questions": [], "calls": 2, "rows": { "Ask about clip three": "kept" } }
       ]
     }
   ]

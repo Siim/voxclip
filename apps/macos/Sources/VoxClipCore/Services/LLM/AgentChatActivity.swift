@@ -58,23 +58,17 @@ public struct AgentChatActivity: Equatable, Sendable {
     }
 
     public struct QueuedTurn: Equatable, Sendable, Identifiable {
-        /// Why a waiting request can't start while the thread needs spending approval (#112): the banner is open, or the
-        /// creator chose Not Now and the row offers its own Allow.
-        public enum Approval: Equatable, Sendable { case waiting, notNow }
-
         public let id: String
         public let request: AgentTurn.Request
         public let scope: AgentChatScope
         public let placement: AgentChatScheduler.Placement
-        public let approval: Approval?
 
         public init(id: String, request: AgentTurn.Request, scope: AgentChatScope,
-                    placement: AgentChatScheduler.Placement, approval: Approval? = nil) {
+                    placement: AgentChatScheduler.Placement) {
             self.id = id
             self.request = request
             self.scope = scope
             self.placement = placement
-            self.approval = approval
         }
     }
 
@@ -110,10 +104,10 @@ public struct AgentChatActivity: Equatable, Sendable {
     public let pausedQuestions: [PausedQuestion]
     /// Requests Stop all cancels: the running turns and those still checking their connector (spec/agent-chat-activity.md).
     public let stoppableRequestCount: Int
-    /// The inline spending-approval banner (#112): the thread is unapproved, a check found metered billing, at least one
-    /// request waits for approval, and the creator hasn't chosen Not Now.
+    /// The inline spending-approval banner (#112): a check found metered billing on this unapproved thread, work waits for
+    /// it, and the creator hasn't chosen Not Now.
     public let approvalBanner: AgentChatApproval?
-    /// The approval the thread needs while requests wait for it, banner shown or not; each waiting row's Allow answers it.
+    /// The approval the thread needs while work waits for it, banner shown or not; the queue header's Allow answers it.
     public let neededApproval: AgentChatApproval?
 
     init(state: AgentChatSession.Status, turnID: String?, startedAt: Date?, endedAt: Date?, activeStep: Step?,

@@ -1392,30 +1392,36 @@ import VoxClipTestSupport
         #expect(log.all.filter { $0.contains("Plan clip one") }.count == 2)
     }
 
-    @Test func aResumeWaitingForApprovalKeepsItsRowWhenTheChatFillsUp() async throws {
+    @Test func aStoppedTurnWhoseRowLeftTheHistoryIsRefusedOnResume() async throws {
         let log = CallLog()
-        let (session, connector, stoppedID, keptID, clip3) = try await fullChatWithAResumableStop(gate: StatusGate(), log: log,
-                                                                                                 clip3Entered: AsyncGate())
-        // The CLI now bills a key, so Resume waits for the thread's spending approval.
+        let (session, connector, stoppedID, _, clip3) = try await fullChatWithAResumableStop(gate: StatusGate(), log: log,
+                                                                                            clip3Entered: AsyncGate())
+        // The CLI now bills a key, so Resume's check stops at the spending approval: the turn stays stopped and resumable,
+        // and nothing is queued or saved for it.
         await connector.setAuthMethod("api_key")
         await session.resume()
         guard case .approvalRequired(let approval) = session.status else {
             Issue.record("Expected spending approval on Resume, got \(session.status)")
             return
         }
-        #expect(session.queuedRequests.map(\.request.text) == ["Plan clip one"])
-        // A request sent now is saved too; the oldest row that isn't held gives way, never the waiting Resume.
+        #expect(session.queuedRequests.isEmpty)
+        // A request sent while the banner shows is saved as queued, and its row evicts the stopped one.
         #expect(await session.send(.init(text: "Trim clip three", aim: .clip(clip3))) == nil)
-        let saved = session.project.agentThread?.turns ?? []
-        #expect(saved.contains { $0.id == stoppedID })
-        #expect(!saved.contains { $0.id == keptID })
+        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.id == stoppedID })
 
+        // Allow runs the queue only; the stopped turn waits for Resume, which is refused now that its row is gone.
         await session.respond(to: approval, allow: true)
         await session.waitUntilIdle()
-        #expect(log.all.filter { $0.contains("Plan clip one") }.count == 2)
-        let turns = session.project.agentThread?.turns ?? []
-        #expect(turns.contains { $0.request.text == "Trim clip three" && $0.state == .kept })
+        #expect(log.all.filter { $0.contains("Plan clip one") }.count == 1)
         #expect(session.takeRefusedRequests().isEmpty)
+        await session.resume()
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(!turns.contains { $0.id == stoppedID || $0.request.text == "Plan clip one" })
+        #expect(log.all.filter { $0.contains("Plan clip one") }.count == 1)
+        #expect(turns.contains { $0.request.text == "Trim clip three" && $0.state == .kept })
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == ["Plan clip one"])
+        #expect(refused.map(\.reason) == [AgentChatSession.staleResumeReason])
     }
 
     @Test func sendWithCancellationAlreadyRequestedNeverStartsAParallelTurn() async throws {
@@ -1639,7 +1645,7 @@ import VoxClipTestSupport
         #expect(log.all.count == 2)
     }
 
-    @Test func anAnswerTypedWhileTheThreadNeedsApprovalWaitsInItsRowUntilAllow() async throws {
+    @Test func anAnswerTypedWhileTheThreadNeedsApprovalStaysInItsQuestionsField() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
         let log = CallLog()
@@ -1664,14 +1670,22 @@ import VoxClipTestSupport
             Issue.record("Expected the thread to need spending approval, got \(session.status)")
             return
         }
-        // Even back on the plan, nothing new starts until Allow: the answer waits in Clip 3's row, keeping its slot.
+        // Even back on the plan, nothing is sent until Allow: the answer stays in the question's field, and nothing is
+        // saved for it.
         await connector.setAuthMethod("plan")
         await session.answer(turnID: question.turnID, answer: .init(text: "Yes, trim the pause"))
-        #expect(session.openQuestions.isEmpty)
+        #expect(session.openQuestions.map(\.turnID) == [question.turnID])
+        #expect(session.openQuestions.first?.draftAnswer?.text == "Yes, trim the pause")
         #expect(answerIndex(log) == nil)
-        #expect(session.queuedRequests.map(\.request.text) == ["Yes, trim the pause", "Tighten clip one"])
+        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip one"])
+        if case .approvalRequired = session.status {} else { Issue.record("The banner should still ask, got \(session.status)") }
 
+        // Allow runs the queue; the question stays open until the creator answers it again.
         await session.respond(to: approval, allow: true)
+        await session.waitUntilIdle()
+        #expect(answerIndex(log) == nil)
+        #expect(session.openQuestions.map(\.turnID) == [question.turnID])
+        await session.answer(turnID: question.turnID, answer: .init(text: "Yes, trim the pause"))
         await session.waitUntilIdle()
         #expect(answerIndex(log) != nil)
         let turns = session.project.agentThread?.turns ?? []

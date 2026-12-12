@@ -165,7 +165,7 @@ public struct AgentChatScheduler {
 
     @discardableResult
     public mutating func removeQueued(id: String) -> (removed: Bool, started: [Entry]) {
-        guard let index = queued.firstIndex(where: { $0.id == id }) else {
+        guard let index = queued.firstIndex(where: { $0.id == id && !$0.isResume }) else {
             return (false, [])
         }
         queued.remove(at: index)
@@ -174,7 +174,7 @@ public struct AgentChatScheduler {
 
     @discardableResult
     public mutating func removeQueuedWithoutScheduling(id: String) -> Bool {
-        guard let index = queued.firstIndex(where: { $0.id == id }) else {
+        guard let index = queued.firstIndex(where: { $0.id == id && !$0.isResume }) else {
             return false
         }
         queued.remove(at: index)

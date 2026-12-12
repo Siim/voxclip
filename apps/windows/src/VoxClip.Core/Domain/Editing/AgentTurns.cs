@@ -290,46 +290,9 @@ public static class AgentTurns
         return Finish(project, thread with { Turns = turns }, Decided(at, automatic), pinned);
     }
 
-    /// <summary>A turn waiting for spending approval resumes from the queue (#112); any other running turn stopped with the app.</summary>
     public static Project RecoveringAfterRelaunch(Project project) => project.AgentThread is { } thread
-        ? project with { AgentThread = thread with { Turns = thread.Turns.Select(turn => turn.State == AgentTurnState.Running && turn.Continuation is null
+        ? project with { AgentThread = thread with { Turns = thread.Turns.Select(turn => turn.State == AgentTurnState.Running
             ? turn with { State = AgentTurnState.Stopped } : turn).ToArray() } } : project;
-
-    /// <summary>The requests waiting to start or resume, in queue order: turns waiting for spending approval, then queued
-    /// requests (#112). Each shows in Up next and can be removed.</summary>
-    public static IReadOnlyList<AgentTurn> WaitingTurns(Project project)
-    {
-        var turns = project.AgentThread?.Turns ?? [];
-        return [.. turns.Where(turn => turn.Continuation is not null && turn.State != AgentTurnState.Queued),
-            .. turns.Where(turn => turn.State == AgentTurnState.Queued)];
-    }
-
-    /// <summary>Saves or clears a started turn's wait for spending approval (#112). A queued request needs none: its row
-    /// already waits.</summary>
-    public static Project SetContinuation(Project project, string turnId, AgentContinuation? continuation, IReadOnlySet<string>? pinned = null)
-    {
-        var thread = Thread(project);
-        var index = Index(thread, turnId);
-        if (thread.Turns[index].State == AgentTurnState.Queued) throw new AgentTurnException(AgentTurnError.NotPending);
-        var turns = thread.Turns.ToArray();
-        turns[index] = turns[index] with { Continuation = continuation };
-        return Finish(project, thread with { Turns = turns }, pinned: pinned);
-    }
-
-    /// <summary>Removes a waiting request (#112). A queued request's row goes; a turn waiting for spending approval ends as
-    /// stopped, keeping its transcript and changes, and no longer holds its row.</summary>
-    public static Project RemoveWaiting(Project project, string turnId, IReadOnlySet<string>? pinned = null)
-    {
-        if (project.AgentThread is not { } thread || thread.Turns.FirstOrDefault(turn => turn.Id == turnId) is not { } turn) return project;
-        if (turn.State == AgentTurnState.Queued) return RemoveQueued(project, turnId, pinned);
-        if (turn.Continuation is null) return project;
-        var turns = thread.Turns.Select(item => item.Id != turnId ? item : item with
-        {
-            Continuation = null,
-            State = item.State == AgentTurnState.Running ? AgentTurnState.Stopped : item.State,
-        }).ToArray();
-        return Finish(project, thread with { Turns = turns }, pinned: pinned);
-    }
 
     public static Project LogHandEdit(Project before, Project after, string undoName, string target, DateTimeOffset at, IReadOnlySet<string>? pinned = null)
     {
@@ -616,10 +579,6 @@ public static class AgentTurns
     /// </summary>
     public static AgentThread RetainCheckpoints(AgentThread source, IReadOnlySet<string>? pinned = null)
     {
-        // A turn waiting for spending approval stays whole until it resumes or is removed (#112).
-        if (source.Turns.Any(turn => turn.Continuation is not null))
-            pinned = (pinned ?? new HashSet<string>(StringComparer.Ordinal))
-                .Concat(source.Turns.Where(turn => turn.Continuation is not null).Select(turn => turn.Id)).ToHashSet(StringComparer.Ordinal);
         bool Retained(AgentTurn turn) => turn.IsPending || turn.State is AgentTurnState.Running or AgentTurnState.Queued ||
             pinned?.Contains(turn.Id) == true;
         var turns = source.Turns.ToList();

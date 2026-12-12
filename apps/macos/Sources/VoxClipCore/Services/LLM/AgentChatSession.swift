@@ -48,30 +48,22 @@ import Foundation
         }
     }
 
-    /// Up next: answers waiting for spending approval in the slots they kept, then the queue (#112). Each can be removed.
     public var queuedRequests: [AgentChatActivity.QueuedTurn] {
-        let approval: AgentChatActivity.QueuedTurn.Approval? = neededApproval == nil ? nil : approvalDeferred ? .notNow : .waiting
-        let answers = scheduler.paused.compactMap { entry -> AgentChatActivity.QueuedTurn? in
-            guard let paused = pausedRuns[entry.id], let answer = paused.pendingAnswer else { return nil }
-            return .init(id: entry.id, request: answer, scope: entry.scope, placement: .upNext, approval: approval)
-        }
-        return answers + scheduler.queuedItems().compactMap { item in
+        scheduler.queuedItems().compactMap { item in
             if let pending = pendingRequests[item.entry.id] {
                 return AgentChatActivity.QueuedTurn(
                     id: item.entry.id,
                     request: pending.request,
                     scope: item.entry.scope,
-                    placement: item.placement,
-                    approval: approval
+                    placement: item.placement
                 )
             }
             if let resuming = resumingRuns[item.entry.id] {
                 return AgentChatActivity.QueuedTurn(
                     id: item.entry.id,
-                    request: resuming.pendingAnswer ?? resuming.run.turn.request,
+                    request: resuming.run.turn.request,
                     scope: item.entry.scope,
-                    placement: item.placement,
-                    approval: approval
+                    placement: item.placement
                 )
             }
             return nil
@@ -189,15 +181,17 @@ import Foundation
     private var preflightTasks: [String: Task<Void, Never>] = [:]
     private var preflightingCount: Int { preflightingIDs.count }
     /// The thread's spending approval (#112): a check found metered billing on this unapproved thread. While it is set
-    /// nothing new starts; every waiting request stays saved and resumes in queue order after Allow.
+    /// nothing new starts: queued requests stay ordinary saved rows and run in order after Allow.
     private var approvalNeeded: AgentChatApproval? { didSet { syncPromotionHold() } }
-    /// Not Now closed the banner. Nothing is dropped: each waiting row keeps its own Allow and ×.
+    /// Not Now closed the banner. Nothing is dropped; the queue header offers Allow until the next request needs it.
     private var approvalDeferred = false
 
-    /// Whether any request waits for the thread's approval: the queue, or an answer held in its turn's slot.
-    private var hasApprovalWaiters: Bool { !scheduler.queued.isEmpty || pausedRuns.values.contains { $0.pendingAnswer != nil } }
+    /// Whether any work waits for the thread's approval: a queued request, an open question, or a turn its check stopped.
+    private var hasApprovalWaiters: Bool {
+        !scheduler.queued.isEmpty || !pausedRuns.isEmpty || resumableRun?.stoppedForApproval == true
+    }
 
-    /// The approval the thread needs while requests wait for it (#112).
+    /// The approval the thread needs while work waits for it (#112).
     public var neededApproval: AgentChatApproval? {
         guard let approvalNeeded, !keyApprovedThreads.contains(threadID), hasApprovalWaiters else { return nil }
         return approvalNeeded
@@ -273,11 +267,13 @@ import Foundation
         var harnessTask: Task<RawCompletion, Error>?
         var task: Task<Void, Never>?
         var pendingQuestion: Question?
-        /// An answer waiting to go out when the turn resumes (#112), and the question it answers, so a check that fails or
-        /// is cancelled reopens that question with the answer back in it.
+        /// The answer going out as the turn resumes, and the question it answers, so a check that fails, is cancelled or
+        /// needs spending approval reopens that question with the answer back in its field (#112).
         var pendingAnswer: AgentTurn.Request?
         var answeredQuestion: Question?
         var draftAnswer: AgentTurn.Request?
+        /// Its check found metered billing on the unapproved thread, so it stopped at a step boundary, as main stops a turn.
+        var stoppedForApproval = false
 
         init(run: Run, startedAt: Date) {
             self.run = run
@@ -307,22 +303,12 @@ import Foundation
     }
 
     private func restorePersistedQueuedTurns() {
-        let waiting = AgentTurns.waitingTurns(in: project)
-        guard !waiting.isEmpty else { return }
-        for turn in waiting {
+        let queuedTurns = (project.agentThread?.turns ?? []).filter { $0.state == .queued }
+        guard !queuedTurns.isEmpty else { return }
+        for turn in queuedTurns {
             let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
-            if turn.state == .queued {
-                pendingRequests[turn.id] = (turn.request, turn.id)
-                scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope))
-                continue
-            }
-            // A turn that waited for spending approval resumes from Up next, with its saved answer (#112).
-            let requestID = allocateRequestID()
-            let live = LiveRun(run: Run(requestID: requestID, scope: scope, turn: turn,
-                                        range: AgentAimBounds.resolveRange(turn.request.aim, project: project)), startedAt: now())
-            live.pendingAnswer = turn.continuation?.answer
-            resumingRuns[requestID] = live
-            scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope, isResume: true))
+            pendingRequests[turn.id] = (turn.request, turn.id)
+            scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope))
         }
         awaitingResume = true
     }
@@ -333,7 +319,9 @@ import Foundation
 
     /// A check found metered billing on this unapproved thread: nothing new starts until Allow (#112).
     private func awaitApproval(_ approval: AgentChatApproval) {
-        if approvalNeeded == nil { approvalNeeded = approval }
+        guard approvalNeeded == nil else { return }
+        approvalNeeded = approval
+        approvalDeferred = false
     }
 
     /// Once nothing waits for approval, the banner and the hold go; the next request checks again.
@@ -349,59 +337,12 @@ import Foundation
         return false
     }
 
-    /// Saves the turn's wait for spending approval in its row so it survives close and reopen (#112). False when the chat
-    /// can't hold it.
-    private func saveContinuation(_ live: LiveRun, answer: AgentTurn.Request?) -> Bool {
-        let continuation = AgentTurn.Continuation(answer: answer)
-        guard let next = try? AgentTurns.setContinuation(project, turnId: live.run.turn.id, continuation, pinned: pinnedTurnIDs) else {
-            return false
-        }
-        live.run.turn.continuation = continuation
-        if next != project {
-            project = next
-            projectRevision &+= 1
-        }
-        return true
-    }
-
-    /// Ends a turn that waited for spending approval: it stops, keeps its transcript and no longer holds its row (#112).
-    private func endContinuation(_ live: LiveRun) {
-        live.run.turn.continuation = nil
-        live.pendingAnswer = nil
-        guard let next = try? AgentTurns.removeWaiting(project, turnId: live.run.turn.id, pinned: pinnedTurnIDs),
-              next != project else { return }
-        project = next
-        projectRevision &+= 1
-    }
-
-    /// A paused turn's answer waits in its row for spending approval, keeping the turn's slot (#112). When the chat can't
-    /// hold it, the question stays open and the answer comes back on its own composer line.
-    private func holdAnswer(_ answer: AgentTurn.Request, question: Question?, in paused: LiveRun) {
-        guard saveContinuation(paused, answer: answer) else {
-            paused.pendingQuestion = paused.pendingQuestion ?? question
-            paused.draftAnswer = answer
-            refuse(answer, reason: Self.chatFullReason)
-            return
-        }
-        paused.pendingQuestion = nil
-        paused.answeredQuestion = question
-        paused.pendingAnswer = answer
-        paused.draftAnswer = nil
-    }
-
-    /// An answer's check failed or was cancelled: the turn goes back to its open question, in the slot it kept, with the
-    /// answer back in the question. Nothing is left running.
+    /// An answer's check failed, was cancelled or needs spending approval: the turn goes back to its open question, in the
+    /// slot it kept, with the answer back in the question's field. Nothing is left running or saved for later.
     private func reopenQuestion(_ live: LiveRun, id: String) {
         resumingRuns.removeValue(forKey: id)
         guard scheduler.running.contains(where: { $0.id == id }) else { return }
         scheduler.pause(id: id)
-        if live.run.turn.continuation != nil || project.agentThread?.turns.first(where: { $0.id == live.run.turn.id })?.continuation != nil {
-            live.run.turn.continuation = nil
-            if let next = try? AgentTurns.setContinuation(project, turnId: live.run.turn.id, nil, pinned: pinnedTurnIDs), next != project {
-                project = next
-                projectRevision &+= 1
-            }
-        }
         live.pendingQuestion = live.answeredQuestion
         live.draftAnswer = live.pendingAnswer
         live.answeredQuestion = nil
@@ -489,6 +430,8 @@ import Foundation
         let entry = AgentChatScheduler.Entry(id: requestID, scope: scope)
         let started: [AgentChatScheduler.Entry]
         if approvalNeeded != nil || awaitingResume {
+            // Nothing new starts while the thread needs spending approval; Not Now's banner comes back for the new request.
+            if approvalNeeded != nil { approvalDeferred = false }
             scheduler.enqueueWithoutScheduling(entry)
             started = []
         } else {
@@ -537,14 +480,8 @@ import Foundation
         return (scheduler.running + scheduler.paused).contains { $0.scope.overlaps(scope) }
     }
 
-    /// Removes a waiting request: a queued one is deleted; a turn waiting for spending approval ends, keeping its
-    /// transcript, and an answer held in its turn's slot ends that turn and frees the slot (#112).
     @discardableResult
     public func removeQueued(id: String) -> Bool {
-        if let paused = pausedRuns[id], paused.pendingAnswer != nil {
-            stopPaused(paused)
-            return true
-        }
         let removed: Bool
         let started: [AgentChatScheduler.Entry]
         if awaitingResume {
@@ -559,7 +496,6 @@ import Foundation
         if let pending = pendingRequests.removeValue(forKey: id), let turnID = pending.turnID {
             removePersistedQueuedTurn(turnID)
         }
-        if let waiting = resumingRuns.removeValue(forKey: id) { endContinuation(waiting) }
         if scheduler.queued.isEmpty { awaitingResume = false }
         clearApprovalIfIdle()
         launch(started + scheduler.schedule())
@@ -636,16 +572,13 @@ import Foundation
         if let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID }) { stopPaused(paused) }
     }
 
-    /// Ends a turn paused on its question, or holding an answer for spending approval: it stops, keeps its transcript,
-    /// and frees its slot for the next request.
+    /// Ends a turn paused on its question: it stops, keeps its transcript, and frees its slot for the next request.
     private func stopPaused(_ paused: LiveRun) {
         pausedRuns.removeValue(forKey: paused.run.requestID)
         paused.pendingQuestion = nil
         paused.answeredQuestion = nil
         paused.draftAnswer = nil
-        if paused.pendingAnswer != nil || paused.run.turn.continuation != nil {
-            endContinuation(paused)
-        } else if var current = project.agentThread?.turns.first(where: { $0.id == paused.run.turn.id }), current.state == .running {
+        if var current = project.agentThread?.turns.first(where: { $0.id == paused.run.turn.id }), current.state == .running {
             current.state = .stopped
             _ = try? save(current)
         }
@@ -663,8 +596,9 @@ import Foundation
               let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return }
         paused.run.turn = current
         if approvalNeeded != nil {
-            // The thread needs spending approval: the answer waits in the row, holding its slot, until Allow (#112).
-            holdAnswer(answer, question: paused.pendingQuestion, in: paused)
+            // The thread needs spending approval: nothing is sent, and the answer stays in the question's field (#112).
+            paused.draftAnswer = answer
+            approvalDeferred = false
             refreshStatusAndNotify()
             return
         }
@@ -687,9 +621,8 @@ import Foundation
         }
     }
 
-    /// Answers the thread's spending approval (#112). Allow approves the thread, and waiting work resumes in queue order:
-    /// answers in the slots they kept, then Up next. Not Now closes the banner and drops nothing; each waiting row keeps its
-    /// own Allow and ×.
+    /// Answers the thread's spending approval (#112). Allow approves the thread and the queue runs in order; a turn its
+    /// check stopped stays stopped until Resume. Not Now closes the banner and drops nothing.
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
         // Another clip can still be checking its connector when the creator answers; the answer
         // applies to the thread, so it must not wait for that check or be dropped by it.
@@ -703,15 +636,7 @@ import Foundation
         keyApprovedThreads.insert(approval.threadID)
         approvalNeeded = nil
         approvalDeferred = false
-        var started: [AgentChatScheduler.Entry] = []
-        for entry in scheduler.paused {
-            guard let paused = pausedRuns[entry.id], paused.pendingAnswer != nil,
-                  let resumed = scheduler.resume(id: entry.id) else { continue }
-            pausedRuns.removeValue(forKey: entry.id)
-            resumingRuns[resumed.id] = paused
-            started.append(resumed)
-        }
-        started += scheduler.schedule()
+        let started = scheduler.schedule()
         launch(started)
         refreshStatusAndNotify()
         for entry in started {
@@ -726,6 +651,12 @@ import Foundation
             return
         }
         guard !isRunning, let live = resumableRun else { return }
+        if approvalNeeded != nil {
+            // Nothing starts while the thread needs spending approval: the banner asks again and the turn stays resumable.
+            approvalDeferred = false
+            refreshStatusAndNotify()
+            return
+        }
         guard let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else {
             // Its row left the history: the Resume is stale, and nothing is saved or put back.
             resumableRun = nil
@@ -735,6 +666,7 @@ import Foundation
         }
         if case .question = status, answer == nil { return }
         resumableRun = nil
+        live.stoppedForApproval = false
         live.run.turn = current
         if let answer { live.pendingSteering.append(answer) }
         await resume(live: live)
@@ -887,7 +819,7 @@ import Foundation
             if let pending = pendingRequests.removeValue(forKey: entry.id), let turnID = pending.turnID {
                 removePersistedQueuedTurn(turnID)
             }
-            if let resuming = resumingRuns.removeValue(forKey: entry.id) { endContinuation(resuming) }
+            resumingRuns.removeValue(forKey: entry.id)
             clearApprovalIfIdle()
             setPreflightStatus(.stopped)
             if !nextEntries.isEmpty {
@@ -902,22 +834,17 @@ import Foundation
             var nextEntries: [AgentChatScheduler.Entry] = []
             var shown: Status? = blocker
             if case .approvalRequired(let approval) = blocker {
-                // The thread needs spending approval: nothing new starts, and this request waits, saved, until Allow (#112).
+                // The thread needs spending approval: nothing new starts until Allow (#112).
                 awaitApproval(approval)
                 shown = nil
-                if let answering = resumingRuns[entry.id], let question = answering.answeredQuestion,
-                   let answer = answering.pendingAnswer {
-                    // An answer waits in its turn's row, keeping the slot its question held.
+                if let answering = resumingRuns[entry.id], answering.answeredQuestion != nil {
+                    // An answer goes back to its open question, in the slot it kept, with the answer in its field.
                     reopenQuestion(answering, id: entry.id)
-                    if let paused = pausedRuns[entry.id] { holdAnswer(answer, question: question, in: paused) }
-                } else if let resuming = resumingRuns[entry.id] {
-                    // A Resume or a turn that stopped at a step boundary waits in Up next as a saved continuation.
-                    scheduler.requeueFront(id: entry.id)
-                    if !saveContinuation(resuming, answer: resuming.pendingAnswer) {
-                        _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
-                        resumingRuns.removeValue(forKey: entry.id)
-                        refuse(resuming.pendingAnswer ?? resuming.run.turn.request, reason: Self.chatFullReason)
-                    }
+                } else if let resuming = resumingRuns.removeValue(forKey: entry.id) {
+                    // A Resume stays stopped and resumable, as main does.
+                    scheduler.stopWithoutScheduling(id: entry.id)
+                    resuming.stoppedForApproval = true
+                    resumableRun = resuming
                 } else {
                     scheduler.requeueFront(id: entry.id)
                     if !persistQueuedRequest(entry.id) {
@@ -942,10 +869,7 @@ import Foundation
                     removePersistedQueuedTurn(turnID)
                 }
                 if let resuming = resumingRuns.removeValue(forKey: entry.id) {
-                    // A waiting turn whose check failed stops where it was; Resume tries it again, answer included.
-                    let answer = resuming.pendingAnswer
-                    endContinuation(resuming)
-                    if let answer { resuming.pendingSteering.insert(answer, at: 0) }
+                    // A Resume whose check failed stays stopped where it was; Resume tries it again.
                     resumableRun = resuming
                 }
                 clearApprovalIfIdle()
@@ -963,8 +887,8 @@ import Foundation
         if let resuming = resumingRuns.removeValue(forKey: entry.id) {
             guard var thread = project.agentThread,
                   let index = thread.turns.firstIndex(where: { $0.id == resuming.run.turn.id }) else {
-                // Its row left the history before the Resume could start (it was evicted while the Resume waited for
-                // spending approval): refuse the stale Resume. Nothing is saved, so no old row or bought event comes back.
+                // Its row left the history before the Resume could start: refuse the stale Resume. Nothing is saved, so no
+                // old row or bought event comes back.
                 let nextEntries: [AgentChatScheduler.Entry]
                 if approvalNeeded == nil && !awaitingResume {
                     nextEntries = scheduler.stop(id: entry.id)
@@ -984,12 +908,10 @@ import Foundation
             resuming.stopping = false
             resuming.run.turn = thread.turns[index]
             resuming.run.turn.state = .running
-            resuming.run.turn.continuation = nil
             thread.turns[index].state = .running
-            thread.turns[index].continuation = nil
             project.agentThread = thread
             projectRevision &+= 1
-            // A held answer goes out first, ahead of anything steered in meanwhile.
+            // The answer goes out first, ahead of anything steered in meanwhile.
             if let answer = resuming.pendingAnswer { resuming.pendingSteering.insert(answer, at: 0) }
             resuming.pendingAnswer = nil
             resuming.answeredQuestion = nil
@@ -1090,17 +1012,14 @@ import Foundation
                 scheduler.pause(id: live.run.requestID)
                 refreshStatusAndNotify()
             } else {
-                // A turn whose check found metered billing waits at its step boundary as a saved continuation (#112).
-                let parked = waitsForApproval && parkForApproval(live)
-                if waitsForApproval && !parked {
-                    outcome = .failed(Self.chatFullReason)
-                    if (try? finish(live, status: outcome)) == nil { saveFailed = true }
+                if resumable && !saveFailed {
+                    live.stoppedForApproval = waitsForApproval
+                    resumableRun = live
                 }
-                if resumable && !saveFailed && !parked { resumableRun = live }
                 let undelivered = live.pendingSteering
                 live.pendingSteering.removeAll()
                 var droppedSteering: [AgentTurn.Request] = []
-                if !undelivered.isEmpty && (parked || outcome != .stopped) {
+                if !undelivered.isEmpty && outcome != .stopped {
                     for req in undelivered.reversed() {
                         var stamped = req
                         stamped.aim = stamped.aim ?? live.run.turn.request.aim ?? .clip(openClipID)
@@ -1117,21 +1036,14 @@ import Foundation
                 }
                 // Steering the chat can't hold is refused on its own line, not in this turn's status.
                 for req in droppedSteering { refuse(req, reason: Self.chatFullReason) }
-                if parked {
-                    // Ahead of its own undelivered steering: it resumes first after Allow, in the order it started.
-                    scheduler.stopWithoutScheduling(id: live.run.requestID)
-                    resumingRuns[live.run.requestID] = live
-                    scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
+                // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
+                lastTerminalStatus = waitsForApproval ? .stopped : outcome
+                let nextEntries = scheduler.finish(id: live.run.requestID)
+                // Notify terminal state before starting the next turn so sequential announcements fire cleanly.
+                refreshStatusAndNotify()
+                if !nextEntries.isEmpty && approvalNeeded == nil {
+                    launch(nextEntries)
                     refreshStatusAndNotify()
-                } else {
-                    lastTerminalStatus = outcome
-                    let nextEntries = scheduler.finish(id: live.run.requestID)
-                    // Notify terminal state before starting the next turn so sequential announcements fire cleanly.
-                    refreshStatusAndNotify()
-                    if !nextEntries.isEmpty && approvalNeeded == nil {
-                        launch(nextEntries)
-                        refreshStatusAndNotify()
-                    }
                 }
             }
             finishIdleIfNeeded()
@@ -1149,11 +1061,10 @@ import Foundation
                 if live.stopping || Task.isCancelled { break }
                 if index > 0, let blocker = await preflight(), !isAnswered(blocker) {
                     if case .approvalRequired(let approval) = blocker {
-                        // The thread needs spending approval: stop at this step boundary and wait, saved, until Allow.
+                        // The thread needs spending approval: the turn stops at this step boundary, as main stops it, and
+                        // Resume continues it after Allow (#112).
                         awaitApproval(approval)
                         waitsForApproval = true
-                        outcome = blocker
-                        return
                     }
                     outcome = blocker
                     resumable = true
@@ -1466,17 +1377,6 @@ import Foundation
         return true
     }
 
-    /// Saves a turn that stopped at a step boundary for spending approval as a continuation in its row (#112). False when
-    /// the chat can't hold it.
-    private func parkForApproval(_ live: LiveRun) -> Bool {
-        var turn = live.run.turn
-        turn.state = turn.changes.isEmpty ? .running : .pending
-        turn.continuation = .init()
-        guard (try? save(turn)) != nil else { return false }
-        live.run.turn = turn
-        return true
-    }
-
     private func finish(_ live: LiveRun, status outcome: Status) throws {
         switch outcome {
         case .finished:
@@ -1530,6 +1430,7 @@ import Foundation
     }
 
     private func refreshStatusAndNotify() {
+        clearApprovalIfIdle()
         let computed: Status
         if let primary = primaryLiveRun {
             computed = .running(primary.progress, step: primary.step)

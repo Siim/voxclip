@@ -15,10 +15,10 @@ public sealed record AgentChatActivity(
     public IReadOnlyList<PausedQuestion> PausedQuestions { get; init; } = [];
     // Requests Stop all cancels: the running turns and those still checking their connector (spec/agent-chat-activity.md).
     public int StoppableRequestCount { get; init; }
-    /// <summary>The inline spending-approval banner (#112): the thread is unapproved, a check found metered billing, at least
-    /// one request waits for approval, and the creator hasn't chosen Not Now.</summary>
+    /// <summary>The inline spending-approval banner (#112): a check found metered billing on this unapproved thread, work
+    /// waits for it, and the creator hasn't chosen Not Now.</summary>
     public AgentChatApproval? ApprovalBanner { get; init; }
-    /// <summary>The approval the thread needs while requests wait for it, banner shown or not; each waiting row's Allow
+    /// <summary>The approval the thread needs while work waits for it, banner shown or not; the queue header's Allow
     /// answers it.</summary>
     public AgentChatApproval? NeededApproval { get; init; }
 
@@ -34,13 +34,8 @@ public sealed record AgentChatActivity(
         DateTimeOffset StartedAt, Step? ActiveStep, IReadOnlyList<FinishedStep> FinishedSteps,
         string ThoughtSummary, bool Stopping);
 
-    /// <summary>Why a waiting request can't start while the thread needs spending approval (#112): the banner is open, or
-    /// the creator chose Not Now and the row offers its own Allow.</summary>
-    public enum ApprovalWait { Waiting, NotNow }
-
     public sealed record QueuedTurn(
-        string Id, AgentRequest Request, AgentChatScope Scope, AgentChatScheduler.QueuePlacement Placement,
-        ApprovalWait? Approval = null);
+        string Id, AgentRequest Request, AgentChatScope Scope, AgentChatScheduler.QueuePlacement Placement);
 
     /// <summary><paramref name="DraftAnswer"/> is the answer the creator gave, back in the question after its check failed or
     /// was cancelled.</summary>

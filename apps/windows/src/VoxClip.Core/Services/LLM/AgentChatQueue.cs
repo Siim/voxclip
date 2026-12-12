@@ -186,7 +186,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     public (bool Removed, IReadOnlyList<Entry> Started) RemoveQueued(string id)
     {
-        var index = queued.FindIndex(entry => entry.Id == id);
+        var index = queued.FindIndex(entry => entry.Id == id && !entry.IsResume);
         if (index < 0) return (false, []);
         queued.RemoveAt(index);
         return (true, Schedule());
@@ -194,7 +194,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     public bool RemoveQueuedWithoutScheduling(string id)
     {
-        var index = queued.FindIndex(entry => entry.Id == id);
+        var index = queued.FindIndex(entry => entry.Id == id && !entry.IsResume);
         if (index < 0) return false;
         queued.RemoveAt(index);
         return true;

@@ -4,8 +4,9 @@ import Testing
 import VoxClipTestSupport
 @testable import VoxClipCore
 
-/// Replays the shared thread-approval vector (#112): one approval state per thread, and every request waiting for it saved
-/// and removable. Windows replays the same cases.
+/// Replays the shared thread-approval vector (#112): queueing and parallel work run only on a thread that needs no
+/// approval, queued requests stay ordinary saved rows, and a turn its check stops resumes only on Resume. Windows replays
+/// the same cases.
 @Suite(.offlineFixtures) @MainActor struct AgentChatThreadApprovalTests {
     private struct Vector: Decodable {
         struct Step: Decodable {
@@ -78,7 +79,7 @@ import VoxClipTestSupport
     @Test func everySharedApprovalCaseReplays() async throws {
         let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/agent-chat/replays/thread-approval.json")
         let clips = try FixtureLoader.decode(ClipFixture.self, at: vector.fixture)
-        #expect(vector.cases.count >= 8)
+        #expect(vector.cases.count >= 10)
         for testCase in vector.cases {
             try await replay(testCase, rules: vector.replies, clips: clips)
         }
@@ -140,6 +141,12 @@ import VoxClipTestSupport
                     current.resumeQueued()
                     await current.waitUntilIdle()
                 }
+            case "resumeTurn":
+                let current = session
+                try await bounded(at) {
+                    await current.resume()
+                    await current.waitUntilIdle()
+                }
             case "reopen":
                 session.close()
                 let saved = AgentTurns.recoveringAfterRelaunch(try ProjectJSON.decode(ProjectJSON.encode(session.project)))
@@ -158,17 +165,12 @@ import VoxClipTestSupport
             #expect((session.approvalBanner != nil) == banner, "\(at): banner")
             #expect((session.activity.approvalBanner != nil) == banner, "\(at): activity banner")
         }
+        if case .bool(let waiting) = op[ai: "waiting"] {
+            #expect((session.neededApproval != nil) == waiting, "\(at): waiting for approval")
+            #expect((session.activity.neededApproval != nil) == waiting, "\(at): activity waiting for approval")
+        }
         if case .array(let queue) = op[ai: "queue"] {
-            let expected = queue.map { "\($0[ai: "text"].aiString ?? "")|\($0[ai: "approval"].aiString ?? "none")" }
-            let actual = session.queuedRequests.map { item -> String in
-                let approval = switch item.approval {
-                case .waiting: "waiting"
-                case .notNow: "notNow"
-                case nil: "none"
-                }
-                return "\(item.request.text)|\(approval)"
-            }
-            #expect(actual == expected, "\(at): queue")
+            #expect(session.queuedRequests.map(\.request.text) == queue.compactMap(\.aiString), "\(at): queue")
         }
         if case .array(let questions) = op[ai: "questions"] {
             #expect(session.openQuestions.map(\.question.text) == questions.compactMap(\.aiString), "\(at): questions")
@@ -188,12 +190,7 @@ import VoxClipTestSupport
                     #expect(turn == nil, "\(at): \(text) should be gone")
                     continue
                 }
-                #expect(turn?.state.rawValue == expected[ai: "state"].aiString, "\(at): \(text) state")
-                switch expected[ai: "continuation"] {
-                case .bool(let waits): #expect((turn?.continuation != nil) == waits, "\(at): \(text) continuation")
-                case .string(let answer): #expect(turn?.continuation?.answer?.text == answer, "\(at): \(text) answer")
-                default: break
-                }
+                #expect(turn?.state.rawValue == expected.aiString, "\(at): \(text) state")
             }
         }
     }

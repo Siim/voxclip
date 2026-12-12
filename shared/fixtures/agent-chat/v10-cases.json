@@ -9,7 +9,6 @@
     "changeClip": "/agentThread/turns/0/changes/0/clipId",
     "changeDecided": "/agentThread/turns/0/changes/0/decidedAt",
     "queuedTurn": "/agentThread/turns/1",
-    "waitingTurn": "/agentThread/turns/0/continuation",
     "notes": "/notes"
   },
   "cases": [
@@ -22,7 +21,6 @@
         "changeClip",
         "changeDecided",
         "queuedTurn",
-        "waitingTurn",
         "notes"
       ],
       "writes": 10
@@ -81,13 +79,6 @@
       "name": "a queued turn only",
       "keep": [
         "queuedTurn"
-      ],
-      "writes": 10
-    },
-    {
-      "name": "a turn waiting for approval only",
-      "keep": [
-        "waitingTurn"
       ],
       "writes": 10
     },

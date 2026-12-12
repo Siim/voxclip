@@ -1654,24 +1654,32 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
-    public async Task AResumeWaitingForApprovalKeepsItsRowWhenTheChatFillsUp()
+    public async Task AStoppedTurnWhoseRowLeftTheHistoryIsRefusedOnResume()
     {
         var rig = await FullChatWithAResumableStopAsync(new StatusGate(), Cancellation);
-        // The CLI now bills a key, so Resume waits for the thread's spending approval.
+        // The CLI now bills a key, so Resume's check stops at the spending approval: the turn stays stopped and resumable,
+        // and nothing is queued or saved for it.
         rig.Connector.AuthMethod = "api_key";
         await rig.Session.ResumeAsync(ct: Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(rig.Session.Status).Approval;
-        Assert.Equal(["Plan clip one"], rig.Session.QueuedRequests.Select(item => item.Request.Text));
-        // A request sent now is saved too; the oldest row that isn't held gives way, never the waiting Resume.
+        Assert.Empty(rig.Session.QueuedRequests);
+        // A request sent while the banner shows is saved as queued, and its row evicts the stopped one.
         Assert.Null(await rig.Session.SendAsync(new("Trim clip three", [], AgentAim.Clip(rig.Clip3)), Cancellation));
-        Assert.Contains(rig.Session.Project.AgentThread!.Turns, turn => turn.Id == rig.StoppedId);
-        Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Id == rig.KeptId);
+        Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Id == rig.StoppedId);
 
+        // Allow runs the queue only; the stopped turn waits for Resume, which is refused now that its row is gone.
         await rig.Session.RespondAsync(approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        lock (rig.Calls) Assert.Equal(2, rig.Calls.Count(call => call.Contains("Plan clip one", StringComparison.Ordinal)));
-        Assert.Contains(rig.Session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Trim clip three" && turn.State == AgentTurnState.Kept);
+        lock (rig.Calls) Assert.Equal(1, rig.Calls.Count(call => call.Contains("Plan clip one", StringComparison.Ordinal)));
         Assert.Empty(rig.Session.TakeRefusedRequests());
+        await rig.Session.ResumeAsync(ct: Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var turns = rig.Session.Project.AgentThread!.Turns;
+        Assert.DoesNotContain(turns, turn => turn.Id == rig.StoppedId || turn.Request.Text == "Plan clip one");
+        lock (rig.Calls) Assert.Equal(1, rig.Calls.Count(call => call.Contains("Plan clip one", StringComparison.Ordinal)));
+        Assert.Contains(turns, turn => turn.Request.Text == "Trim clip three" && turn.State == AgentTurnState.Kept);
+        var refused = rig.Session.TakeRefusedRequests();
+        Assert.Equal(["Plan clip one"], refused.Select(item => item.Request.Text));
+        Assert.Equal([AgentChatSession.StaleResumeReason], refused.Select(item => item.Reason));
     }
 
     private sealed record ApprovalRig(AgentChatSession Session, List<string> Calls);
@@ -1982,7 +1990,7 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
-    public async Task AnAnswerTypedWhileTheThreadNeedsApprovalWaitsInItsRowUntilAllow()
+    public async Task AnAnswerTypedWhileTheThreadNeedsApprovalStaysInItsQuestionsField()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
@@ -2008,14 +2016,23 @@ public sealed class AgentChatParallelReplayTests
         await session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation);
         var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
 
-        // Even back on the plan, nothing new starts until Allow: the answer waits in Clip 3's row, keeping its slot.
+        // Even back on the plan, nothing is sent until Allow: the answer stays in the question's field, and nothing is saved
+        // for it.
         connector.AuthMethod = "plan";
         await session.AnswerAsync(questionTurnId, new("Yes, trim the pause", [], null), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Empty(session.OpenQuestions);
+        var open = Assert.Single(session.OpenQuestions);
+        Assert.Equal(questionTurnId, open.TurnId);
+        Assert.Equal("Yes, trim the pause", open.DraftAnswer?.Text);
         lock (instructions) Assert.DoesNotContain(instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
-        Assert.Equal(["Yes, trim the pause", "Tighten clip one"], session.QueuedRequests.Select(item => item.Request.Text));
+        Assert.Equal(["Tighten clip one"], session.QueuedRequests.Select(item => item.Request.Text));
+        Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
 
+        // Allow runs the queue; the question stays open until the creator answers it again.
         await session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        lock (instructions) Assert.DoesNotContain(instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
+        Assert.Equal(questionTurnId, Assert.Single(session.OpenQuestions).TurnId);
+        await session.AnswerAsync(questionTurnId, new("Yes, trim the pause", [], null), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         lock (instructions) Assert.Contains(instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
         var turns = session.Project.AgentThread!.Turns;
@@ -2147,8 +2164,8 @@ public sealed class AgentChatParallelReplayTests
         // Clip 4's check returns its approval blocker behind the save. Once the save finishes, it waits for the thread's
         // approval like every other request: observed, not timed.
         releaseSave.Set();
-        await WaitUntilAsync(() => session.QueuedRequests.Any(item => item.Request.Text == "Tighten clip four" &&
-            item.Approval == AgentChatActivity.ApprovalWait.Waiting) && !session.IsRunning, Cancellation);
+        await WaitUntilAsync(() => session.QueuedRequests.Any(item => item.Request.Text == "Tighten clip four") &&
+            session.NeededApproval is not null && !session.IsRunning, Cancellation);
         Assert.Contains(session.QueuedRequests, item => item.Request.Text == "Tighten clip four");
         var allowing = session.RespondAsync(approval.Approval, true, Cancellation);
         await Task.WhenAll(holder, later, allowing).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);

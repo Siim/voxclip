@@ -28,8 +28,6 @@ public enum AgentOfferState { Offered, Bought, Declined, Failed }
 public enum AgentEventKind { Hand, Keep, Undo, Redo, Bought }
 
 public sealed record AgentThread(string Id, AgentMode Mode, IReadOnlyList<AgentTurn> Turns);
-/// <summary>A turn waiting for spending approval (#112). <see cref="Answer"/> answers its question when it resumes.</summary>
-public sealed record AgentContinuation([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentRequest? Answer = null);
 public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset CreatedAt, AgentRequest Request,
     string Connector, string Model, string Summary, IReadOnlyList<AgentStep> Steps, AgentTurnState State,
     IReadOnlyList<AgentChange> Changes, IReadOnlyList<AgentOffer> Offers, IReadOnlyList<AgentEvent> Events,
@@ -42,10 +40,6 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
     public IReadOnlyList<AgentLink>? Links { get; init => field = value is { Count: > 0 } ? value : null; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<AgentClipReference>? ProposedClips { get; init; }
-    /// <summary>Set while the turn waits for the thread's spending approval (#112): it stopped at a step boundary, or its
-    /// question was answered, and it resumes after Allow. Removing it ends the turn.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public AgentContinuation? Continuation { get; init; }
 
     [JsonIgnore]
     public bool IsPending => State == AgentTurnState.Pending ||

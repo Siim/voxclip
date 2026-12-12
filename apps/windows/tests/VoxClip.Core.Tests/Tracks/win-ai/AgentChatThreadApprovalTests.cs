@@ -9,8 +9,9 @@ using Xunit;
 
 namespace VoxClip.Core.Tests.Tracks.WinAi;
 
-/// <summary>Replays the shared thread-approval vector (#112): one approval state per thread, and every request waiting for it
-/// saved and removable. The Mac replays the same cases.</summary>
+/// <summary>Replays the shared thread-approval vector (#112): queueing and parallel work run only on a thread that needs no
+/// approval, queued requests stay ordinary saved rows, and a turn its check stops resumes only on Resume. The Mac replays the
+/// same cases.</summary>
 [Trait("Track", "win-ai")]
 public sealed class AgentChatThreadApprovalTests
 {
@@ -33,7 +34,7 @@ public sealed class AgentChatThreadApprovalTests
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/thread-approval.json"))!;
         var clips = JsonNode.Parse(FixtureLoader.ReadText(vector["fixture"]!.GetValue<string>()))!;
         var cases = vector["cases"]!.AsArray();
-        Assert.True(cases.Count >= 8);
+        Assert.True(cases.Count >= 10);
         foreach (var testCase in cases) await ReplayAsync(testCase!, vector["replies"]!.AsArray(), clips);
     }
 
@@ -109,6 +110,10 @@ public sealed class AgentChatThreadApprovalTests
                     session.ResumeQueued();
                     await Bounded(at, session.WaitUntilIdleAsync(Cancellation));
                     break;
+                case "resumeTurn":
+                    await Bounded(at, session.ResumeAsync(ct: Cancellation));
+                    await Bounded(at, session.WaitUntilIdleAsync(Cancellation));
+                    break;
                 case "reopen":
                     session.Close();
                     var saved = AgentTurns.RecoveringAfterRelaunch(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project)));
@@ -131,16 +136,15 @@ public sealed class AgentChatThreadApprovalTests
             Assert.True((session.ApprovalBanner is not null) == banner.GetValue<bool>(), $"{at}: banner");
             Assert.True((session.Activity.ApprovalBanner is not null) == banner.GetValue<bool>(), $"{at}: activity banner");
         }
+        if (op["waiting"] is { } waiting)
+        {
+            Assert.True((session.NeededApproval is not null) == waiting.GetValue<bool>(), $"{at}: waiting for approval");
+            Assert.True((session.Activity.NeededApproval is not null) == waiting.GetValue<bool>(), $"{at}: activity waiting for approval");
+        }
         if (op["queue"] is JsonArray queue)
         {
-            var expected = queue.Select(row => $"{row!["text"]!.GetValue<string>()}|{row["approval"]?.GetValue<string>() ?? "none"}").ToArray();
-            var actual = session.QueuedRequests.Select(item => $"{item.Request.Text}|{item.Approval switch
-            {
-                AgentChatActivity.ApprovalWait.Waiting => "waiting",
-                AgentChatActivity.ApprovalWait.NotNow => "notNow",
-                _ => "none",
-            }}").ToArray();
-            Assert.True(expected.SequenceEqual(actual), $"{at}: queue [{string.Join(", ", actual)}]");
+            var actual = session.QueuedRequests.Select(item => item.Request.Text).ToArray();
+            Assert.True(queue.Select(row => row!.GetValue<string>()).SequenceEqual(actual), $"{at}: queue [{string.Join(", ", actual)}]");
         }
         if (op["questions"] is JsonArray questions)
             Assert.True(questions.Select(item => item!.GetValue<string>()).SequenceEqual(session.OpenQuestions.Select(item => item.Question.Text)), $"{at}: questions");
@@ -161,13 +165,8 @@ public sealed class AgentChatThreadApprovalTests
                     Assert.True(turn is null, $"{at}: {text} should be gone");
                     continue;
                 }
-                var state = expected["state"]!.GetValue<string>();
+                var state = expected.GetValue<string>();
                 Assert.True(string.Equals(turn?.State.ToString(), state, StringComparison.OrdinalIgnoreCase), $"{at}: {text} state {turn?.State}");
-                var continuation = expected["continuation"]!;
-                if (continuation.GetValueKind() == System.Text.Json.JsonValueKind.String)
-                    Assert.True(turn?.Continuation?.Answer?.Text == continuation.GetValue<string>(), $"{at}: {text} answer");
-                else
-                    Assert.True((turn?.Continuation is not null) == continuation.GetValue<bool>(), $"{at}: {text} continuation");
             }
         }
     }

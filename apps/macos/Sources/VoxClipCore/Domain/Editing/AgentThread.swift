@@ -34,15 +34,6 @@ public struct AgentTurn: Codable, Sendable, Equatable {
     public var events: [Event]
     public var wasKept: Bool?
     public var proposedClips: [AgentClipReference]?
-    /// Set while the turn waits for the thread's spending approval (#112): it stopped at a step boundary, or its question
-    /// was answered, and it resumes after Allow. Removing it ends the turn.
-    public var continuation: Continuation?
-
-    public struct Continuation: Codable, Sendable, Equatable {
-        /// The answer to the turn's question, sent when it resumes.
-        public var answer: Request?
-        public init(answer: Request? = nil) { self.answer = answer }
-    }
 
     public init(id: String, kind: Kind = .agent, createdAt: Date, request: Request, connector: String, model: String,
                 summary: String = "", steps: [Step] = [], state: State = .running, revisionOf: String? = nil,
