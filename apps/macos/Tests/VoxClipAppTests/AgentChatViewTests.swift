@@ -2693,6 +2693,130 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await a.requests.count == 1)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aStopDuringAnAnswersCheckRestoresTheEarlierSteerWithItsAttachmentAndQuotesTheAnswer() async throws {
+        let reply = ParallelGate()
+        let check = ParallelGate()
+        let checks = Mutex(0)
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let a = ScriptedConnector(script: [{ _, model in await reply.wait(); return RawCompletion(object: asking, model: model, stop: .complete) }],
+                                  availability: {
+            if checks.withLock({ $0 += 1; return $0 }) > 1 { await check.wait() }
+            return .ready
+        })
+        let editor = try open(a)
+        defer { editor.close(); reply.open(); check.open() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        await chat.send("Keep the music low", steer: true, context: [captions])
+        reply.open()
+        await running.value
+        let question = try #require(chat.openQuestions.first)
+        let answering = Task { await chat.answerQuestion(turnID: question.turnID, answer: "Crisp") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.withLock { $0 } >= 2 })
+
+        // Stop during the answer's check (#112): the steer was accepted first, so it comes back whole, attachment and all,
+        // and the later answer is quoted.
+        chat.stop()
+        check.open()
+        await answering.value
+        await chat.waitUntilIdle()
+        #expect(chat.draft == "Keep the music low" && chat.attachments == [captions])
+        #expect(chat.notice == "\(AgentChatSession.stoppedBeforeSentReason) Your request: “Crisp”")
+        #expect(await a.requests.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSuggestedAnswerRetriedWhileItsCheckFailsStaysOneEntryAnnouncedOnce() async throws {
+        let checks = Mutex(0)
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let a = ScriptedConnector(script: [{ _, model in RawCompletion(object: asking, model: model, stop: .complete) }], availability: {
+            checks.withLock { $0 += 1; return $0 } == 1 ? .ready : .unavailable(reason: "Claude Code isn't running.")
+        })
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        let question = try #require(chat.openQuestions.first)
+
+        // The suggested answer's check keeps failing; each retry replaces its own entry (#112).
+        for _ in 0..<3 {
+            await chat.answerQuestion(turnID: question.turnID, answer: "Crisp")
+            await chat.waitUntilIdle()
+        }
+        let notice = try #require(chat.notice)
+        #expect(chat.draft == "Crisp" && !notice.contains("“Crisp”"))
+        #expect(editor.announcements.filter { $0 == notice }.count == 1)
+        #expect(chat.openQuestions.count == 1 && checks.withLock { $0 } == 4)
+        #expect(await a.requests.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func resendingTheRestoredSteerKeepsTheOtherSteersQuote(accepted: Bool) async throws {
+        let gate = ParallelGate()
+        let other = ParallelGate()
+        let done = reply([])
+        let connector = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await other.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...199).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "default", state: .pending)
+        })
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        defer { editor.close(); gate.open(); other.open() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        let running = Task { await chat.send("Tighten Clip 1") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !connector.requests.isEmpty })
+        await chat.send("Keep the music low", steer: true)
+        await chat.send("And trim the pause", steer: true)
+        chat.aim = nil
+        chat.stop()
+        gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.draft == "Keep the music low")
+        #expect(chat.notice?.hasSuffix("Your request: “And trim the pause”") == true)
+
+        // Refused case: another request on Clip 1 runs, so the resend would queue in a chat with no room left to save it.
+        var started: Task<Bool, Never>?
+        if accepted { other.open() } else {
+            started = Task { await chat.send("Start on Clip 1", aim: .clip("fq-clip-1")) }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 2 })
+        }
+
+        // Resending the restored steer (#112): accepted or refused, the other steer's quote stays until it is sent.
+        await chat.submitDraft()
+        if !accepted {
+            #expect(chat.notice?.contains(AgentChatSession.chatFullReason) == true && chat.draft == "Keep the music low")
+            other.open()
+            _ = await started?.value
+        }
+        await chat.waitUntilIdle()
+        #expect(chat.notice?.contains("“And trim the pause”") == true)
+        #expect(chat.notice?.contains("“Keep the music low”") == false)
+        #expect(await connector.requests.count == 2)
+        #expect(chat.showsNotSent)
+        chat.dismissNotSent()
+        #expect(chat.notice == nil)
+    }
+
     @Test func aQuestionAloneStillOffersTheComposerStop() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),

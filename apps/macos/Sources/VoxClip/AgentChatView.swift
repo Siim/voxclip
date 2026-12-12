@@ -49,7 +49,15 @@ import VoxClipCore
                     } else if let question = chat.reviewQuestion {
                         AgentChatQuestion(chat: chat, question: question)
                     }
-                    if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                    if let notice = chat.notice {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            // The "Not sent" notice stays until its requests go out; the creator can dismiss it (#112).
+                            if chat.showsNotSent {
+                                Button("Dismiss") { chat.dismissNotSent() }.buttonStyle(.link).font(.caption)
+                            }
+                        }
+                    }
                 }
                 .padding(12)
             }
