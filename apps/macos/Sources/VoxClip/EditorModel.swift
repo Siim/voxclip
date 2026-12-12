@@ -1357,9 +1357,6 @@ struct EditorRenderSnapshot {
     @discardableResult
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
                  joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil) -> Project? {
-        // Undo or Redo while a question waits closes it first, as its Stop does: the transcript stays, the steers that waited
-        // are quoted and it is announced once. Then the snapshot is restored (#114 round 7).
-        if restoringSnapshot { agentChat.stopPausedTurn() }
         var noteEdit = project
         noteEdit.notes = newProject.notes
         noteEdit.modifiedAt = newProject.modifiedAt

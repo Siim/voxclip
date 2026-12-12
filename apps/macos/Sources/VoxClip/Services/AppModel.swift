@@ -243,14 +243,8 @@ extension ProviderChoice {
 
     func chooseModel(_ model: String, for provider: ProviderChoice) {
         guard !modelUnavailable(model, for: provider) else { return }
-        if provider.id == "codex" { codexDraftModel = model == savedModel(for: provider) ? nil : model; chatConnectorsChanged() }
+        if provider.id == "codex" { codexDraftModel = model == savedModel(for: provider) ? nil : model }
         else { set("llm.model.\(provider.id)", .string(model)) }
-    }
-
-    /// Open chats re-check their session after a connector setting changes, so a turn paused on a question under the old
-    /// connector or model stops at once (#114 Z4).
-    private func chatConnectorsChanged() {
-        for entry in openChats.values { entry.chat?.connectorSettingsChanged() }
     }
 
     func refreshCodexModels(force: Bool = false) async {
@@ -507,7 +501,6 @@ extension ProviderChoice {
         // follow `voiceLabRewriteEnabled` on their own (`RewriteSession.generationIsCurrent`).
         if key == "llm.connector" || key.hasPrefix("llm.model.") || key.hasPrefix("llm.baseUrl.") || key.hasPrefix("llm.cliPath.") {
             shell.editor?.rewriteConnectorChanged()
-            chatConnectorsChanged()
         }
         guard settingsLoaded else { if loadingSettings { pendingSettings[key] = value }; return true }
         scheduleSettingsSave()
