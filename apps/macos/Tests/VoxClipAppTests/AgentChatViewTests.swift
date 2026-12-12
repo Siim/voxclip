@@ -579,6 +579,23 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.agentChat.focusRevision == 3)
     }
 
+    @Test func localServerWithNoSelectedModelKeepsTheDraftAndSendsNothing() async throws {
+        let connector = ScriptedConnector(id: .lmstudio, replies: [.object(["say": .string("Ready"), "calls": .array([]), "done": .bool(true)])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        editor.app.detectedConnectorStatus[ConnectorID.lmstudio.rawValue] = .ready
+        editor.agentChat.draft = "Tighten the opening"
+        #expect(editor.agentChat.disabledReason == "Choose a model for LM Studio in Settings › AI.")
+
+        await editor.agentChat.submitDraft()
+
+        #expect(editor.agentChat.draft == "Tighten the opening")
+        #expect(await connector.requests.isEmpty)
+        #expect(editor.project.agentThread?.turns.isEmpty ?? true)
+        editor.app.set("llm.model.lmstudio", .string("local-chat"))
+        #expect(editor.agentChat.disabledReason != "Choose a model for LM Studio in Settings › AI.")
+    }
+
     @Test func localConnectorAskClaudeFocusesChatWithWordsClipAndRange() throws {
         let editor = try open(ScriptedConnector(id: .ollama, replies: []))
         defer { editor.close() }

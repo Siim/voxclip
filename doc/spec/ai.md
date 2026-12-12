@@ -1115,7 +1115,7 @@ A non-loopback base URL for Ollama or LM Studio is allowed. The Settings row the
 
 On macOS, non-loopback Ollama and LM Studio servers require the same first-use request consent as cloud connectors. The consent and Find clips footnote name the receiving host, not an API key. Changing the host clears that connector's consent; changing only its port or path does not. Loopback means `localhost`, `127.0.0.0/8`, or `::1`. An unreadable host never qualifies as loopback.
 
-Ollama and LM Studio are keyless local servers. Agent chat preflight and the HTTP send gate share one test for them, so a chat send to a ready local model never asks for API-key approval, whatever its send flags. A non-loopback host still gets the request consent above.
+Ollama and LM Studio are keyless local servers. Agent chat's Core preflight and HTTP send gate go by connector type: a ready Ollama or LM Studio connector with a selected model never needs API-key approval, whatever its host or send flags. With no model selected, preflight refuses with “Choose a model for {AI} in Settings › AI.” and the composer shows that reason on a disabled Send, so the draft stays. Mac Chat itself offers only a server on this Mac: with a non-loopback address it is disabled with “For chat, use a server on this Mac or choose another connector.” The first-use host consent above covers the other features that reach a non-loopback server; Chat never shows it.
 
 ---
 

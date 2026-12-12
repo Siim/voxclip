@@ -15,8 +15,8 @@ public enum ConnectorID: String, Codable, Sendable, Hashable, CaseIterable {
 
 extension ConnectorID {
     /// Ollama or LM Studio at the server address validated in Settings: a keyless local server. Agent chat preflight
-    /// and the HTTP send gate both use this one test, so a ready local model never needs API-key approval (AI §8). A
-    /// non-loopback host still gets the first-use request consent.
+    /// and the HTTP send gate both use this one test, by connector type, so a ready local model never needs API-key
+    /// approval (AI §8). Mac Chat offers only loopback servers; that restriction is the app's, not this gate's.
     var isLocalServer: Bool { self == .ollama || self == .lmstudio }
 }
 

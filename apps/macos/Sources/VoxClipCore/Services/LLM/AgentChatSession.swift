@@ -532,11 +532,18 @@ import Foundation
         connector.id == id && keyApprovedThreads.contains(threadID)
     }
 
+    /// What agent chat can do with a connector in `status` and the selected `model`. Preflight and the chat composer both
+    /// read it, so a send the session would refuse is disabled before the draft leaves the composer.
+    /// A ready local server with no model selected reads as `.noModels` ("Choose a model for …").
+    public static func chatAvailability(_ status: ConnectorStatus, connector id: ConnectorID, model: String) -> ConnectorStatus {
+        status == .ready && id.isLocalServer && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .noModels : status
+    }
+
     private func preflight() async -> Status? {
         guard [.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains(connector.id) else {
             return .unavailable(.unavailable(reason: "This connector isn't available for agent chat."))
         }
-        let availability = await connector.status()
+        let availability = Self.chatAvailability(await connector.status(), connector: connector.id, model: model)
         guard availability == .ready else { return .unavailable(availability) }
         if connector.id.isLocalServer { return nil }
         let signIn: CLISignIn

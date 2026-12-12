@@ -477,7 +477,7 @@ import VoxClipMedia
     }
 
     func providerReason(_ provider: ProviderChoice) -> String? {
-        optionReason ?? localChatReason(provider) ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+        optionReason ?? localChatReason(provider) ?? chatStatus(provider).flatMap { connectorReason($0, provider: provider) }
     }
 
     func billing(_ provider: ProviderChoice) -> String {
@@ -524,13 +524,21 @@ import VoxClipMedia
             return "Choose a chat connector in Settings › AI. Find Clips still uses \(editor.app.harnessModelName(provider))."
         }
         if let reason = localChatReason(provider) { return reason }
-        if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
+        if let status = chatStatus(provider), let reason = connectorReason(status, provider: provider) { return reason }
         if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
         return nil
     }
 
     static func supports(_ provider: ProviderChoice) -> Bool {
         [ConnectorID.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains { $0.rawValue == provider.id }
+    }
+
+    /// The detected connector status as the chat session's preflight reads it, so Send is disabled, and the draft kept,
+    /// for a send the session would refuse.
+    private func chatStatus(_ provider: ProviderChoice) -> ConnectorStatus? {
+        guard let status = editor.app.detectedConnectorStatus[provider.id] else { return nil }
+        guard let id = ConnectorID(rawValue: provider.id) else { return status }
+        return AgentChatSession.chatAvailability(status, connector: id, model: editor.app.effectiveModel(for: provider))
     }
 
     private func localChatReason(_ provider: ProviderChoice) -> String? {
