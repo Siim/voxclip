@@ -186,11 +186,6 @@ public sealed partial class AgentChatSession : IDisposable
     /// chat's checks pass the pinned binding; the app passes the binding it shows for a learning or a skill draft.</summary>
     public bool IsApproved(AgentChatBinding approved) { lock (gate) return IsApprovedLocked(approved); }
 
-    public bool HasKeyApproval(ConnectorId id)
-    {
-        lock (gate) return connector.Id == id && KeyApprovedLocked;
-    }
-
     /// <summary>The pinned connector while busy (#112), for a request the app sends on the busy period's agent.</summary>
     public ILlmConnector? PinnedConnector { get { lock (gate) return IsBusyLocked && binding is not null ? connector : null; } }
 
