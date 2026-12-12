@@ -1754,7 +1754,7 @@ import VoxClipTestSupport
         #expect(log.all.count == 2)
     }
 
-    @Test func anAnswerTypedWhileTheThreadNeedsApprovalStaysInItsQuestionsField() async throws {
+    @Test func anAnswerTypedWhileTheThreadNeedsApprovalComesBackToTheComposer() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
         let log = CallLog()
