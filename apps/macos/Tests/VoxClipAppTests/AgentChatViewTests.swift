@@ -2527,6 +2527,20 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.providerReason(replacement) == nil)
     }
 
+    @Test func aPricedActionIsDisabledWhenTheChatHasNowhereDurableForItsReceipt() throws {
+        func queued(_ count: Int) -> [AgentTurn] {
+            (0..<count).map { AgentTurn(id: "q\($0)", createdAt: Date(timeIntervalSince1970: 0), request: .init(text: "Tighten clip \($0)"),
+                                        connector: "claude-code", model: "fixture", state: .queued) }
+        }
+        let full = try open(ScriptedConnector(replies: []), savedThread: .init(id: "full", turns: queued(AgentThreadWire.maxTurns)))
+        defer { full.close() }
+        // Every row is a queued request and there's no room for a kept receipt row: a priced action waits, before any charge.
+        #expect(full.agentChat.receiptRoomReason == AgentChatSession.chatFullReason)
+        let roomy = try open(ScriptedConnector(replies: []), savedThread: .init(id: "roomy", turns: queued(AgentThreadWire.maxTurns - 1)))
+        defer { roomy.close() }
+        #expect(roomy.agentChat.receiptRoomReason == nil)
+    }
+
     @Test func aLearningReceiptNeverLandsOnAQueuedRowSoRemovingItKeepsTheSpend() throws {
         var kept = AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 0), request: .init(text: "Keep the first invented beat."),
                              connector: "claude-code", model: "fixture", summary: "Kept it.", state: .kept)

@@ -1603,6 +1603,9 @@ import VoxClipMedia
 
     /// A paid learning request, recorded when it is sent as a purchase on the turn that offered the rule, else on the latest
     /// history row, never on a queued request (#112), so a reopened editor still counts it against this video's cap.
+    /// Why a priced action can't run: the chat has nowhere durable for its receipt (#112). Nil when it has.
+    var receiptRoomReason: String? { AgentTurns.hasReceiptRoom(editor.project) ? nil : AgentChatSession.chatFullReason }
+
     func recordLearningCharge(turnID: String, skill: String, usd: Decimal) {
         let receipt = AgentTurn.Event(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue,
                                       target: "Learning for \(skill)", at: Date())

@@ -162,6 +162,7 @@ import VoxClipCore
         guard let prepared = quote?.prepared, quote?.id == learning.id, let amount = prepared.maximumUSD else { return nil }
         guard let chat = app?.openChat(project: learning.projectId) else { return "Open the project this rule came from to approve it with an API key." }
         if !chat.learningKeyApproved(prepared.connectorID) { return AgentSkillDraft.keyApprovalReason }
+        if let full = chat.receiptRoomReason { return full }
         guard let left = chat.capLeft, left >= amount else { return "This request would exceed the video's cap." }
         return chat.isRunning ? "Wait until the running turn finishes." : nil
     }
