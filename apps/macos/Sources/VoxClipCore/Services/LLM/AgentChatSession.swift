@@ -221,6 +221,10 @@ import Foundation
     /// The turn paused on a question, if any. The question card answers it by this ID (#114 R2).
     public var pausedTurnID: String? { parked?.turnID }
 
+    /// The turn this session still runs or waits on: a restored snapshot keeps it, and any other running turn is stopped
+    /// (#114 round 7).
+    public var liveTurnID: String? { active ? activityTurnID : parked?.turnID }
+
     /// The aim of the request being checked or worked on: the queued request a preflight checks, the turn an answer
     /// resumes, or the running turn as its steers retarget it. Nil when nothing is in flight (#114 R8).
     public private(set) var workingAim: AgentAim?
@@ -881,11 +885,11 @@ import Foundation
         }
         try save(run.turn)
         if resumable { suspended = run }
-        setStatus(outcome)
-        // Recorded after the status: what the turn could publish over as it parks (#114 round 6).
+        // Recorded with the status, so whoever it tells sees the paused turn: what the turn parked over (#114 round 7).
         if case .question(let question) = outcome {
             parked = .init(turnID: run.turn.id, question: question, digest: ProjectFreshness.digest(project, excludingTurn: run.turn.id))
         }
+        setStatus(outcome)
     }
 
     @discardableResult

@@ -276,10 +276,14 @@ public enum AgentTurns {
         return next
     }
 
-    public static func recoveringAfterRelaunch(_ project: Project) -> Project {
+    /// A running turn with no live session behind it is stopped: on load, and when Undo or Redo restores a snapshot, which
+    /// never brings back a live turn. `liveTurnID` is the turn a session is still running, if any (#114 round 7).
+    public static func recoveringAfterRelaunch(_ project: Project, keeping liveTurnID: String? = nil) -> Project {
         var project = project
         guard var thread = project.agentThread else { return project }
-        for index in thread.turns.indices where thread.turns[index].state == .running { thread.turns[index].state = .stopped }
+        for index in thread.turns.indices where thread.turns[index].state == .running && thread.turns[index].id != liveTurnID {
+            thread.turns[index].state = .stopped
+        }
         project.agentThread = thread
         return project
     }

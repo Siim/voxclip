@@ -16,6 +16,7 @@ public sealed class AgentChatFreshnessTests
     {
         var vector = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "freshness-cases.json")))!;
         Assert.Equal(vector["stamps"]!.AsArray().Select(item => item!.GetValue<string>()).Order(StringComparer.Ordinal), ProjectFreshness.SaveStamps.Order(StringComparer.Ordinal));
+        Assert.Equal(vector["pausedTurnKeeps"]!.AsArray().Select(item => item!.GetValue<string>()).Order(StringComparer.Ordinal), ProjectFreshness.PausedTurnKeeps.Order(StringComparer.Ordinal));
         Assert.Equal(vector["unordered"]!.AsArray().Select(path => string.Join("/", path!.AsArray().Select(key => key!.GetValue<string>()))).ToHashSet(), ProjectFreshness.Unordered);
         var paused = vector["pausedTurn"]!.GetValue<string>();
         var cases = vector["cases"]!.AsArray();
@@ -45,6 +46,20 @@ public sealed class AgentChatFreshnessTests
             var project = ProjectSerialization.Deserialize(document.ToJsonString());
             Assert.True(entry["digest"]!.GetValue<string>() == ProjectFreshness.Digest(project, paused), entry["name"]!.GetValue<string>());
         }
+    }
+
+    /// <summary>A restored snapshot never brings back a live turn: a running turn is stopped unless a session still runs it.</summary>
+    [Fact]
+    public void ARestoredSnapshotKeepsOnlyTheLiveTurnRunning()
+    {
+        var vector = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "freshness-cases.json")))!;
+        var project = ProjectSerialization.Deserialize(vector["project"]!.ToJsonString());
+        var thread = project.AgentThread!;
+        var twoRunning = project with { AgentThread = thread with { Turns = [thread.Turns[0] with { State = VoxClip.Core.Domain.Editing.AgentTurnState.Running }, thread.Turns[1]] } };
+        Assert.Equal([VoxClip.Core.Domain.Editing.AgentTurnState.Stopped, VoxClip.Core.Domain.Editing.AgentTurnState.Running],
+            VoxClip.Core.Domain.Editing.AgentTurns.RecoveringAfterRelaunch(twoRunning, "t2").AgentThread!.Turns.Select(turn => turn.State));
+        Assert.All(VoxClip.Core.Domain.Editing.AgentTurns.RecoveringAfterRelaunch(twoRunning).AgentThread!.Turns,
+            turn => Assert.Equal(VoxClip.Core.Domain.Editing.AgentTurnState.Stopped, turn.State));
     }
 
     [Theory]

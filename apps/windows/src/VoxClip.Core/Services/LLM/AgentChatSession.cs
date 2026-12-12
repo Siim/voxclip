@@ -213,6 +213,10 @@ public sealed partial class AgentChatSession
     /// <summary>The turn paused on a question, if any. The question card answers it by this ID (#114 R2).</summary>
     public string? PausedTurnId => parked?.TurnId;
 
+    /// <summary>The turn this session still runs or waits on: a restored snapshot keeps it, and any other running turn is
+    /// stopped (#114 round 7).</summary>
+    public string? LiveTurnId => active ? activityTurnId : parked?.TurnId;
+
     /// <summary>The aim of the request being checked or worked on: the queued request a preflight checks, the turn an answer
     /// resumes, or the running turn as its steers retarget it. Null when nothing is in flight (#114 R8).</summary>
     public AgentAim? WorkingAim { get; private set; }
@@ -938,9 +942,9 @@ public sealed partial class AgentChatSession
         run.Turn = run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
         Save(run.Turn);
         if (resumable) suspended = run;
-        SetStatus(outcome);
-        // Recorded after the status: what the turn could publish over as it parks (#114 round 6).
+        // Recorded with the status, so whoever it tells sees the paused turn: what the turn parked over (#114 round 7).
         if (outcome is SessionStatus.Waiting question) parked = new(run.Turn.Id, question.Question, ProjectFreshness.Digest(Project, run.Turn.Id));
+        SetStatus(outcome);
     }
 
     private ClipProject? Save(AgentTurn turn, ClipProject? candidate = null, bool appliedProposal = false)

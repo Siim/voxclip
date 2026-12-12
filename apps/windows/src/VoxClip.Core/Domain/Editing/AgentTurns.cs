@@ -326,8 +326,11 @@ public static class AgentTurns
         return Finish(next, thread with { Turns = turns }, Decided(at, automatic));
     }
 
-    public static Project RecoveringAfterRelaunch(Project project) => project.AgentThread is { } thread
-        ? project with { AgentThread = thread with { Turns = thread.Turns.Select(turn => turn.State == AgentTurnState.Running
+    /// <summary>A running turn with no live session behind it is stopped: on load, and when Undo or Redo restores a snapshot,
+    /// which never brings back a live turn. <paramref name="liveTurnId"/> is the turn a session is still running, if any
+    /// (#114 round 7).</summary>
+    public static Project RecoveringAfterRelaunch(Project project, string? liveTurnId = null) => project.AgentThread is { } thread
+        ? project with { AgentThread = thread with { Turns = thread.Turns.Select(turn => turn.State == AgentTurnState.Running && turn.Id != liveTurnId
             ? turn with { State = AgentTurnState.Stopped } : turn).ToArray() } } : project;
 
     public static Project LogHandEdit(Project before, Project after, string undoName, string target, DateTimeOffset at)

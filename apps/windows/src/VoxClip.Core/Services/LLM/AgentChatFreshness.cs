@@ -9,13 +9,17 @@ using ClipProject = VoxClip.Core.Domain.Shared.Project;
 namespace VoxClip.Core.Services.LLM;
 
 /// <summary>What a turn paused on a question parked over: a hash of the whole project as the save writes it (#114 round 7).
-/// Any change anywhere starts the answer again; only the paused turn's own row is left out, because its question and answer
-/// change when the creator answers, and so are the stamps every save writes. The Mac hashes the same canonical text, so both
-/// apps agree on what changed (shared/fixtures/agent-chat/freshness-cases.json).</summary>
+/// Any change anywhere starts the answer again. Only the paused turn's own record is left out, because its question, answer
+/// and state change when the creator answers; its rows, events, offers and Keep mark stay in, so a decision on them counts.
+/// The stamps every save writes are left out too. The Mac hashes the same canonical text, so both apps agree on what changed
+/// (shared/fixtures/agent-chat/freshness-cases.json).</summary>
 internal static class ProjectFreshness
 {
     /// <summary>Top-level members every save stamps: when and by which app, never what the project holds.</summary>
     internal static readonly IReadOnlySet<string> SaveStamps = new HashSet<string>(StringComparer.Ordinal) { "modifiedAt", "savedBy" };
+
+    /// <summary>What stays of the paused turn: the decisions the creator can make on it while it waits.</summary>
+    internal static readonly IReadOnlySet<string> PausedTurnKeeps = new HashSet<string>(StringComparer.Ordinal) { "id", "changes", "events", "offers", "wasKept" };
 
     /// <summary>Arrays that hold a set: their order never changes the project.</summary>
     internal static readonly IReadOnlySet<string> Unordered = new HashSet<string>(StringComparer.Ordinal) { "edits/cutWordIds", "edits/cutPauseIds", "edits/keptPauseIds" };
@@ -26,7 +30,8 @@ internal static class ProjectFreshness
         CanonicalText(project, excludingTurn) is { } text ? Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text))) : null;
 
     /// <summary>The saved bytes read back as JSON and written again canonically: members sorted by their UTF-8 bytes, null
-    /// and empty members left out, set-like arrays sorted, numbers in one shortest form, and the paused turn's row removed.</summary>
+    /// and empty members left out, set-like arrays sorted, numbers in one shortest form, and the paused turn cut to its
+    /// decisions.</summary>
     internal static string? CanonicalText(ClipProject project, string? excludingTurn)
     {
         JsonNode? root;
@@ -45,7 +50,9 @@ internal static class ProjectFreshness
             {
                 var items = array.AsEnumerable();
                 if (path == "agentThread/turns" && turnId is not null)
-                    items = items.Where(item => !(item is JsonObject turn && turn["id"] is JsonValue id && id.GetValueKind() == JsonValueKind.String && id.GetValue<string>() == turnId));
+                    items = items.Select(item => item is JsonObject turn && turn["id"] is JsonValue id && id.GetValueKind() == JsonValueKind.String && id.GetValue<string>() == turnId
+                        ? new JsonObject(turn.Where(member => PausedTurnKeeps.Contains(member.Key)).Select(member => KeyValuePair.Create(member.Key, member.Value?.DeepClone())))
+                        : item);
                 var parts = items.Select(item => Canonical(item, path, turnId) ?? "null").ToList();
                 if (Unordered.Contains(path)) parts.Sort(Utf8Order);
                 return parts.Count == 0 ? null : "[" + string.Join(",", parts) + "]";

@@ -3,6 +3,13 @@
     "modifiedAt",
     "savedBy"
   ],
+  "pausedTurnKeeps": [
+    "changes",
+    "events",
+    "id",
+    "offers",
+    "wasKept"
+  ],
   "unordered": [
     [
       "edits",
@@ -437,17 +444,31 @@
       "same": true,
       "set": {},
       "remove": [],
-      "digest": "97e6fbdd468ab8eac217d2e9690e935b3fa41730412becaed9b9710d360c0c15"
+      "digest": "9413f5ac090f006d8915a692f32edf04513794aa684eaf5d76ff8bcac16ef2b0"
     },
     {
-      "name": "the paused turn's own question, state and steps",
+      "name": "the paused turn's own question, state and request",
       "same": true,
       "remove": [],
       "set": {
         "/agentThread/turns/1/summary": "You answered: the first one.",
-        "/agentThread/turns/1/state": "stopped"
+        "/agentThread/turns/1/state": "pending",
+        "/agentThread/turns/1/request/aim": {
+          "kind": "clip",
+          "clipId": "clip-main",
+          "seconds": 0.5
+        }
       },
-      "digest": "97e6fbdd468ab8eac217d2e9690e935b3fa41730412becaed9b9710d360c0c15"
+      "digest": "9413f5ac090f006d8915a692f32edf04513794aa684eaf5d76ff8bcac16ef2b0"
+    },
+    {
+      "name": "a Keep on the paused turn",
+      "same": false,
+      "remove": [],
+      "set": {
+        "/agentThread/turns/1/wasKept": true
+      },
+      "digest": "1d297af104b924515823d4dac6a11409c74ba09c524f50c783c4fcaed4ee65cf"
     },
     {
       "name": "a save's stamps",
@@ -458,7 +479,7 @@
         "/savedBy/platform": "windows",
         "/savedBy/version": "0.2.0"
       },
-      "digest": "97e6fbdd468ab8eac217d2e9690e935b3fa41730412becaed9b9710d360c0c15"
+      "digest": "9413f5ac090f006d8915a692f32edf04513794aa684eaf5d76ff8bcac16ef2b0"
     },
     {
       "name": "the same cuts in another order",
@@ -470,7 +491,7 @@
           "w2"
         ]
       },
-      "digest": "97e6fbdd468ab8eac217d2e9690e935b3fa41730412becaed9b9710d360c0c15"
+      "digest": "9413f5ac090f006d8915a692f32edf04513794aa684eaf5d76ff8bcac16ef2b0"
     },
     {
       "name": "the same corrections inserted in reverse",
@@ -482,7 +503,7 @@
           "r2.w1": "Report"
         }
       },
-      "digest": "97e6fbdd468ab8eac217d2e9690e935b3fa41730412becaed9b9710d360c0c15"
+      "digest": "9413f5ac090f006d8915a692f32edf04513794aa684eaf5d76ff8bcac16ef2b0"
     },
     {
       "name": "a post caption",
@@ -491,7 +512,7 @@
       "set": {
         "/share/captions/full": "Today we shipped it."
       },
-      "digest": "dc34d15473ce6032e8ae6a79f57712fe5c91a60404aeb6e13425aba694633373"
+      "digest": "ae03d03f85af7d69b67dc2f32c21cf85235a0d3d6f93360fcde2887880763fee"
     },
     {
       "name": "a kept partial turn",
@@ -501,7 +522,7 @@
         "/agentThread/turns/0/state": "partial",
         "/agentThread/turns/0/wasKept": true
       },
-      "digest": "b5c62f3312d6d82bbe92a97ec5dc49d49b2b17ac6f8c920e764720febc57e566"
+      "digest": "504a3fe11356b2955097aaeddfe3d2b9af1fe16e27675a9afdd2532b11617a17"
     },
     {
       "name": "another turn's decision time",
@@ -510,7 +531,7 @@
       "set": {
         "/agentThread/turns/0/changes/0/decidedAt": "2026-10-25T09:20:00.000Z"
       },
-      "digest": "636d25c70d14fddf1099e60ff216a093f7cf3d254b556d267136394991d0b43c"
+      "digest": "ba3b46b652bc8a6fe73d20ba3a197503da381c012d1c73b98ed8add295ccba6a"
     },
     {
       "name": "a cut",
@@ -521,7 +542,7 @@
           "r2.w2"
         ]
       },
-      "digest": "bf587c4da80c6f6486400c3808332b9eea04af1ad1f9ac1b2e2a2332c9f16e51"
+      "digest": "9814e823274d6a977b300c3381a58b17582bd8cdc270738bae007ebb3b7334ed"
     },
     {
       "name": "a recording note",
@@ -530,7 +551,7 @@
         "/notes/0"
       ],
       "set": {},
-      "digest": "3e6c7f4870212c9a3c8af6cab101c9247732331a31f5bb31199cdcae230c058c"
+      "digest": "7f8b726c855cd832b7a0f69c0297526f20f027730524a5d04625a1f081cf69b8"
     },
     {
       "name": "a transcript word",
@@ -539,7 +560,7 @@
       "set": {
         "/transcript/words/0/text": "Hullo"
       },
-      "digest": "f4d8949dddb4da872f0b74ce9a8adb7379a290b70901dfdcc430b6190b8a2cb4"
+      "digest": "98c2d2479cd50e59cc703f8915f5d8af7e977f0e0357f0412dfdbb46bcc5b4a2"
     },
     {
       "name": "a later turn",
@@ -568,7 +589,7 @@
           "events": []
         }
       },
-      "digest": "755d9bd571b7b4ab1ab68918c34734b61dfc8164dd87a3519449b0f385cc52d6"
+      "digest": "b8cdf3fd43011b187cd3ef3c3f1d5c97d41214e87186edb567889931b81eb96f"
     }
   ]
 }

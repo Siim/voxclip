@@ -21,6 +21,7 @@ import VoxClipTestSupport
     @Test func bothCoresHashTheSameCanonicalProject() throws {
         let vector = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/agent-chat/freshness-cases.json")) as? [String: Any])
         #expect(vector["stamps"] as? [String] == ProjectFreshness.saveStamps.sorted())
+        #expect(vector["pausedTurnKeeps"] as? [String] == ProjectFreshness.pausedTurnKeeps.sorted())
         let unordered = try #require(vector["unordered"] as? [[String]])
         #expect(Set(unordered) == ProjectFreshness.unordered)
         let paused = try #require(vector["pausedTurn"] as? String)
@@ -40,6 +41,17 @@ import VoxClipTestSupport
             let digest = ProjectFreshness.digest(project, excludingTurn: paused)
             #expect(digest == vectorCase["digest"] as? String, "\(name)")
         }
+    }
+
+    /// A restored snapshot never brings back a live turn: a running turn is stopped unless a session still runs it.
+    @Test func aRestoredSnapshotKeepsOnlyTheLiveTurnRunning() throws {
+        let vector = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/agent-chat/freshness-cases.json")) as? [String: Any])
+        let project = try ProjectJSON.decode(JSONSerialization.data(withJSONObject: try #require(vector["project"])))
+        var twoRunning = project
+        twoRunning.agentThread?.turns[0].state = .running
+        let kept = AgentTurns.recoveringAfterRelaunch(twoRunning, keeping: "t2")
+        #expect(kept.agentThread?.turns.map(\.state) == [.stopped, .running])
+        #expect(AgentTurns.recoveringAfterRelaunch(twoRunning).agentThread?.turns.map(\.state) == [.stopped, .stopped])
     }
 
     @Test func numbersTakeOneShortestForm() {

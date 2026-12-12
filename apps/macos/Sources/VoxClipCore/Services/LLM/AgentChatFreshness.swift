@@ -2,12 +2,15 @@ import CryptoKit
 import Foundation
 
 /// What a turn paused on a question parked over: a hash of the whole project as the save writes it (#114 round 7). Any
-/// change anywhere starts the answer again; only the paused turn's own row is left out, because its question and answer
-/// change when the creator answers, and so are the stamps every save writes. Windows hashes the same canonical text, so
-/// both apps agree on what changed (shared/fixtures/agent-chat/freshness-cases.json).
+/// change anywhere starts the answer again. Only the paused turn's own record is left out, because its question, answer and
+/// state change when the creator answers; its rows, events, offers and Keep mark stay in, so a decision on them counts.
+/// The stamps every save writes are left out too. Windows hashes the same canonical text, so both apps agree on what
+/// changed (shared/fixtures/agent-chat/freshness-cases.json).
 enum ProjectFreshness {
     /// Top-level members every save stamps: when and by which app, never what the project holds.
     static let saveStamps: Set<String> = ["modifiedAt", "savedBy"]
+    /// What stays of the paused turn: the decisions the creator can make on it while it waits.
+    static let pausedTurnKeeps: Set<String> = ["id", "changes", "events", "offers", "wasKept"]
     /// Arrays that hold a set: their order never changes the project.
     static let unordered: Set<[String]> = [["edits", "cutWordIds"], ["edits", "cutPauseIds"], ["edits", "keptPauseIds"]]
 
@@ -18,7 +21,7 @@ enum ProjectFreshness {
     }
 
     /// The saved bytes read back as JSON and written again canonically: members sorted by their UTF-8 bytes, null and empty
-    /// members left out, set-like arrays sorted, numbers in one shortest form, and the paused turn's row removed.
+    /// members left out, set-like arrays sorted, numbers in one shortest form, and the paused turn cut to its decisions.
     static func canonicalText(_ project: Project, excludingTurn turnID: String?) -> String? {
         guard let data = try? JSONProjectStore.encodeForSave(project),
               let value = try? ProjectJSON.decoder().decode(JSONValue.self, from: data) else { return nil }
@@ -34,7 +37,10 @@ enum ProjectFreshness {
         case .string(let text): return quoted(text)
         case .array(var items):
             if path == ["agentThread", "turns"], let turnID {
-                items.removeAll { if case .object(let turn) = $0, case .string(turnID)? = turn["id"] { true } else { false } }
+                items = items.map { item in
+                    guard case .object(let turn) = item, case .string(turnID)? = turn["id"] else { return item }
+                    return .object(turn.filter { pausedTurnKeeps.contains($0.key) })
+                }
             }
             var parts: [String] = items.map { canonical($0, path: path, turnID: turnID) ?? "null" }
             if unordered.contains(path) { parts.sort { $0.utf8.lexicographicallyPrecedes($1.utf8) } }
