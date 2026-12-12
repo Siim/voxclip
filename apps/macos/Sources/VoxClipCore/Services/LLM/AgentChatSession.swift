@@ -83,7 +83,7 @@ import Foundation
     public var onPicturesCapped: (@MainActor () -> Void)?
     /// The most marked pictures one request carries (ADR-R48).
     public static let maxMarkPictures = 3
-    public let model: String
+    private let model: String
     private let effort: Effort
     private let stepBudget: Int
     private let defaultMode: AgentThread.Mode
@@ -160,19 +160,30 @@ import Foundation
         project = live
     }
 
-    public func send(_ request: AgentTurn.Request, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async {
-        guard !Task.isCancelled else { return }
+    /// Sends `request`, or refuses it and hands it back unaccepted: a local server with no model selected can't chat.
+    /// That refusal is about this one request, so it leaves the session's status alone; the composer never offers Send in
+    /// that state, and this is only its backstop.
+    @discardableResult
+    public func send(_ request: AgentTurn.Request, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async -> AgentTurn.Request? {
+        guard !Task.isCancelled else { return nil }
+        if Self.needsModel(connector.id, model: model) { return request }
         if !active, case .question = status {
             if startsNewTurn || request.skill != nil || request.styleKit != nil {
-                guard stopWaitingTurn() else { return }
+                guard stopWaitingTurn() else { return nil }
             } else if suspended != nil {
                 await resume(with: request)
-                return
+                return nil
             }
         }
         queue.append((request, startsNewTurn))
         onAccepted()
         await drain()
+        return nil
+    }
+
+    /// Ollama and LM Studio have no default model: chat with one needs a selected model, whatever the server reports.
+    public static func needsModel(_ id: ConnectorID, model: String) -> Bool {
+        id.isLocalServer && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func stopWaitingTurn() -> Bool {
@@ -532,23 +543,11 @@ import Foundation
         connector.id == id && keyApprovedThreads.contains(threadID)
     }
 
-    /// What agent chat can do with a connector in `status` and the selected `model`. Preflight and the chat composer both
-    /// read it, so a send the session would refuse is disabled before the draft leaves the composer.
-    /// A ready local server with no model selected reads as `.noModels` ("Choose a model for …").
-    public static func chatAvailability(_ status: ConnectorStatus, connector id: ConnectorID, model: String) -> ConnectorStatus {
-        status == .ready && needsModel(id, model: model) ? .noModels : status
-    }
-
-    /// Ollama and LM Studio have no default model: chat with one needs a selected model, whatever the server reports.
-    public static func needsModel(_ id: ConnectorID, model: String) -> Bool {
-        id.isLocalServer && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     private func preflight() async -> Status? {
         guard [.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains(connector.id) else {
             return .unavailable(.unavailable(reason: "This connector isn't available for agent chat."))
         }
-        let availability = Self.chatAvailability(await connector.status(), connector: connector.id, model: model)
+        let availability = await connector.status()
         guard availability == .ready else { return .unavailable(availability) }
         if connector.id.isLocalServer { return nil }
         let signIn: CLISignIn

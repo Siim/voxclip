@@ -46,21 +46,47 @@ struct AgentChatLocalServerTests {
     }
 
     @Test(arguments: [(ConnectorID.ollama, ""), (.lmstudio, " ")])
-    func readyLocalServerWithNoSelectedModelRefusesBeforeAnyChatRequest(_ id: ConnectorID, model: String) async throws {
-        let harness = try HTTPHarness(id, replies: Self.readyStatus(id), key: nil)
+    func localServerWithNoSelectedModelRefusesTheRequestBeforeAnyChatRequest(_ id: ConnectorID, model: String) async throws {
+        let harness = try HTTPHarness(id, replies: [], key: nil)
         defer { harness.finish() }
         let session = try AgentChatSession(project: Self.syntheticProject(), shared: SharedResources.locate(),
                                            connector: harness.connector, model: model)
+        let request = AgentTurn.Request(text: "Tighten the opening")
+        var accepted = false
 
-        await session.send(.init(text: "Tighten the opening"))
+        let refused = await session.send(request) { accepted = true }
 
-        #expect(session.status == .unavailable(.noModels))
+        #expect(refused == request)
+        #expect(!accepted)
+        #expect(session.status == .idle)
         #expect(session.project.agentThread?.turns.isEmpty ?? true)
-        #expect(!HTTPStubProtocol.requests.contains { $0.request.httpMethod == "POST" && $0.request.url?.path.contains("chat") == true })
-        #expect(AgentChatSession.chatAvailability(.ready, connector: id, model: model) == .noModels)
-        #expect(AgentChatSession.chatAvailability(.ready, connector: id, model: "local-chat") == .ready)
-        #expect(AgentChatSession.chatAvailability(.notRunning(url: "http://127.0.0.1:1234"), connector: id, model: model)
-                == .notRunning(url: "http://127.0.0.1:1234"))
+        #expect(HTTPStubProtocol.requests.isEmpty)
+        #expect(AgentChatSession.needsModel(id, model: model))
+        #expect(!AgentChatSession.needsModel(id, model: "local-chat"))
+        #expect(!AgentChatSession.needsModel(.anthropic, model: model))
+    }
+
+    @Test(arguments: [ConnectorID.ollama, .lmstudio])
+    func choosingAModelAfterABlankModelRefusalSendsTheNextRequest(_ id: ConnectorID) async throws {
+        let say = "Trimmed the opening pause."
+        let reply = #"{"say":"\#(say)","calls":[],"done":true}"#
+        let harness = try HTTPHarness(id, replies: Self.readyToSend(id) + [HTTPFixtures.success(id, text: reply)], key: nil)
+        defer { harness.finish() }
+        let request = AgentTurn.Request(text: "Tighten the opening")
+        let blank = try AgentChatSession(project: Self.syntheticProject(), shared: SharedResources.locate(),
+                                         connector: harness.connector, model: "")
+        _ = await blank.send(request)
+        #expect(blank.status == .idle)
+        #expect(HTTPStubProtocol.requests.isEmpty)
+
+        // Choosing a model gives the app a session for it; the refusal left nothing behind to clear.
+        let chosen = try AgentChatSession(project: blank.project, shared: SharedResources.locate(),
+                                          connector: harness.connector, model: "local-chat")
+        await chosen.send(request)
+
+        #expect(chosen.status == .finished)
+        #expect(chosen.project.agentThread?.turns.last?.summary.contains(say) == true)
+        #expect(HTTPStubProtocol.requests.last?.request.url?.path.hasSuffix(id == .ollama ? "/api/chat" : "/chat/completions") == true)
     }
 
     @Test(arguments: [ConnectorID.anthropic, .openai])
@@ -81,16 +107,12 @@ struct AgentChatLocalServerTests {
         #expect(HTTPStubProtocol.requests.count == 1)
     }
 
-    /// The replies a ready local server gives its status check: one listed chat model.
-    static func readyStatus(_ id: ConnectorID) throws -> [HTTPReply] {
+    /// The replies a ready local server gives its status check (one listed chat model), then the model details a send
+    /// reads first (LM Studio reads them at send time).
+    static func readyToSend(_ id: ConnectorID) throws -> [HTTPReply] {
         id == .ollama
             ? [.json(#"{"version":"test"}"#), .json(#"{"models":[{"name":"local-chat"}]}"#)] + (try HTTPFixtures.localDetails(.ollama))
-            : [.json(#"{"data":[{"id":"local-chat"}]}"#), .json(#"{"data":[{"id":"local-chat"}]}"#)]
-    }
-
-    /// The status check, then the model details a send reads first (LM Studio reads them at send time).
-    static func readyToSend(_ id: ConnectorID) throws -> [HTTPReply] {
-        try readyStatus(id) + (id == .lmstudio ? HTTPFixtures.localDetails(.lmstudio) : [])
+            : [.json(#"{"data":[{"id":"local-chat"}]}"#), .json(#"{"data":[{"id":"local-chat"}]}"#)] + (try HTTPFixtures.localDetails(.lmstudio))
     }
 
     static func syntheticProject() throws -> Project {
