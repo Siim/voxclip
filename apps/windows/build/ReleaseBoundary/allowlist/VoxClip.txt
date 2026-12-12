@@ -4443,7 +4443,6 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field internal MarkCutNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal PictureUnavailableNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal PicturesCappedNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal PurchaseCapRefusalCopy
-member VoxClip.App.ViewModels.AgentChatViewModel :: field internal RunningEditReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private Announced
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private ChangeComposerRequested
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private ChangePreviewEnded
@@ -4474,6 +4473,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private changeCard
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private changePreview
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private changePreviewAlternateId
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatVisible
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private checkingAim
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chosenMode
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private cliUsesApiKey
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private clockProject
@@ -4648,6 +4648,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SetNotice(st
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ShowsAfter(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal StepReview(int)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Stop()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal StopPausedTurn()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal StopQuestion()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal StyleKitAccessibilityName(VoxClip.Core.Domain.Clips.StyleKit)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal StyleKitMatches(string)
@@ -4806,7 +4807,6 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private LiveClipCard(
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadShapeIdeas()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadSkills()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadStepLabels(string)
-member VoxClip.App.ViewModels.AgentChatViewModel :: method private NotSent(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private OpenDraftAsync(VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared,bool,System.Threading.CancellationToken,VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Parts(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private PicturesCapped()
@@ -4820,6 +4820,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private SameProjectIg
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Seconds(System.TimeSpan)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SessionChanged()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShapeReason(VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdeas,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShowNotice(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShownRect(VoxClip.Core.Domain.Effects.ClipEffect,double)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SkillDraftRow(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SkillReasonFor(VoxClip.Core.Domain.Editing.AgentTurn)
