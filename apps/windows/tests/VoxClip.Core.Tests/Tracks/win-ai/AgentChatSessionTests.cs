@@ -607,43 +607,81 @@ public sealed class AgentChatSessionTests
         Assert.Equal(1, cuts);
     }
 
+    /// <summary>Replays the shared stale-build vector (#112, Q6): one rule decides whether a build goes out, rebuilds or is
+    /// refused.</summary>
     [Fact]
-    public async Task ABuildTheProjectKeepsChangingUnderIsRefusedNotSentStale()
+    public void EverySharedStaleBuildCaseDecides()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/stale-build.json"))!;
+        Assert.Equal(AgentStaleBuild.MaxBuilds, vector["maxBuilds"]!.GetValue<int>());
+        var cases = vector["cases"]!.AsArray();
+        Assert.True(cases.Count >= 6);
+        foreach (var testCase in cases)
+        {
+            var attempts = testCase!["attempts"]!.AsArray().Select(item => new AgentStaleBuild.Attempt(item!["number"]!.GetValue<int>(),
+                item["before"]!.GetValue<long>(), item["built"]!.GetValue<long>(), item["dispatched"]?.GetValue<long>())).ToArray();
+            Assert.True(string.Equals(AgentStaleBuild.Decide(attempts).ToString(), testCase["expect"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase),
+                testCase["name"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
+    public async Task ABuildTheProjectKeepsChangingUnderNeverGoesOutStale()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
         var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
         var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var startWordId = fixture["cut"]!["startWordId"]!.GetValue<string>();
+        AgentChatSession? live = null;
+        var stale = new List<string>();
         var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
         {
-            (_, model, _) => Task.FromResult(Completion(Reply("Which part should I blur?"), model)),
-        }) { SupportsImages = true };
-        var session = SyntheticSession(connector);
-        var basis = session.Project;
-        var renamed = basis with { Edits = basis.Edits with { Clips = basis.Edits.Clips.Select(clip => clip.Id == clipId
-            ? clip with { Title = (clip.Title ?? "") + " (saved)" } : clip).ToArray() } };
-        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(new("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180));
-        // Other clips' saves keep landing before and through every build of the marked request.
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
-        var updates = 0;
-        var churn = Task.Run(async () =>
-        {
-            var flip = false;
-            while (!stop.IsCancellationRequested)
+            (sent, model, _) =>
             {
-                session.UpdateProject(flip ? renamed : basis);
-                flip = !flip;
-                Interlocked.Increment(ref updates);
-                await Task.Yield();
-            }
-        }, Cancellation);
-        while (Volatile.Read(ref updates) < 10) await Task.Delay(1, Cancellation);
+                // Handed over under the session's lock, so the project read here is the one at dispatch.
+                var title = live!.Project.Edits.Clips.Single(clip => clip.Id == clipId).Title ?? "";
+                if (!sent.Instruction.Contains(title, StringComparison.Ordinal)) lock (stale) stale.Add(title);
+                return Task.FromResult(Completion(Reply("Which part should I blur?"), model));
+            },
+        }) { SupportsImages = true };
+        var session = live = SyntheticSession(connector);
+        static VoxClip.Core.Domain.Shared.Project Edit(VoxClip.Core.Domain.Shared.Project project, string clipId, Func<ClipRange, ClipRange> change) =>
+            project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId ? change(clip) : clip).ToArray() } };
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
+        Task? churn = null;
+        // Once the turn is admitted, the marked frame is cut before any build; then other saves keep landing until it ends,
+        // each changing only the clip's title, so the admission row stays. How many land in a build is up to the scheduler;
+        // the assertions below hold whatever it is.
+        session.MarkedFrame = (_, _) =>
+        {
+            session.UpdateProject(Edit(session.Project, clipId, clip => clip with { StartWordId = startWordId }));
+            churn = Task.Run(async () =>
+            {
+                var flip = false;
+                while (!stop.IsCancellationRequested)
+                {
+                    session.UpdateProject(Edit(session.Project, clipId, clip => clip with { Title = flip ? "Churn A" : "Churn B" }));
+                    flip = !flip;
+                    await Task.Yield();
+                }
+            }, Cancellation);
+            return Task.FromResult<LlmImage?>(new("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180));
+        };
 
         await session.SendAsync(request, Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
         stop.Cancel();
-        await churn.WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
-        // Nothing goes out from a project that never held still: the request is refused with the mark reason.
-        Assert.Empty(connector.Requests);
-        Assert.Equal(new AgentChatSession.SessionStatus.Failed(AgentChatSession.MarkCutReason), session.Status);
+        if (churn is not null) await churn.WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        // The outcome is one send built from the project at dispatch, or the Q6 refusal with nothing sent.
+        Assert.True(connector.Requests.Count <= 1);
+        Assert.Empty(stale);
+        if (connector.Requests.Count == 1)
+        {
+            // Built after the frame was cut, never from the stale project: no marked picture goes.
+            Assert.True(connector.Requests[0].Images is null or { Count: 0 });
+            Assert.NotEqual(new AgentChatSession.SessionStatus.Failed(AgentChatSession.MarkCutReason), session.Status);
+        }
+        else Assert.Equal(new AgentChatSession.SessionStatus.Failed(AgentChatSession.MarkCutReason), session.Status);
+        Assert.Contains(session.Project.AgentThread!.Turns, turn => turn.Request.Text == request.Text);
     }
 
     [Fact]

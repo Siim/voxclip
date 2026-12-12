@@ -1,0 +1,33 @@
+{
+  "$comment": "Whether a request built while the project may be changing goes out (#112, Q6). Both Cores decide with one pure function the session calls after each build. Each attempt records its number and the project revision when its build started ('before') and finished ('built'), and, when the hand-off to the connector found the project moved after the build, the revision then ('dispatched'). A request goes out only from a build the project held still through; any change, including one only after the build, rebuilds it; the change on the fourth build refuses it, and nothing is sent. 'expect' is the decision after the last attempt: send, rebuild or refuse.",
+  "maxBuilds": 4,
+  "cases": [
+    { "name": "a build the project held still through sends on the first attempt", "attempts": [{ "number": 1, "before": 7, "built": 7 }], "expect": "send" },
+    { "name": "one change rebuilds", "attempts": [{ "number": 1, "before": 7, "built": 8 }], "expect": "rebuild" },
+    {
+      "name": "changes on attempts 1 to 3, then a still build sends on attempt 4",
+      "attempts": [
+        { "number": 1, "before": 7, "built": 8 }, { "number": 2, "before": 8, "built": 9 },
+        { "number": 3, "before": 9, "built": 11 }, { "number": 4, "before": 11, "built": 11 }
+      ],
+      "expect": "send"
+    },
+    {
+      "name": "four changes refuse",
+      "attempts": [
+        { "number": 1, "before": 7, "built": 8 }, { "number": 2, "before": 8, "built": 9 },
+        { "number": 3, "before": 9, "built": 10 }, { "number": 4, "before": 10, "built": 12 }
+      ],
+      "expect": "refuse"
+    },
+    { "name": "a change only after the build counts", "attempts": [{ "number": 1, "before": 7, "built": 7, "dispatched": 8 }], "expect": "rebuild" },
+    {
+      "name": "a change after the fourth build refuses",
+      "attempts": [
+        { "number": 1, "before": 7, "built": 8 }, { "number": 2, "before": 8, "built": 9 },
+        { "number": 3, "before": 9, "built": 10 }, { "number": 4, "before": 10, "built": 10, "dispatched": 11 }
+      ],
+      "expect": "refuse"
+    }
+  ]
+}

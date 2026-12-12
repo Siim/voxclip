@@ -462,27 +462,47 @@ import VoxClipTestSupport
         #expect(cuts == 1)
     }
 
-    @Test func aBuildTheProjectKeepsChangingUnderIsRefusedNotSentStale() async throws {
+    /// Replays the shared stale-build vector (#112, Q6): one rule decides whether a build goes out, rebuilds or is refused.
+    @Test func everySharedStaleBuildCaseDecides() throws {
+        struct Attempt: Decodable { let number: Int; let before: UInt64; let built: UInt64; let dispatched: UInt64? }
+        struct Case: Decodable { let name: String; let attempts: [Attempt]; let expect: String }
+        struct Vector: Decodable { let maxBuilds: Int; let cases: [Case] }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/agent-chat/stale-build.json")
+        #expect(vector.maxBuilds == AgentStaleBuild.maxBuilds)
+        #expect(vector.cases.count >= 6)
+        for testCase in vector.cases {
+            let attempts = testCase.attempts.map {
+                AgentStaleBuild.Attempt(number: $0.number, before: $0.before, built: $0.built, dispatched: $0.dispatched)
+            }
+            #expect(AgentStaleBuild.decide(attempts).rawValue == testCase.expect, "\(testCase.name)")
+        }
+    }
+
+    @Test func aBuildTheProjectKeepsChangingUnderNeverGoesOutStale() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let connector = ScriptedConnector(replies: [reply("Which part should I blur?")])
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector)
-        var trimmed = session.project
-        let index = try #require(trimmed.edits.clips.firstIndex { $0.id == replay.cut.clipId })
-        trimmed.edits.clips[index].startWordId = replay.cut.startWordId
-        var renamed = trimmed
-        renamed.edits.clips[index].title = (renamed.edits.clips[index].title ?? "") + " (saved)"
+        let index = try #require(session.project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
         let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
-        // The frame passes its check; then the marked frame is cut and other saves keep landing through every build.
+        // Once the turn is admitted, the marked frame is cut before any build; then other saves keep landing for as long as
+        // the turn runs, each on the current project, so the admission row stays. How many land in a build is up to the
+        // scheduler; the assertions below hold whatever it is.
         var churn: Task<Void, Never>?
         session.markedFrame = { [weak session] _ in
-            churn = Task { @MainActor in
+            guard let session else { return image }
+            var cut = session.project
+            cut.edits.clips[index].startWordId = replay.cut.startWordId
+            session.updateProject(cut)
+            churn = Task { @MainActor [weak session] in
                 var flip = false
                 for _ in 0..<5_000 {
                     guard let session, session.isRunning else { return }
-                    session.updateProject(flip ? renamed : trimmed)
+                    var next = session.project
+                    next.edits.clips[index].title = flip ? "Churn A" : "Churn B"
+                    session.updateProject(next)
                     flip.toggle()
                     await Task.yield()
                 }
@@ -492,9 +512,17 @@ import VoxClipTestSupport
 
         await session.send(replay.request)
         await churn?.value
-        // Nothing goes out from a project that never held still: the request is refused with the mark reason.
-        #expect(await connector.requests.isEmpty)
-        #expect(session.status == .failed(AgentChatSession.markCutReason))
+        // The outcome is one send from a build the project held still through, or the Q6 refusal with nothing sent.
+        let sent = await connector.requests
+        #expect(sent.count <= 1)
+        if let request = sent.first {
+            // Built after the frame was cut, never from the stale project: no marked picture goes.
+            #expect(request.images.isEmpty)
+            #expect(session.status != .failed(AgentChatSession.markCutReason))
+        } else {
+            #expect(session.status == .failed(AgentChatSession.markCutReason))
+        }
+        #expect(session.project.agentThread?.turns.contains { $0.request.text == replay.request.text } == true)
     }
 
     @Test func markWhoseFrameWasCutIsDroppedAndNoImageGoesOut() async throws {

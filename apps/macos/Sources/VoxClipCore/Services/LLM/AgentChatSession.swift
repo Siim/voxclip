@@ -1695,17 +1695,20 @@ import Foundation
     /// project; it goes out only as built from the revision it was checked against.
     private func checkedRequest(_ live: LiveRun, pictures: inout [(aim: AgentAim, image: LLMImage)]) async throws -> LLMRequest {
         var request: LLMRequest
-        var attempts = 0
+        var attempts: [AgentStaleBuild.Attempt] = []
         // Whether it went to build with a mark: a recheck can drop a mark whose frame was cut.
         let carriesMarks: Bool = !pictures.isEmpty || !live.run.outgoingMarks.isEmpty || !live.run.sentMarks.isEmpty
-        while true {
+        building: while true {
             let revision = projectRevision
             recheckMarks(&live.run, pictures: &pictures)
             request = await makeRequest(live.run)
-            if projectRevision == revision { break }
-            attempts += 1
-            // Still changing after the last allowed rebuild (other turns saving): refused, never sent from a stale project.
-            if attempts == 4 { throw StaleBuild(carriesMarks: carriesMarks) }
+            attempts.append(.init(number: attempts.count + 1, before: revision, built: projectRevision))
+            // The shared rule decides: a still build goes out, a change rebuilds, the last allowed change refuses (Q6).
+            switch AgentStaleBuild.decide(attempts) {
+            case .send: break building
+            case .rebuild: continue building
+            case .refuse: throw StaleBuild(carriesMarks: carriesMarks)
+            }
         }
         if !pictures.isEmpty { request.images = pictures.map(\.image) }
         return request
