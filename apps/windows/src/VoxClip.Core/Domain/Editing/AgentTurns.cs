@@ -178,6 +178,18 @@ public static class AgentTurns
 
     /// <summary>Records a turn checkpoint. Retention never evicts or prunes a <paramref name="pinned"/> row, as a turn that is
     /// resuming.</summary>
+    /// <summary>A resumed turn's row as it goes out again (#112): its new state and stamp replace the saved row through the
+    /// same bounded pass as a recorded turn, so a row the thread can't hold is refused and the saved checkpoint stays.</summary>
+    public static Project Resume(AgentTurn turn, Project project, IReadOnlySet<string>? pinned = null)
+    {
+        if (project.AgentThread is not { } thread) throw new AgentTurnException(AgentTurnError.NotPending);
+        var turns = thread.Turns.ToArray();
+        var index = Array.FindIndex(turns, existing => existing.Id == turn.Id);
+        if (index < 0) throw new AgentTurnException(AgentTurnError.NotPending);
+        turns[index] = turn;
+        return Finish(project, thread with { Turns = turns }, pinned: pinned);
+    }
+
     public static Project Record(AgentTurn turn, Project project, string threadId, IReadOnlySet<string>? pinned = null)
     {
         var thread = project.AgentThread ?? new(threadId, AgentMode.Propose, []);

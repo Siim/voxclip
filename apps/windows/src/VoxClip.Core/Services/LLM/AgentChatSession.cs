@@ -177,7 +177,22 @@ public sealed partial class AgentChatSession : IDisposable
     public AgentChatBinding? LastBinding { get { lock (gate) return lastBinding; } }
 
     /// <summary>Whether the thread allowed metered billing for the binding approval checks read.</summary>
-    private bool KeyApprovedLocked => keyApprovedBindings.Contains(ApprovalKeyLocked(lastBinding?.Key ?? ""));
+    /// <summary>The busy period's own binding is what its requests run on.</summary>
+    private bool KeyApprovedLocked => binding is { } pinned && IsApprovedLocked(pinned);
+
+    private bool IsApprovedLocked(AgentChatBinding approved) => keyApprovedBindings.Contains(ApprovalKeyLocked(approved.Key));
+
+    /// <summary>Spending approval (#112), its one owner: whether this thread allowed metered billing for this binding. The
+    /// chat's checks pass the pinned binding; the app passes the binding it shows for a learning or a skill draft.</summary>
+    public bool IsApproved(AgentChatBinding approved) { lock (gate) return IsApprovedLocked(approved); }
+
+    public bool HasKeyApproval(ConnectorId id)
+    {
+        lock (gate) return connector.Id == id && KeyApprovedLocked;
+    }
+
+    /// <summary>The pinned connector while busy (#112), for a request the app sends on the busy period's agent.</summary>
+    public ILlmConnector? PinnedConnector { get { lock (gate) return IsBusyLocked && binding is not null ? connector : null; } }
 
     private string ApprovalKeyLocked(string bindingKey) => ThreadIdLocked + "\n" + bindingKey;
 
@@ -1430,18 +1445,29 @@ public sealed partial class AgentChatSession : IDisposable
                         entryCancellations.Remove(entry.Id);
                         refusedRequests.Add(new(resuming.Run.Turn.Request, StaleResumeReason));
                     }
+                    else if (!AdmitResumeLocked(entry.Id, resuming, turns[idx] with
+                             {
+                                 // A resume on another agent names it on its row as it goes out (#112).
+                                 State = AgentTurnState.Running, Connector = LlmCatalog.WireId(connector.Id), Model = model,
+                             }))
+                    {
+                        // The row can't hold the new stamp: the resume is refused and handed back before anything is sent,
+                        // and its last valid checkpoint stays.
+                        staleResume = true;
+                        if (approvalNeeded is null && !awaitingResume)
+                            fallbackNext = scheduler.Stop(entry.Id);
+                        else
+                            scheduler.StopWithoutScheduling(entry.Id);
+                        entryCancellations.Remove(entry.Id);
+                        refusedRequests.Add(new(resuming.PendingAnswer ?? resuming.Run.Turn.Request, ChatFullReason));
+                        refusedRequests.AddRange(resuming.Run.PendingSteering.Select(steer => new RefusedRequest(steer, ChatFullReason)));
+                        resuming.Run.PendingSteering.Clear();
+                    }
                     else
                     {
                         resuming.Stopping = false;
                         resuming.RunCancellation = cts;
-                        // A resume on another agent names it on its row as it goes out (#112).
-                        resuming.Run.Turn = turns[idx] with
-                        {
-                            State = AgentTurnState.Running, Connector = LlmCatalog.WireId(connector.Id), Model = model,
-                        };
-                        turns[idx] = resuming.Run.Turn;
-                        project = project with { AgentThread = project.AgentThread! with { Turns = turns } };
-                        projectRevision++;
+                        resuming.Run.Turn = project.AgentThread!.Turns.First(item => item.Id == resuming.Run.Turn.Id);
                         // The answer goes out first, ahead of anything steered in meanwhile.
                         if (resuming.PendingAnswer is { } answer) resuming.Run.PendingSteering.Insert(0, answer);
                         resuming.PendingAnswer = null;
@@ -2266,6 +2292,18 @@ public sealed partial class AgentChatSession : IDisposable
     /// sent, on both the step loop and the CLI session, so two requests can't claim the same last free row (#112). A promoted
     /// row keeps what its saved queued row holds. A transition that can't be saved never sends: false for any save failure.
     /// A run that ends without a saved terminal state settles its row again.</summary>
+    /// <summary>A resume's stamped row, through the same bounded pass as a fresh turn's, with the row pinned while it is
+    /// saved (#112).</summary>
+    private bool AdmitResumeLocked(string requestId, LiveRun resuming, AgentTurn stamped)
+    {
+        resumingRuns[requestId] = resuming;
+        try { project = AgentTurns.Resume(stamped, project, PinnedTurnIdsLocked); }
+        catch (Exception) { return false; }
+        finally { resumingRuns.Remove(requestId); }
+        projectRevision++;
+        return true;
+    }
+
     private bool AdmitRowLocked(AgentTurn turn)
     {
         if (project.AgentThread?.Turns.FirstOrDefault(existing => existing.Id == turn.Id) is { } current)
@@ -2364,10 +2402,6 @@ public sealed partial class AgentChatSession : IDisposable
     private AgentMode ModeLocked => project.AgentThread?.Mode ?? defaultMode;
     private string ThreadIdLocked => project.AgentThread?.Id ?? $"agent-{project.Id}";
 
-    public bool HasKeyApproval(ConnectorId id)
-    {
-        lock (gate) return connector.Id == id && KeyApprovedLocked;
-    }
 
     private string? OpenClipId { get { lock (gate) return OpenClipIdLocked; } }
     private string? OpenClipIdLocked => LiveContext.ClipId ?? project.Edits.Clips.FirstOrDefault(clip => clip.Selected)?.Id;

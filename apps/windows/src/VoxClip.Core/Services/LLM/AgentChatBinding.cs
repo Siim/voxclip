@@ -5,7 +5,8 @@ namespace VoxClip.Core.Services.LLM;
 /// <summary>
 /// The connector a chat's busy period runs on (#112). The app's provider returns it at the idle → busy edge, and the
 /// session pins it until it is idle again, so nothing in that busy period goes anywhere else. Two bindings are equal when
-/// they name the same connector, model, CLI path, base URL, effort, estimate, billing and default mode.
+/// they name the same connector, model, CLI path, base URL, effort, estimate, billing and default mode. Billing is a label
+/// from sign-in detection, which can update later, so it isn't part of the key.
 /// </summary>
 /// <param name="ConnectorId">The connector the busy period runs on.</param>
 /// <param name="Model">The model it asks for.</param>
@@ -22,7 +23,7 @@ public sealed record AgentChatBinding(ConnectorId ConnectorId, string Model, str
     /// <summary>The binding's identity: what key approval is kept under, and what Allow and Run on carry.</summary>
     public string Key =>
         string.Join('\n', ConnectorId.ToString(), Model, CliPath, BaseUrl, Effort.ToString(),
-            EstimatedUSD is { } estimate ? $"{estimate.Minimum}-{estimate.Maximum}" : "", Billing, DefaultMode.ToString());
+            EstimatedUSD is { } estimate ? $"{estimate.Minimum}-{estimate.Maximum}" : "", DefaultMode.ToString());
 }
 
 /// <summary>

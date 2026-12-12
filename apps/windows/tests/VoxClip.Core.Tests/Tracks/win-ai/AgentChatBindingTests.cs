@@ -157,6 +157,42 @@ public sealed class AgentChatBindingTests
     }
 
     [Fact]
+    public async Task AResumeWhoseNewStampWouldNotFitIsRefusedAndKeepsItsCheckpoint()
+    {
+        var reading = new JsonObject { ["say"] = "Reading the clip.", ["calls"] = new JsonArray(), ["done"] = false };
+        var a = new ScriptedConnector([reading]);
+        var b = new ScriptedConnector([Done()], ConnectorId.Codex);
+        var choice = new Choice(Bound(a, "model-a"));
+        var clips = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(clips["project"]!.GetValue<string>()));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, () => choice.Current, stepBudget: 1);
+        await session.SendAsync(Ask("Tighten clip one", clips["clip1"]!.GetValue<string>()), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        var thread = session.Project.AgentThread!;
+        var turns = thread.Turns.ToArray();
+        var index = Array.FindIndex(turns, turn => turn.Request.Text == "Tighten clip one");
+        Assert.True(index >= 0);
+        // The thread fills to a few bytes under its limit: the row fits as it is, a longer model name on it doesn't.
+        turns[index] = turns[index] with { Steps = [new AgentStep("read_clip", true, "Read clip one", 5)] };
+        var padding = new string('a', AgentThreadWire.MaxBytes - 8 - AgentThreadWire.Size(thread with { Turns = turns }));
+        turns[index] = turns[index] with { Steps = [new AgentStep("read_clip", true, "Read clip one" + padding, 5)] };
+        thread = thread with { Turns = turns };
+        Assert.Equal(AgentThreadWire.MaxBytes - 8, AgentThreadWire.Size(thread));
+        session.UpdateProject(session.Project with { AgentThread = thread });
+        var saved = turns[index];
+
+        // The resume runs on a new agent whose stamp can't fit (#112): it's refused before anything is sent and handed back,
+        // and the row keeps its last valid checkpoint.
+        choice.Current = Bound(b, "model-b" + new string('x', 32));
+        await session.ResumeAsync(ct: Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        Assert.Empty(b.Requests);
+        Assert.Equal(saved, session.Project.AgentThread!.Turns.First(turn => turn.Id == saved.Id));
+        Assert.Equal([AgentChatSession.ChatFullReason], session.TakeRefusedRequests().Select(item => item.Reason));
+        Assert.False(session.IsBusy);
+    }
+
+    [Fact]
     public async Task EveryStartInABusyPeriodRunsOnTheBindingItBeganWith()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

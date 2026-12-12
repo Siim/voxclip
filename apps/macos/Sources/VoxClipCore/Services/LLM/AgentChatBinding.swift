@@ -2,7 +2,8 @@ import Foundation
 
 /// The connector a chat's busy period runs on (#112). The app's provider returns it at the idle → busy edge, and the
 /// session pins it until it is idle again, so nothing in that busy period goes anywhere else. Two bindings are equal when
-/// they name the same connector, model, CLI path, base URL, effort, estimate, billing and default mode.
+/// they name the same connector, model, CLI path, base URL, effort, estimate, billing and default mode. Billing is a label
+/// from sign-in detection, which can update later, so it isn't part of the key.
 public struct AgentChatBinding: Equatable, Sendable {
     public var connectorID: ConnectorID
     public var model: String
@@ -28,7 +29,7 @@ public struct AgentChatBinding: Equatable, Sendable {
     /// The binding's identity: what key approval is kept under, and what Allow and Run on carry.
     public var key: String {
         let estimate: String = estimatedUSD.map { "\($0.lowerBound)-\($0.upperBound)" } ?? ""
-        return [connectorID.rawValue, model, cliPath, baseURL, effort.rawValue, estimate, billing, defaultMode.rawValue]
+        return [connectorID.rawValue, model, cliPath, baseURL, effort.rawValue, estimate, defaultMode.rawValue]
             .joined(separator: "\n")
     }
 }

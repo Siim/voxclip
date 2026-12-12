@@ -176,7 +176,15 @@ import Foundation
     public private(set) var lastBinding: AgentChatBinding?
 
     /// Whether the thread allowed metered billing for the binding approval checks read.
-    private var keyApproved: Bool { keyApprovedBindings.contains(approvalKey(lastBinding?.key ?? "")) }
+    /// Spending approval (#112), its one owner: whether this thread allowed metered billing for this binding. The chat's
+    /// checks pass the pinned binding; the app passes the binding it shows for a learning or a skill draft.
+    public func isApproved(_ binding: AgentChatBinding) -> Bool { keyApprovedBindings.contains(approvalKey(binding.key)) }
+
+    /// The busy period's own binding is what its requests run on.
+    private var keyApproved: Bool { binding.map(isApproved) ?? false }
+
+    /// The pinned connector while busy (#112), for a request the app sends on the busy period's agent.
+    public var pinnedConnector: (any LLMConnector)? { isBusy && binding != nil ? connector : nil }
 
     private func approvalKey(_ bindingKey: String) -> String { threadID + "\n" + bindingKey }
     let projectURL: URL?
@@ -1059,7 +1067,7 @@ import Foundation
 
         let live: LiveRun
         if let resuming = resumingRuns.removeValue(forKey: entry.id) {
-            guard var thread = project.agentThread,
+            guard let thread = project.agentThread,
                   let index = thread.turns.firstIndex(where: { $0.id == resuming.run.turn.id }) else {
                 // Its row left the history before the Resume could start: refuse the stale Resume. Nothing is saved, so no
                 // old row or bought event comes back.
@@ -1079,15 +1087,37 @@ import Foundation
                 finishIdleIfNeeded()
                 return
             }
-            resuming.stopping = false
-            resuming.run.turn = thread.turns[index]
-            resuming.run.turn.state = .running
+            var stamped = thread.turns[index]
+            stamped.state = .running
             // A resume on another agent names it on its row as it goes out (#112).
-            resuming.run.turn.connector = connector.id.rawValue
-            resuming.run.turn.model = model
-            thread.turns[index] = resuming.run.turn
-            project.agentThread = thread
-            projectRevision &+= 1
+            stamped.connector = connector.id.rawValue
+            stamped.model = model
+            // The stamp goes through the same bounded save as a fresh turn, with the row pinned: a row the chat can't hold
+            // is refused and handed back before anything is sent, and its last valid checkpoint stays.
+            resumingRuns[entry.id] = resuming
+            let fits = admitResume(stamped)
+            resumingRuns.removeValue(forKey: entry.id)
+            guard fits, let saved = project.agentThread?.turns.first(where: { $0.id == stamped.id }) else {
+                let nextEntries: [AgentChatScheduler.Entry]
+                if approvalNeeded == nil && !awaitingResume {
+                    nextEntries = scheduler.stop(id: entry.id)
+                } else {
+                    scheduler.stopWithoutScheduling(id: entry.id)
+                    nextEntries = []
+                }
+                refuse(resuming.pendingAnswer ?? resuming.run.turn.request, reason: Self.chatFullReason)
+                for steer in resuming.pendingSteering { refuse(steer, reason: Self.chatFullReason) }
+                resuming.pendingSteering.removeAll()
+                refreshStatusAndNotify()
+                if !nextEntries.isEmpty {
+                    launch(nextEntries)
+                    refreshStatusAndNotify()
+                }
+                finishIdleIfNeeded()
+                return
+            }
+            resuming.stopping = false
+            resuming.run.turn = saved
             // The answer goes out first, ahead of anything steered in meanwhile.
             if let answer = resuming.pendingAnswer { resuming.pendingSteering.insert(answer, at: 0) }
             resuming.pendingAnswer = nil
@@ -1569,6 +1599,14 @@ import Foundation
     /// sends: false for any save failure. A run that ends without a saved terminal state settles its row again.
     private func admit(_ turn: AgentTurn) -> Bool {
         (try? save(turn)) != nil
+    }
+
+    /// A resume's stamped row, through the same bounded pass as a fresh turn's (#112).
+    private func admitResume(_ turn: AgentTurn) -> Bool {
+        guard let next = try? AgentTurns.resume(turn, in: project, pinned: pinnedTurnIDs) else { return false }
+        project = next
+        projectRevision &+= 1
+        return true
     }
 
     /// The run ended without a saved terminal state (#112): its terminal save failed, or a CLI couldn't reach VoxClip's

@@ -158,6 +158,40 @@ import VoxClipTestSupport
         #expect(turns.first { $0.request.text == "Then trim clip one" }?.state == .kept)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aResumeWhoseNewStampWouldNotFitIsRefusedAndKeepsItsCheckpoint() async throws {
+        let reading: JSONValue = .object(["say": .string("Reading the clip."), "calls": .array([]), "done": .bool(false)])
+        let a = ScriptedConnector(replies: [reading])
+        let b = ScriptedConnector(id: .codex, replies: [Self.done])
+        let choice = Choice(bound(a, "model-a"))
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let session = try AgentChatSession(project: ProjectJSON.decode(FixtureLoader.data(clips.project)),
+                                           shared: SharedResources.locate(), provider: { choice.current }, stepBudget: 1)
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        await session.waitUntilIdle()
+        var project = session.project
+        var thread = try #require(project.agentThread)
+        let index = try #require(thread.turns.firstIndex { $0.request.text == "Tighten clip one" })
+        let turnID = thread.turns[index].id
+        // The thread fills to a few bytes under its limit: the row fits as it is, a longer model name on it doesn't.
+        thread.turns[index].steps = [.init(tool: "read_clip", ok: true, digest: "Read clip one", ms: 5)]
+        let padding = String(repeating: "a", count: AgentThreadWire.maxBytes - 8 - (try AgentThreadWire.size(thread)))
+        thread.turns[index].steps = [.init(tool: "read_clip", ok: true, digest: "Read clip one" + padding, ms: 5)]
+        #expect(try AgentThreadWire.size(thread) == AgentThreadWire.maxBytes - 8)
+        project.agentThread = thread
+        session.updateProject(project)
+        let saved = thread.turns[index]
+
+        // The resume runs on a new agent whose stamp can't fit (#112): it's refused before anything is sent and handed back,
+        // and the row keeps its last valid checkpoint.
+        choice.current = bound(b, "model-b" + String(repeating: "x", count: 32))
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await b.requests.isEmpty)
+        #expect(session.project.agentThread?.turns.first { $0.id == turnID } == saved)
+        #expect(session.takeRefusedRequests().map(\.reason) == [AgentChatSession.chatFullReason])
+        #expect(!session.isBusy)
+    }
+
     @Test func anIdleStartTheProviderRefusesReturnsItsReasonAndKeepsNothing() async throws {
         let choice = Choice(.refused("Choose an agent in Settings."))
         let (session, clips) = try session(choice)
