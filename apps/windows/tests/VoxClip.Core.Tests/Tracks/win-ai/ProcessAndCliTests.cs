@@ -160,7 +160,11 @@ public sealed class ProcessAndCliTests
         if (name == "noConnection")
         {
             Assert.Equal(new AgentChatSession.SessionStatus.Failed((id == ConnectorId.Codex ? codex[name]! : scenario)["error"]!.GetValue<string>()), session.Status);
-            Assert.Equal(project, session.Project);
+            // The row reserved when the request was admitted (#112) goes again: it never ran, so no turn is left behind and
+            // the edit is untouched.
+            Assert.Empty(session.Project.AgentThread?.Turns ?? []);
+            Assert.Equal(JsonSerializer.Serialize(project.Edits, JsonSerializerOptions.Web),
+                JsonSerializer.Serialize(session.Project.Edits, JsonSerializerOptions.Web));
             return;
         }
         Assert.True(session.Project.AgentThread is not null, $"Status {session.Status}, generations {generationCount}");
@@ -929,6 +933,68 @@ public sealed class ProcessAndCliTests
         runner.Generate = (command, cancellation) => new ProcessRunner().RunAsync(command with
             { Executable = PythonPath(), Arguments = [script, .. command.Arguments] }, null, cancellation);
         return runner;
+    }
+
+    /// <summary>P5/Q7: a CLI session reserves its history row when it is admitted, so two clips can't claim the chat's last free
+    /// row.</summary>
+    [Fact]
+    public async Task TwoCliSessionsCantClaimTheSameLastFreeRow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
+        var message = fixture["message"]!.GetValue<string>();
+        // The fixture runner reports a plan seat, so neither request is saved as queued before it starts.
+        using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new JsonObject());
+        var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
+        var python = PythonPath();
+        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", "fake-claude.py");
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var generations = 0;
+        runner.Generate = async (command, cancellation) =>
+        {
+            // The first session holds before its first tool call while the second clip's request is admitted.
+            if (Interlocked.Increment(ref generations) == 1)
+            {
+                firstStarted.TrySetResult();
+                await release.Task.WaitAsync(cancellation);
+            }
+            var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
+            return await new ProcessRunner().RunAsync(command with
+                { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
+        };
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner,
+            binaryOverride: runner.BinaryPath);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var clips = project.Edits.Clips.Select(clip => clip.Id).ToArray();
+        Assert.True(clips.Length >= 2);
+        // 199 rows the history must keep: one row is free.
+        var earlier = Enumerable.Range(1, 199).Select(index => new AgentTurn($"t{index}", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch,
+            new($"Earlier request {index}", []), "claude-code", "fixture", "", [], AgentTurnState.Pending, [], [], [])).ToArray();
+        project = project with { AgentThread = new AgentThread($"agent-{project.Id}", AgentMode.Propose, earlier) };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+        var first = session.SendAsync(new(message, [], AgentAim.Clip(clips[0])), ct);
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(20), ct);
+
+        await session.SendAsync(new("Tighten the other clip", [], AgentAim.Clip(clips[1])), ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var refused = new List<AgentChatSession.RefusedRequest>();
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (refused.Count == 0 && Volatile.Read(ref generations) == 1 && DateTime.UtcNow < deadline)
+        {
+            refused.AddRange(session.TakeRefusedRequests());
+            await Task.Delay(10, ct);
+        }
+        release.TrySetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+        refused.AddRange(session.TakeRefusedRequests());
+        // The second request is refused with the full-chat reason before it is sent, so the app restores or quotes it.
+        Assert.Equal(["Tighten the other clip"], refused.Select(item => item.Request.Text));
+        Assert.Equal([AgentChatSession.ChatFullReason], refused.Select(item => item.Reason));
+        Assert.Equal(1, Volatile.Read(ref generations));
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten the other clip");
+        session.Close();
     }
 
     private static string PythonPath()

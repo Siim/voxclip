@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import VoxClipTestSupport
 @testable import VoxClipCore
@@ -324,6 +325,52 @@ struct CLIConnectorTests {
             await process.setProbeResult(["features", "list"], cliTestResult(features.map { "\($0) stable true" }.joined(separator: "\n")))
         }
         return process
+    }
+
+    /// P5/Q7: a CLI session reserves its history row when it is admitted, so two clips can't claim the chat's last free row.
+    @Test @MainActor func twoCLISessionsCantClaimTheSameLastFreeRow() async throws {
+        let catalog = try cliTestCatalog()
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
+        let message = try #require(fixture[ai: "message"].aiString)
+        let runs = Mutex(0)
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let process = try await harnessRunner(.claudeCode, catalog: catalog) {
+            let first = runs.withLock { count -> Bool in count += 1; return count == 1 }
+            // The first session holds before its first tool call while the second clip's request is admitted.
+            if first { for await _ in released {} }
+        }
+        // A plan seat needs no approval, so neither request is saved as queued before it starts.
+        await process.setProbeResult(["auth", "status", "--json"], cliTestResult(#"{"loggedIn":true,"authMethod":"claude.ai"}"#))
+        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let clips = project.edits.clips.map(\.id)
+        try #require(clips.count >= 2)
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...(AgentThreadWire.maxTurns - 1)).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "fixture", state: .pending)
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        let sending = Task { await session.send(.init(text: message, aim: .clip(clips[0]))) }
+        let deadline = ContinuousClock.now + .seconds(20)
+        while runs.withLock({ $0 }) == 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(runs.withLock { $0 } == 1, "The first CLI session never started")
+
+        await session.send(.init(text: "Tighten the other clip", aim: .clip(clips[1])))
+        let refusedBy = ContinuousClock.now + .seconds(10)
+        var refused: [AgentChatSession.RefusedRequest] = []
+        while refused.isEmpty && runs.withLock({ $0 }) == 1 && ContinuousClock.now < refusedBy {
+            refused += session.takeRefusedRequests()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        release.finish()
+        await sending.value
+        await session.waitUntilIdle()
+        refused += session.takeRefusedRequests()
+        // The second request is refused with the full-chat reason before it is sent, so the app restores or quotes it.
+        #expect(refused.map(\.request.text) == ["Tighten the other clip"])
+        #expect(refused.map(\.reason) == [AgentChatSession.chatFullReason])
+        #expect(runs.withLock { $0 } == 1)
+        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.request.text == "Tighten the other clip" })
     }
 
     @Test func cliThoughtsExcludeOutputAndRedactSecrets() {

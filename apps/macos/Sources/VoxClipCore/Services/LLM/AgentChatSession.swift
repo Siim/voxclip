@@ -925,7 +925,7 @@ import Foundation
             let turn = AgentTurn(id: turnID, createdAt: createdAt, request: request,
                                  connector: connector.id.rawValue, model: model)
             if pending.turnID != nil { _ = try? save(turn) }
-            else if !fitsInThread(turn) {
+            else if !reserveRow(turn) {
                 // The chat can't hold the new row: refuse the request on its own composer line before anything is sent,
                 // even with a free slot, so the app restores or quotes it.
                 refuse(pending.request, reason: Self.chatFullReason)
@@ -1369,11 +1369,13 @@ import Foundation
         return .approvalRequired(.init(connector: connector.id, model: model, estimatedUSD: estimatedUSD, threadID: threadID))
     }
 
-    /// Whether the thread can hold a new row for this turn. Only the chat being full refuses it.
-    private func fitsInThread(_ turn: AgentTurn) -> Bool {
-        do { _ = try AgentTurns.record(turn, in: project, threadId: threadID, pinned: pinnedTurnIDs) }
+    /// Reserves a new turn's row in the history now, on the actor and before anything is sent, on both the step loop and the
+    /// CLI session, so two requests can't claim the same last free row (#112). False only when the chat is full; any other
+    /// save failure surfaces at the run's own saves. A CLI that can't reach the tools drops the empty row again.
+    private func reserveRow(_ turn: AgentTurn) -> Bool {
+        do { _ = try save(turn) }
         catch AgentTurns.Refusal.threadFull { return false }
-        catch { return true }
+        catch {}
         return true
     }
 

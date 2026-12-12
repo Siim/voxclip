@@ -1193,7 +1193,10 @@ public sealed partial class AgentChatSession : IDisposable
             var refusedAtStart = false;
             var staleResume = false;
             var fullAtStart = false;
+            var reservedRow = false;
             string? refusedTurnId = null;
+            // The commit gate keeps a save that is publishing a proposal from overwriting the row reserved here.
+            lock (commitGate)
             lock (gate)
             {
                 if (cancelledRequestIds.Remove(entry.Id) || cts.IsCancellationRequested)
@@ -1250,7 +1253,7 @@ public sealed partial class AgentChatSession : IDisposable
                     (var request, markCut) = RecheckMark(pending.Request);
                     var turn = new AgentTurn(turnId, AgentTurnKind.Agent, createdAt, request,
                         LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Running, [], [], []);
-                    if (pending.TurnId is null && !FitsInThreadLocked(turn))
+                    if (pending.TurnId is null && !(reservedRow = ReserveRowLocked(turn)))
                     {
                         // The chat can't hold the new row: refuse the request on its own composer line before anything is
                         // sent, even with a free slot, so the app restores or quotes it.
@@ -1282,6 +1285,7 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 try { Save(transitionTurn); } catch (Exception) { }
             }
+            else if (reservedRow) OnChange?.Invoke();
 
             if (refusedAtStart)
             {
@@ -1911,11 +1915,13 @@ public sealed partial class AgentChatSession : IDisposable
     private HashSet<string> PinnedTurnIdsLocked =>
         resumingRuns.Values.Select(live => live.Run.Turn.Id).Concat(activeRuns.Values.Select(live => live.Run.Turn.Id)).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>Whether the thread can hold a new row for this turn. Only the chat being full refuses it.</summary>
-    private bool FitsInThreadLocked(AgentTurn turn)
+    /// <summary>Reserves a new turn's row in the history now, under the commit gate and the gate and before anything is sent,
+    /// on both the step loop and the CLI session, so two requests can't claim the same last free row (#112). False only when
+    /// the chat is full; any other save failure surfaces at the run's own saves. A CLI that can't reach the tools drops the
+    /// empty row again.</summary>
+    private bool ReserveRowLocked(AgentTurn turn)
     {
-        var thread = project.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
-        try { AgentTurns.Record(turn, project with { AgentThread = thread }, thread.Id, PinnedTurnIdsLocked); }
+        try { RecordLocked(turn); }
         catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull) { return false; }
         catch (Exception) { }
         return true;
