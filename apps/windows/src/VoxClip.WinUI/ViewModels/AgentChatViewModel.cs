@@ -357,17 +357,29 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal bool TryBeginSend(AgentRequest request)
     {
         if (BeginChatLeaseUse()) return true;
-        ShowRefusal(request, LeaseBusyReason);
+        var key = HandBackKey(request);
+        takenHandBack = null;
+        ShowRefusal(request, LeaseBusyReason, key);
         return false;
     }
 
     // Everything the session hands back (#112), its one owner: a refused request, a stopped steer, an unsent answer. Its
     // reason goes on the composer line, never in a status another turn can hide. Each joins one "Not sent" notice in the order
-    // it was accepted, so nothing shown before is overwritten. The first comes back whole (text, attachments, aim, skill or
-    // kit) only into an empty composer; the rest are quoted so the creator can copy them, and two drafts are never mixed.
+    // the chat accepted it, under its own key, so a retry replaces its entry and nothing shown before is lost. The earliest of
+    // each batch comes back whole (text, attachments, aim, skill or kit) only into an empty composer; the rest are quoted so
+    // the creator can copy them, and two drafts are never mixed. An entry leaves only when its request is sent and accepted,
+    // or when the creator dismisses the notice.
+    private sealed record NotSent(string Key, AgentRequest Request, string Reason, long Sequence);
+
+    internal const string DismissAction = "Dismiss";
     private int refusalsRestored;
-    private readonly List<(AgentRequest Request, string Reason, bool Restored)> notSent = [];
+    private readonly List<NotSent> notSent = [];
     private AgentChatNotice? notSentNotice;
+    private string? lastAnnouncedNotSent;
+    // The handed-back request the composer took, and the draft it took, while the composer still holds it.
+    private (string Key, string Draft)? restored;
+    // The request the composer's last TakeDraft gave, and the handed-back entry it was.
+    private (AgentRequest Request, string Key)? takenHandBack;
 
     // True when the composer holds nothing: no text, attachments, aim chip, skill or style kit.
     internal bool ComposerIsEmpty => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 && Aim is null &&
@@ -377,39 +389,108 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private bool ComposerTakes(AgentRequest request) => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 &&
         (Aim is null || Aim == request.Aim) && ChosenSkill is null && ChosenStyleKit is null;
 
-    private string HandBack(IReadOnlyList<AgentChatSession.RefusedRequest> items)
+    // The key of the handed-back request the composer still holds, if it does.
+    private string? RestoredKey => restored is { } taken && notSent.FirstOrDefault(item => item.Key == taken.Key) is { } entry &&
+        Draft == taken.Draft && attachments.SequenceEqual(entry.Request.Context) && ChosenSkill == entry.Request.Skill &&
+        ChosenStyleKit == entry.Request.StyleKit ? taken.Key : null;
+
+    // The handed-back entry a request the composer just gave was, or null for any other request.
+    private string? HandBackKey(AgentRequest request) =>
+        takenHandBack is { } taken && ReferenceEquals(taken.Request, request) ? taken.Key : null;
+
+    // Whether the notice shown is the "Not sent" one, which the creator can dismiss.
+    internal bool ShowsNotSent => localNotice is not null && ReferenceEquals(localNotice, notSentNotice) && notSent.Count > 0;
+
+    // A send, Run on or answer clears the line's other notices, never the "Not sent" one (#112).
+    private void ClearLocalNotice()
     {
-        // A notice the creator has moved on from (a send was accepted, another notice replaced it) starts a new list.
-        if (localNotice is null || !ReferenceEquals(localNotice, notSentNotice)) notSent.Clear();
-        foreach (var refused in items)
+        if (!ShowsNotSent) localNotice = null;
+        aimResetNotice = null;
+    }
+
+    // Returns the notice to announce, or null when nothing changed.
+    private string? HandBack(IReadOnlyList<AgentChatSession.RefusedRequest> items)
+    {
+        if (items.Count == 0) return null;
+        var holding = RestoredKey;
+        if (holding is null) restored = null;
+        foreach (var item in items)
         {
             refusalsRestored++;
-            var request = refused.Request;
-            var restore = !notSent.Any(item => item.Restored) && ComposerTakes(request);
-            if (restore)
-            {
-                var generated = request.Skill is { } skill ? $"/{skill.Name}"
-                    : request.StyleKit is { } kit ? $"Apply @{kit.MentionName()}." : null;
-                Draft = request.Text == generated ? "" : request.Text;
-                attachments.Clear();
-                attachments.AddRange(request.Context);
-                Aim = request.Aim;
-                ChosenSkill = request.Skill;
-                ChosenStyleKit = request.StyleKit;
-            }
-            notSent.Add((request, refused.Reason, restore));
+            var entry = new NotSent(item.Key, item.Request, item.Reason, item.Sequence);
+            var index = notSent.FindIndex(existing => existing.Key == item.Key);
+            if (index >= 0) notSent[index] = entry;
+            else notSent.Add(entry);
         }
+        notSent.Sort((left, right) => left.Sequence != right.Sequence ? left.Sequence.CompareTo(right.Sequence) : string.CompareOrdinal(left.Key, right.Key));
+        if (holding is null && items.MinBy(item => item.Sequence) is { } earliest && ComposerTakes(earliest.Request))
+        {
+            var request = earliest.Request;
+            var generated = request.Skill is { } skill ? $"/{skill.Name}"
+                : request.StyleKit is { } kit ? $"Apply @{kit.MentionName()}." : null;
+            Draft = request.Text == generated ? "" : request.Text;
+            attachments.Clear();
+            attachments.AddRange(request.Context);
+            Aim = request.Aim;
+            ChosenSkill = request.Skill;
+            ChosenStyleKit = request.StyleKit;
+            restored = (earliest.Key, Draft);
+        }
+        return ShowNotSent();
+    }
+
+    // The request under key was sent and accepted: it leaves the notice, and a composer still holding it is cleared.
+    private void RetireNotSent(string key)
+    {
+        var index = notSent.FindIndex(item => item.Key == key);
+        if (index < 0) return;
+        if (RestoredKey == key)
+        {
+            Draft = "";
+            attachments.Clear();
+            Aim = null;
+            ChosenSkill = null;
+            ChosenStyleKit = null;
+        }
+        if (restored?.Key == key) restored = null;
+        notSent.RemoveAt(index);
+        ShowNotSent();
+        Refresh();
+    }
+
+    // The creator dismissed the "Not sent" notice.
+    internal void DismissNotSent()
+    {
+        notSent.Clear();
+        restored = null;
+        lastAnnouncedNotSent = null;
+        ShowNotSent();
+        Refresh();
+    }
+
+    // Returns the notice to announce, or null when it didn't change since it was last announced.
+    private string? ShowNotSent()
+    {
+        if (notSent.Count == 0)
+        {
+            if (ReferenceEquals(localNotice, notSentNotice)) localNotice = null;
+            notSentNotice = null;
+            return null;
+        }
+        var holding = RestoredKey;
         var reasons = string.Join(" ", notSent.Select(item => item.Reason).Distinct());
-        var quoted = notSent.Where(item => !item.Restored).Select(item => $"“{item.Request.Text}”").ToArray();
+        var quoted = notSent.Where(item => item.Key != holding).Select(item => $"“{item.Request.Text}”").ToArray();
         var notice = quoted.Length switch
         {
             0 => reasons,
             1 => $"{reasons} Your request: {quoted[0]}",
             _ => $"{reasons} Your requests: {string.Join(" · ", quoted)}",
         };
-        notSentNotice = new(notice);
+        notSentNotice = new(notice, DismissAction);
         localNotice = notSentNotice;
         aimResetNotice = null;
+        if (notice == lastAnnouncedNotSent) return null;
+        lastAnnouncedNotSent = notice;
         return notice;
     }
 
@@ -627,6 +708,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null)
     {
         if (SendReason is not null || string.IsNullOrWhiteSpace(request.Text) || session is not { } current) return Task.CompletedTask;
+        // The request the composer took back: accepted, it leaves the notice; refused, it replaces its own entry (#112).
+        var handBackKey = HandBackKey(request);
+        takenHandBack = null;
         request = request with { Text = request.Text.Trim() };
         Task<string?> SendRequest() => current.SendAsync(request, ct, startsNewTurn, () =>
         {
@@ -634,8 +718,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             onAccepted();
             current.UpdateProject(project());
         });
-        localNotice = null;
-        aimResetNotice = null;
+        ClearLocalNotice();
         if (dispatching || current.IsRunning)
         {
             Refresh();
@@ -644,27 +727,32 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             // A refused send or steer returns at once with its reason, so it never reads as queued.
             if (queued.IsCompletedSuccessfully && queued.Result is { } refusal)
             {
-                ShowRefusal(request, refusal);
+                ShowRefusal(request, refusal, handBackKey);
                 return Task.CompletedTask;
             }
             // Its preflight may already have refused it on its own line while the send ran.
             if (refusalsRestored == refusalsBefore) Announced?.Invoke(this, new("Message queued.", "chat.message"));
-            return ShowRefusalAsync(request, queued);
+            return ShowRefusalAsync(request, queued, handBackKey);
         }
-        return DispatchAsync(() => ShowRefusalAsync(request, SendRequest()));
+        return DispatchAsync(() => ShowRefusalAsync(request, SendRequest(), handBackKey));
     }
 
-    private async Task ShowRefusalAsync(AgentRequest request, Task<string?> sending)
+    // A refusal replaces key's entry; an accepted composer resend (retire) leaves the notice. An answer retires its entry
+    // before it goes out instead, since its check can hand it back before the answer call returns.
+    private async Task ShowRefusalAsync(AgentRequest request, Task<string?> sending, string? key = null, bool retire = true)
     {
-        if (await sending is { } refusal) ShowRefusal(request, refusal);
+        if (await sending is { } refusal) ShowRefusal(request, refusal, key);
+        else if (retire && key is not null) RetireNotSent(key);
     }
 
-    // Refused at admission: the same path as a refusal Core reports later, so the request is never lost.
-    private void ShowRefusal(AgentRequest request, string refusal)
+    // Refused before the chat accepted it: it joins the notice in the order it was refused, or replaces key's entry, so the
+    // request is never lost.
+    private void ShowRefusal(AgentRequest request, string refusal, string? key = null)
     {
-        var notice = HandBack([new(request, refusal)]);
+        var sequence = session?.NextSequence() ?? notSent.Count + 1;
+        var notice = HandBack([new(request, refusal, key ?? "refused-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), sequence)]);
         Refresh();
-        Announced?.Invoke(this, new(notice, "chat.message"));
+        if (notice is not null) Announced?.Invoke(this, new(notice, "chat.message"));
     }
 
     internal bool NeedsResumeQueued => session?.NeedsResume ??
@@ -687,8 +775,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task ResumeQueuedAsync(string? binding = null, CancellationToken ct = default)
     {
         if (SendReason is not null || session is not { } active || !active.NeedsResume) return Task.CompletedTask;
-        localNotice = null;
-        aimResetNotice = null;
+        ClearLocalNotice();
         return DispatchAsync(async () =>
         {
             if (active.ResumeQueued(binding) is { } refusal)
@@ -798,26 +885,28 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (SendReason is not null || string.IsNullOrWhiteSpace(answer) || session is not { } current) return;
         var request = new AgentRequest(answer.Trim(), [], CurrentAim);
+        // An unsent answer is shown under its question (#112): this one replaces it, so it leaves the notice as it goes out
+        // and comes back under the same key if it is refused, at once or when its check fails, never twice.
+        var key = AgentChatSession.AnswerKey(turnId);
+        RetireNotSent(key);
         // Refused at once when its question closed meanwhile: the answer comes back on the composer line (#112).
         if (!current.OpenQuestions.Any(paused => paused.TurnId == turnId))
         {
-            ShowRefusal(request, AgentChatSession.QuestionClosedReason);
+            ShowRefusal(request, AgentChatSession.QuestionClosedReason, key);
             return;
         }
         // An answer skips the lease only while this chat holds it, not because another request is starting or running.
         if (HoldsChatLease)
         {
-            localNotice = null;
-            aimResetNotice = null;
-            if (dispatching || current.IsRunning) await ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct));
-            else await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct)));
+            ClearLocalNotice();
+            if (dispatching || current.IsRunning) await ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), key, retire: false);
+            else await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), key, retire: false));
             return;
         }
         if (WorkspaceEditor?.LlmRuns is not { } runs)
         {
-            localNotice = null;
-            aimResetNotice = null;
-            await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct)));
+            ClearLocalNotice();
+            await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), key, retire: false));
             return;
         }
         if (!waitingLeaseAnswers.Add(turnId)) return;
@@ -843,7 +932,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             onLeaseAcquired?.Invoke();
             try
             {
-                await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct)));
+                await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), key, retire: false));
             }
             finally
             {

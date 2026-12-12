@@ -413,6 +413,8 @@ internal sealed partial class AgentChatViewModel
             string.IsNullOrWhiteSpace(Draft) && ChosenStyleKit is { } kit ? $"Apply @{kit.MentionName()}." :
             SkillQuery is not null ? Draft : Draft.Trim();
         var request = new AgentRequest(text, attachments.ToArray(), CurrentAim, ChosenSkill, ChosenStyleKit);
+        // Sending the request the composer took back: accepted, it leaves the notice; refused, it replaces its own entry.
+        takenHandBack = RestoredKey is { } key ? (request, key) : null;
         ChosenSkill = null;
         ChosenStyleKit = null;
         Draft = "";

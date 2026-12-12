@@ -1688,6 +1688,147 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task AStopDuringAnAnswersCheckRestoresTheEarlierSteerWithItsAttachmentAndQuotesTheAnswer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var check = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            await reply.Task.WaitAsync(token);
+            return new RawCompletion(null, JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}"""), model, new StopKind.Complete(), null, null);
+        })
+        {
+            StatusProbe = async (n, token) =>
+            {
+                Interlocked.Increment(ref checks);
+                if (n > 1) await check.Task.WaitAsync(token);
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        new Choice(connector, "Claude Code").Wire(chat, () => project);
+        try
+        {
+            var running = chat.SendAsync("Tighten the open clip", ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 1, ct);
+            var captions = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+            await chat.SendAsync(new AgentRequest("Keep the music low", [captions], null), steer: true, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            reply.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await WaitUntilAsync(() => chat.OpenQuestions.Count == 1, ct);
+            var answering = chat.AnswerQuestionAsync(chat.OpenQuestions[0].TurnId, "Crisp", ct);
+            await WaitUntilAsync(() => Volatile.Read(ref checks) >= 2, ct);
+
+            // Stop during the answer's check (#112): the steer was accepted first, so it comes back whole, attachment and
+            // all, and the later answer is quoted.
+            chat.StopFromComposer();
+            check.TrySetResult();
+            await answering.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.Equal("Keep the music low", chat.Draft);
+            Assert.Equal([captions], chat.Attachments);
+            Assert.Equal($"{AgentChatSession.StoppedBeforeSentReason} Your request: “Crisp”", chat.Notice?.Text);
+            Assert.Single(connector.Requests);
+        }
+        finally { reply.TrySetResult(); check.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task ASuggestedAnswerRetriedWhileItsCheckFailsStaysOneEntryAnnouncedOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var connector = new ScriptedConnector([JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")])
+        {
+            StatusProbe = (n, _) => Task.FromResult<ConnectorStatus>(n == 1 ? new ConnectorStatus.Ready() : new ConnectorStatus.Unavailable("Claude Code isn't running.")),
+        };
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        new Choice(connector, "Claude Code").Wire(chat, () => project);
+        var announced = new List<string>();
+        chat.Announced += (_, item) => announced.Add(item.Text);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var turnId = Assert.Single(chat.OpenQuestions).TurnId;
+
+        // The suggested answer's check keeps failing; each retry replaces its own entry (#112).
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            await chat.AnswerQuestionAsync(turnId, "Crisp", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+        var notice = Assert.IsType<AgentChatNotice>(chat.Notice).Text;
+        Assert.Equal("Crisp", chat.Draft);
+        Assert.DoesNotContain("“Crisp”", notice);
+        Assert.Single(announced, text => text == notice);
+        Assert.Single(chat.OpenQuestions);
+        Assert.Single(connector.Requests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResendingTheRestoredSteerKeepsTheOtherSteersQuote(bool accepted)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1) await release.Task.WaitAsync(token);
+            return Completion(model);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        IDisposable? otherJob = null;
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            var running = chat.SendAsync(new AgentRequest("Tighten Clip 1", [], chat.CurrentAim), ct: ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 1, ct);
+            await chat.SendAsync(new AgentRequest("Keep the music low", [], chat.CurrentAim), steer: true, ct: ct);
+            await chat.SendAsync(new AgentRequest("And trim the pause", [], chat.CurrentAim), steer: true, ct: ct);
+            chat.SetAim(null);
+            chat.StopFromComposer();
+            release.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.Equal("Keep the music low", chat.Draft);
+            Assert.EndsWith("Your request: “And trim the pause”", chat.Notice?.Text);
+
+            // Resending the restored steer (#112): accepted or refused, the other steer's quote stays until it is sent.
+            var resend = Assert.IsType<AgentRequest>(chat.TakeDraft());
+            if (accepted)
+            {
+                Assert.True(chat.TryBeginSend(resend));
+                try { await chat.SendAsync(resend, ct: ct).WaitAsync(TimeSpan.FromSeconds(10), ct); }
+                finally { chat.EndChatLeaseUse(); }
+                await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            }
+            else
+            {
+                otherJob = editor.LlmRuns.TryAcquire();
+                Assert.NotNull(otherJob);
+                Assert.False(chat.TryBeginSend(resend));
+                Assert.Contains(AgentChatViewModel.LeaseBusyReason, chat.Notice?.Text);
+                Assert.Equal("Keep the music low", chat.Draft);
+            }
+            Assert.Contains("“And trim the pause”", chat.Notice?.Text);
+            Assert.DoesNotContain("“Keep the music low”", chat.Notice?.Text);
+            Assert.Equal(accepted ? 2 : 1, connector.Requests.Count);
+            Assert.True(chat.ShowsNotSent);
+            Assert.Equal(AgentChatViewModel.DismissAction, chat.Notice?.Action);
+            chat.DismissNotSent();
+            Assert.False(chat.ShowsNotSent);
+            Assert.DoesNotContain("“", chat.Notice?.Text ?? "");
+        }
+        finally { release.TrySetResult(); otherJob?.Dispose(); }
+    }
+
+    [Fact]
     public void ALeaseAnotherJobHoldsHandsTheSendBackWithItsDraft()
     {
         var editor = new EditorViewModel(FiveQuestions());

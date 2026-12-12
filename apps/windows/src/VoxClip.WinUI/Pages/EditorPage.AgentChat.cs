@@ -334,6 +334,7 @@ public sealed partial class EditorPage
     private Task ChatActionAsync(string action)
     {
         if (action == "AI Settings…") { App.OpenSettings(SettingsSections.ProvidersAndKeys); return Task.CompletedTask; }
+        if (action == AgentChatViewModel.DismissAction) { agentChat?.DismissNotSent(); return Task.CompletedTask; }
         if (action == "Save a Copy…") return SaveAsAsync();
         if (action == "Set Up Claude Code…") return SelectChatAgentAsync(ConnectorId.ClaudeCode, setup: true);
         if (action == "Set Up Codex…") return SelectChatAgentAsync(ConnectorId.Codex, setup: true);
