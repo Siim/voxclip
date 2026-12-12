@@ -1611,7 +1611,7 @@ public sealed partial class EditorPage : Page
             DetachCutEdges();
         }
         agentChat?.EndEffectAdjustment();
-        agentChat?.DetachSession();
+        agentChat?.CloseSession();
         AskClaudeBox.Detach();
         Transcript.Detach(); Timeline.Detach(); captions?.Detach();
         FindClips.Close();

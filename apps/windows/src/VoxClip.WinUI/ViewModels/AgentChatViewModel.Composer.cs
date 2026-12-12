@@ -51,6 +51,32 @@ internal sealed partial class AgentChatViewModel
         }
     }
     internal Func<AgentMode> DefaultMode { get; set; } = () => AgentMode.Propose;
+    /// <summary>The chat agents the picker lists, so the composer can name the pinned one while busy (#112).</summary>
+    internal IReadOnlyList<AgentChatAgent> Agents { get; set; } = [];
+    /// <summary>The binding the chat would start on now and its agent's short name, or null when it can't start (#112). The
+    /// session reads the page's provider only at its idle → busy edge; this is what the Run on header names.</summary>
+    internal Func<(AgentChatBinding Binding, string Name)?> CurrentBinding { get; set; } = () => null;
+    /// <summary>The editor's live context, read by the session at each admission and step (#112).</summary>
+    internal Func<AgentChatSession.Context> ReadLiveContext { get; set; } = () => new();
+
+    /// <summary>While the chat is busy its agent is pinned (#112): the picker and every action that changes the agent wait.</summary>
+    internal const string AgentRunningReason = "Stop or finish the running requests to change the agent.";
+    internal const string AgentQuestionReason = "Answer or stop the open question to change the agent.";
+    /// <summary>Whether the session is busy; held work (waiting for approval or for Run on) isn't.</summary>
+    internal bool Busy => session?.IsBusy == true;
+    /// <summary>The binding the session pinned for this busy period, or null while idle.</summary>
+    internal AgentChatBinding? PinnedBinding => session is { IsBusy: true } active ? active.Binding : null;
+    /// <summary>Why the agent can't change now: the picker and the fixes that change the agent wait while the chat is busy.</summary>
+    internal string? AgentChangeReason => !Busy ? null : OpenQuestions.Count > 0 ? AgentQuestionReason : AgentRunningReason;
+    /// <summary>The agent the composer shows: the pinned one with its billing while busy, the provider's while idle.</summary>
+    internal AgentChatAgent? ShownAgent => PinnedBinding is { } pinned
+        ? (Agents.FirstOrDefault(agent => agent.Id == pinned.ConnectorId) ?? (Provider?.Id == pinned.ConnectorId ? Provider : null)) is { } agent
+            ? agent with { Billing = pinned.Billing } : Provider
+        : Provider;
+
+    /// <summary>Whether the last check's Unavailable status was about the agent the chat would use now.</summary>
+    private bool UnavailableIsCurrent => session?.LastBinding is not { } checkedBinding
+        || (PinnedBinding is { } pinned ? checkedBinding == pinned : CurrentBinding()?.Binding == checkedBinding);
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
     private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
@@ -198,9 +224,9 @@ internal sealed partial class AgentChatViewModel
         ChosenSkill is null && ChosenStyleKit is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
         dispatching ? "Stop the running turn to change this setting." : editReason();
-    /// <summary>Why the agent can't change now. An open question belongs to the connector that asked it: switching would
-    /// send its answer elsewhere (#112).</summary>
-    internal string? ProviderReason => OptionReason ?? (OpenQuestions.Count > 0 ? "Answer or stop the open question first." : null);
+    /// <summary>Why the agent can't change now: the busy period's agent is pinned until it ends (#112); held work doesn't lock
+    /// the picker.</summary>
+    internal string? ProviderReason => AgentChangeReason ?? editReason();
     internal bool CanStop => IsRunning && !stopRequested;
     internal bool StopAvailable => IsRunning;
     internal AgentChatActivity Activity => session?.GetActivity(workerActivity) ??
@@ -273,48 +299,8 @@ internal sealed partial class AgentChatViewModel
     internal string? CapLine => cap() is { } funds ? $"Cap {Dollars(funds.Cap)} · {Dollars(funds.Remaining)} left" : null;
     internal string? CapRemainingLabel => cap() is { } funds ? $"{Dollars(funds.Remaining)} left" : null;
 
-    /// <summary>The connector a switch left the saved queue waiting to run on, until the creator runs it there (#112).</summary>
-    private string? queueRebindConnector;
-
-    /// <summary>Quoted with what was never sent when the agent changed (#112).</summary>
-    internal const string ConnectorChangedReason = "The agent changed before this went out, so nothing was sent. Send it again.";
-    /// <summary>Announced once when a switch closes an open question; its transcript stays in the chat.</summary>
-    internal const string QuestionClosedNotice = "The agent changed, so its question was closed.";
-
-    /// <summary>The one session lookup every entry point uses (#112): send, steer, answers, Allow and Not Now, Run on and
-    /// Resume. The editor compares the current effective connector (the chat's choice, else the default from Settings) with
-    /// the session's before it returns anything, even while another clip is sending; on a mismatch it rebinds, so the action
-    /// goes to a session on the current connector, whose check reads billing, and nothing reaches the old one.</summary>
-    internal Func<AgentChatSession?>? ResolveSession { get; set; }
-
-    private AgentChatSession? CurrentSession() => ResolveSession is { } resolve ? resolve() : session;
-
-    /// <summary>Another connector was chosen (#112): the old session closes at once, so nothing it holds (its queue, its
-    /// approval banner or the header's Allow) can send to the connector the creator left. Its queued rows stay saved, and
-    /// the queue header waits for the creator to run them on the new connector, whose check reads each request's billing
-    /// before it goes out.</summary>
-    internal void RebindForNewConnector(string? name)
-    {
-        if (session is { } old)
-        {
-            // The old session stops and closes: a running turn stops, an open question closes with its transcript, and
-            // what it never sent is quoted here.
-            var retired = old.Retire();
-            DetachSession();
-            if (retired.ClosedQuestions > 0) Announced?.Invoke(this, new(QuestionClosedNotice, "chat.question.closed"));
-            foreach (var request in retired.Unsent) ShowRefusal(request, ConnectorChangedReason);
-        }
-        if (name is null || project().AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) != true)
-        {
-            queueRebindConnector = null;
-            return;
-        }
-        if (queueRebindConnector == name) return;
-        queueRebindConnector = name;
-        Announced?.Invoke(this, new($"Waiting for you to run these on {name}.", "chat.queue.rebind"));
-    }
-
-    internal void DetachSession()
+    /// <summary>Closes the chat's one session when the page goes (#112): the only place it closes.</summary>
+    internal void CloseSession()
     {
         leaseWaitCts?.Cancel();
         leaseWaitCts?.Dispose();
@@ -329,15 +315,6 @@ internal sealed partial class AgentChatViewModel
         }
         session = null;
         ReleaseChatLeaseIfIdle(force: true);
-        syncedSessionProjectRevision = 0;
-        lastRequest = null;
-        localNotice = null;
-        aimResetNotice = null;
-    }
-
-    internal void ClearUnavailableSessionIfReady(ConnectorStatus availability)
-    {
-        if (availability is ConnectorStatus.Ready && session?.Status is Status.Unavailable) DetachSession();
     }
 
     internal static string ModeTitle(AgentMode mode) => mode == AgentMode.Claude ? "Claude does it all" : "Propose";
@@ -513,15 +490,16 @@ internal sealed partial class AgentChatViewModel
         aimResetNotice = MissingWordsNotice;
     }
 
-    /// <summary>A chat session on the connector the creator chose, looked up among the registered ones. A Send, and any marked
-    /// frame with it, goes only to that connector (ADR-R48).</summary>
-    internal AgentChatSession NewSession(Project project, string root, Func<ConnectorId, ILlmConnector> connectors, ConnectorId chosen,
-        string model, (decimal Minimum, decimal Maximum)? estimate = null, string? projectPath = null, AgentChatWorkers? agentWorkers = null,
-        FrameMarkComposer? marks = null, Func<AgentAim, CancellationToken, Task<LlmImage?>>? recapture = null)
+    /// <summary>The chat's one session (#112), made when the chat attaches. <paramref name="provider"/> is read only at each
+    /// idle → busy edge; a Send, and any marked frame with it, goes only to the connector it pinned (ADR-R48).</summary>
+    internal AgentChatSession NewSession(Project project, string root, Func<AgentChatProvision> provider, string? projectPath = null,
+        AgentChatWorkers? agentWorkers = null, FrameMarkComposer? marks = null, Func<AgentAim, CancellationToken, Task<LlmImage?>>? recapture = null)
     {
         var composer = marks ?? new FrameMarkComposer();
-        return new(project, root, connectors(chosen), model, defaultMode: Mode, estimatedUSD: estimate, projectPath: projectPath,
-            agentWorkers: agentWorkers) { MarkedFrame = (aim, ct) => MarkedImageAsync(aim, composer, recapture, ct) };
+        return new(project, root, provider, projectPath: projectPath, agentWorkers: agentWorkers)
+        {
+            MarkedFrame = (aim, ct) => MarkedImageAsync(aim, composer, recapture, ct)
+        };
     }
 
     /// <summary>Undo the latest mark; a mark restored from a saved turn has no earlier aim here, so it returns to the clip.</summary>

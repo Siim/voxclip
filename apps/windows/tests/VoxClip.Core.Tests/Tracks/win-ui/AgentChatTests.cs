@@ -97,6 +97,10 @@ public sealed class AgentChatTests
         }
     }
 
+    /// <summary>A provider that always gives this connector, as a page with one chosen agent does.</summary>
+    private static Func<AgentChatProvision> Fixed(ILlmConnector connector) =>
+        () => new AgentChatProvision.Bound(new(connector.Id, "fixture"), connector);
+
     [Fact]
     public async Task MarkedFrameGoesOnlyToTheChosenConnector()
     {
@@ -108,7 +112,7 @@ public sealed class AgentChatTests
         // Both are registered, so a Send that picked the wrong one would reach it.
         var registered = new Dictionary<ConnectorId, ILlmConnector> { [ConnectorId.ClaudeCode] = chosen, [ConnectorId.Codex] = unchosen };
         var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
-        var session = chat.NewSession(project, FixtureLoader.SharedRoot, id => registered[id], ConnectorId.ClaudeCode, "fixture",
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, Fixed(registered[ConnectorId.ClaudeCode]),
             recapture: (_, _) => Task.FromResult<LlmImage?>(image));
         var mark = Assert.IsType<AgentAim>(AgentAim.Mark(project.Edits.ActiveClipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
         await session.SendAsync(new("Blur this.", [], mark), TestContext.Current.CancellationToken);
@@ -137,7 +141,7 @@ public sealed class AgentChatTests
             },
             (_, model, _) => Task.FromResult(Completion(Step("Which part should I blur?", true), model)),
         });
-        var session = chat.NewSession(project, FixtureLoader.SharedRoot, _ => connector, ConnectorId.ClaudeCode, "fixture");
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, Fixed(connector));
         chat.AttachSession(session);
         var clipId = project.Edits.ActiveClipId!;
         var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
@@ -181,7 +185,7 @@ public sealed class AgentChatTests
             (_, model, _) => Task.FromResult(Completion(Step("Blurred the marked parts.", true), model)),
         }) { SupportsImages = true };
         var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
-        var session = chat.NewSession(project, FixtureLoader.SharedRoot, _ => connector, ConnectorId.ClaudeCode, "fixture",
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, Fixed(connector),
             recapture: (_, _) => Task.FromResult<LlmImage?>(image));
         chat.AttachSession(session);
         var clipId = project.Edits.ActiveClipId!;
@@ -460,14 +464,17 @@ public sealed class AgentChatTests
         Assert.Equal("Approve this key for the thread to draft a skill.", reason);
         Assert.Null(quote);
         Assert.Empty(connector.Requests);
-        // Not Now dropped nothing and the queue header offers Allow. A request sent now waits behind the queue for the
-        // same approval, and the banner asks again.
+        // Not Now ends the hold and drops nothing (#112): the queue waits for Run on, and a request sent now is saved behind
+        // it. Run on checks again: the banner asks, and Allow runs the queue.
         Assert.Null(chat.Approval);
-        Assert.True(chat.QueueWaitsForApproval);
+        Assert.NotNull(chat.QueueRunOn);
         await chat.SendAsync("Keep the next invented beat.", cancellation);
-        Assert.NotNull(chat.Approval);
+        Assert.Null(chat.Approval);
         Assert.Equal(2, chat.QueuedBubbles.Count);
-        await chat.AllowWaitingRequestsAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await chat.ResumeQueuedAsync(chat.QueueRunOn?.Binding, cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        var again = Assert.IsType<AgentChatApproval>(chat.Approval);
+        await chat.RespondAsync(again, true, cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await chat.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Null(Row().Reason);
         Assert.Equal(2, connector.Requests.Count);
     }
@@ -1405,130 +1412,159 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task TheApprovalBannerShowsWhileRequestsWaitAndNotNowMovesAllowToTheQueueHeader()
+    public async Task NotNowEndsTheHoldAndTheSavedQueueWaitsForRunOn()
     {
         var ct = TestContext.Current.CancellationToken;
         var project = FiveQuestions();
         var connector = new ScriptedConnector(Array.Empty<JsonNode?>(), ConnectorId.Anthropic);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
-        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        new Choice(connector, "Anthropic").Wire(chat, () => project);
         await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         // The waiting request is an ordinary queued row; the banner carries the approval.
         var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
-        Assert.False(chat.QueueWaitsForApproval);
+        Assert.Null(chat.QueueRunOn);
         var waiting = Assert.Single(chat.QueuedBubbles);
         Assert.Equal("Up next", waiting.StatusLabel);
         Assert.Equal($"Queued · {waiting.ScopeLabel}", waiting.WorkingRowLabel);
 
-        // Not Now closes the banner; the queue header offers Allow.
+        // Not Now ends the hold (#112): the banner goes, and the saved queue's header names where Run on would run it.
         await chat.RespondAsync(approval, false, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Null(chat.Approval);
-        Assert.True(chat.QueueWaitsForApproval);
+        Assert.Equal("Waiting for you to run these on Anthropic", chat.QueueRunOn?.Header);
+        Assert.Equal("Run on Anthropic", chat.QueueRunOn?.Action);
         Assert.Equal(["First attempt"], chat.QueuedBubbles.Select(item => item.Text));
 
         Assert.True(chat.RemoveQueued(waiting.Id));
-        Assert.Null(chat.Approval);
-        Assert.False(chat.QueueWaitsForApproval);
+        Assert.Null(chat.QueueRunOn);
         Assert.Empty(chat.QueuedBubbles);
         Assert.Empty(connector.Requests);
     }
 
-    /// <summary>The editor's one session lookup (#112), as EditorPage wires it: a changed effective connector rebinds before
-    /// any session is returned.</summary>
-    private sealed class Lookup
+    /// <summary>The page's provider and the binding the Run on header names (#112), as EditorPage wires them. The test
+    /// changes the choice as Settings would.</summary>
+    private sealed class Choice(ILlmConnector current, string name, string billing = "")
     {
-        internal string Key = "old";
-        private string attached = "";
-        internal Lookup(AgentChatViewModel chat, Func<Project> project, ILlmConnector old, ILlmConnector fresh)
+        internal ILlmConnector Current { get; set; } = current;
+        internal string Name { get; set; } = name;
+        internal string Billing { get; set; } = billing;
+        private Func<AgentMode> mode = () => AgentMode.Propose;
+        internal AgentChatBinding Binding => new(Current.Id, "fixture", Billing: Billing, DefaultMode: mode());
+
+        internal void Wire(AgentChatViewModel chat, Func<Project> project)
         {
-            chat.ResolveSession = () =>
-            {
-                if (chat.Session is null || attached != Key)
-                {
-                    if (chat.Session is not null) chat.RebindForNewConnector("Codex");
-                    chat.AttachSession(new(project(), FixtureLoader.SharedRoot, Key == "old" ? old : fresh, "fixture"));
-                    attached = Key;
-                }
-                return chat.Session;
-            };
+            mode = () => chat.Mode;
+            chat.CurrentBinding = () => (Binding, Name);
+            chat.AttachSession(chat.NewSession(project(), FixtureLoader.SharedRoot, () => new AgentChatProvision.Bound(Binding, Current)));
         }
     }
 
     [Fact]
-    public async Task ASettingsChangeClosesTheOpenQuestionAndItsAnswerNeverReachesTheOldConnector()
+    public async Task ASettingsChangeWhileAQuestionIsOpenLeavesItsAnswerWithTheAgentThatAsked()
     {
         var ct = TestContext.Current.CancellationToken;
         var project = FiveQuestions();
-        var old = new ScriptedConnector([JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")]);
+        var old = new ScriptedConnector([
+            JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}"""),
+            JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""),
+        ]);
         var fresh = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.Codex);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
-        var announcements = new List<string>();
-        chat.Announced += (_, line) => announcements.Add(line.Text);
-        var lookup = new Lookup(chat, () => project, old, fresh);
+        var choice = new Choice(old, "Claude Code");
+        choice.Wire(chat, () => project);
         await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         var question = Assert.Single(chat.OpenQuestions);
 
-        // The default changes in Settings; the chat never chose a connector itself. The suggested answer goes nowhere.
-        lookup.Key = "new";
+        // The default changes in Settings while the question is open: the busy period keeps its agent (#112).
+        choice.Current = fresh;
+        choice.Name = "Codex";
+        Assert.Equal(ConnectorId.ClaudeCode, chat.PinnedBinding?.ConnectorId);
         await chat.AnswerQuestionAsync(question.TurnId, "Crisp", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        Assert.Single(old.Requests);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(2, old.Requests.Count);
         Assert.Empty(fresh.Requests);
-        Assert.Empty(chat.OpenQuestions);
-        Assert.Equal(AgentTurnState.Stopped, project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Tighten the open clip").State);
-        Assert.Equal("Crisp", chat.Draft);
-        Assert.Single(announcements, text => text == AgentChatViewModel.QuestionClosedNotice);
+        Assert.Equal(AgentTurnState.Kept, project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Tighten the open clip").State);
+
+        // Idle again: the first request after reads Settings.
+        Assert.Null(chat.PinnedBinding);
+        await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Single(fresh.Requests);
+        Assert.Equal(2, old.Requests.Count);
     }
 
     [Fact]
-    public async Task ASettingsChangeWhileAnotherRequestRunsStopsItAndSendsOnlyToTheNewConnector()
+    public async Task ASettingsChangeWhileBusyAppliesAtTheNextIdleEdge()
     {
         var ct = TestContext.Current.CancellationToken;
         var project = FiveQuestions();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
         var old = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
         {
-            await release.Task.WaitAsync(token).ContinueWith(_ => { }, TaskScheduler.Default);
+            if (Interlocked.Increment(ref calls) == 1) await release.Task.WaitAsync(token);
             return new RawCompletion(null, JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""), model, new StopKind.Complete(), null, null);
         });
         var fresh = new ScriptedConnector([JsonNode.Parse("""{"say":"Trimmed.","calls":[],"done":true}""")], ConnectorId.Codex);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
-        var lookup = new Lookup(chat, () => project, old, fresh);
+        AgentChatAgent claude = new(ConnectorId.ClaudeCode, "Claude Code", "on your plan"), codex = new(ConnectorId.Codex, "Codex", "on your ChatGPT plan");
+        chat.Agents = [claude, codex];
+        chat.Provider = claude;
+        var choice = new Choice(old, "Claude Code", "on your plan");
+        choice.Wire(chat, () => project);
         var running = chat.SendAsync("Tighten the open clip", ct);
         var deadline = DateTime.UtcNow.AddSeconds(10);
         while (old.Requests.Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(2, ct);
-        Assert.True(chat.IsRunning);
+        Assert.True(chat.IsRunning && chat.Busy);
 
-        // The default changes in Settings while the first request runs; the next send stops it and goes to the new one.
-        lookup.Key = "new";
+        // While busy the picker waits, and the labels and gates read the pinned agent, whatever Settings says now.
+        Assert.Equal(AgentChatViewModel.AgentRunningReason, chat.ProviderReason);
+        choice.Current = fresh;
+        choice.Name = "Codex";
+        choice.Billing = "on your ChatGPT plan";
+        chat.Provider = codex;
+        Assert.Equal(claude, chat.ShownAgent);
+        Assert.Null(chat.SendReason);
+        // A follow-up sent now joins the busy period on the agent it began with.
         await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         release.TrySetResult();
         await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
-        await chat.Session!.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        Assert.Single(old.Requests);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(2, old.Requests.Count);
+        Assert.Empty(fresh.Requests);
+
+        // Idle: the labels and the next request read Settings.
+        Assert.False(chat.Busy);
+        Assert.Null(chat.ProviderReason);
+        Assert.Equal(codex, chat.ShownAgent);
+        await chat.SendAsync("Cut the intro", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Single(fresh.Requests);
-        Assert.Equal(AgentTurnState.Stopped, project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Tighten the open clip").State);
-        Assert.Equal(AgentTurnState.Kept, project.AgentThread.Turns.Single(turn => turn.Request.Text == "Trim the pause").State);
+        Assert.All(project.AgentThread!.Turns, turn => Assert.Equal(AgentTurnState.Kept, turn.State));
     }
 
     [Fact]
-    public async Task ASettingsChangeBeforeAllowNeverAllowsTheOldConnector()
+    public async Task ASettingsChangeBeforeAllowRefusesTheOldAgentsAllow()
     {
         var ct = TestContext.Current.CancellationToken;
         var project = FiveQuestions();
         var keyed = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.Anthropic);
         var seat = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.Codex);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
-        var lookup = new Lookup(chat, () => project, keyed, seat);
+        var choice = new Choice(keyed, "Anthropic");
+        choice.Wire(chat, () => project);
         await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
 
-        // The default changes in Settings before Allow: the banner's Allow reaches nothing, and the queue waits for the new one.
-        lookup.Key = "new";
+        // The default changes in Settings before Allow: the banner's Allow is refused and the queue waits for the new agent.
+        choice.Current = seat;
+        choice.Name = "Codex";
         await chat.RespondAsync(approval, true, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(AgentChatSession.AgentChangedReason, chat.Notice?.Text);
         Assert.Empty(keyed.Requests);
         Assert.Null(chat.Approval);
-        Assert.Equal("Run on Codex", chat.QueueRebindAction);
-        await chat.ResumeQueuedAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var runOn = Assert.IsType<AgentQueueRunOn>(chat.QueueRunOn);
+        Assert.Equal("Run on Codex", runOn.Action);
+        await chat.ResumeQueuedAsync(runOn.Binding, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Empty(keyed.Requests);
         Assert.Single(seat.Requests);
     }
@@ -1550,7 +1586,7 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task AnOpenQuestionKeepsItsConnectorUntilItIsAnsweredOrStopped()
+    public async Task AnOpenQuestionKeepsItsAgentUntilItIsAnsweredOrStopped()
     {
         var ct = TestContext.Current.CancellationToken;
         var project = FiveQuestions();
@@ -1561,46 +1597,60 @@ public sealed class AgentChatTests
         await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         var question = Assert.Single(chat.OpenQuestions);
         Assert.Null(chat.OptionReason);
-        Assert.Equal("Answer or stop the open question first.", chat.ProviderReason);
+        Assert.Equal(AgentChatViewModel.AgentQuestionReason, chat.ProviderReason);
+        Assert.Equal(AgentChatViewModel.AgentQuestionReason, chat.AgentChangeReason);
 
         chat.StopQuestion(question.TurnId, "Clip 1");
         Assert.Null(chat.ProviderReason);
+        Assert.Null(chat.AgentChangeReason);
     }
 
     [Fact]
-    public async Task ChoosingAnotherConnectorGivesTheSavedQueueOneRunOnActionThatRunsItThere()
+    public async Task AHeldQueueLeavesThePickerFreeAndAStaleRunOnIsRefused()
     {
         var ct = TestContext.Current.CancellationToken;
         var project = FiveQuestions();
         var keyed = new ScriptedConnector(Array.Empty<JsonNode?>(), ConnectorId.Anthropic);
+        var seat = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.Codex);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
-        var announcements = new List<string>();
-        chat.Announced += (_, line) => announcements.Add(line.Text);
-        chat.AttachSession(new(project, FixtureLoader.SharedRoot, keyed, "fixture"));
+        var choice = new Choice(keyed, "Anthropic");
+        choice.Wire(chat, () => project);
         await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
         await chat.RespondAsync(approval, false, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
 
-        // The old session goes with the old choice. The saved queue waits for the creator, with one inline action in its
-        // header that runs it on the new connector, announced once.
-        chat.RebindForNewConnector("Codex");
-        Assert.False(chat.QueueWaitsForApproval);
-        Assert.Equal(["First attempt"], chat.QueuedBubbles.Select(item => item.Text));
-        Assert.Equal("Waiting for you to run these on Codex", chat.QueueRebindHeader);
-        Assert.Equal("Run on Codex", chat.QueueRebindAction);
-        chat.Refresh();
-        Assert.Equal(["Waiting for you to run these on Codex."], announcements.Where(text => text.Contains("run these on Codex", StringComparison.Ordinal)));
+        // Held work isn't busy (#112): the picker stays free.
+        Assert.Null(chat.AgentChangeReason);
+        Assert.Null(chat.ProviderReason);
+        var stale = Assert.IsType<AgentQueueRunOn>(chat.QueueRunOn);
+        choice.Current = seat;
+        choice.Name = "Codex";
+        Assert.Equal("Run on Codex", chat.QueueRunOn?.Action);
 
-        // One click runs it there: the editor attaches the new connector's session, whose check reads the request's billing
-        // just before it goes out.
-        var seat = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.Codex);
-        chat.AttachSession(new(project, FixtureLoader.SharedRoot, seat, "fixture"));
-        Assert.Equal("Run on Codex", chat.QueueRebindAction);
-        await chat.ResumeQueuedAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        // A Run on that still names the old agent is refused, says why, and sends nothing.
+        await chat.ResumeQueuedAsync(stale.Binding, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(AgentChatSession.AgentChangedReason, chat.Notice?.Text);
+        Assert.True(chat.NeedsResumeQueued);
+
+        // The header's own Run on runs the saved queue on the agent it names, checked there first.
+        await chat.ResumeQueuedAsync(chat.QueueRunOn?.Binding, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Empty(keyed.Requests);
         Assert.Single(seat.Requests);
-        Assert.Null(chat.QueueRebindHeader);
-        Assert.Null(chat.QueueRebindAction);
+        Assert.Null(chat.QueueRunOn);
+    }
+
+    [Fact]
+    public async Task AModeChosenBeforeTheThreadExistsIsTheNewThreadsMode()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions() with { AgentThread = null };
+        var connector = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")]);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        new Choice(connector, "Claude Code").Wire(chat, () => project);
+        Assert.True(chat.SetMode(AgentMode.Claude));
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(AgentMode.Claude, project.AgentThread?.Mode);
     }
 
     [Fact]

@@ -179,13 +179,13 @@ public sealed partial class AgentChatView
         SetButtonText(StopButton, model.ComposerStopLabel, model.ComposerStopLabel);
         SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", model.ComposerStopHelp);
         SetLine(CapLine, model.CapLine);
-        SetLine(OptionReason, model.OptionReason);
+        SetLine(OptionReason, model.AgentChangeReason ?? model.OptionReason);
         SetAvailable(ModeButton, model.OptionReason);
         SetAvailable(AgentButton, model.ProviderReason);
         if (model.OptionReason is not null) ModeOptions.Visibility = Visibility.Collapsed;
         if (model.ProviderReason is not null) AgentsScroll.Visibility = Visibility.Collapsed;
         var mode = AgentChatViewModel.ModeTitle(model.Mode);
-        var provider = model.Provider;
+        var provider = model.ShownAgent;
         SetButtonText(ModeButton, $"{mode} ▾", $"Mode: {mode}");
         SetButtonText(AgentButton, provider is null ? "No agent chosen ▾" : $"{provider.Name} ▾ · {provider.Billing}", $"Agent: {provider?.Name ?? "No agent chosen"}{(provider is null ? "" : $", {provider.Billing}")}");
         RefreshModeButtons();
@@ -211,11 +211,13 @@ public sealed partial class AgentChatView
 
     private void RefreshFixes(IReadOnlyList<(string Label, Func<Task> Action)> fixes)
     {
-        var labels = fixes.Select(fix => fix.Label).ToArray();
+        // A fix that changes the agent waits while the chat is busy, with why (#112).
+        string? Reason(string label) => label is "Save a Copy…" or "AI Settings…" ? null : model.AgentChangeReason;
+        var labels = fixes.Select(fix => fix.Label + "\n" + Reason(fix.Label)).ToArray();
         if (renderedFixes.SequenceEqual(labels)) return;
         renderedFixes = labels;
         ComposerFixes.Children.Clear();
-        foreach (var fix in fixes) ComposerFixes.Children.Add(ActionButton(fix.Label, null, () => _ = fix.Action()));
+        foreach (var fix in fixes) ComposerFixes.Children.Add(ActionButton(fix.Label, Reason(fix.Label), () => _ = fix.Action()));
         ComposerFixes.Visibility = fixes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 

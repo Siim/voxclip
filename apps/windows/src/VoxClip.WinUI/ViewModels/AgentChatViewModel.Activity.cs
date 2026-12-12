@@ -101,17 +101,20 @@ internal sealed partial class AgentChatViewModel
                 $"Queued · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName());
         }).ToArray();
 
-    /// <summary>After Not Now the queue still waits for the thread's spending approval: its header reads "Waiting for API
-    /// approval" and offers Allow (#112).</summary>
-    internal bool QueueWaitsForApproval => Approval is null && NeededApproval is not null && QueuedBubbles.Count > 0;
-
-    /// <summary>After a connector switch, the saved queue's header waits for the creator to run it on the new connector
-    /// (#112).</summary>
-    internal string? QueueRebindHeader =>
-        queueRebindConnector is { } name && NeedsResumeQueued && QueuedBubbles.Count > 0 ? $"Waiting for you to run these on {name}" : null;
-
-    /// <summary>The header's one action, which runs the saved queue on the new connector.</summary>
-    internal string? QueueRebindAction => QueueRebindHeader is null ? null : $"Run on {queueRebindConnector}";
+    /// <summary>The saved queue's header and its one action (#112). After Not Now or reopening, the queue waits for the
+    /// creator: the header names the agent it would run on now, and the action carries that agent's binding, so a change
+    /// since is refused and the header shows the new one. With no agent to run on, the action reads Resume and waits with the
+    /// composer's reason.</summary>
+    internal AgentQueueRunOn? QueueRunOn
+    {
+        get
+        {
+            if (!NeedsResumeQueued || QueuedBubbles.Count == 0) return null;
+            return CurrentBinding() is { } current
+                ? new($"Waiting for you to run these on {current.Name}", $"Run on {current.Name}", current.Binding.Key)
+                : new(null, "Resume", null);
+        }
+    }
 
     internal IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions => InClipTabOrder(Activity.PausedQuestions, paused => paused.Scope).ToArray();
 
@@ -182,3 +185,6 @@ internal sealed partial class AgentChatViewModel
         return remainder == 0 ? minutesLabel : $"{minutesLabel}, {secondsLabel}";
     }
 }
+
+/// <summary>The saved queue's header line, its one action, and the binding key the action carries (#112).</summary>
+internal sealed record AgentQueueRunOn(string? Header, string Action, string? Binding);
