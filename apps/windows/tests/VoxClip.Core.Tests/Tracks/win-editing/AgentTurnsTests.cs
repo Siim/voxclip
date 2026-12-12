@@ -218,6 +218,22 @@ public sealed class AgentTurnsTests
         }
     }
 
+    /// <summary>Replays the shared receipt-room cases (#112): a priced action needs somewhere durable for its receipt.</summary>
+    [Fact]
+    public void APricedActionNeedsSomewhereDurableForItsReceipt()
+    {
+        var cases = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/receipt-eviction.json"))!["receiptRoom"]!.AsArray();
+        Assert.True(cases.Count >= 3);
+        foreach (var testCase in cases)
+        {
+            AgentTurn Row(string id, AgentTurnState state) => Turn(id, []) with { Request = new($"Tighten {id}", [], null), State = state };
+            var turns = Enumerable.Range(0, testCase!["history"]!.GetValue<int>()).Select(index => Row($"kept-{index}", AgentTurnState.Kept))
+                .Concat(Enumerable.Range(0, testCase["queued"]!.GetValue<int>()).Select(index => Row($"queued-{index}", AgentTurnState.Queued))).ToArray();
+            var project = Basis() with { AgentThread = new("th-test", AgentMode.Propose, turns) };
+            Assert.True(AgentTurns.HasReceiptRoom(project) == testCase["expect"]!.GetValue<bool>(), testCase["name"]!.GetValue<string>());
+        }
+    }
+
     /// <summary>Replays the shared settle-unsaved vector (#112): no saved row is left running without a live run.</summary>
     [Fact]
     public void ATurnThatEndedWithoutASavedTerminalStateSettles()

@@ -230,6 +230,15 @@ public static class AgentTurns
         return Finish(project, thread with { Turns = turns }, pinned: pinned);
     }
 
+    /// <summary>Whether the thread has somewhere durable for a paid receipt (#112): a history row that isn't a queued request,
+    /// or room for the kept receipt row a charge adds. Without it a priced action is disabled with the full-chat reason,
+    /// before any charge. Byte room for receipts is follow-up #132.</summary>
+    public static bool HasReceiptRoom(Project project)
+    {
+        var turns = project.AgentThread?.Turns ?? [];
+        return turns.Any(turn => turn.State != AgentTurnState.Queued) || turns.Count < AgentThreadWire.MaxTurns;
+    }
+
     /// <summary>Settles a turn whose run ended without a saved terminal state, because its terminal save failed or a CLI
     /// couldn't reach VoxClip's tools (#112). A truly empty reservation goes. Any other row keeps its last saved checkpoint,
     /// with its steps, changes and paid events, and takes a terminal state, so no saved row is left running without a live

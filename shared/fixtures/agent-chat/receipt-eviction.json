@@ -1,6 +1,11 @@
 {
-  "$comment": "Count eviction never evicts a row that holds a bought event (#112, a cheap guard; the full receipt ledger is #132). Each case builds a thread at the turn limit: 'rows' are kept turns in order, then queued rows fill the thread to the limit. Recording the queued 'append' row evicts the oldest row that isn't running, queued, pending or holding a bought event. 'evicted' rows must be gone and 'kept' rows must remain with their purchases; 'refused' means the save is refused as a full thread and the project is unchanged.",
+  "$comment": "Count eviction never evicts a row that holds a bought event (#112, a cheap guard; the full receipt ledger is #132). Each case builds a thread at the turn limit: 'rows' are kept turns in order, then queued rows fill the thread to the limit. Recording the queued 'append' row evicts the oldest row that isn't running, queued, pending or holding a bought event. 'evicted' rows must be gone and 'kept' rows must remain with their purchases; 'refused' means the save is refused as a full thread and the project is unchanged. 'receiptRoom' cases check whether a priced action has somewhere durable for its receipt: a history row that isn't a queued request, or room for the kept receipt row a charge adds; without it the action is disabled with the full-chat reason before any charge.",
   "boughtUndoName": "Bought: Music track $0.40",
+  "receiptRoom": [
+    { "name": "a full chat of queued requests has nowhere durable for a receipt", "history": 0, "queued": 200, "expect": false },
+    { "name": "a chat of queued requests with room for one more row can add the kept receipt row", "history": 0, "queued": 199, "expect": true },
+    { "name": "a full chat with one history row files the receipt there", "history": 1, "queued": 199, "expect": true }
+  ],
   "cases": [
     {
       "name": "the oldest kept row holds a purchase, so the next kept row gives way",

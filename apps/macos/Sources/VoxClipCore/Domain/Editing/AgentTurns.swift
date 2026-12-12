@@ -124,6 +124,14 @@ public enum AgentTurns {
         return next
     }
 
+    /// Whether the thread has somewhere durable for a paid receipt (#112): a history row that isn't a queued request, or room
+    /// for the kept receipt row a charge adds. Without it a priced action is disabled with the full-chat reason, before any
+    /// charge. Byte room for receipts is follow-up #132.
+    public static func hasReceiptRoom(_ project: Project) -> Bool {
+        let turns = project.agentThread?.turns ?? []
+        return turns.contains { $0.state != .queued } || turns.count < AgentThreadWire.maxTurns
+    }
+
     /// The amount a paid receipt records, from its "$" amount.
     public static func receiptAmount(_ event: AgentTurn.Event) -> Decimal? {
         guard event.kind == .bought, let separator = event.undoName.lastIndex(of: "$") else { return nil }

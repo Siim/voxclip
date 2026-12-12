@@ -244,6 +244,23 @@ import Testing
         }
     }
 
+    /// Replays the shared receipt-room cases (#112): a priced action needs somewhere durable for its receipt.
+    @Test func aPricedActionNeedsSomewhereDurableForItsReceipt() throws {
+        struct Case: Decodable { let name: String; let history: Int; let queued: Int; let expect: Bool }
+        struct Vector: Decodable { let receiptRoom: [Case] }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/agent-chat/receipt-eviction.json")
+        #expect(vector.receiptRoom.count >= 3)
+        for testCase in vector.receiptRoom {
+            func turn(_ id: String, _ state: AgentTurn.State) -> AgentTurn {
+                AgentTurn(id: id, createdAt: Self.at, request: .init(text: "Tighten \(id)"), connector: "claude-code", model: "default", state: state)
+            }
+            var project = try Self.base()
+            project.agentThread = AgentThread(id: "th-test", turns: (0..<testCase.history).map { turn("kept-\($0)", .kept) }
+                + (0..<testCase.queued).map { turn("queued-\($0)", .queued) })
+            #expect(AgentTurns.hasReceiptRoom(project) == testCase.expect, "\(testCase.name)")
+        }
+    }
+
     /// Replays the shared settle-unsaved vector (#112): no saved row is left running without a live run.
     @Test func aTurnThatEndedWithoutASavedTerminalStateSettles() throws {
         struct Row: Decodable { let state: String; let bought: Bool?; let step: Bool? }
