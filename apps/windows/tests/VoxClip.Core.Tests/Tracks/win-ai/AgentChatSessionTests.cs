@@ -519,6 +519,58 @@ public sealed class AgentChatSessionTests
         Assert.Single(notices);
     }
 
+    /// <summary>#114 R11: a promoted steer's turn reaches the project only when its request goes out, so no save or undo
+    /// snapshot taken while its picture is prepared holds the unsent steer.</summary>
+    [Fact]
+    public async Task APromotedSteerStaysOutOfTheProjectUntilItGoesOut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Tidied the clip."), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked screen."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        var published = new List<Project>();
+        session.OnChange = () => published.Add(session.Project);
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = async (_, _) =>
+        {
+            framing.SetResult();
+            await framed.Task;
+            return image;
+        };
+        bool HoldsSteer(Project project) => project.AgentThread?.Turns.Any(turn => turn.Request.Text == request.Text) == true;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(request.Aim!.ClipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            release.SetResult();
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.False(HoldsSteer(session.Project));
+            Assert.DoesNotContain(published, HoldsSteer);
+        }
+        finally
+        {
+            release.TrySetResult();
+            framed.TrySetResult();
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Equal(request.Text, session.Project.AgentThread!.Turns[^1].Request.Text);
+    }
+
     [Fact]
     public async Task SteeredMarkSendsItsPictureWithTheSteer()
     {
