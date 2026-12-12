@@ -21158,7 +21158,6 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_LiveTurnI
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_MarkCut()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_MarkedFrame()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Next()
-member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Notice()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_OnChange()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_OpenQuestion()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_PicturesCapped()
@@ -21167,16 +21166,17 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Questions
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_ReviewLevel()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_SaveProposal()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Status()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Unsent()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_WorkingAim()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_Learnings(VoxClip.Core.Services.Settings.LearningsStore)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_LiveContext(VoxClip.Core.Services.LLM.AgentChatSession+Context)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_MarkCut(System.Action)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_MarkedFrame(System.Func`3<VoxClip.Core.Domain.Editing.AgentAim,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.LlmImage>>)
-member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_Notice(System.Action`1<string>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_OnChange(System.Action)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_PicturesCapped(System.Action)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_ReviewLevel(VoxClip.Core.Domain.Editing.AgentReviewLevel)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_SaveProposal(System.Func`2<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project>)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_Unsent(System.Action`1<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest>>)
 member VoxClip.Core.Services.LLM.AgentChatSession+AskedQuestion :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+AskedQuestion)
 member VoxClip.Core.Services.LLM.AgentChatSession+AskedQuestion :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.AgentChatSession+AskedQuestion :: method private get_EqualityContract()
@@ -21446,6 +21446,21 @@ member VoxClip.Core.Services.LLM.AgentChatSession+TurnKey :: method public op_Eq
 member VoxClip.Core.Services.LLM.AgentChatSession+TurnKey :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatSession+TurnKey,VoxClip.Core.Services.LLM.AgentChatSession+TurnKey)
 member VoxClip.Core.Services.LLM.AgentChatSession+TurnKey :: method public set_CreatedAtMs(long)
 member VoxClip.Core.Services.LLM.AgentChatSession+TurnKey :: method public set_Id(string)
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method private get_EqualityContract()
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public .ctor(int,VoxClip.Core.Domain.Editing.AgentRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public Deconstruct(int&,VoxClip.Core.Domain.Editing.AgentRequest&)
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public Equals(VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public Equals(object)
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public GetHashCode()
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public ToString()
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public get_Order()
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public get_Request()
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public op_Equality(VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest,VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest,VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public set_Order(int)
+member VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest :: method public set_Request(VoxClip.Core.Domain.Editing.AgentRequest)
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: field private clipIds
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: field private enqueueSnapshot
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: field private gate
@@ -26920,6 +26935,7 @@ type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Unavailable
 type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting
 type VoxClip.Core.Services.LLM.AgentChatSession+Steer
 type VoxClip.Core.Services.LLM.AgentChatSession+TurnKey
+type VoxClip.Core.Services.LLM.AgentChatSession+UnsentRequest
 type VoxClip.Core.Services.LLM.AgentChatWorkers
 type VoxClip.Core.Services.LLM.AgentOfferCatalog
 type VoxClip.Core.Services.LLM.AgentOffers
