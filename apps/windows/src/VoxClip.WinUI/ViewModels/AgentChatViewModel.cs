@@ -756,23 +756,28 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal async Task AnswerQuestionWithLeaseAsync(string turnId, string answer,
         Action? onLeaseAcquired, Action? onLeaseReleased, CancellationToken ct = default)
     {
-        if (SendReason is not null || string.IsNullOrWhiteSpace(answer) || session is not { } current ||
-            !current.OpenQuestions.Any(paused => paused.TurnId == turnId)) return;
+        if (SendReason is not null || string.IsNullOrWhiteSpace(answer) || session is not { } current) return;
         var request = new AgentRequest(answer.Trim(), [], CurrentAim);
+        // Refused at once when its question closed meanwhile: the answer comes back on the composer line (#112).
+        if (!current.OpenQuestions.Any(paused => paused.TurnId == turnId))
+        {
+            ShowRefusal(request, AgentChatSession.QuestionClosedReason);
+            return;
+        }
         // An answer skips the lease only while this chat holds it, not because another request is starting or running.
         if (HoldsChatLease)
         {
             localNotice = null;
             aimResetNotice = null;
-            if (dispatching || current.IsRunning) await current.AnswerAsync(turnId, request, ct);
-            else await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+            if (dispatching || current.IsRunning) await ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct));
+            else await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct)));
             return;
         }
         if (WorkspaceEditor?.LlmRuns is not { } runs)
         {
             localNotice = null;
             aimResetNotice = null;
-            await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+            await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct)));
             return;
         }
         if (!waitingLeaseAnswers.Add(turnId)) return;
@@ -798,7 +803,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             onLeaseAcquired?.Invoke();
             try
             {
-                await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+                await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct)));
             }
             finally
             {

@@ -1654,6 +1654,79 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task AnAnswerToAQuestionThatClosedComesBackWithItsReason()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""");
+        var connector = new ScriptedConnector([asking]);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        new Choice(connector, "Claude Code").Wire(chat, () => project);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var question = Assert.Single(chat.OpenQuestions);
+        chat.StopQuestion(question.TurnId, "Clip 1");
+
+        // The question closed before the answer arrived (#112): nothing is sent and the answer comes back with why.
+        await chat.AnswerQuestionAsync(question.TurnId, "Crisp", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(AgentChatSession.QuestionClosedReason, chat.Notice?.Text);
+        Assert.Equal("Crisp", chat.Draft);
+        Assert.Single(connector.Requests);
+    }
+
+    [Fact]
+    public async Task OneStopReachesIdleSoThePickerIsFreeAndTheFollowerWaitsForRunOn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1) await release.Task.WaitAsync(token);
+            return new RawCompletion(null, JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""), model, new StopKind.Complete(), null, null);
+        });
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        new Choice(connector, "Claude Code").Wire(chat, () => project);
+        var running = chat.SendAsync("Tighten the open clip", ct);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (connector.Requests.Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(2, ct);
+        await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(AgentChatViewModel.AgentRunningReason, chat.AgentChangeReason);
+
+        // One Stop (#112): the running request stops, its follower waits saved behind Run on, and the picker is free.
+        chat.StopFromComposer();
+        release.TrySetResult();
+        await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Single(connector.Requests);
+        Assert.False(chat.Busy);
+        Assert.Null(chat.AgentChangeReason);
+        Assert.NotNull(chat.QueueRunOn);
+        Assert.Equal(["Trim the pause"], chat.QueuedBubbles.Select(item => item.Text));
+    }
+
+    [Fact]
+    public async Task NoAgentChosenWhileIdleRefusesTheSendAndKeepsTheDraft()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var connector = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")]);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        const string none = "Choose an AI in Settings to chat.";
+        AgentChatProvision provision = new AgentChatProvision.Bound(new(ConnectorId.ClaudeCode, "fixture"), connector);
+        chat.AttachSession(chat.NewSession(project, FixtureLoader.SharedRoot, () => provision));
+
+        // Settings selects None while the chat is idle (#112): the idle edge refuses with the reason and the draft stays.
+        provision = new AgentChatProvision.Refused(none);
+        chat.Draft = "Tighten the open clip";
+        await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(none, chat.Notice?.Text);
+        Assert.Equal("Tighten the open clip", chat.Draft);
+        Assert.Empty(connector.Requests);
+        Assert.Null(project.AgentThread?.Turns.FirstOrDefault(turn => turn.Request.Text == "Tighten the open clip"));
+    }
+
+    [Fact]
     public void AHandEditTheFullChatCantLogStillAppliesAndSaysWhyOnce()
     {
         var basis = TimelineBasis("full");
