@@ -630,6 +630,48 @@ public sealed partial class AgentChatSession : IDisposable
         RefreshStatusAndNotify();
     }
 
+    /// <summary>Stops and closes the session because the creator's connector changed (#112): nothing more reaches it. Every
+    /// running turn stops and every open question closes, each row saved as stopped with its transcript. Returns what was
+    /// never delivered (steers, answers and requests still being checked) so the app can quote it, and how many questions
+    /// it closed. Saved queued rows stay for the next session.</summary>
+    public (IReadOnlyList<AgentRequest> Unsent, int ClosedQuestions) Retire()
+    {
+        var unsent = new List<AgentRequest>();
+        int closedQuestions;
+        var changed = false;
+        lock (commitGate)
+        lock (gate)
+        {
+            closedQuestions = SnapshotOpenQuestionsLocked().Count;
+            foreach (var live in activeRuns.Values.Concat(pausedRuns.Values).Concat(resumingRuns.Values).Distinct().ToArray())
+            {
+                if (live.PendingAnswer is { } answer) unsent.Add(answer);
+                if (live.DraftAnswer is { } draft) unsent.Add(draft);
+                unsent.AddRange(live.Run.PendingSteering);
+                live.Run.PendingSteering.Clear();
+                live.PendingAnswer = null;
+                live.DraftAnswer = null;
+                if (project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == live.Run.Turn.Id) is not { State: AgentTurnState.Running } row) continue;
+                try { RecordLocked(row with { State = AgentTurnState.Stopped, CompletedAt = row.CompletedAt ?? now() }); }
+                catch (Exception)
+                {
+                    try
+                    {
+                        project = AgentTurns.SettleUnsaved(project, row.Id, stopped: true, now(), PinnedTurnIdsLocked);
+                        projectRevision++;
+                    }
+                    catch (Exception) { continue; }
+                }
+                changed = true;
+            }
+            unsent.AddRange(pendingRequests.Where(pending => pending.Value.TurnId is null)
+                .OrderBy(pending => pending.Key.Length).ThenBy(pending => pending.Key, StringComparer.Ordinal).Select(pending => pending.Value.Request));
+        }
+        if (changed) OnChange?.Invoke();
+        Close();
+        return (unsent, closedQuestions);
+    }
+
     public void Stop(string turnId)
     {
         HarnessHttp? harnessToDispose = null;

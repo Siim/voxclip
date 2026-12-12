@@ -576,6 +576,31 @@ import Foundation
         finishIdleIfNeeded()
     }
 
+    /// Stops and closes the session because the creator's connector changed (#112): nothing more reaches it. Every running
+    /// turn stops and every open question closes, each row saved as stopped with its transcript. Returns what was never
+    /// delivered (steers, answers and requests still being checked) so the app can quote it, and how many questions it
+    /// closed. Saved queued rows stay for the next session.
+    public func retire() -> (unsent: [AgentTurn.Request], closedQuestions: Int) {
+        let closedQuestions = openQuestions.count
+        var unsent: [AgentTurn.Request] = []
+        var seen: Set<ObjectIdentifier> = []
+        let runs: [LiveRun] = Array(activeRuns.values) + Array(pausedRuns.values) + Array(resumingRuns.values)
+        for live in runs where seen.insert(ObjectIdentifier(live)).inserted {
+            unsent += [live.pendingAnswer, live.draftAnswer].compactMap { $0 } + live.pendingSteering
+            live.pendingSteering.removeAll()
+            live.pendingAnswer = nil
+            live.draftAnswer = nil
+            guard var row = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }), row.state == .running else { continue }
+            row.state = .stopped
+            row.completedAt = row.completedAt ?? now()
+            if (try? save(row)) == nil { settleUnsaved(live, stopped: true) }
+        }
+        let unsaved = pendingRequests.filter { $0.value.turnID == nil }.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+        unsent += unsaved.map(\.value.request)
+        close()
+        return (unsent, closedQuestions)
+    }
+
     public func stop(turnID: String) {
         if let live = activeRuns.values.first(where: { $0.run.turn.id == turnID }) {
             live.stopping = true
