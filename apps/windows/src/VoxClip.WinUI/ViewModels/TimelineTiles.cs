@@ -1,16 +1,30 @@
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 
 namespace VoxClip.App.ViewModels;
 
+/// <summary>One tile of media marks in a 30-unit band. <see cref="Seams"/> are the closed cuts' 2-unit coral strokes the shared
+/// rule draws (G18), <see cref="SeamEdges"/> the 1-unit rules either side of each (G14). <see cref="Baseline"/> is the zero line
+/// inside each measured kept piece, so silence is flat on it, and <see cref="Capsules"/> one capsule per kept word while there
+/// is no waveform (G2, design §5.2).</summary>
 internal sealed record TimelineMediaTile(TimelinePieces Pieces, TimelineMark[] Video, TimelineMark[] Peaks, TimelineMark[] Core,
-    TimelineMark[] GhostPeaks, TimelineMark[] GhostCore, TimelineMark[] Gaps, TimelineMark[] Seams);
+    TimelineMark[] GhostPeaks, TimelineMark[] GhostCore, TimelineMark[] Gaps, TimelineMark[] Seams)
+{
+    internal TimelineMark[] SeamEdges { get; init; } = [];
+    internal TimelineMark[] Baseline { get; init; } = [];
+    internal TimelineMark[] Capsules { get; init; } = [];
+}
 
 /// <summary>Native geometry belongs to one visual. Share cached marks, but create a geometry for each path owner.</summary>
 internal sealed class TimelineMediaGeometry<T>
 {
     internal IReadOnlyList<T> Paths { get; }
     internal T VideoSeams { get; }
+    internal T SeamEdges { get; }
+    internal T VideoSeamEdges { get; }
+    internal T Baseline { get; }
+    internal T Capsules { get; }
 
     internal TimelineMediaGeometry(TimelineMediaTile tile, Func<TimelineMark[], bool, T> create)
     {
@@ -18,22 +32,31 @@ internal sealed class TimelineMediaGeometry<T>
             create(tile.GhostPeaks, false), create(tile.GhostCore, false), create(tile.Gaps, false),
             create(tile.Seams, false), create(tile.Video, true), create(tile.Video, true), create(tile.Video, true)];
         VideoSeams = create(tile.Seams, false);
+        SeamEdges = create(tile.SeamEdges, false);
+        VideoSeamEdges = create(tile.SeamEdges, false);
+        Baseline = create(tile.Baseline, false);
+        Capsules = create(tile.Capsules, true);
     }
 }
 
 internal sealed class TimelineTileCache
 {
     internal const int Capacity = 8;
-    private readonly record struct Key(EditPlan Plan, TimelineWaveform? Waveform, TimelineWindow View, double Width, bool Edited, TimelineStory? Story);
+    private readonly record struct Key(EditPlan Plan, TimelineWaveform? Waveform, TimelineWindow View, double Width, bool Edited, TimelineStory? Story,
+        IReadOnlyList<TimeRange>? Words, IReadOnlyList<TimeRange>? GuardGaps);
     private readonly LinkedList<(Key Key, TimelineMediaTile Tile)> entries = new();
     private EditPlan? piecePlan;
     private TimelinePieces pieces = new([]);
     internal int Count => entries.Count;
     internal int Builds { get; private set; }
     internal void Clear() { entries.Clear(); piecePlan = null; pieces = new([]); }
-    internal TimelineMediaTile Get(EditPlan plan, TimelineWaveform? waveform, TimelineWindow window, double width, bool edited, TimelineStory? story = null)
+    /// <summary>The tile for <paramref name="window"/>. <paramref name="words"/>: the kept words in take time, drawn as capsules
+    /// while there is no waveform. <paramref name="guardGaps"/>: the gaps between recordings in take time, which hold no take
+    /// and so are never a removed range (G12).</summary>
+    internal TimelineMediaTile Get(EditPlan plan, TimelineWaveform? waveform, TimelineWindow window, double width, bool edited, TimelineStory? story = null,
+        IReadOnlyList<TimeRange>? words = null, IReadOnlyList<TimeRange>? guardGaps = null)
     {
-        var key = new Key(plan, waveform, window, width, edited, story);
+        var key = new Key(plan, waveform, window, width, edited, story, words, guardGaps);
         for (var node = entries.First; node is not null; node = node.Next)
             if (ReferenceEquals(node.Value.Key.Plan, plan) && node.Value.Key == key)
             {
@@ -48,7 +71,8 @@ internal sealed class TimelineTileCache
         var video = new List<TimelineMark>();
         var peaks = new List<TimelineMark>(); var core = new List<TimelineMark>();
         var ghostPeaks = new List<TimelineMark>(); var ghostCore = new List<TimelineMark>();
-        var gaps = new List<TimelineMark>(); var seams = new List<TimelineMark>();
+        var gaps = new List<TimelineMark>(); var seams = new List<TimelineMark>(); var seamEdges = new List<TimelineMark>();
+        var baseline = new List<TimelineMark>(); var capsules = new List<TimelineMark>();
         var tilePieces = story is null ? pieces : edited ? story.EditedPieces : story.OpenPieces;
         var axis = edited || story is not null ? TimelineAxis.Edited : TimelineAxis.Source;
         var visible = tilePieces.Indices(new(window.Start, window.End), axis);
@@ -61,12 +85,21 @@ internal sealed class TimelineTileCache
             var right = Math.Clamp(window.X(range.End, width), 0, width);
             if (right <= left) continue;
             video.Add(new(left, 0, right - left, 30));
-            // A closed cut: a 2 epx coral seam ending at the cut (issue #136). Joins and recording changes draw their own.
-            if (edited && tilePieces.IsSeam(index) && !tilePieces.IsRecordingSeam(index) && (story is null || !tilePieces.IsPartSeam(index)))
-                seams.Add(new(left - 2, 0, 2, 30));
             var scale = (piece.Source.End - piece.Source.Start) / (range.End - range.Start);
+            // The zero line under a measured piece, so true silence is flat on it; with no waveform, its kept words (G2).
+            if (waveform is not null && right - left >= 3) baseline.Add(new(left + 1, 14.5, right - left - 2, 1));
+            if (waveform is null && words is not null) Capsules(piece.Source, range, scale);
             Wave(left, right, piece.Source.Start - range.Start * scale, peaks, core, scale);
         }
+        // Closed cuts: a 2 epx coral seam ending at the cut between 1 epx rules (issue #136, G14), only those the shared rule
+        // draws (G18). Joins and recording changes draw their own.
+        if (edited)
+            foreach (var mark in TimelineGraphics.SeamMarks(tilePieces, window.Start, width / window.Duration, width))
+            {
+                seams.Add(new(mark.X - 2, 0, 2, 30));
+                seamEdges.Add(new(mark.X - 3, 0, 1, 30));
+                seamEdges.Add(new(mark.X, 0, 1, 30));
+            }
         if (!edited && story is not null)
         {
             foreach (var cut in story.OpenCuts)
@@ -80,7 +113,7 @@ internal sealed class TimelineTileCache
         }
         else if (!edited)
         {
-            var cuts = plan.Cuts;
+            IReadOnlyList<MediaInterval> cuts = guardGaps is { Count: > 0 } ? Removed(plan, guardGaps) : plan.Cuts;
             var low = 0; var high = cuts.Count;
             while (low < high)
             {
@@ -96,6 +129,24 @@ internal sealed class TimelineTileCache
                 if (right <= left) continue;
                 gaps.Add(new(left, 0, right - left, 30));
                 Wave(left, right, 0, ghostPeaks, ghostCore);
+            }
+        }
+        void Capsules(TimeRange source, TimeRange range, double scale)
+        {
+            if (words is null) return;
+            var low = 0; var high = words.Count;
+            while (low < high)
+            {
+                var middle = low + (high - low) / 2;
+                if (words[middle].End <= source.Start) low = middle + 1; else high = middle;
+            }
+            for (var index = low; index < words.Count && words[index].Start < source.End; index++)
+            {
+                var start = Math.Max(source.Start, words[index].Start);
+                var end = Math.Min(source.End, words[index].End);
+                var left = window.X(range.Start + (start - source.Start) / scale, width) + 2;
+                var right = window.X(range.Start + (end - source.Start) / scale, width) - 2;
+                if (right - left >= 1) capsules.Add(new(left, 11, right - left, 8));
             }
         }
         void Wave(double left, double right, double offset, List<TimelineMark> peakMarks, List<TimelineMark> coreMarks, double scale = 1)
@@ -114,10 +165,25 @@ internal sealed class TimelineTileCache
                 coreMarks.Add(new(horizontal, (30 - rmsHeight) / 2, end - horizontal, rmsHeight));
             }
         }
-        var result = new TimelineMediaTile(tilePieces, video.ToArray(), peaks.ToArray(), core.ToArray(), ghostPeaks.ToArray(), ghostCore.ToArray(), gaps.ToArray(), seams.ToArray());
+        var result = new TimelineMediaTile(tilePieces, video.ToArray(), peaks.ToArray(), core.ToArray(), ghostPeaks.ToArray(), ghostCore.ToArray(), gaps.ToArray(), seams.ToArray())
+        {
+            SeamEdges = seamEdges.ToArray(), Baseline = baseline.ToArray(), Capsules = capsules.ToArray()
+        };
         Builds++;
         entries.AddFirst((key, result));
         if (entries.Count > Capacity) entries.RemoveLast();
+        return result;
+    }
+
+    /// <summary>The plan's cuts less the gaps between recordings, on the sample grid (G12).</summary>
+    private static MediaInterval[] Removed(EditPlan plan, IReadOnlyList<TimeRange> guardGaps)
+    {
+        var cuts = new TimeRange[plan.Cuts.Count];
+        for (var index = 0; index < cuts.Length; index++) cuts[index] = new(plan.Cuts[index].StartSample / plan.SampleRate, plan.Cuts[index].EndSample / plan.SampleRate);
+        var removed = TimelineGraphics.Removed(cuts, guardGaps);
+        var result = new MediaInterval[removed.Count];
+        for (var index = 0; index < result.Length; index++)
+            result[index] = new((long)Math.Round(removed[index].Start * plan.SampleRate), (long)Math.Round(removed[index].End * plan.SampleRate));
         return result;
     }
 }

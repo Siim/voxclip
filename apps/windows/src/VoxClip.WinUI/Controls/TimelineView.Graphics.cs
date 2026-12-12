@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -10,7 +11,8 @@ namespace VoxClip.App.Controls;
 
 /// <summary>The timeline's graphics (issue #136, doc/design.md §5.2): Words, Parts and Voice by default with an inline
 /// All tracks checkbox, the join row, a J or L join's stepped voice edge, a transition's ramps, the Source hatch, closed
-/// cuts named for Narrator, and a selected range's brackets. Geometry comes from <see cref="TimelineMarksLayout"/>.</summary>
+/// cuts named for Narrator, and a selected range's brackets. Geometry comes from <see cref="TimelineMarksLayout"/>. The
+/// shapes are kept and only their data changes, and only when what they show changes (G16).</summary>
 public sealed partial class TimelineView
 {
     private readonly CheckBox allTracks = new()
@@ -20,10 +22,25 @@ public sealed partial class TimelineView
     private readonly Canvas graphicsLane = new() { IsHitTestVisible = false };
     private readonly Canvas seamNames = new() { IsHitTestVisible = false };
     private readonly Microsoft.UI.Xaml.Shapes.Rectangle rangeWash = new() { IsHitTestVisible = false };
+    private readonly Microsoft.UI.Xaml.Shapes.Path rangeBracketHalo = new() { IsHitTestVisible = false, StrokeThickness = 3.5 };
     private readonly Microsoft.UI.Xaml.Shapes.Path rangeBrackets = new() { IsHitTestVisible = false, StrokeThickness = 1.5 };
+    private readonly Microsoft.UI.Xaml.Shapes.Path hatchFill = new();
+    private readonly Microsoft.UI.Xaml.Shapes.Path hatchHalo = new() { StrokeThickness = 2.4 };
+    private readonly Microsoft.UI.Xaml.Shapes.Path hatchStripes = new() { StrokeThickness = 1.4 };
+    private readonly Microsoft.UI.Xaml.Shapes.Path inkHalo = new() { StrokeThickness = 3.5 };
+    private readonly Microsoft.UI.Xaml.Shapes.Path ink = new() { StrokeThickness = 1.5 };
     private readonly TextBlock joinHeaderId = new() { Text = "JN", FontSize = 10 };
     private readonly TextBlock joinHeaderName = new() { Text = "Joins", FontSize = 11 };
+    private readonly TextBlock joinSizer = new() { FontSize = 12 };
+    private readonly Dictionary<string, double> joinTextWidths = [];
     private readonly Dictionary<string, bool> allTracksByProject = [];
+    /// <summary>Each drawn closed cut's Narrator target by the cut it names (G17), so focus survives a redraw.</summary>
+    private readonly Dictionary<double, TextBlock> seamTargets = [];
+    private IReadOnlyList<TimelineJoinGraphic> storyJoins = [];
+    private IReadOnlyList<TimelineJoinPlace> joinPlaces = [];
+    private int joinLines = 1;
+    private object? hatchKey;
+    private object? inkKey;
 
     private void InitializeTimelineGraphics()
     {
@@ -39,8 +56,10 @@ public sealed partial class TimelineView
         headers.Children.Add(joinHeaderName);
         Canvas.SetLeft(joinHeaderId, 8);
         Canvas.SetLeft(joinHeaderName, 34);
+        foreach (var shape in new[] { hatchFill, hatchHalo, hatchStripes, inkHalo, ink }) graphicsLane.Children.Add(shape);
         laneDrawing.Children.Add(graphicsLane);
         canvas.Children.Add(rangeWash);
+        canvas.Children.Add(rangeBracketHalo);
         canvas.Children.Add(rangeBrackets);
         canvas.Children.Add(seamNames);
     }
@@ -67,83 +86,133 @@ public sealed partial class TimelineView
     }
 
     /// <summary>Lanes drawn as slivers: all but Words, Parts and Voice until All tracks, keeping any lane that holds a
-    /// selected item or a proposal open.</summary>
+    /// selected item or a proposal open, and an empty Words row too (G19).</summary>
     private IReadOnlySet<TimelineLane> CollapsedLanes()
     {
         var keep = new HashSet<TimelineLane>();
         foreach (var ghost in proposalGhosts) keep.Add(ghost.Lane);
         foreach (var item in itemLayout?.Items ?? [])
+        {
             if (selectedItems.Contains(item.Id)) keep.Add(item.Lane);
-        return TimelineGraphics.CollapsedLanes(AllTracks, keep);
+            if (item.Lane == TimelineLane.CC) keep.Add(TimelineLane.CC);
+        }
+        var wordsEmpty = captionCues.Count == 0 || model?.CaptionStyleId == "off";
+        return TimelineMarksLayout.Collapsed(AllTracks, keep, wordsEmpty);
     }
 
-    private bool HasStoryJoins => story is not null && model?.ActiveClip?.Parts is { Count: > 1 };
+    /// <summary>The join row while the story has a join on this axis, with a line for each row of controls (G3, G11).</summary>
+    private double JoinRowHeight => storyJoins.Count > 0 ? TimelineMarksLayout.JoinRowHeightFor(joinLines) : 0;
 
-    private double JoinRowHeight => HasStoryJoins ? TimelineMarksLayout.JoinRowHeight : 0;
+    /// <summary>The story's joins on the axis, from the parts the edit keeps (G11), and their controls in
+    /// <paramref name="window"/> (G3, G9, G16). Runs before the lanes are measured, since the row's lines set its height.</summary>
+    private void PlanStoryJoins(TimelineWindow window, double width)
+    {
+        if (story is null || model?.ActiveClip?.Parts is not { Count: > 1 } parts)
+        {
+            storyJoins = []; joinPlaces = []; joinLines = 1;
+            return;
+        }
+        var kept = new HashSet<int>();
+        foreach (var band in story.Bands(true)) kept.Add(band.Part.Number);
+        var bands = new List<(int, double)>();
+        foreach (var band in story.Bands(Edited)) bands.Add((band.Part.Number, band.Range.Start));
+        storyJoins = TimelineMarksLayout.Joins(parts, bands, kept);
+        var speech = TimelineMarksLayout.Speech(CultureInfo.CurrentCulture);
+        (joinPlaces, joinLines) = TimelineMarksLayout.PlanJoins(storyJoins, window, width, speech, MeasureJoinText);
+    }
 
-    /// <summary>The join into part <paramref name="partNumber"/>, if the open clip has it.</summary>
-    private TimelineJoinGraphic? StoryJoin(int partNumber, double position) =>
-        TimelineMarksLayout.Join(model?.ActiveClip?.Parts, partNumber, position);
+    /// <summary>A join label's width at the button's font, measured once per text and never from a collapsed button (G8).</summary>
+    private double MeasureJoinText(string text)
+    {
+        if (joinTextWidths.TryGetValue(text, out var known)) return known;
+        joinSizer.Text = text;
+        joinSizer.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+        var width = joinSizer.DesiredSize.Width;
+        if (joinTextWidths.Count > 256) joinTextWidths.Clear();
+        joinTextWidths[text] = width;
+        return width;
+    }
 
     private void DrawGraphics(double width, TimelineMediaTile tile)
     {
-        graphicsLane.Children.Clear();
-        seamNames.Children.Clear();
         allTracks.IsChecked = AllTracks;
         joinHeaderId.Visibility = joinHeaderName.Visibility = metrics.JoinHeight > 0 ? Visibility.Visible : Visibility.Collapsed;
         Canvas.SetTop(joinHeaderId, metrics.JoinTop + 9);
         Canvas.SetTop(joinHeaderName, metrics.JoinTop + 8);
         joinHeaderId.Foreground = Brush("VcTextSecondaryBrush");
         joinHeaderName.Foreground = Brush("VcTextTertiaryBrush");
-        var joins = new List<TimelineJoinGraphic>();
-        if (story is not null)
-            foreach (var seam in story.Seams(Edited))
-                if (StoryJoin(seam.PartNumber, seam.Position) is { } join) joins.Add(join);
-        var marks = TimelineMarksLayout.Build(joins, rendered, width, Edited ? [] : tile.Gaps);
-        foreach (var hatch in marks.Hatches)
+        var marks = TimelineMarksLayout.Build(storyJoins, rendered, width, Edited ? [] : tile.Gaps);
+        var theme = ThemeKey;
+        var hatches = (tile, metrics.VideoTop, metrics.VideoHeight, metrics.AudioTop, metrics.AudioHeight, theme);
+        if (!Equals(hatchKey, hatches))
         {
-            DrawHatch(hatch.Lower, hatch.Upper, metrics.VideoTop, metrics.VideoHeight);
-            DrawHatch(hatch.Lower, hatch.Upper, metrics.AudioTop, metrics.AudioHeight);
+            hatchKey = hatches;
+            DrawHatches(marks.Hatches);
         }
-        foreach (var ramp in marks.Ramps)
-            DrawInk(TimelineMarksLayout.RampLines(ramp.Lower, ramp.Upper, ramp.Transition, metrics.VideoTop, metrics.VideoHeight));
-        foreach (var step in marks.Steps)
-            DrawInk(TimelineMarksLayout.StepLines(step.Picture, step.Voice, metrics.AudioTop, metrics.AudioHeight));
-        if (!Edited) return;
+        var inks = (rendered, width, metrics.VideoTop, metrics.AudioTop, metrics.AudioHeight, storyJoins, theme);
+        if (!Equals(inkKey, inks))
+        {
+            inkKey = inks;
+            var lines = new List<(double X, double Y)[]>();
+            foreach (var ramp in marks.Ramps) lines.AddRange(TimelineMarksLayout.RampLines(ramp.Lower, ramp.Upper, ramp.Transition, metrics.VideoTop, metrics.VideoHeight));
+            foreach (var step in marks.Steps) lines.AddRange(TimelineMarksLayout.StepLines(step.Picture, step.Voice, metrics.AudioTop, metrics.AudioHeight));
+            var segments = Segments(lines);
+            // Ink over a 3.5 epx halo in the window colour, so a step or ramp reads over frames and the waveform (G14).
+            inkHalo.Data = Geometry(segments, true); inkHalo.Stroke = Brush("VcBgWindowBrush");
+            ink.Data = Geometry(segments, true); ink.Stroke = Brush("VcAccentTextBrush");
+        }
+        DrawSeamTargets(width, tile);
+    }
+
+    /// <summary>The removed spans on V1 and A1: a 16% coral fill under coral 45° stripes on a window-coloured halo, so the
+    /// hatch never reads by colour alone and stays 3:1 over a ghosted waveform (G14).</summary>
+    private void DrawHatches(IReadOnlyList<(double Lower, double Upper)> hatches)
+    {
+        var fills = new List<TimelineMark>();
+        var stripes = new List<TimelineMark>();
+        foreach (var (lower, upper) in hatches)
+            foreach (var (top, height) in new[] { (metrics.VideoTop, metrics.VideoHeight), (metrics.AudioTop, metrics.AudioHeight) })
+            {
+                fills.Add(new(lower, top, upper - lower, height));
+                foreach (var stripe in TimelineMarksLayout.HatchStripes(lower, upper, top, height))
+                    stripes.Add(new(stripe.X1, stripe.Y1, stripe.X2 - stripe.X1, stripe.Y2 - stripe.Y1));
+            }
+        var coral = Brush("VcCutStrokeBrush");
+        hatchFill.Data = Geometry(fills, false); hatchFill.Fill = coral; hatchFill.Opacity = TimelineLayout.CutOpacity(false);
+        hatchHalo.Data = Geometry(stripes, true); hatchHalo.Stroke = Brush("VcBgWindowBrush");
+        hatchStripes.Data = Geometry(stripes, true); hatchStripes.Stroke = coral;
+    }
+
+    /// <summary>Each drawn closed cut as a Narrator target that says what it removed (G17, G18): kept by the cut it names, moved
+    /// on a redraw, and removed when the cut leaves the view. A TextBlock, so Narrator gets a text peer.</summary>
+    private void DrawSeamTargets(double width, TimelineMediaTile tile)
+    {
+        var seams = Edited ? TimelineMarksLayout.Seams(tile.Pieces, rendered, width, TimelineMarksLayout.Speech(CultureInfo.CurrentCulture)) : [];
+        var shown = new HashSet<double>();
         var top = metrics.VideoTop;
         var height = metrics.AudioTop + metrics.AudioHeight - top;
-        foreach (var (x, label) in TimelineMarksLayout.Seams(tile.Pieces, rendered, width))
+        foreach (var (key, x, label) in seams)
         {
+            shown.Add(key);
+            if (!seamTargets.TryGetValue(key, out var target))
+            {
+                target = new TextBlock { Text = "" };
+                AutomationProperties.SetAccessibilityView(target, AccessibilityView.Content);
+                seamTargets.Add(key, target);
+                seamNames.Children.Add(target);
+            }
             var span = TimelineGraphics.HitSpan(x, 0);
-            var target = new Border { Width = span.End - span.Start, Height = height, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+            target.Width = span.End - span.Start;
+            target.Height = Math.Max(0, height);
             AutomationProperties.SetName(target, label);
-            AutomationProperties.SetAccessibilityView(target, AccessibilityView.Content);
             Canvas.SetLeft(target, span.Start);
             Canvas.SetTop(target, top);
-            seamNames.Children.Add(target);
         }
-    }
-
-    /// <summary>A removed span: a 16% coral fill under coral 45° stripes, so it never reads by colour alone.</summary>
-    private void DrawHatch(double lower, double upper, double top, double height)
-    {
-        var coral = Brush("VcCutStrokeBrush");
-        var fill = new Microsoft.UI.Xaml.Shapes.Rectangle { Width = upper - lower, Height = height, Fill = coral, Opacity = TimelineLayout.CutOpacity(false) };
-        Canvas.SetLeft(fill, lower);
-        Canvas.SetTop(fill, top);
-        graphicsLane.Children.Add(fill);
-        var stripes = new List<TimelineMark>();
-        foreach (var stripe in TimelineMarksLayout.HatchStripes(lower, upper, top, height))
-            stripes.Add(new(stripe.X1, stripe.Y1, stripe.X2 - stripe.X1, stripe.Y2 - stripe.Y1));
-        graphicsLane.Children.Add(new Microsoft.UI.Xaml.Shapes.Path { Data = Geometry(stripes, true), Stroke = coral, StrokeThickness = 1.4 });
-    }
-
-    /// <summary>Ink lines with a halo in the window colour, so a step or ramp reads over frames and the waveform.</summary>
-    private void DrawInk(IReadOnlyList<(double X, double Y)[]> lines)
-    {
-        var segments = Segments(lines);
-        graphicsLane.Children.Add(new Microsoft.UI.Xaml.Shapes.Path { Data = Geometry(segments, true), Stroke = Brush("VcBgWindowBrush"), StrokeThickness = 3.5 });
-        graphicsLane.Children.Add(new Microsoft.UI.Xaml.Shapes.Path { Data = Geometry(segments, true), Stroke = Brush("VcAccentTextBrush"), StrokeThickness = 1.5 });
+        foreach (var key in seamTargets.Keys.Where(key => !shown.Contains(key)).ToArray())
+        {
+            seamNames.Children.Remove(seamTargets[key]);
+            seamTargets.Remove(key);
+        }
     }
 
     private static List<TimelineMark> Segments(IReadOnlyList<(double X, double Y)[]> lines)
@@ -155,31 +224,41 @@ public sealed partial class TimelineView
         return segments;
     }
 
-    /// <summary>The selected range over the tracks: a light wash and bracket ends, or nothing.</summary>
-    private void DrawRangeBrackets(double? left, double? right)
+    /// <summary>The selected range over the tracks at its true lane x (G4): a light wash clipped to the lane, and a bracket
+    /// only at an end in view, over a window-coloured halo (G14); or nothing.</summary>
+    private void DrawRangeBrackets(double? left, double? right, double width)
     {
-        if (left is not { } lower || right is not { } upper || upper - lower < 1)
+        if (left is not { } lower || right is not { } upper || upper - lower < 1 || upper < 0 || lower > width)
         {
-            rangeWash.Visibility = rangeBrackets.Visibility = Visibility.Collapsed;
+            rangeWash.Visibility = rangeBrackets.Visibility = rangeBracketHalo.Visibility = Visibility.Collapsed;
             return;
         }
         var top = TimelineLayout.OverviewHeight + TimelineLayout.RulerHeight;
         var bottom = metrics.MusicTop + metrics.MusicHeight;
-        rangeWash.Visibility = rangeBrackets.Visibility = Visibility.Visible;
+        var range = TimelineMarksLayout.Range(lower + .75, upper - .75, width, top + .75, bottom - .75);
+        rangeWash.Visibility = rangeBrackets.Visibility = rangeBracketHalo.Visibility = Visibility.Visible;
         rangeWash.Fill = Brush("VcTintWashBrush");
-        rangeWash.Width = upper - lower;
+        var washLeft = Math.Clamp(lower, 0, width);
+        rangeWash.Width = Math.Max(0, Math.Clamp(upper, 0, width) - washLeft);
         rangeWash.Height = Math.Max(0, bottom - top);
-        Canvas.SetLeft(rangeWash, lower);
+        Canvas.SetLeft(rangeWash, washLeft);
         Canvas.SetTop(rangeWash, top);
+        rangeBracketHalo.Stroke = Brush("VcBgWindowBrush");
+        rangeBracketHalo.Data = Geometry(Segments(range.Brackets), true);
         rangeBrackets.Stroke = Brush("VcAccentTextBrush");
-        rangeBrackets.Data = Geometry(Segments(TimelineMarksLayout.Brackets(lower + .75, upper - .75, top + .75, bottom - .75)), true);
+        rangeBrackets.Data = Geometry(Segments(range.Brackets), true);
     }
 
-    /// <summary>A join control's content: its silhouette and "J · 0.4 s" (issue #136).</summary>
-    private void SetJoinContent(Button button, TimelineJoinGraphic join)
+    /// <summary>The theme the brushes come from, so a theme or contrast change rebuilds what holds a resolved brush (G15).</summary>
+    private string ThemeKey => Ui.HighContrast ? "HighContrast:" + Ui.HighContrastScheme : ActualTheme.ToString();
+
+    /// <summary>A join control's content: its silhouette and "J · 0.4 s → Part 2" (issue #136), rebuilt when its text or the
+    /// theme changes, since the glyph holds a resolved brush (G15).</summary>
+    private void SetJoinContent(Button button, TimelineJoinGraphic join, string text)
     {
-        if (button.Tag is string shown && shown == join.Label) return;
-        button.Tag = join.Label;
+        var key = text + "|" + ThemeKey;
+        if (button.Tag is string shown && shown == key) return;
+        button.Tag = key;
         IReadOnlyList<(double X, double Y)[]> lines = join.Transition != JoinTransition.Cut
             ? TimelineMarksLayout.RampLines(1, 17, join.Transition, -1, 14)
             : join.AudioOffset != 0 ? TimelineMarksLayout.StepLines(9, join.AudioOffset < 0 ? 4 : 14, 0, 12)
@@ -189,10 +268,10 @@ public sealed partial class TimelineView
             Data = Geometry(Segments(lines), true), Stroke = Brush("VcTextPrimaryBrush"), StrokeThickness = 1.5,
             Width = 18, Height = 12, VerticalAlignment = VerticalAlignment.Center
         };
-        var text = new TextBlock { Text = join.Label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        var label = new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         content.Children.Add(glyph);
-        content.Children.Add(text);
+        content.Children.Add(label);
         button.Content = content;
     }
 }

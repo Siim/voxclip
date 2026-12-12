@@ -1,9 +1,13 @@
+using System.Globalization;
 using VoxClip.Core.Domain.Editing;
 
 namespace VoxClip.App.ViewModels;
 
 /// <summary>Shapes over the Parts (V1) and Voice (A1) lanes in lane epx (issue #136): each J or L join's picture and voice
 /// edges, each picture transition's span, and the Source hatch spans.</summary>
+/// <summary>A join control placed in the join row: its join, where it sits, the text it shows and what Narrator reads.</summary>
+internal sealed record TimelineJoinPlace(TimelineJoinGraphic Join, TimelineJoinSlot Slot, string Text, string Spoken);
+
 internal sealed record TimelineMarks(IReadOnlyList<(double Picture, double Voice)> Steps,
     IReadOnlyList<(double Lower, double Upper, JoinTransition Transition)> Ramps, IReadOnlyList<(double Lower, double Upper)> Hatches);
 
@@ -16,6 +20,74 @@ internal static class TimelineMarksLayout
     internal const double JoinRowHeight = TimelineGraphics.MinimumHitTarget + 2;
     /// <summary>Stripes one every 6 epx across a removed range, over a 16% fill (design §5.2, cut word range).</summary>
     internal const double HatchPeriod = 6;
+
+    /// <summary>The join row with <paramref name="lines"/> lines of controls (G3): each 32 epx with 1 epx between and around them.</summary>
+    internal static double JoinRowHeightFor(int lines) => Math.Max(1, lines) * (TimelineGraphics.MinimumHitTarget + 1) + 1;
+
+    /// <summary>The lanes drawn as slivers: the collapsed ones until All tracks, and an empty Words row too (G19).</summary>
+    internal static IReadOnlySet<TimelineLane> Collapsed(bool allTracks, IReadOnlySet<TimelineLane> keep, bool wordsEmpty)
+    {
+        var collapsed = new HashSet<TimelineLane>(TimelineGraphics.CollapsedLanes(allTracks, keep));
+        if (!allTracks && wordsEmpty && !keep.Contains(TimelineLane.CC)) collapsed.Add(TimelineLane.CC);
+        return collapsed;
+    }
+
+    /// <summary>The joins on the axis (G11): <paramref name="bands"/> are the parts as the axis shows them, in order, each with
+    /// its 1-based number and where its picture starts; <paramref name="kept"/> the numbers of the parts the edit keeps. Only a
+    /// kept part that follows the kept part before it joins.</summary>
+    internal static IReadOnlyList<TimelineJoinGraphic> Joins(IReadOnlyList<ClipPart>? parts, IEnumerable<(int Number, double Start)> bands, IReadOnlySet<int> kept)
+    {
+        if (parts is null) return [];
+        var order = new List<(int Position, double Time)>();
+        foreach (var (number, start) in bands)
+            if (kept.Contains(number) && (order.Count == 0 || order[^1].Position != number - 1)) order.Add((number - 1, start));
+        return TimelineGraphics.Joins(parts, order);
+    }
+
+    /// <summary>A join button's width for text <paramref name="text"/> epx wide: the 18 epx glyph, 4 between, 6 padding each
+    /// side and its border.</summary>
+    internal static double JoinButtonWidth(double text) => Math.Ceiling(text) + 18 + 4 + 12 + 2;
+
+    /// <summary>The join controls in view (G3, G9, G16): each centred on its picture edit on the first line of the join row it
+    /// clears, naming its incoming part unless only its short text clears a line. <paramref name="measure"/> gives a text's
+    /// width, so a control never takes its size from a button that was collapsed (G8). Returns the places and the row's
+    /// lines.</summary>
+    internal static (IReadOnlyList<TimelineJoinPlace> Places, int Lines) PlanJoins(IReadOnlyList<TimelineJoinGraphic> joins, TimelineWindow window,
+        double width, TimelineSpeech speech, Func<string, double> measure)
+    {
+        var shown = new List<(TimelineJoinGraphic Join, string Full, string Brief)>();
+        var controls = new List<TimelineJoinControl>();
+        foreach (var join in joins)
+        {
+            var x = window.X(join.PictureTime, width);
+            if (x < 0 || x > width) continue;
+            var full = join.Row(speech);
+            var brief = join.Compact(speech);
+            shown.Add((join, full, brief));
+            controls.Add(new(x, JoinButtonWidth(measure(full)), JoinButtonWidth(measure(brief))));
+        }
+        var slots = TimelineGraphics.JoinRow(controls, width);
+        var places = new List<TimelineJoinPlace>(slots.Count);
+        var lines = 1;
+        for (var index = 0; index < slots.Count; index++)
+        {
+            var (join, full, brief) = shown[index];
+            places.Add(new(join, slots[index], slots[index].Short ? brief : full, join.Spoken(speech)));
+            lines = Math.Max(lines, slots[index].Line + 1);
+        }
+        return (places, lines);
+    }
+
+    /// <summary>The timeline's text in the user's number format (G10): the English templates (the Windows app has no string
+    /// resources yet) with seconds in <paramref name="culture"/>'s digits.</summary>
+    internal static TimelineSpeech Speech(CultureInfo culture)
+    {
+        if (speech is { } cached && ReferenceEquals(cached.Culture, culture)) return cached.Speech;
+        var made = new TimelineSpeech(TimelineSpeech.EnglishTemplates, value => TimelineGraphics.Seconds(value, culture));
+        speech = (culture, made);
+        return made;
+    }
+    private static (CultureInfo Culture, TimelineSpeech Speech)? speech;
 
     /// <summary>All tracks, remembered per project in local settings, never in the project file.</summary>
     internal static string AllTracksSetting(string projectId) => $"ui.timeline.allTracks.{projectId}";
@@ -32,6 +104,8 @@ internal static class TimelineMarksLayout
         var ramps = new List<(double, double, JoinTransition)>();
         foreach (var join in joins)
         {
+            // Only marks that reach the view (G16): an edge can stay in view after its edit leaves.
+            if (join.Extent.End < window.Start || join.Extent.Start > window.End) continue;
             var x = join.Xs(window.Start, pointsPerSecond);
             if (join.AudioOffset != 0) steps.Add((x.Picture, x.Voice));
             if (x.Ramp is { } ramp) ramps.Add((ramp.Start, ramp.End, join.Transition));
@@ -51,16 +125,26 @@ internal static class TimelineMarksLayout
         return (left, top + 1, length, TimelineGraphics.MinimumHitTarget);
     }
 
-    /// <summary>Each closed cut in view at its lane x, with what Narrator reads ("Cut, 1.2 s removed").</summary>
-    internal static IReadOnlyList<(double X, string Label)> Seams(TimelinePieces pieces, TimelineWindow window, double width)
+    /// <summary>Each closed cut the lanes draw (G18), keyed by its cut's time so its Narrator target survives a redraw (G17), at
+    /// its lane x, with what Narrator reads ("Cut, 1.2 s removed").</summary>
+    internal static IReadOnlyList<(double Key, double X, string Label)> Seams(TimelinePieces pieces, TimelineWindow window, double width, TimelineSpeech? speech = null)
     {
-        var seams = new List<(double, string)>();
-        foreach (var cut in TimelineGraphics.ClosedCuts(pieces))
-        {
-            var x = window.X(cut.Time, width);
-            if (x >= 0 && x <= width) seams.Add((x, cut.AccessibilityLabel));
-        }
+        var seams = new List<(double, double, string)>();
+        foreach (var mark in TimelineGraphics.SeamMarks(pieces, window.Start, width / window.Duration, width))
+            seams.Add((mark.Cut.Time, mark.X, mark.Spoken(speech ?? TimelineSpeech.English)));
         return seams;
+    }
+
+    /// <summary>The selected range at its true lane x (G4): the wash clipped to the lane, and a bracket only at an end in view,
+    /// each with a 6 epx tick inward at the top and the bottom (at most half the range).</summary>
+    internal static (double WashLeft, double WashRight, IReadOnlyList<(double X, double Y)[]> Brackets) Range(double left, double right, double width,
+        double top, double bottom)
+    {
+        var tick = Math.Min(6, (right - left) / 2);
+        var brackets = new List<(double X, double Y)[]>();
+        if (left >= 0 && left <= width) brackets.Add([(left + tick, top), (left, top), (left, bottom), (left + tick, bottom)]);
+        if (right >= 0 && right <= width) brackets.Add([(right - tick, top), (right, top), (right, bottom), (right - tick, bottom)]);
+        return (Math.Clamp(left, 0, width), Math.Clamp(right, 0, width), brackets);
     }
 
     /// <summary>A join's stepped edge on a lane: the picture's from the top to the middle, across, and the voice's to the
