@@ -11,14 +11,18 @@ namespace VoxClip.App.ViewModels;
 internal sealed record TimelineMediaTile(TimelinePieces Pieces, TimelineMark[] Video, TimelineMark[] Peaks, TimelineMark[] Core,
     TimelineMark[] GhostPeaks, TimelineMark[] GhostCore, TimelineMark[] Gaps, TimelineMark[] Seams)
 {
+    /// <summary>The closed cuts this tile draws, by the shared rule at its device placement (G18, L2): what Narrator reads.</summary>
+    internal IReadOnlyList<TimelineSeamMark> SeamMarks { get; init; } = [];
     internal TimelineMark[] SeamEdges { get; init; } = [];
     internal TimelineMark[] Baseline { get; init; } = [];
     internal TimelineMark[] Capsules { get; init; } = [];
 }
 
-/// <summary>Where the lanes land in device pixels (H1, K6): pixels per epx, the device x of lane x 0, the device y of A1's top
-/// edge (each kept only to its fraction of a pixel, which is all that moves the snap) and A1's height in epx. Seams and the
-/// zero line are placed in device space from these, so they fill whole pixels at any display scale.</summary>
+/// <summary>Where the lanes land in device pixels (H1, K6, L4): pixels per epx, the signed device x of lane x 0 and device y of
+/// A1's top edge, whole (the shared rule rounds halves away from zero, so the sign and the whole position count, not only the
+/// fraction), and A1's height in epx. Seams and the zero line are placed in device space from these through
+/// <see cref="TimelineGraphics.DevicePixel"/>, so they fill whole pixels at any display scale. A tile is cached by the whole
+/// placement, which moves only when the lane moves in the window.</summary>
 internal readonly record struct TimelinePixels(double Scale, double Left, double AudioTop, double AudioHeight)
 {
     /// <summary>1 pixel per epx at whole-pixel offsets, with A1 as tall as the tile's band.</summary>
@@ -29,8 +33,7 @@ internal readonly record struct TimelinePixels(double Scale, double Left, double
     internal static TimelinePixels At(double scale, double left, double top, double audioTop, double audioHeight)
     {
         if (!(scale > 0)) scale = 1;
-        static double Fraction(double device) => device - Math.Floor(device);
-        return new(scale, Fraction(left), Fraction(top + audioTop * scale), audioHeight > 0 ? audioHeight : 30);
+        return new(scale, left, top + audioTop * scale, audioHeight > 0 ? audioHeight : 30);
     }
 }
 
@@ -121,15 +124,16 @@ internal sealed class TimelineTileCache
         }
         // Closed cuts: a 2 epx coral seam ending at the cut between 1 epx rules (issue #136, G14), only those the shared rule
         // draws (G18). Joins and recording changes draw their own.
-        if (edited)
-            foreach (var mark in TimelineGraphics.SeamMarks(tilePieces, window.Start, width / window.Duration, width))
-            {
-                // On whole device pixels at any scale (K6).
-                var stroke = TimelineGraphics.SeamStrokes(mark.X, device.Scale, device.Left);
-                seams.Add(new(stroke.Coral.Start, 0, stroke.Coral.End - stroke.Coral.Start, 30));
-                seamEdges.Add(new(stroke.LeftRule.Start, 0, stroke.LeftRule.End - stroke.LeftRule.Start, 30));
-                seamEdges.Add(new(stroke.RightRule.Start, 0, stroke.RightRule.End - stroke.RightRule.Start, 30));
-            }
+        // Picked after snapping at the device placement (L2), so what shows is what Narrator reads.
+        var seamMarks = edited ? TimelineGraphics.SeamMarks(tilePieces, window.Start, width / window.Duration, width, device.Scale, device.Left) : [];
+        foreach (var mark in seamMarks)
+        {
+            // On whole device pixels at any scale (K6).
+            var stroke = TimelineGraphics.SeamStrokes(mark.X, device.Scale, device.Left);
+            seams.Add(new(stroke.Coral.Start, 0, stroke.Coral.End - stroke.Coral.Start, 30));
+            seamEdges.Add(new(stroke.LeftRule.Start, 0, stroke.LeftRule.End - stroke.LeftRule.Start, 30));
+            seamEdges.Add(new(stroke.RightRule.Start, 0, stroke.RightRule.End - stroke.RightRule.Start, 30));
+        }
         if (!edited && story is not null)
         {
             foreach (var cut in story.OpenCuts)
@@ -198,7 +202,7 @@ internal sealed class TimelineTileCache
         }
         var result = new TimelineMediaTile(tilePieces, video.ToArray(), peaks.ToArray(), core.ToArray(), ghostPeaks.ToArray(), ghostCore.ToArray(), gaps.ToArray(), seams.ToArray())
         {
-            SeamEdges = seamEdges.ToArray(), Baseline = baseline.ToArray(), Capsules = capsules.ToArray()
+            SeamMarks = seamMarks, SeamEdges = seamEdges.ToArray(), Baseline = baseline.ToArray(), Capsules = capsules.ToArray()
         };
         Builds++;
         entries.AddFirst((key, result));

@@ -123,12 +123,12 @@ internal static class TimelineMarksLayout
         return (left, top + 1, length, TimelineGraphics.MinimumHitTarget);
     }
 
-    /// <summary>Each closed cut the lanes draw (G18), keyed by its cut's time so its Narrator target survives a redraw (G17), at
-    /// its lane x, with what Narrator reads ("Cut, 1.2 s removed").</summary>
-    internal static IReadOnlyList<(double Key, double X, string Label)> Seams(TimelinePieces pieces, TimelineWindow window, double width, TimelineSpeech? speech = null)
+    /// <summary>Each closed cut the lanes draw (G18, L2): the tile's own <paramref name="marks"/>, keyed by the cut's time so its
+    /// Narrator target survives a redraw (G17), at its lane x, with what Narrator reads ("Cut, 1.2 s removed").</summary>
+    internal static IReadOnlyList<(double Key, double X, string Label)> Seams(IReadOnlyList<TimelineSeamMark> marks, TimelineSpeech? speech = null)
     {
-        var seams = new List<(double, double, string)>();
-        foreach (var mark in TimelineGraphics.SeamMarks(pieces, window.Start, width / window.Duration, width))
+        var seams = new List<(double, double, string)>(marks.Count);
+        foreach (var mark in marks)
             seams.Add((mark.Cut.Time, mark.X, mark.Spoken(speech ?? TimelineSpeech.English)));
         return seams;
     }
@@ -155,9 +155,18 @@ internal static class TimelineMarksLayout
     /// stays visible across the picture (G7, K11).</summary>
     internal static IReadOnlyList<string> LaneLayers { get; } = ["video", "filmstrip", "videoSeams", "audio", "videoName", "story", "wordTicks"];
 
-    /// <summary>What a join control's content is built from (G15, K11): its text and the theme, since its glyph holds a resolved
-    /// brush, so a theme or contrast change rebuilds it.</summary>
-    internal static string JoinContentKey(string text, string theme) => text + "|" + theme;
+    /// <summary>What a join control's content is built from (G15, K11, L5): its glyph's inputs (the transition and which way the
+    /// voice is offset), its text and the theme, since the glyph holds a resolved brush. A theme or contrast change, or a join whose
+    /// text stays "J" while its silhouette changes, rebuilds it.</summary>
+    internal static string JoinContentKey(JoinTransition transition, double audioOffset, string text, string theme) =>
+        $"{transition}|{Math.Sign(audioOffset)}|{text}|{theme}";
+
+    /// <summary>A join control's silhouette in its 18 by 12 epx glyph (issue #136): the transition's ramps, else a J or L step,
+    /// else a plain cut. It depends only on what <see cref="JoinContentKey"/> keys.</summary>
+    internal static IReadOnlyList<(double X, double Y)[]> JoinGlyph(JoinTransition transition, double audioOffset) =>
+        transition != JoinTransition.Cut ? RampLines(1, 17, transition, -1, 14)
+        : audioOffset != 0 ? StepLines(9, audioOffset < 0 ? 4 : 14, 0, 12)
+        : [[(9d, 0d), (9d, 12d)]];
 
     /// <summary>A join's stepped edge on a lane: the picture's from the top to the middle, across, and the voice's to the
     /// bottom.</summary>

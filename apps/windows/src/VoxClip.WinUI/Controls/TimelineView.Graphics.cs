@@ -116,7 +116,7 @@ public sealed partial class TimelineView
             return;
         }
         var active = story;
-        var joins = joinCache.Joins(active, Edited, parts, () =>
+        var joins = joinCache.Joins(active, Edited, () =>
         {
             var kept = new HashSet<int>();
             foreach (var band in active.Bands(true)) kept.Add(band.Part.Number);
@@ -193,7 +193,7 @@ public sealed partial class TimelineView
     /// on a redraw, and removed when the cut leaves the view. A TextBlock, so Narrator gets a text peer.</summary>
     private void DrawSeamTargets(double width, TimelineMediaTile tile)
     {
-        var seams = Edited ? TimelineMarksLayout.Seams(tile.Pieces, rendered, width, TimelineMarksLayout.Speech(CultureInfo.CurrentCulture)) : [];
+        var seams = Edited ? TimelineMarksLayout.Seams(tile.SeamMarks, TimelineMarksLayout.Speech(CultureInfo.CurrentCulture)) : [];
         var top = metrics.VideoTop;
         var height = metrics.AudioTop + metrics.AudioHeight - top;
         seamTargets.Update(seams.Select(seam => seam.Key).ToHashSet(), _ =>
@@ -253,17 +253,14 @@ public sealed partial class TimelineView
     /// <summary>The theme the brushes come from, so a theme or contrast change rebuilds what holds a resolved brush (G15).</summary>
     private string ThemeKey => Ui.HighContrast ? "HighContrast:" + Ui.HighContrastScheme : ActualTheme.ToString();
 
-    /// <summary>A join control's content: its silhouette and "J · 0.4 s → Part 2" (issue #136), rebuilt when its text or the
-    /// theme changes, since the glyph holds a resolved brush (G15).</summary>
+    /// <summary>A join control's content: its silhouette and "J · 0.4 s → Part 2" (issue #136), rebuilt when its silhouette, its
+    /// text or the theme changes, since the glyph holds a resolved brush (G15, L5).</summary>
     private void SetJoinContent(Button button, TimelineJoinGraphic join, string text)
     {
-        var key = TimelineMarksLayout.JoinContentKey(text, ThemeKey);
+        var key = TimelineMarksLayout.JoinContentKey(join.Transition, join.AudioOffset, text, ThemeKey);
         if (button.Tag is string shown && shown == key) return;
         button.Tag = key;
-        IReadOnlyList<(double X, double Y)[]> lines = join.Transition != JoinTransition.Cut
-            ? TimelineMarksLayout.RampLines(1, 17, join.Transition, -1, 14)
-            : join.AudioOffset != 0 ? TimelineMarksLayout.StepLines(9, join.AudioOffset < 0 ? 4 : 14, 0, 12)
-            : [[(9d, 0d), (9d, 12d)]];
+        var lines = TimelineMarksLayout.JoinGlyph(join.Transition, join.AudioOffset);
         var glyph = new Microsoft.UI.Xaml.Shapes.Path
         {
             Data = Geometry(Segments(lines), true), Stroke = Brush("VcTextPrimaryBrush"), StrokeThickness = 1.5,

@@ -77,7 +77,7 @@ public sealed class TimelineGraphicsUiTests
         Assert.Equal(2, tile.Seams.Length);
         Assert.All(tile.Seams, seam => Assert.Equal(2, seam.Width));
         Assert.Equal(198, tile.Seams[0].X, 6);
-        var seams = TimelineMarksLayout.Seams(new TimelinePieces(new RenderTimeline.Legacy(plan)), window, 500);
+        var seams = TimelineMarksLayout.Seams(tile.SeamMarks);
         Assert.Equal(["Cut, 1.2 s removed", "Cut, 1.25 s removed"], seams.Select(seam => seam.Label));
         Assert.Equal(200, seams[0].X, 6);
         Assert.Equal(380, seams[1].X, 6);
@@ -132,7 +132,7 @@ public sealed class TimelineGraphicsUiTests
         Assert.Equal(2 * marks.Count, tile.SeamEdges.Length);
         // Each coral on whole pixels of the default 1x placement (K6).
         Assert.Equal(marks.Select(mark => TimelineGraphics.SeamStrokes(mark.X, 1, 0).Coral.Start), tile.Seams.Select(seam => seam.X));
-        Assert.Equal(marks.Select(mark => mark.Cut.Time), TimelineMarksLayout.Seams(tile.Pieces, window, 100).Select(seam => seam.Key));
+        Assert.Equal(marks.Select(mark => mark.Cut.Time), TimelineMarksLayout.Seams(tile.SeamMarks).Select(seam => seam.Key));
     }
 
     /// <summary>G12: a gap between recordings is never hatched or outlined as removed take.</summary>
@@ -253,9 +253,8 @@ public sealed class TimelineGraphicsUiTests
         }
         var story = new object();
         var cache = new TimelineJoinCache();
-        var index = cache.Joins(story, true, parts, Build);
-        Assert.Same(index, cache.Joins(story, true, parts, Build));
-        Assert.Same(index, cache.Joins(story, true, [.. parts], Build));
+        var index = cache.Joins(story, true, Build);
+        Assert.Same(index, cache.Joins(story, true, Build));
         Assert.Equal(1, builds);
         var window = new TimelineWindow(399, 401);
         var measured = 0;
@@ -267,8 +266,10 @@ public sealed class TimelineGraphicsUiTests
         Assert.True(cache.NeedsInk((window, 500.0, index, "Light")));
         Assert.False(cache.NeedsInk((window, 500.0, index, "Light")), "an unchanged redraw keeps its ink");
         Assert.True(cache.NeedsInk((new TimelineWindow(400, 402), 500.0, index, "Light")));
-        Assert.NotSame(index, cache.Joins(story, false, parts, Build));
+        Assert.NotSame(index, cache.Joins(story, false, Build));
         Assert.Equal(2, builds);
+        Assert.NotSame(cache.Index, cache.Joins(new object(), false, Build));
+        Assert.Equal(3, builds);
     }
 
     /// <summary>K5: with no waveform, a two-second view of an uncut hour builds capsules only for the words in it, the ones
@@ -352,9 +353,10 @@ public sealed class TimelineGraphicsUiTests
     [Fact]
     public void AJoinsContentFollowsTheTheme()
     {
-        Assert.NotEqual(TimelineMarksLayout.JoinContentKey("J · 0.4 s", "Light"), TimelineMarksLayout.JoinContentKey("J · 0.4 s", "Dark"));
-        Assert.NotEqual(TimelineMarksLayout.JoinContentKey("J · 0.4 s", "Dark"), TimelineMarksLayout.JoinContentKey("J · 0.4 s", "HighContrast:Aquatic"));
-        Assert.Equal(TimelineMarksLayout.JoinContentKey("J · 0.4 s", "Dark"), TimelineMarksLayout.JoinContentKey("J · 0.4 s", "Dark"));
+        static string Key(string theme) => TimelineMarksLayout.JoinContentKey(JoinTransition.Cut, -.4, "J · 0.4 s", theme);
+        Assert.NotEqual(Key("Light"), Key("Dark"));
+        Assert.NotEqual(Key("Dark"), Key("HighContrast:Aquatic"));
+        Assert.Equal(Key("Dark"), Key("Dark"));
     }
 
     /// <summary>K11: a seam's Narrator target is the same object on every redraw while its cut stays in view.</summary>
@@ -366,7 +368,8 @@ public sealed class TimelineGraphicsUiTests
         var targets = new TimelineKeyedTargets<double, object>();
         var removed = new List<object>();
         void Redraw(TimelineWindow window) =>
-            targets.Update(TimelineMarksLayout.Seams(pieces, window, 500).Select(seam => seam.Key).ToHashSet(), _ => new object(), removed.Add);
+            targets.Update(TimelineMarksLayout.Seams(TimelineGraphics.SeamMarks(pieces, window.Start, 500 / window.Duration, 500))
+                .Select(seam => seam.Key).ToHashSet(), _ => new object(), removed.Add);
         Redraw(new(0, 5));
         Assert.Equal(2, targets.Targets.Count);
         var key = targets.Targets.Keys.Max();
@@ -377,6 +380,126 @@ public sealed class TimelineGraphicsUiTests
         Assert.Same(second, targets.Targets[key]);
         Assert.Single(targets.Targets);
         Assert.Single(removed);
+    }
+    /// <summary>L4: a lane origin left of device 0 keeps its sign: the tile's seam and zero line land where the shared
+    /// device-pixel rule puts them, halves away from zero, never where the origin's fraction alone would.</summary>
+    [Fact]
+    public void ANegativeOriginSnapsAsTheSharedRuleDoes()
+    {
+        var plan = new EditPlan(100, 1000, [new MediaInterval(100, 200)], [new MediaInterval(0, 100), new MediaInterval(200, 1000)], 900, []);
+        var silent = TimelineWaveform.Create(Enumerable.Repeat(0f, 200).ToArray(), .05, TestContext.Current.CancellationToken);
+        // Lane x 0 at device -20; A1's top at device -43 + 10 x 1.25 = -30.5.
+        var tile = new TimelineTileCache().Get(plan, silent, new TimelineWindow(0, 10), 100, true, pixels: TimelinePixels.At(1.25, -20, -43, 10, 44));
+        var coral = Assert.Single(tile.Seams);
+        Assert.Equal(TimelineGraphics.DevicePixel(10, 1.25, -20), (coral.X + coral.Width) * 1.25 - 20, 6);
+        var line = tile.Baseline[0];
+        Assert.Equal(TimelineGraphics.DevicePixel(22, 1.25, -30.5 - .5), line.Y * 44 / 30 * 1.25 - 30.5, 6);
+    }
+
+    /// <summary>L2: which seams show is decided after snapping. At 1.25x with lane x 0 at device 0.75, a cut whose coral snaps
+    /// past the lane's left edge is not drawn and hides nothing, and Narrator reads the tile's own seams.</summary>
+    [Fact]
+    public void SeamsShowByTheirSnappedCoral()
+    {
+        var plan = new EditPlan(100, 120, [new MediaInterval(50, 60), new MediaInterval(63, 70)],
+            [new MediaInterval(0, 50), new MediaInterval(60, 63), new MediaInterval(70, 120)], 103, []);
+        var tile = new TimelineTileCache().Get(plan, null, new TimelineWindow(.479, 1.479), 100, true, pixels: TimelinePixels.At(1.25, .75, 0, 0, 44));
+        var coral = Assert.Single(tile.Seams);
+        Assert.Equal(TimelineGraphics.DevicePixel(5.1, 1.25, .75), (coral.X + coral.Width) * 1.25 + .75, 6);
+        Assert.Equal([.53], TimelineMarksLayout.Seams(tile.SeamMarks).Select(seam => Math.Round(seam.Key, 6)));
+    }
+
+    /// <summary>L5: two joins with the same shortest text and theme but different silhouettes get different content, so a dip
+    /// edited into a dissolve redraws its glyph; the same silhouette keeps its content.</summary>
+    [Fact]
+    public void AJoinsContentFollowsItsSilhouette()
+    {
+        TimelineJoinGraphic Join(JoinTransition transition, double offset) =>
+            new(new ClipPart("p2", "a", "b", AudioOffsetSeconds: offset, Transition: transition, TransitionSeconds: .5), 1, 4);
+        var dip = Join(JoinTransition.DipBlack, -.4);
+        var dissolve = Join(JoinTransition.Dissolve, -.4);
+        Assert.Equal(dip.MinimalLabel, dissolve.MinimalLabel);
+        string Key(TimelineJoinGraphic join) => TimelineMarksLayout.JoinContentKey(join.Transition, join.AudioOffset, join.MinimalLabel, "Light");
+        Assert.NotEqual(Key(dip), Key(dissolve));
+        Assert.NotEqual(Key(Join(JoinTransition.Cut, -.4)), Key(Join(JoinTransition.Cut, .4)));
+        Assert.Equal(Key(Join(JoinTransition.Cut, -.4)), Key(Join(JoinTransition.Cut, -.2)));
+        Assert.NotEqual(TimelineMarksLayout.JoinGlyph(dip.Transition, dip.AudioOffset).SelectMany(line => line),
+            TimelineMarksLayout.JoinGlyph(dissolve.Transition, dissolve.AudioOffset).SelectMany(line => line));
+    }
+
+    /// <summary>L7: an unchanged redraw is bounded by the joins in view. The join cache builds once per story revision, so 100
+    /// redraws read the parts once; after panning one join at a time through 300, each redraw collapses only the control that
+    /// left, and one panned back is shown again without collapsing any.</summary>
+    [Fact]
+    public void AnUnchangedRedrawTouchesOnlyTheJoinsInView()
+    {
+        var parts = Enumerable.Range(0, 301).Select(n => new ClipPart($"p{n}", "a", "b", AudioOffsetSeconds: -.4)).ToArray();
+        var reads = 0;
+        IReadOnlyList<TimelineJoinGraphic> Build() => Enumerable.Range(1, 300).Select(n => { reads++; return new TimelineJoinGraphic(parts[n], n, n * 4.0); }).ToArray();
+        var story = new object();
+        var cache = new TimelineJoinCache();
+        for (var draw = 0; draw < 100; draw++) cache.Joins(story, true, Build);
+        Assert.Equal(300, reads);
+        var shown = new TimelineShownKeys<int>();
+        var collapsed = 0;
+        for (var number = 2; number <= 301; number++) collapsed += shown.Leaving(new HashSet<int> { number }).Count;
+        Assert.Equal(299, collapsed);
+        Assert.Empty(shown.Leaving(new HashSet<int> { 301 }));
+        Assert.Equal([301], shown.Leaving(new HashSet<int> { 300 }));
+        Assert.Empty(shown.Leaving(new HashSet<int> { 300, 301 }));
+        Assert.Equal([300, 301], shown.Leaving(new HashSet<int>()).Order());
+    }
+
+    /// <summary>K11, L9: the control itself stacks V1's seams over the populated filmstrip over the video pieces, keys each join's
+    /// content by the live theme so a theme switch rebuilds its glyph's brush, keeps one set of seam targets across draws, and
+    /// shows a join control again when it returns from Collapsed. A WinUI control cannot be created in this test process, so
+    /// this follows TimelineTests' source-order pattern (TimelineControlSource, AssertSourceOrder) on the control's own code.</summary>
+    [Fact]
+    public void TheControlWiresItsLayersThemeTargetsAndJoinControls()
+    {
+        var view = ControlSource("TimelineView.cs");
+        var graphics = ControlSource("TimelineView.Graphics.cs");
+        AssertInOrder(view, "[\"video\"] = videoDrawing, [\"filmstrip\"] = filmstrip, [\"videoSeams\"] = videoSeamDrawing,",
+            "foreach (var layer in TimelineMarksLayout.LaneLayers) laneDrawing.Children.Add(laneLayers[layer]);",
+            "foreach (var image in thumbnails) filmstrip.Children.Add(image);", "ActualThemeChanged += (_, _) => { ApplyBrushes(); Draw(); };");
+        AssertInOrder(graphics, "private readonly TimelineKeyedTargets<double, TextBlock> seamTargets = new();", "private void DrawSeamTargets(",
+            "TimelineMarksLayout.Seams(tile.SeamMarks,", "seamTargets.Update(",
+            "private string ThemeKey => Ui.HighContrast ? \"HighContrast:\" + Ui.HighContrastScheme : ActualTheme.ToString();",
+            "TimelineMarksLayout.JoinContentKey(join.Transition, join.AudioOffset, text, ThemeKey);", "if (button.Tag is string shown && shown == key) return;",
+            "button.Tag = key;", "TimelineMarksLayout.JoinGlyph(join.Transition, join.AudioOffset);", "Stroke = Brush(\"VcTextPrimaryBrush\")");
+        Assert.DoesNotContain("new TimelineKeyedTargets", graphics[graphics.IndexOf("private void DrawSeamTargets(", StringComparison.Ordinal)..]);
+        AssertInOrder(view, "foreach (var place in joinPlaces)", "visibleJoins.Add(number);", "var button = StoryJoinButton(number);",
+            "button.Visibility = Visibility.Visible;", "SetJoinContent(button, place.Join, place.Text);",
+            "foreach (var number in shownJoins.Leaving(visibleJoins)) joinButtons[number].Visibility = Visibility.Collapsed;");
+    }
+
+    /// <summary>L11: while a scope change animates, the tile spans both windows under a moving transform, so its seams are not
+    /// shown; the final draw, after the animation stops, picks and snaps them for the view it ends on. Path 6 is the coral.</summary>
+    [Fact]
+    public void SeamsWaitForTheEndOfAScopeAnimation()
+    {
+        var plan = new EditPlan(100, 1000, [new MediaInterval(100, 200)], [new MediaInterval(0, 100), new MediaInterval(200, 1000)], 900, []);
+        var tile = new TimelineTileCache().Get(plan, null, new TimelineWindow(0, 10), 100, true);
+        Assert.Same(tile.Seams, new TimelineMediaGeometry<TimelineMark[]>(tile, (marks, _) => marks).Paths[6]);
+        var view = ControlSource("TimelineView.cs");
+        AssertInOrder(view, "if (fraction >= 1) { animation.Stop(); Draw(); }");
+        AssertInOrder(view, "rendered = animation.IsEnabled ?", "var tile = scene.Tiles.Get(", "var seamsShown = !animation.IsEnabled;",
+            "mediaPaths[6].Visibility = videoSeams.Visibility = audioSeamEdges.Visibility = videoSeamEdges.Visibility =",
+            "seamsShown ? Visibility.Visible : Visibility.Collapsed;");
+    }
+
+    private static string ControlSource(string file) =>
+        File.ReadAllText(Path.Combine(Path.GetDirectoryName(VoxClip.Core.Services.Project.SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI/Controls", file));
+
+    private static void AssertInOrder(string source, params string[] markers)
+    {
+        var offset = 0;
+        foreach (var marker in markers)
+        {
+            var index = source.IndexOf(marker, offset, StringComparison.Ordinal);
+            Assert.True(index >= 0, $"Missing or out of order: {marker}");
+            offset = index + marker.Length;
+        }
     }
 }
 #endif

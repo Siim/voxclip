@@ -3,35 +3,28 @@ using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.App.ViewModels;
 
-/// <summary>The story's joins and the ink of their marks, rebuilt only when what they come from changes (G16, K4): a redraw of
-/// the same story on the same axis with the same parts keeps the same join index, and the same view keeps the same ink.</summary>
+/// <summary>The story's joins and the ink of their marks, rebuilt only when what they come from changes (G16, K4, L7): a redraw
+/// of the same story revision on the same axis keeps the same join index without reading a part, and the same view keeps the same
+/// ink.</summary>
 internal sealed class TimelineJoinCache
 {
     private object? story;
     private bool edited;
-    private ClipPart[] parts = [];
     private object? inkKey;
 
     /// <summary>The joins from the last <see cref="Joins"/>.</summary>
     internal TimelineJoinIndex Index { get; private set; } = TimelineJoinIndex.Empty;
 
-    /// <summary>The joins of <paramref name="source"/> on the axis: the cached index while the story, the axis and the parts are
-    /// the same, else a new one from <paramref name="build"/>.</summary>
-    internal TimelineJoinIndex Joins(object source, bool editedAxis, IReadOnlyList<ClipPart> clipParts, Func<IReadOnlyList<TimelineJoinGraphic>> build)
+    /// <summary>The joins of <paramref name="revision"/> on the axis: the cached index while the revision and the axis are the
+    /// same, else a new one from <paramref name="build"/>. The revision is an immutable snapshot of the story and its parts (the
+    /// timeline makes a new story on every project change), so the fast path reads no part.</summary>
+    internal TimelineJoinIndex Joins(object revision, bool editedAxis, Func<IReadOnlyList<TimelineJoinGraphic>> build)
     {
-        if (ReferenceEquals(story, source) && edited == editedAxis && SameParts(clipParts)) return Index;
-        story = source; edited = editedAxis; parts = [.. clipParts];
+        if (ReferenceEquals(story, revision) && edited == editedAxis) return Index;
+        story = revision; edited = editedAxis;
         Index = new(build());
         inkKey = null;
         return Index;
-    }
-
-    private bool SameParts(IReadOnlyList<ClipPart> clipParts)
-    {
-        if (parts.Length != clipParts.Count) return false;
-        for (var index = 0; index < parts.Length; index++)
-            if (!Equals(parts[index], clipParts[index])) return false;
-        return true;
     }
 
     /// <summary>Whether the ink must be drawn again for <paramref name="key"/>: false while it equals the last key.</summary>
@@ -45,7 +38,26 @@ internal sealed class TimelineJoinCache
     /// <summary>Forgets the story, as when the timeline is cleared.</summary>
     internal void Clear()
     {
-        story = null; parts = []; Index = TimelineJoinIndex.Empty; inkKey = null;
+        story = null; Index = TimelineJoinIndex.Empty; inkKey = null;
+    }
+}
+
+/// <summary>The keys shown in the last draw (G16, L7), so a redraw collapses only the controls that left the view, never every
+/// control made so far: its work follows the controls in view.</summary>
+internal sealed class TimelineShownKeys<TKey> where TKey : notnull
+{
+    private readonly HashSet<TKey> shown = [];
+    private readonly List<TKey> leaving = [];
+
+    /// <summary>The keys shown last time and not in <paramref name="now"/>, which then becomes what is shown.</summary>
+    internal IReadOnlyList<TKey> Leaving(IReadOnlySet<TKey> now)
+    {
+        leaving.Clear();
+        foreach (var key in shown)
+            if (!now.Contains(key)) leaving.Add(key);
+        shown.Clear();
+        shown.UnionWith(now);
+        return leaving;
     }
 }
 

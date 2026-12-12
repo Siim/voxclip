@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 
 namespace VoxClip.App.Controls;
@@ -12,6 +13,9 @@ public sealed partial class TimelineView
         JoinTransition.DipWhite, JoinTransition.Push, JoinTransition.Whip];
     private readonly Canvas joinMarkers = new();
     private readonly Dictionary<int, Button> joinButtons = [];
+    /// <summary>The join controls in view this draw, and those shown in the last one, so a redraw touches only those (L7).</summary>
+    private readonly HashSet<int> visibleJoins = [];
+    private readonly TimelineShownKeys<int> shownJoins = new();
     private readonly StackPanel joinRow = new() { Orientation = Orientation.Horizontal, Spacing = 8, Visibility = Visibility.Collapsed, Padding = new(8, 4, 8, 4) };
     private readonly ComboBox joinKind = new() { Header = "Join", ItemsSource = JoinNames };
     private readonly NumberBox joinDuration = new() { Header = "Duration (s)", Minimum = .2, Maximum = 1, SmallChange = .1, Width = 108 };

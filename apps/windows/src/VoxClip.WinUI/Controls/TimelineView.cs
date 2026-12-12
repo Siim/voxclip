@@ -969,6 +969,9 @@ public sealed partial class TimelineView : UserControl
         scene.Build(model, plan, rendered, [], width, Edited, story);
         var tile = scene.Tiles.Get(plan, envelope, rendered, width, Edited, story, KeptWords(), GuardGaps(), DevicePixels());
         var data = MediaGeometry(tile);
+        // While a scope change animates, the tile spans both windows under a moving transform, so its seams would be spaced and
+        // snapped for the wrong view: they wait for the final draw, picked and snapped for the view it ends on (L11).
+        var seamsShown = !animation.IsEnabled;
         var namedPiece = tile.Video.FirstOrDefault(piece => piece.Width >= 60);
         videoName.Visibility = namedPiece.Width >= 60 && metrics.VideoHeight > 0 ? Visibility.Visible : Visibility.Collapsed;
         Canvas.SetLeft(videoName, namedPiece.X + 4); videoName.Width = Math.Max(0, namedPiece.Width - 8);
@@ -985,6 +988,8 @@ public sealed partial class TimelineView : UserControl
         wordCapsules.Data = data.Capsules; wordCapsules.Fill = Brush("VcTimelineWaveBrush");
         audioSeamEdges.Data = data.SeamEdges; videoSeamEdges.Data = data.VideoSeamEdges;
         audioSeamEdges.Fill = videoSeamEdges.Fill = Brush("VcTimelineSeamBrush");
+        mediaPaths[6].Visibility = videoSeams.Visibility = audioSeamEdges.Visibility = videoSeamEdges.Visibility =
+            seamsShown ? Visibility.Visible : Visibility.Collapsed;
         // A contrast theme gives the ghosted waveform and the hatch the same GrayText, so the ghost gives way to the hatch (G14).
         mediaPaths[3].Visibility = mediaPaths[4].Visibility = Ui.HighContrast && !Edited ? Visibility.Collapsed : Visibility.Visible;
         scrollThumb.Fill = Brush("VcTimelineScrollerBrush"); Canvas.SetTop(scrollThumb, metrics.Height - 6);
@@ -1021,8 +1026,8 @@ public sealed partial class TimelineView : UserControl
     /// <summary>The kept words in take time while there is no waveform, for A1's capsules (G2); kept per edit state.</summary>
     private void XamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => Draw();
 
-    /// <summary>Where the lanes land in device pixels (K6): the display's scale and the canvas origin's fraction of a pixel, so the
-    /// tiles snap seams and the zero line in device space.</summary>
+    /// <summary>Where the lanes land in device pixels (K6, L4): the display's scale and the canvas origin's signed device position,
+    /// so the tiles snap seams and the zero line in device space by the shared rule.</summary>
     private TimelinePixels DevicePixels()
     {
         if (canvas.XamlRoot is not { } root) return TimelinePixels.Logical;
@@ -1172,12 +1177,12 @@ public sealed partial class TimelineView : UserControl
         storyLane.Children.Clear(); storyOverview.Children.Clear(); recordingOverview.Children.Clear();
         joinMarkers.Width = width;
         joinMarkers.Height = metrics.Height;
-        var visibleJoins = new HashSet<int>();
+        visibleJoins.Clear();
         RefreshStoryJoinRow();
         recordingOverview.Height = RecordingOverviewHeight;
         if (story is null || model is null)
         {
-            foreach (var button in joinButtons.Values) button.Visibility = Visibility.Collapsed;
+            foreach (var number in shownJoins.Leaving(visibleJoins)) joinButtons[number].Visibility = Visibility.Collapsed;
             AutomationProperties.SetHelpText(slider, GestureHelp);
             DrawRecordingSource(width);
             return;
@@ -1238,7 +1243,8 @@ public sealed partial class TimelineView : UserControl
             Canvas.SetLeft(button, place.Slot.Left);
             Canvas.SetTop(button, metrics.JoinTop + 1 + place.Slot.Line * (TimelineGraphics.MinimumHitTarget + 1));
         }
-        foreach (var (number, button) in joinButtons) button.Visibility = visibleJoins.Contains(number) ? Visibility.Visible : Visibility.Collapsed;
+        // Only the controls that left the view since the last draw (L7); those in view were shown above, a returning one too.
+        foreach (var number in shownJoins.Leaving(visibleJoins)) joinButtons[number].Visibility = Visibility.Collapsed;
         foreach (var position in story.RecordingOverview.Count == 0 ? story.Overview : [])
             Paint(storyOverview, StoryPartStyle.Brush(this, position.Part.Number), position.Range.Start / take * width, 7,
                 Math.Max(1, (position.Range.End - position.Range.Start) / take * width), 10, .9);
