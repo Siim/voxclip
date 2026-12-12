@@ -332,8 +332,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         foreach (var notice in refusalNotices) Announced?.Invoke(this, new(notice, "chat.message"));
     }
 
-    // A request Core refused after it was sent: its reason goes on the composer line, never in a status another turn can
-    // hide. The whole request (text, attachments, aim, skill or kit) comes back only into an empty composer; otherwise
+    // A request Core refused, at admission or after it was sent: its reason goes on the composer line, never in a status
+    // another turn can hide. The whole request (text, attachments, aim, skill or kit) comes back only into an empty composer; otherwise
     // the notice quotes its text so the creator can copy it, and the two drafts are never mixed.
     private int refusalsRestored;
 
@@ -598,27 +598,28 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             // A refused send or steer returns at once with its reason, so it never reads as queued.
             if (queued.IsCompletedSuccessfully && queued.Result is { } refusal)
             {
-                ShowRefusal(refusal);
+                ShowRefusal(request, refusal);
                 return Task.CompletedTask;
             }
             // Its preflight may already have refused it on its own line while the send ran.
             if (refusalsRestored == refusalsBefore) Announced?.Invoke(this, new("Message queued.", "chat.message"));
-            return ShowRefusalAsync(queued);
+            return ShowRefusalAsync(request, queued);
         }
         lastRequest = request;
-        return DispatchAsync(() => ShowRefusalAsync(SendRequest()));
+        return DispatchAsync(() => ShowRefusalAsync(request, SendRequest()));
     }
 
-    private async Task ShowRefusalAsync(Task<string?> sending)
+    private async Task ShowRefusalAsync(AgentRequest request, Task<string?> sending)
     {
-        if (await sending is { } refusal) ShowRefusal(refusal);
+        if (await sending is { } refusal) ShowRefusal(request, refusal);
     }
 
-    private void ShowRefusal(string refusal)
+    // Refused at admission: the same path as a refusal Core reports later, so the request is never lost.
+    private void ShowRefusal(AgentRequest request, string refusal)
     {
-        localNotice = new(refusal);
+        var notice = RestoreRefused(new(request, refusal));
         Refresh();
-        Announced?.Invoke(this, new(refusal, "chat.message"));
+        Announced?.Invoke(this, new(notice, "chat.message"));
     }
 
     internal bool NeedsResumeQueued => session?.NeedsResume ??
@@ -821,7 +822,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task WaitUntilIdleAsync(CancellationToken ct = default) => session?.WaitUntilIdleAsync(ct) ?? Task.CompletedTask;
 
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request
-        ? DispatchAsync(() => ShowRefusalAsync(active.SendAsync(request, ct))) : Task.CompletedTask;
+        ? DispatchAsync(() => ShowRefusalAsync(request, active.SendAsync(request, ct))) : Task.CompletedTask;
     internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
         ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
     // An approval click goes straight to the session, as on Mac: it applies to the thread, so another clip's check or a

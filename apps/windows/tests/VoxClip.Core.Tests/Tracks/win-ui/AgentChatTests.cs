@@ -1298,12 +1298,14 @@ public sealed class AgentChatTests
 
     // A chat whose 200 rows are all pending, on a CLI billed to a key: a request's preflight asks for spending approval,
     // can't save the request to wait, and refuses it. Connector checks wait at the gate once it is armed.
-    private static (AgentChatViewModel Chat, List<string> Calls, Action Arm, TaskCompletionSource Release) FullChatOnAKey()
+    // With lastRowQueued, the last row is a saved queued request: the chat opens waiting for Resume, and a new send is
+    // refused at admission, before anything is sent.
+    private static (AgentChatViewModel Chat, List<string> Calls, Action Arm, TaskCompletionSource Release) FullChatOnAKey(bool lastRowQueued = false)
     {
         var basis = FiveQuestions();
         var at = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
         var earlier = Enumerable.Range(1, 200).Select(index => new AgentTurn($"t{index}", AgentTurnKind.Agent, at, new($"Earlier request {index}", []),
-            "claude-code", "fixture", "", [], AgentTurnState.Pending, [], [], [])).ToArray();
+            "claude-code", "fixture", "", [], lastRowQueued && index == 200 ? AgentTurnState.Queued : AgentTurnState.Pending, [], [], [])).ToArray();
         var project = basis with { AgentThread = new AgentThread($"agent-{basis.Id}", AgentMode.Propose, earlier) };
         var calls = new List<string>();
         var armed = 0;
@@ -1324,6 +1326,24 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
         return (chat, calls, () => Volatile.Write(ref armed, 1), release);
+    }
+
+    [Fact]
+    public async Task AnImmediateRefusalRestoresTheWholeRequestLikeALateOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (chat, calls, _, _) = FullChatOnAKey(lastRowQueued: true);
+        var captions = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+        chat.Draft = "Tighten the open clip";
+        chat.Attach(captions);
+        var aim = chat.CurrentAim;
+        await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        Assert.Equal(AgentChatSession.ChatFullReason, chat.Notice?.Text);
+        Assert.Equal("Tighten the open clip", chat.Draft);
+        Assert.Equal([captions], chat.Attachments);
+        Assert.Equal(aim, chat.Aim);
+        lock (calls) Assert.Empty(calls);
     }
 
     [Fact]
