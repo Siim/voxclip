@@ -1816,7 +1816,7 @@ public sealed class AgentChatSessionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task StopDuringPreflightDropsOnlyTheInFlightRequest(bool ready)
+    public async Task StopDuringPreflightDropsTheInFlightRequestAndHoldsTheQueue(bool ready)
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1839,10 +1839,15 @@ public sealed class AgentChatSessionTests
         await sending;
         await session.WaitUntilIdleAsync(Cancellation);
 
-        Assert.Single(connector.Requests);
+        // One Stop reaches idle (#112): the in-flight request drops, and the queued one stays saved behind Run on.
+        Assert.Empty(connector.Requests);
+        Assert.True(session.NeedsResume);
         Assert.Equal(["Queued request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
         await session.SendAsync(new("Next request", []), Cancellation);
         Assert.Equal(["Queued request", "Next request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+        Assert.Null(session.ResumeQueued());
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
     }
 
     [Fact]

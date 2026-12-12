@@ -334,6 +334,9 @@ public sealed partial class AgentChatSession : IDisposable
         internal AgentRequest? PendingAnswer;
         internal Question? AnsweredQuestion;
         internal AgentRequest? DraftAnswer;
+        /// <summary>The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands
+        /// them back to the composer with the pending ones (#112).</summary>
+        internal readonly List<AgentRequest> Undispatched = [];
     }
 
     /// <summary>A session whose every busy period runs on one connector: the provider always gives this binding.</summary>
@@ -628,7 +631,21 @@ public sealed partial class AgentChatSession : IDisposable
         return refusal;
     }
 
-    public void Stop() => StopInternal(cancelActiveStepTokens: false);
+    /// <summary>The composer's Stop (#112): one press reaches idle. Running and checking requests stop, open questions end,
+    /// and queued requests stay saved behind the queue header's Run on, so nothing more goes to the agent.</summary>
+    public void Stop()
+    {
+        string[] questions;
+        lock (gate)
+        {
+            if (!IsBusyLocked) return;
+            if (scheduler.Queued.Count > 0) awaitingResume = true;
+            questions = pausedRuns.Values.Select(item => item.Run.Turn.Id).ToArray();
+        }
+        StopInternal(cancelActiveStepTokens: false);
+        foreach (var turnId in questions) Stop(turnId);
+        RefreshStatusAndNotify();
+    }
 
     public void Dispose() => Close();
 
@@ -742,19 +759,21 @@ public sealed partial class AgentChatSession : IDisposable
         if (changed) RefreshStatusAndNotify();
     }
 
-    public async Task AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default)
+    /// <summary>Answers an open question. Returns the reason when the answer is refused and nothing was sent; null once it is
+    /// accepted (#112): sent, or kept in the question's field while the thread needs approval.</summary>
+    public async Task<string?> AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default)
     {
         // A cancelled caller leaves the question open and sends nothing.
-        if (ct.IsCancellationRequested) return;
+        if (ct.IsCancellationRequested) return null;
         var shouldWait = false;
         AgentChatScheduler.Entry? resumed = null;
         lock (commitGate)
         lock (gate)
         {
-            if (ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested) return null;
             if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId && item.PendingQuestion is not null) is not { } paused ||
                 project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is not { } current)
-                return;
+                return QuestionClosedReason;
             paused.Run.Turn = current;
             if (approvalNeeded is not null)
             {
@@ -764,7 +783,7 @@ public sealed partial class AgentChatSession : IDisposable
             else
             {
                 // The paused turn kept its slot, so the answer resumes at once and never queues.
-                if (scheduler.Resume(paused.Run.RequestId) is not { } entry) return;
+                if (scheduler.Resume(paused.Run.RequestId) is not { } entry) return null;
                 resumed = entry;
                 shouldWait = !IsRunningLocked;
                 pausedRuns.Remove(paused.Run.RequestId);
@@ -778,20 +797,20 @@ public sealed partial class AgentChatSession : IDisposable
         if (resumed is null)
         {
             RefreshStatusAndNotify();
-            return;
+            return null;
         }
         // Its run is tied to the caller's cancellation the same way an ordinary send is.
         BindCancellation(resumed.Id, ct);
         Launch([resumed]);
         RefreshStatusAndNotify();
         if (shouldWait) await WaitForEntryAsync(resumed.Id, resumed.Scope, ct);
+        return null;
     }
 
-    /// <summary>Answers the thread's spending approval (#112). Allow approves the thread, resumes in the order they stopped
-    /// the turns its check stopped, then runs the queue in order; a turn the creator stopped stays stopped. Not Now closes
-    /// the banner and drops nothing.</summary>
     /// <summary>
-    /// Allow or Not Now on the thread's approval banner. Returns the reason when Allow is refused because the agent changed
+    /// Allow or Not Now on the thread's approval banner. Allow approves the thread for the agent the banner showed, resumes in
+    /// the order they stopped the turns its check stopped, then runs the queue in order; a turn the creator stopped stays
+    /// stopped. Not Now ends the hold and drops nothing. Returns the reason when Allow is refused because the agent changed
     /// since the banner showed it (#112); the hold then ends and the queue header shows the new agent.
     /// </summary>
     public async Task<string?> RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
@@ -1379,7 +1398,11 @@ public sealed partial class AgentChatSession : IDisposable
                     {
                         resuming.Stopping = false;
                         resuming.RunCancellation = cts;
-                        resuming.Run.Turn = turns[idx] with { State = AgentTurnState.Running };
+                        // A resume on another agent names it on its row as it goes out (#112).
+                        resuming.Run.Turn = turns[idx] with
+                        {
+                            State = AgentTurnState.Running, Connector = LlmCatalog.WireId(connector.Id), Model = model,
+                        };
                         turns[idx] = resuming.Run.Turn;
                         project = project with { AgentThread = project.AgentThread! with { Turns = turns } };
                         projectRevision++;
@@ -1486,15 +1509,21 @@ public sealed partial class AgentChatSession : IDisposable
             while (index < stepBudget || live.Run.Feedback is not null && live.Run.DidMatchRetry)
             {
                 if (live.Stopping || ct.IsCancellationRequested) break;
-                if (index > 0 && HeldBlocker(await PreflightAsync(ct)) is { } blocker)
+                var checkedBlocker = index > 0 ? HeldBlocker(await PreflightAsync(ct)) : null;
+                // Stop is checked again after the check's await: a turn the creator stopped meanwhile ends stopped and never
+                // waits for approval (#112).
+                if (live.Stopping || ct.IsCancellationRequested) break;
+                if (checkedBlocker is { } blocker)
                 {
                     var approvedMeanwhile = false;
+                    var stoppedMeanwhile = false;
                     if (blocker is SessionStatus.ApprovalRequired approval)
                     {
-                        // Checked again where the wait is published: Allow can land while the check runs.
+                        // Checked again where the wait is published: Allow or Stop can land while the check runs.
                         lock (gate)
                         {
-                            if (KeyApprovedLocked) approvedMeanwhile = true;
+                            if (live.Stopping) stoppedMeanwhile = true;
+                            else if (KeyApprovedLocked) approvedMeanwhile = true;
                             else
                             {
                                 // The thread needs spending approval: the turn stops at this step boundary, as main stops
@@ -1504,6 +1533,7 @@ public sealed partial class AgentChatSession : IDisposable
                             }
                         }
                     }
+                    if (stoppedMeanwhile) break;
                     if (!approvedMeanwhile)
                     {
                         outcome = blocker;
@@ -1518,6 +1548,7 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     pendingSteers = [.. live.Run.PendingSteering];
                     live.Run.PendingSteering.Clear();
+                    live.Undispatched.AddRange(pendingSteers);
                     live.Progress = live.Run.Turn.Summary;
                     live.Step = index + 1;
                 }
@@ -1743,14 +1774,26 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 else
                 {
+                    var selfResume = false;
                     if (resumable && !saveFailed)
                     {
-                        if (waitsForApproval) approvalStoppedRuns.Add(live);
+                        if (waitsForApproval)
+                        {
+                            // Allow can land after this turn published its wait and before it joins the list: then it sees the
+                            // thread approved and resumes itself through Allow's path. After Not Now it is an ordinary stopped
+                            // row (#112).
+                            if (KeyApprovedLocked) selfResume = true;
+                            else if (approvalNeeded is not null) approvalStoppedRuns.Add(live);
+                        }
                         resumableRun = live;
                     }
-                    var undelivered = live.Run.PendingSteering.ToArray();
+                    var undelivered = live.Undispatched.Concat(live.Run.PendingSteering).ToArray();
                     var droppedSteering = new List<AgentRequest>();
+                    live.Undispatched.Clear();
                     live.Run.PendingSteering.Clear();
+                    // A stop hands back every steer and answer it caught before they went out, on the composer line (#112).
+                    if (outcome is SessionStatus.Stopped)
+                        refusedRequests.AddRange(undelivered.Select(item => new RefusedRequest(item, StoppedBeforeSentReason)));
                     if (undelivered.Length > 0 && outcome is not SessionStatus.Stopped)
                     {
                         for (var idx = undelivered.Length - 1; idx >= 0; idx--)
@@ -1774,6 +1817,11 @@ public sealed partial class AgentChatSession : IDisposable
                     refusedRequests.AddRange(droppedSteering.Select(item => new RefusedRequest(item, ChatFullReason)));
                     // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                     lastTerminalStatus = waitsForApproval ? new SessionStatus.Stopped() : outcome;
+                    if (selfResume)
+                    {
+                        approvalStoppedRuns.Add(live);
+                        ResumeApprovalStoppedRunsLocked();
+                    }
                     nextEntries = scheduler.Finish(live.Run.RequestId);
                     shouldLaunchNext = nextEntries.Count > 0 && approvalNeeded is null;
                 }
@@ -1975,7 +2023,11 @@ public sealed partial class AgentChatSession : IDisposable
             Task<RawCompletion> sending;
             lock (gate)
             {
+                // Stop and cancellation are checked again right before the request goes out: nothing reaches the connector
+                // after a stop, whatever was awaited while the request was built (#112).
+                if (live.Stopping || ct.IsCancellationRequested) throw new OperationCanceledException(ct);
                 if (projectRevision != builtAt) throw new ProjectMovedException(projectRevision);
+                live.Undispatched.Clear();
                 live.ThoughtAttempt = attempt;
                 sending = connector.SendAsync(request with { OnThought = PublishAsync }, model, ct);
             }
@@ -2110,6 +2162,10 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     public const string ChatFullReason = "This chat is full. Start a new chat or remove queued requests.";
+    /// <summary>A steer or answer a stop caught before it went out comes back with this (#112).</summary>
+    public const string StoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again.";
+    /// <summary>An answer to a question that is no longer open (#112).</summary>
+    public const string QuestionClosedReason = "This question is no longer open, so nothing was sent.";
     public const string MarkCutReason = "The marked frame was cut. Mark it again.";
     public const string StaleBuildReason = "The project kept changing while this request was prepared, so nothing was sent. Try again.";
 

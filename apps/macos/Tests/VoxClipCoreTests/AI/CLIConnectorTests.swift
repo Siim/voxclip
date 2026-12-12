@@ -373,6 +373,39 @@ struct CLIConnectorTests {
         #expect(!(session.project.agentThread?.turns ?? []).contains { $0.request.text == "Tighten the other clip" })
     }
 
+    /// #112: a steer sent while a CLI session runs never reaches it once the creator stops; it comes back on the composer line.
+    @Test @MainActor func aStopHandsBackASteerTheCLISessionNeverGot() async throws {
+        let catalog = try cliTestCatalog()
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
+        let message = try #require(fixture[ai: "message"].aiString)
+        let runs = Mutex(0)
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let process = try await harnessRunner(.claudeCode, catalog: catalog) {
+            runs.withLock { $0 += 1 }
+            // The session holds before its first tool call while the creator steers and then stops.
+            for await _ in released {}
+        }
+        await process.setProbeResult(["auth", "status", "--json"], cliTestResult(#"{"loggedIn":true,"authMethod":"claude.ai"}"#))
+        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let clip = try #require(project.edits.clips.first?.id)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        let sending = Task { await session.send(.init(text: message, aim: .clip(clip))) }
+        let deadline = ContinuousClock.now + .seconds(20)
+        while runs.withLock({ $0 }) == 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(runs.withLock { $0 } == 1, "The CLI session never started")
+
+        #expect(await session.steer(.init(text: "Keep the pause", aim: .clip(clip))) == nil)
+        session.stop()
+        release.finish()
+        await sending.value
+        await session.waitUntilIdle()
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == ["Keep the pause"])
+        #expect(refused.map(\.reason) == [AgentChatSession.stoppedBeforeSentReason])
+        #expect(runs.withLock { $0 } == 1)
+    }
+
     @Test func cliThoughtsExcludeOutputAndRedactSecrets() {
         var codex = CLIThoughtStream(connector: .codex)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"reasoning","text":"{\"result\":1}"}}"#.utf8)) == nil)

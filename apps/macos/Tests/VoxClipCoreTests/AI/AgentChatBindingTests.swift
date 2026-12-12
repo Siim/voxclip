@@ -135,6 +135,48 @@ import VoxClipTestSupport
         #expect(await b.requests.count == 1)
     }
 
+    @Test func anAnswerInABusyPeriodGoesToTheAgentThatAsked() async throws {
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let a = ScriptedConnector(replies: [asking, Self.done])
+        let b = ScriptedConnector(id: .codex, replies: [Self.done])
+        let choice = Choice(bound(a, "model-a"))
+        let (session, clips) = try session(choice)
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        let question = try #require(session.openQuestions.first)
+        #expect(session.isBusy && session.binding?.model == "model-a")
+
+        // The provider changes while the question is open: the answer still goes to the agent that asked.
+        choice.current = bound(b, "model-b")
+        #expect(await session.answer(turnID: question.turnID, answer: .init(text: "Crisp", aim: .clip(clips.clip1))) == nil)
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 2)
+        #expect(await b.requests.isEmpty)
+        // An answer to a question that closed is refused at once, and nothing is sent.
+        #expect(await session.answer(turnID: question.turnID, answer: .init(text: "Warm")) == AgentChatSession.questionClosedReason)
+        #expect(await a.requests.count == 2)
+    }
+
+    @Test func aResumeOnAnotherAgentRunsThereAndSaysSoOnItsRow() async throws {
+        let a = ScriptedConnector(script: [{ _, _ in throw LLMError.modelNotFound("model-a") }])
+        let b = ScriptedConnector(id: .codex, replies: [Self.done])
+        let choice = Choice(bound(a, "model-a"))
+        let (session, clips) = try session(choice)
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        #expect(session.project.agentThread?.turns.first?.connector == ConnectorID.claudeCode.rawValue)
+
+        // Idle, the agent changes, and the creator resumes: the turn runs on B and its row names B before it goes out.
+        choice.current = bound(b, "model-b")
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await b.requests.count == 1)
+        let row = try #require(session.project.agentThread?.turns.first)
+        #expect(row.connector == ConnectorID.codex.rawValue && row.model == "model-b")
+        #expect(row.state == .kept)
+    }
+
     /// The editor's review level and live context, as the app's readers give them now.
     private final class Live { var level = AgentReviewLevel.balanced; var cap: Decimal = 1 }
 

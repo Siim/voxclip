@@ -997,6 +997,52 @@ public sealed class ProcessAndCliTests
         session.Close();
     }
 
+    /// <summary>#112: a steer sent while a CLI session runs never reaches it once the creator stops; it comes back on the
+    /// composer line.</summary>
+    [Fact]
+    public async Task AStopHandsBackASteerTheCliSessionNeverGot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
+        var message = fixture["message"]!.GetValue<string>();
+        using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new JsonObject());
+        var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
+        var python = PythonPath();
+        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", "fake-claude.py");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var generations = 0;
+        runner.Generate = async (command, cancellation) =>
+        {
+            // The session holds before its first tool call while the creator steers and then stops.
+            Interlocked.Increment(ref generations);
+            started.TrySetResult();
+            await release.Task.WaitAsync(cancellation).ContinueWith(_ => { }, TaskScheduler.Default);
+            var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
+            return await new ProcessRunner().RunAsync(command with
+                { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
+        };
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner,
+            binaryOverride: runner.BinaryPath);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var clip = project.Edits.Clips[0].Id;
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+        var first = session.SendAsync(new(message, [], AgentAim.Clip(clip)), ct);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(20), ct);
+
+        Assert.Null(await session.SteerAsync(new("Keep the pause", [], AgentAim.Clip(clip)), ct));
+        session.Stop();
+        release.TrySetResult();
+        try { await first.WaitAsync(TimeSpan.FromSeconds(30), ct); } catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+        var refused = session.TakeRefusedRequests();
+        Assert.Equal(["Keep the pause"], refused.Select(item => item.Request.Text));
+        Assert.Equal([AgentChatSession.StoppedBeforeSentReason], refused.Select(item => item.Reason));
+        Assert.Equal(1, Volatile.Read(ref generations));
+        session.Close();
+    }
+
     private static string PythonPath()
     {
         var executable = OperatingSystem.IsWindows() ? "python.exe" : "python3";

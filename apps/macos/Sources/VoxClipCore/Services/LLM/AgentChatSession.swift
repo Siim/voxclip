@@ -295,6 +295,9 @@ import Foundation
         var pendingAnswer: AgentTurn.Request?
         var answeredQuestion: Question?
         var draftAnswer: AgentTurn.Request?
+        /// The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands them
+        /// back to the composer with the pending ones (#112).
+        var undispatched: [AgentTurn.Request] = []
 
         init(run: Run, startedAt: Date) {
             self.run = run
@@ -442,6 +445,10 @@ import Foundation
     }
 
     public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
+    /// A steer or answer a stop caught before it went out comes back with this (#112).
+    public static let stoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again."
+    /// An answer to a question that is no longer open (#112).
+    public static let questionClosedReason = "This question is no longer open, so nothing was sent."
     public static let markCutReason = "The marked frame was cut. Mark it again."
     public static let staleBuildReason = "The project kept changing while this request was prepared, so nothing was sent. Try again."
 
@@ -515,8 +522,7 @@ import Foundation
         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
 
         if !startsNewTurn, stamped.skill == nil, stamped.styleKit == nil, let paused = matchingPausedQuestion(for: scope) {
-            await answer(turnID: paused.run.turn.id, answer: stamped)
-            return nil
+            return await answer(turnID: paused.run.turn.id, answer: stamped)
         }
 
         // Cancellation can arrive from another thread while the scope resolves: check again before admitting it.
@@ -626,8 +632,11 @@ import Foundation
         return nil
     }
 
+    /// The composer's Stop (#112): one press reaches idle. Running and checking requests stop, open questions end, and
+    /// queued requests stay saved behind the queue header's Run on, so nothing more goes to the agent.
     public func stop() {
-        guard isRunning else { return }
+        guard isBusy else { return }
+        if !scheduler.queued.isEmpty { awaitingResume = true }
         for id in preflightingIDs {
             preflightStoppingIDs.insert(id)
             preflightTasks[id]?.cancel()
@@ -638,6 +647,7 @@ import Foundation
             live.harnessTask?.cancel()
             live.task?.cancel()
         }
+        for paused in pausedRuns.values.sorted(by: { $0.run.requestID < $1.run.requestID }) { stopPaused(paused) }
         refreshStatusAndNotify()
     }
 
@@ -694,17 +704,20 @@ import Foundation
         refreshStatusAndNotify()
     }
 
-    public func answer(turnID: String, answer: AgentTurn.Request) async {
+    /// Answers an open question. Returns the reason when the answer is refused and nothing was sent; nil once it is accepted
+    /// (#112): sent, or kept in the question's field while the thread needs approval.
+    @discardableResult
+    public func answer(turnID: String, answer: AgentTurn.Request) async -> String? {
         // A cancelled caller leaves the question open and sends nothing.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return nil }
         guard let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID && $0.pendingQuestion != nil }),
-              let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return }
+              let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return Self.questionClosedReason }
         paused.run.turn = current
         if approvalNeeded != nil {
             // The thread needs spending approval: nothing is sent, and the answer stays in the question's field (#112).
             paused.draftAnswer = answer
             refreshStatusAndNotify()
-            return
+            return nil
         }
         let shouldWait = !isRunning
         pausedRuns.removeValue(forKey: paused.run.requestID)
@@ -713,7 +726,7 @@ import Foundation
         paused.draftAnswer = nil
         paused.pendingAnswer = answer
         // The paused turn kept its slot, so the answer resumes at once and never queues.
-        guard let resumed = scheduler.resume(id: paused.run.requestID) else { return }
+        guard let resumed = scheduler.resume(id: paused.run.requestID) else { return nil }
         resumingRuns[resumed.id] = paused
         launch([resumed])
         refreshStatusAndNotify()
@@ -723,11 +736,12 @@ import Foundation
             // As with a parallel send: its launched task can't run before this main-actor code returns.
             stopEntry(id: resumed.id)
         }
+        return nil
     }
 
-    /// Answers the thread's spending approval (#112). Allow approves the thread, resumes in the order they stopped the turns
-    /// its check stopped, then runs the queue in order; a turn the creator stopped stays stopped. Not Now closes the banner
-    /// and drops nothing.
+    /// Answers the thread's spending approval (#112). Allow approves the thread for the agent the banner showed, resumes in
+    /// the order they stopped the turns its check stopped, then runs the queue in order; a turn the creator stopped stays
+    /// stopped. Not Now ends the hold and drops nothing. Returns the reason when Allow is refused because the agent changed.
     @discardableResult
     public func respond(to approval: AgentChatApproval, allow: Bool) async -> String? {
         // Another clip can still be checking its connector when the creator answers; the answer
@@ -1047,7 +1061,10 @@ import Foundation
             resuming.stopping = false
             resuming.run.turn = thread.turns[index]
             resuming.run.turn.state = .running
-            thread.turns[index].state = .running
+            // A resume on another agent names it on its row as it goes out (#112).
+            resuming.run.turn.connector = connector.id.rawValue
+            resuming.run.turn.model = model
+            thread.turns[index] = resuming.run.turn
             project.agentThread = thread
             projectRevision &+= 1
             // The answer goes out first, ahead of anything steered in meanwhile.
@@ -1156,9 +1173,14 @@ import Foundation
                     if waitsForApproval { approvalStoppedRuns.append(live) }
                     resumableRun = live
                 }
-                let undelivered = live.pendingSteering
+                let undelivered = live.undispatched + live.pendingSteering
                 live.pendingSteering.removeAll()
+                live.undispatched.removeAll()
                 var droppedSteering: [AgentTurn.Request] = []
+                if outcome == .stopped {
+                    // A stop hands back every steer and answer it caught before they went out, on the composer line (#112).
+                    for req in undelivered { refuse(req, reason: Self.stoppedBeforeSentReason) }
+                }
                 if !undelivered.isEmpty && outcome != .stopped {
                     for req in undelivered.reversed() {
                         var stamped = req
@@ -1199,7 +1221,11 @@ import Foundation
             var badReply = false
             while index < stepBudget || live.run.feedback != nil && live.run.didMatchRetry {
                 if live.stopping || Task.isCancelled { break }
-                if index > 0, let blocker = heldBlocker(await preflight()) {
+                let checked: Status? = index > 0 ? heldBlocker(await preflight()) : nil
+                // Stop is checked again after the check's await: a turn the creator stopped meanwhile ends stopped and never
+                // waits for approval (#112).
+                if live.stopping || Task.isCancelled { break }
+                if let blocker = checked {
                     if case .approvalRequired(let approval) = blocker {
                         // The thread needs spending approval: the turn stops at this step boundary, as main stops it, and
                         // Allow resumes it (#112).
@@ -1216,8 +1242,10 @@ import Foundation
                     defer { live.run = runCopy }
                     try retarget(&runCopy)
                 }
-                let steers = live.pendingSteering.map(outgoing)
+                let drained = live.pendingSteering
+                let steers = drained.map(outgoing)
                 live.pendingSteering.removeAll()
+                live.undispatched += drained
                 live.run.steering += steers
                 live.run.outgoingMarks += steers.compactMap(\.aim).filter { $0.kind == .mark }
                 let activeStepNum = index + 1
@@ -1465,6 +1493,10 @@ import Foundation
             live.thoughtSummary = summary
             self.refreshStatusAndNotify()
         }
+        // Stop and cancellation are checked again right before the request goes out: nothing reaches the connector after a
+        // stop, whatever was awaited while the request was built (#112).
+        guard !live.stopping, !Task.isCancelled else { throw LLMError.cancelled }
+        live.undispatched.removeAll()
         return try await connector.send(request, model: model)
     }
 

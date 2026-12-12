@@ -155,6 +155,55 @@ public sealed class AgentChatBindingTests
         Assert.Single(b.Requests);
     }
 
+    [Fact]
+    public async Task AnAnswerInABusyPeriodGoesToTheAgentThatAsked()
+    {
+        var asking = new JsonObject
+        {
+            ["say"] = "Which tone?", ["calls"] = new JsonArray(), ["done"] = false,
+            ["question"] = new JsonObject { ["text"] = "Pick a tone", ["answers"] = new JsonArray("Crisp", "Warm") },
+        };
+        var a = new ScriptedConnector([asking, Done()]);
+        var b = new ScriptedConnector([Done()], ConnectorId.Codex);
+        var choice = new Choice(Bound(a, "model-a"));
+        var (session, clip1, _) = Make(choice);
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        var question = Assert.Single(session.OpenQuestions);
+        Assert.True(session.IsBusy);
+        Assert.Equal("model-a", session.Binding?.Model);
+
+        // The provider changes while the question is open: the answer still goes to the agent that asked.
+        choice.Current = Bound(b, "model-b");
+        Assert.Null(await session.AnswerAsync(question.TurnId, Ask("Crisp", clip1), Cancellation));
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Equal(2, a.Requests.Count);
+        Assert.Empty(b.Requests);
+        // An answer to a question that closed is refused at once, and nothing is sent.
+        Assert.Equal(AgentChatSession.QuestionClosedReason, await session.AnswerAsync(question.TurnId, Ask("Warm", clip1), Cancellation));
+        Assert.Equal(2, a.Requests.Count);
+    }
+
+    [Fact]
+    public async Task AResumeOnAnotherAgentRunsThereAndSaysSoOnItsRow()
+    {
+        var a = new ScriptedConnector([(_, _, _) => throw new InvalidOperationException("Offline")]);
+        var b = new ScriptedConnector([Done()], ConnectorId.Codex);
+        var choice = new Choice(Bound(a, "model-a"));
+        var (session, clip1, _) = Make(choice);
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        Assert.Equal("claude-code", session.Project.AgentThread!.Turns[0].Connector);
+
+        // Idle, the agent changes, and the creator resumes: the turn runs on B and its row names B before it goes out.
+        choice.Current = Bound(b, "model-b");
+        await session.ResumeAsync(ct: Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Single(b.Requests);
+        var row = session.Project.AgentThread!.Turns[0];
+        Assert.Equal("codex", row.Connector);
+        Assert.Equal("model-b", row.Model);
+        Assert.Equal(AgentTurnState.Kept, row.State);
+    }
+
     /// <summary>The editor's review level and live context, as the app's readers give them now.</summary>
     private sealed class Live
     {
