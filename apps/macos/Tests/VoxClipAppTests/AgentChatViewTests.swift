@@ -2669,8 +2669,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let chat = editor.agentChat
         let running = Task { await chat.send("Tighten the open clip") }
-        let deadline = ContinuousClock.now + .seconds(10)
-        while await a.requests.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
         await chat.send("Trim the pause")
         #expect(chat.agentChangeReason == AgentChatViewModel.agentRunningReason)
 
