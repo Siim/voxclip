@@ -375,6 +375,13 @@ struct TimelineContent: Equatable {
         layoutLanes()
     }
 
+    /// A move to a display with another backing scale keeps the point frame, so no layout runs. Apply again so the
+    /// seams the lanes draw, VoiceOver reads and a double-click restores follow the new device pixels (VM1).
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        apply()
+    }
+
     private func layoutLanes() {
         let width = bounds.width
         overview.frame = NSRect(x: 0, y: TimelineMetrics.overview.y, width: width, height: TimelineMetrics.overview.height + overviewExtraHeight)
@@ -821,6 +828,9 @@ struct TimelineContent: Equatable {
     /// Where viewport x 0 lands in device pixels: the backing scale and the signed device x (L2), so the cuts the lanes
     /// draw, VoiceOver reads and a double-click restores are the ones that show once snapped.
     private var seamDevice: (scale: Double, offset: Double) {
+        #if DEBUG
+        if let auditSeamDevice { return auditSeamDevice }
+        #endif
         guard let window else { return (2, Double(headerWidth) * 2) }
         let origin: NSRect = window.convertToBacking(NSRect(origin: convert(NSPoint(x: headerWidth, y: 0), to: nil), size: .zero))
         return (Double(window.backingScaleFactor), Double(origin.minX))
@@ -912,6 +922,8 @@ struct TimelineContent: Equatable {
 
     #if DEBUG
     func auditViewport(_ next: TimelineViewport) { fitted = false; viewport = next; apply() }
+    /// Stands in for the window's backing scale and device origin, which a windowless test canvas has none of.
+    var auditSeamDevice: (scale: Double, offset: Double)?
     #endif
     var verticalMaximum: Double {
         max(0, Double(trackRows.last!.maxY - rulerRow.maxY) - trackClip.bounds.height)

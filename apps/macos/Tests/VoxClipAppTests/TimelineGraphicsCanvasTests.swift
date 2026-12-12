@@ -512,6 +512,38 @@ private actor GraphicsTestSettings: SettingsStore {
         #expect(model.project.edits.cutWordIds.isEmpty)
     }
 
+    /// VM1: a move to a display with another backing scale keeps the point frame, so no layout runs. The seams still
+    /// follow the new device pixels: a coral the 2x lane clips leaves VoiceOver and restore, and comes back at 1x.
+    @Test func aBackingScaleChangeMovesTheSeamsWithTheDevicePixels() throws {
+        let model = editor(try app(), project: try project())
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown(); model.close() }
+        canvas.setFrameSize(NSSize(width: TimelineMetrics.header + 944, height: TimelineMetrics.height))
+        canvas.layout()
+        canvas.renderContent()
+        canvas.layout()
+        let cut = try #require(TimelineGraphics.closedCuts(canvas.content.pieces).first)
+        let pps: Double = 40
+        let header = Double(TimelineMetrics.header)
+        canvas.auditSeamDevice = (1, header)
+        canvas.auditViewport(TimelineViewport(axis: .edited, ptPerSecond: pps, origin: cut.time - 944.3 / pps, width: canvas.viewport.width))
+        func shown() -> Bool { canvas.seamMarks.contains { $0.cut == cut } }
+        func read() -> Bool {
+            (canvas.accessibilityChildren() ?? []).contains { ($0 as? NSAccessibilityElement)?.accessibilityLabel()?.hasPrefix("Cut, ") == true }
+        }
+        #expect(canvas.viewport.width == 944)
+        #expect(shown() && read(), "at 1x the coral at x 944.3 snaps inside the lane")
+        canvas.auditSeamDevice = (2, header * 2)
+        canvas.viewDidChangeBackingProperties()
+        #expect(!shown() && !read(), "at 2x the lane clips its last device pixel, so it is no seam")
+        let point = NSPoint(x: TimelineMetrics.header + 943.5, y: canvas.trackRows[TimelineItemLane.voice.index].y + 8)
+        canvas.restoreCut(at: point)
+        #expect(model.project.edits.cutWordIds == ["t14", "t15"], "nor does a double-click restore it")
+        canvas.auditSeamDevice = (1, header)
+        canvas.viewDidChangeBackingProperties()
+        #expect(shown() && read(), "back at 1x it is whole again")
+    }
+
     /// K7: a pan never hands one join's control to another: the surviving control is the same one and opens its own part.
     @Test func aPanKeepsEachJoinsOwnControl() throws {
         let model = editor(try app(), project: try storyProject())
