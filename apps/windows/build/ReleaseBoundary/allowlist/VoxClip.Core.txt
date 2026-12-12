@@ -20941,6 +20941,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field private activeRuns
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private agentWorkers
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private approvalDeferred
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private approvalNeededValue
+member VoxClip.Core.Services.LLM.AgentChatSession :: field private approvalStoppedRuns
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private awaitingResumeValue
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private cache
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private cancelledRequestIds
@@ -21057,6 +21058,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private RequireClipI
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RequireClipIsolation(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Text.Json.JsonElement,string,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ReserveRowLocked(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RestorePersistedQueuedTurns()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private ResumeApprovalStoppedRunsLocked()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ResumeLiveAsync(VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Retarget(VoxClip.Core.Services.LLM.AgentChatSession+Run,bool)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RunEntryAsync(VoxClip.Core.Services.LLM.AgentChatScheduler+Entry,System.Threading.CancellationTokenSource)
@@ -21185,7 +21187,6 @@ member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Run
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal RunCancellation
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal StartedAt
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Step
-member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal StoppedForApproval
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Stopping
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal ThoughtAttempt
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal ThoughtSummary
