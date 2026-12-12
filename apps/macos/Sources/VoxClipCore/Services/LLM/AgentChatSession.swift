@@ -1699,6 +1699,10 @@ import Foundation
             signIn = billing
         default: signIn = .apiKey
         }
+        // The billing line follows what this check found, never the app's earlier probe (#112).
+        let label = AgentChatBinding.billingLabel(connector.id, signIn: signIn)
+        if binding?.connectorID == connector.id { binding?.billing = label }
+        if lastBinding?.connectorID == connector.id { lastBinding?.billing = label }
         guard signIn == .apiKey, !keyApproved else { return nil }
         return .approvalRequired(.init(connector: connector.id, model: model, estimatedUSD: estimatedUSD, threadID: threadID,
                                        bindingKey: lastBinding?.key ?? ""))

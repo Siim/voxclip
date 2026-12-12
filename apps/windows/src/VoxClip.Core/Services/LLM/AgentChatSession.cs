@@ -2266,6 +2266,10 @@ public sealed partial class AgentChatSession : IDisposable
         if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
         lock (gate)
         {
+            // The billing line follows what this check found, never the app's earlier probe (#112).
+            var label = AgentChatBinding.BillingLabel(connector.Id, usesKey);
+            if (binding is { } pinned && pinned.ConnectorId == connector.Id) binding = pinned with { Billing = label };
+            if (lastBinding is { } last && last.ConnectorId == connector.Id) lastBinding = last with { Billing = label };
             return usesKey == true && !KeyApprovedLocked
                 ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadIdLocked, lastBinding?.Key ?? ""))
                 : null;

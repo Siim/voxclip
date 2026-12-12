@@ -20,6 +20,20 @@ public sealed record AgentChatBinding(ConnectorId ConnectorId, string Model, str
     Effort Effort = Effort.High, (decimal Minimum, decimal Maximum)? EstimatedUSD = null, string Billing = "",
     AgentMode DefaultMode = AgentMode.Propose)
 {
+    /// <summary>The billing line for <paramref name="connector"/> as a check found it (#112). A null <paramref name="usesKey"/>
+    /// means VoxClip hasn't found out how a CLI is signed in yet, which is never shown as a plan.</summary>
+    public static string BillingLabel(ConnectorId connector, bool? usesKey) => connector switch
+    {
+        ConnectorId.ClaudeCode or ConnectorId.Codex => usesKey switch
+        {
+            null => "billing unknown",
+            true => "billed to your key",
+            false => connector == ConnectorId.Codex ? "on your ChatGPT plan" : "on your plan",
+        },
+        ConnectorId.Ollama or ConnectorId.LmStudio => "on this PC",
+        _ => "billed to your key",
+    };
+
     /// <summary>The binding's identity: what key approval is kept under, and what Allow and Run on carry.</summary>
     public string Key =>
         string.Join('\n', ConnectorId.ToString(), Model, CliPath, BaseUrl, Effort.ToString(),

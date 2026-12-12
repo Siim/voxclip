@@ -34,6 +34,22 @@ public struct AgentChatBinding: Equatable, Sendable {
     }
 }
 
+extension AgentChatBinding {
+    /// The billing line for `connector` as a check found it (#112). A nil `signIn` means VoxClip hasn't found out how a CLI
+    /// is signed in yet, which is never shown as a plan.
+    public static func billingLabel(_ connector: ConnectorID, signIn: CLISignIn?) -> String {
+        switch connector {
+        case .claudeCode, .codex:
+            guard let signIn else { return "billing unknown" }
+            if signIn == .apiKey { return "billed to your key" }
+            return connector == .codex ? "on your ChatGPT plan" : "on your plan"
+        case .anthropic, .openai: return "billed to your key"
+        case .ollama, .lmstudio: return "on this Mac"
+        default: return ""
+        }
+    }
+}
+
 /// What the app's provider says at the idle → busy edge: a binding with the connector it names, or why the chat can't
 /// start (none selected, unsupported, still loading, or a local server on another machine).
 public enum AgentChatProvision {
