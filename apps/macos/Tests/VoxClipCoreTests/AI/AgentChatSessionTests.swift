@@ -847,13 +847,15 @@ import VoxClipTestSupport
         let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         let turns = try #require(saved.agentThread?.turns)
         #expect(turns.map(\.request.text) == [replay.firstMessage, replay.skillMessage])
-        #expect(turns.first?.state == .stopped)
+        // The question ended its turn; a skill starts something else, so it carries no question (#114 round 8).
+        #expect(turns.first?.state == .kept)
         #expect(turns.last?.request.skill == skill)
         let instruction = try #require(await connector.requests.last?.instruction)
         let lines = instruction.components(separatedBy: "\n")
         let messageLine = try #require(lines.firstIndex(of: "CURRENT USER MESSAGE AND CONTEXT (data)")) + 1
         #expect(try JSONDecoder().decode(AgentTurn.Request.self, from: Data(lines[messageLine].utf8)).skill == skill)
         #expect(!instruction.contains("The user added while you worked:"))
+        #expect(!instruction.contains("You asked:"))
     }
 
     @Test func carriesSavedRecordingNotesInTheRequest() async throws {

@@ -1050,7 +1050,7 @@ write(replays / "alternates.json", dict(
         keep="A",
         expectedStartWordId="w1",
         expectedRefusal=stale_revision,
-        # V1: the revision parks on a question; Stop ends the turn, keeping its transcript.
+        # V1, #114 round 8: the revision ends on a question; its turn is finished, keeping its transcript.
         reviseQuestion=dict(step("Should it open on the takeaway or the result?", done=False),
                             question=dict(text="Open on the takeaway or the result?", answers=["Takeaway", "Result"])),
     ),
@@ -1083,10 +1083,9 @@ write(replays / "alternates.json", dict(
         nextRequest="Tighten the ending.",
         nextReplies=[step("The ending is already tight.", done=True)],
     ),
-    # A paused question blocks nothing (#114 round 6). The answer checks once that the project still matches what the turn
-    # parked over: its edits plus every row's review state, chosen version and kept/undone. Unchanged, the turn resumes with
-    # the answer. Changed (here a cut; a Keep, a version or a competing turn count too), the paused turn stops with its
-    # transcript, the steers that waited behind it are quoted, and the answer starts a new request that carries the question.
+    # An answer is always a new request (#114 round 8). A question ends its turn, and a steer typed while it ran goes back to
+    # the composer, quoted. The answer goes out as an ordinary request built from the project as it is then (here after a
+    # cut), carrying the question; nothing restarts and nothing else is dropped.
     answerAfterChange=dict(
         request="Give me two ways to open this clip.",
         question=dict(step("Should it open on the takeaway or the result?", done=False),
@@ -1095,13 +1094,11 @@ write(replays / "alternates.json", dict(
         answer="Takeaway",
         cutWordId="w3",
         answerReplies=[step("Opening on the takeaway.", done=True)],
-        restartNotice="You changed the project while Claude was waiting, so it started again from your answer.",
-        expectedNotice="You changed the project while Claude was waiting, so it started again from your answer. "
-                       "Not sent: “Use the upbeat bed instead.”",
-        restartMessage="You asked: “Open on the takeaway or the result?” My answer: Takeaway",
+        expectedNotice="Not sent: “Use the upbeat bed instead.”",
+        answerMessage="You asked: “Open on the takeaway or the result?” My answer: Takeaway",
     ),
-    # A turn proposes two versions, then parks on a question (#114). The question blocks no decision on its rows; an answer
-    # given after one starts again from the answer (round 6). Auditioning stays free.
+    # A turn proposes two versions, then ends on a question (#114). Its rows wait for review as usual; the answer is a new
+    # request (round 8). Auditioning stays free.
     parkedVersions=dict(
         request="Give me two ways to open this clip.",
         replies=[dict(step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=False),

@@ -1077,7 +1077,8 @@ public sealed class AgentChatSessionTests
         var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
         var turns = saved.AgentThread!.Turns;
         Assert.Equal([firstMessage, skillMessage], turns.Select(turn => turn.Request.Text));
-        Assert.Equal(AgentTurnState.Stopped, turns[0].State);
+        // The question ended its turn; a skill starts something else, so it carries no question (#114 round 8).
+        Assert.Equal(AgentTurnState.Kept, turns[0].State);
         Assert.Equal(skill, turns[1].Request.Skill);
         var instruction = connector.Requests[^1].Instruction;
         var lines = instruction.Split('\n');
@@ -1086,6 +1087,7 @@ public sealed class AgentChatSessionTests
         var sent = JsonNode.Parse(lines[messageLine])!["skill"]!;
         Assert.Equal((skill.Name, skill.Text), (sent["name"]!.GetValue<string>(), sent["text"]!.GetValue<string>()));
         Assert.DoesNotContain("The user added while you worked:", instruction);
+        Assert.DoesNotContain("You asked:", instruction);
     }
 
     [Fact]

@@ -106,35 +106,21 @@ import Foundation
     private var steering: [Steer] = []
     /// The steers taken for the request being prepared. They count as sent only when that request goes out (#114 Y5).
     private var preparing: [Steer] = []
-    /// The retry snapshot of a turn that parked on a question, ran out of steps, was blocked or failed.
+    /// The retry snapshot of a turn that ran out of steps, was blocked or failed. A question ends its turn, so nothing is
+    /// kept for one (#114 round 8).
     private var suspended: Run?
-    /// The turn parked on a question that an answer resumes. Stop ends it (#114 V1). It blocks nothing while it waits, so
-    /// the answer checks once that the project still matches what the turn parked over (#114 round 6).
-    private var parked: Parked?
     /// A steer that waited in the queue and now opens its own turn. Like any steer, it counts as sent only when that turn's
     /// request goes out (#114 Z7).
     private var promoted: AgentTurn.Request?
+    /// The question the latest question turn ended with (#114 round 8).
+    public private(set) var asked: AskedQuestion?
 
-    struct Parked {
-        let turnID: String
-        let question: Question
-        /// The whole project as the turn parked, hashed without the turn's own row (#114 round 7).
-        let digest: String?
+    /// A question a turn ended with. The turn is finished: the answer is the next request, built from the project as it is
+    /// then and sent to the connector selected then (#114 round 8).
+    public struct AskedQuestion: Sendable, Equatable {
+        public let turnID: String
+        public let question: Question
     }
-
-    /// An answer that resumes its paused turn. At the first handoff to the provider, in the same step, it checks that the
-    /// project still hashes as it did when the turn parked; if not, the answer starts again as its own turn (#114 round 7).
-    struct Gate {
-        let digest: String?
-        let question: Question
-        let answer: AgentTurn.Request
-        /// The paused turn's state before the answer resumed it: a turn with rows stays reviewable if it starts again.
-        let state: AgentTurn.State
-    }
-
-    private struct Restart: Error { let gate: Gate }
-    /// Set when an answer's freshness check failed at its handoff, for the answer to start again (#114 round 7).
-    private var restarting: Gate?
 
     /// An accepted steer and its aimed row as it was then. The steered revision is checked against it: a row kept, chosen
     /// or undone meanwhile makes the revision stale (#114 V3).
@@ -175,13 +161,11 @@ import Foundation
         var sentMarks: [AgentAim] = []
         /// The marks on the messages going out with the next request, in order: the turn's own, then each steer's.
         var outgoingMarks: [AgentAim] = []
-        /// The question this turn's request answers, when the answer started again after the project changed (#114 round 6).
+        /// The question this turn's request answers: it goes out with the answer (#114 round 8).
         var question: String?
         /// The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen or
         /// undone since then is stale (#114 T4).
         var aimedChange: AgentChange?
-        /// An answer's freshness check, made once at the first handoff (#114 round 7).
-        var gate: Gate?
     }
 
     nonisolated static func aimedChange(_ aim: AgentAim?, in project: Project) -> AgentChange? {
@@ -211,68 +195,33 @@ import Foundation
     public func updateProject(_ live: Project) {
         guard live.id == project.id else { return }
         project = live
-        // A paused turn whose row is gone, such as after an earlier snapshot came back, can't be answered: it ends here and
-        // the steers that waited for it are quoted (#114 R1).
-        if !active, let parked, live.agentThread?.turns.contains(where: { $0.id == parked.turnID }) != true {
-            abandonParkedTurn(status: .stopped)
-        }
     }
 
-    /// The turn paused on a question, if any. The question card answers it by this ID (#114 R2).
-    public var pausedTurnID: String? { parked?.turnID }
+    /// The asked question while its turn is still the thread's latest: the next request answers it (#114 round 8).
+    var openQuestion: AskedQuestion? {
+        guard let asked, project.agentThread?.turns.last?.id == asked.turnID else { return nil }
+        return asked
+    }
 
-    /// The turn this session still runs or waits on: a restored snapshot keeps it, and any other running turn is stopped
-    /// (#114 round 7).
-    public var liveTurnID: String? { active ? activityTurnID : parked?.turnID }
+    /// A session built for another connector or model takes over the open question, so the answer still carries it
+    /// (#114 round 8).
+    public func adopt(_ question: AskedQuestion?) { asked = question }
 
-    /// The aim of the request being checked or worked on: the queued request a preflight checks, the turn an answer
-    /// resumes, or the running turn as its steers retarget it. Nil when nothing is in flight (#114 R8).
+    /// The turn this session still runs: a restored snapshot keeps only it running (#114 round 7).
+    public var liveTurnID: String? { active ? activityTurnID : nil }
+
+    /// The aim of the request being checked or worked on: the queued request a preflight checks or the running turn as its
+    /// steers retarget it. Nil when nothing is in flight (#114 R8).
     public private(set) var workingAim: AgentAim?
-
-    /// An answer from the question card. It goes only to the question it was given for, and only once: a second click, or
-    /// a card left over from a replaced session, does nothing (#114 R2).
-    public func answer(_ request: AgentTurn.Request, toQuestionOf turnID: String) async {
-        guard !active, let parked, parked.turnID == turnID, suspended != nil, case .question = status else { return }
-        await resume(with: request)
-    }
 
     public func send(_ request: AgentTurn.Request, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async {
         guard !Task.isCancelled else { return }
-        // Behind an approval the question waits, so a composer message queues instead of answering it (#114 R6).
-        if !active, parked != nil, case .question = status {
-            if startsNewTurn || request.skill != nil || request.styleKit != nil {
-                abandonParkedTurn()
-            } else if suspended != nil {
-                await resume(with: request)
-                return
-            }
-        }
         queue.append((request, startsNewTurn, nil))
         onAccepted()
         await drain()
     }
 
-    /// Ends the suspended turn where it is in the thread, found by its ID: a Find Clips or Make It Postable run may have
-    /// appended a turn after it (#114 Z13). A turn still running is marked stopped; one with rows stays reviewable.
-    private func stopWaitingTurn(status: Status = .idle) {
-        if let id = suspended?.turn.id, var thread = project.agentThread,
-           let index = thread.turns.firstIndex(where: { $0.id == id }), thread.turns[index].state == .running {
-            thread.turns[index].state = .stopped
-            project.agentThread = thread
-        }
-        suspended = nil
-        parked = nil
-        setStatus(status)
-    }
-
-    /// Ends the turn parked on a question, keeping its transcript. The steers that waited behind its question belong to it, so
-    /// they are dropped and quoted; requests the creator queued themselves stay (#114 V1, X1, Y11).
-    private func abandonParkedTurn(status: Status = .idle) {
-        dropUnsent(takeWaitingSteers())
-        stopWaitingTurn(status: status)
-    }
-
-    /// The steers waiting in the queue behind a parked question, taken out of it in order (#114 Y11).
+    /// The steers waiting in the queue to open their own turns, taken out of it in order (#114 Z3).
     private func takeWaitingSteers() -> [AgentTurn.Request] {
         let waiting = queue.compactMap { $0.steer?.request }
         queue.removeAll { $0.steer != nil }
@@ -304,23 +253,13 @@ import Foundation
         "Not sent: " + texts.map { "“\($0)”" }.joined(separator: ", ")
     }
 
-    /// The notice for an answer that started again because the project changed while the turn waited (#114 round 6).
-    public nonisolated static func restartNotice(agent: String) -> String {
-        "You changed the project while \(agent) was waiting, so it started again from your answer."
-    }
-
-    /// The answer as it goes out after starting again: it carries the question it answers (#114 round 6).
-    nonisolated static func restartMessage(question: String, answer: String) -> String {
+    /// The answer as it goes out: it carries the question it answers (#114 round 8).
+    nonisolated static func answerMessage(question: String, answer: String) -> String {
         "You asked: “\(question)” My answer: \(answer)"
     }
 
     public func stop() {
-        guard active else {
-            // Stop on a parked question ends the turn, keeping its transcript (#114 V1).
-            guard parked != nil else { return }
-            abandonParkedTurn(status: .stopped)
-            return
-        }
+        guard active else { return }
         stopping = true
         activeHarness?.stop()
         harnessTask?.cancel()
@@ -328,10 +267,8 @@ import Foundation
 
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
         guard !active, status == .approvalRequired(approval), approval.threadID == threadID else { return }
-        let question = parked?.question
+        setStatus(.idle)
         guard allow else {
-            // Declined: a turn paused on a question ends, keeping its transcript, and nothing waiting goes out (#114 R6).
-            if question != nil { abandonParkedTurn(status: .idle) } else { setStatus(.idle) }
             let waiting = queue.compactMap { $0.steer?.request }
             queue.removeAll()
             dropUnsent(waiting)
@@ -339,49 +276,34 @@ import Foundation
             return
         }
         keyApprovedThreads.insert(approval.threadID)
-        // An answer never resumes without its text: the question opens again with the answer still in its field, and
-        // answering again checks the project as usual (#114 R6).
-        if let question { setStatus(.question(question)); return }
-        setStatus(.idle)
         if suspended != nil { await resume() } else { await drain() }
     }
 
-    public func resume(with answer: AgentTurn.Request? = nil) async {
-        // The suspended turn is found by its ID wherever it is in the thread (#114 Z13).
+    /// Continues a turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the thread (#114 Z13).
+    public func resume() async {
         guard !active, let paused = suspended, project.agentThread?.turns.contains(where: { $0.id == paused.turn.id }) == true else { return }
-        let waiting = parked
-        if waiting != nil, answer == nil { return }
         active = true; stopping = false
         defer { workingAim = nil }
-        workingAim = answer?.aim ?? paused.turn.request.aim
+        workingAim = paused.turn.request.aim
         onChange?()
         let blocker = await preflight()
-        // Nothing is sent: the steers that waited behind the question and the answer are dropped and quoted once, in order
-        // (#114 X1, Y11).
+        // Nothing is sent: the steers accepted meanwhile are dropped and quoted once (#114 X1).
         if stopping || Task.isCancelled {
-            dropUnsent(takeWaitingSteers() + [answer].compactMap { $0 })
-            stopWaitingTurn(status: .stopped)
+            dropUnsent()
+            suspended = nil
             active = false
+            setStatus(.stopped)
             return
         }
         if let blocker {
+            dropUnsent()
             active = false
-            // The billing changed while the question waited: the question stays open behind the approval, with the answer
-            // and the steers that waited for it kept, so after Allow answering again checks the project (#114 R6).
-            if case .approvalRequired = blocker, let waiting {
-                setStatus(blocker)
-                return
-            }
-            dropUnsent(takeWaitingSteers() + [answer].compactMap { $0 })
-            // The question reopens on the same turn, so answering again resumes it and nothing is left running (#114 Z8).
-            if case .approvalRequired = blocker { setStatus(blocker) }
-            else if let waiting { setStatus(.question(waiting.question)) }
-            else { setStatus(blocker) }
+            setStatus(blocker)
             return
         }
         // The live thread after the preflight: nothing read before it is written back (#114 X2).
         guard var thread = project.agentThread, let index = thread.turns.firstIndex(where: { $0.id == paused.turn.id }) else {
-            dropUnsent(takeWaitingSteers() + [answer].compactMap { $0 })
+            dropUnsent()
             suspended = nil
             active = false
             setStatus(.idle)
@@ -389,60 +311,13 @@ import Foundation
         }
         var run = paused
         suspended = nil
-        parked = nil
-        // The one freshness check runs at the first handoff, in the same step as the send (#114 round 7).
-        if let waiting, let answer {
-            let gate = Gate(digest: waiting.digest, question: waiting.question, answer: answer, state: thread.turns[index].state)
-            // A turn added after it, such as a Find Clips run, changed the project, and the paused turn can't take steps out
-            // of place: the answer starts again now (#114 Z13).
-            guard index == thread.turns.count - 1 else {
-                settleRestarted(gate, turnID: paused.turn.id)
-                await startAgain(gate)
-                active = false
-                await drain()
-                return
-            }
-            run.gate = gate
-        }
-        if let answer { accept(steer: answer) }
         run.turn = thread.turns[index]
         run.turn.state = .running
         thread.turns[index].state = .running
         project.agentThread = thread
         await execute(run)
-        if let gate = restarting {
-            restarting = nil
-            await startAgain(gate)
-        }
         active = false
         await drain()
-    }
-
-    /// The project changed while the turn waited: the answer starts again from it as its own turn, carrying its question,
-    /// and the steers that waited behind the question are quoted, not sent (#114 round 6).
-    private func startAgain(_ gate: Gate) async {
-        let dropped = takeWaitingSteers()
-        let notice = Self.restartNotice(agent: agentName)
-        onNotice?(dropped.isEmpty ? notice : notice + " " + Self.notSentNotice(dropped.map(\.text)))
-        var restart = newRun(gate.answer, steer: nil)
-        restart.question = gate.question.text
-        await execute(restart)
-    }
-
-    /// Whether the project still hashes as it did when the answered turn parked. Called in the same step as the handoff,
-    /// so no edit lands between the check and the send (#114 R10).
-    private func isFresh(_ gate: Gate, turnID: String) -> Bool {
-        guard let parkedDigest = gate.digest, project.agentThread?.turns.contains(where: { $0.id == turnID }) == true else { return false }
-        return ProjectFreshness.digest(project, excludingTurn: turnID) == parkedDigest
-    }
-
-    /// Puts the answered turn back as it parked before its answer starts again: a turn with rows stays reviewable and one
-    /// without is stopped (#114 round 7).
-    private func settleRestarted(_ gate: Gate, turnID: String) {
-        guard var thread = project.agentThread, let index = thread.turns.firstIndex(where: { $0.id == turnID }) else { return }
-        thread.turns[index].state = gate.state == .running ? .stopped : gate.state
-        project.agentThread = thread
-        onChange?()
     }
 
     private var agentName: String { connector.id == .codex || connector.id == .openai ? "Codex" : "Claude" }
@@ -464,10 +339,6 @@ import Foundation
         active = true
         defer { active = false; workingAim = nil }
         while !queue.isEmpty {
-            if parked != nil {
-                guard queue.contains(where: { $0.startsNewTurn }) else { break }
-                abandonParkedTurn()
-            }
             if case .approvalRequired = status { break }
             suspended = nil; stopping = false
             workingAim = queue.first?.request.aim
@@ -491,7 +362,13 @@ import Foundation
             let next = queue.removeFirst()
             // A steer that waited here opens its own turn; it counts as sent only when that turn's request goes out (#114 Z7).
             promoted = next.steer == nil ? nil : next.request
-            await execute(newRun(next.request, steer: next.steer))
+            var run = newRun(next.request, steer: next.steer)
+            // The first request after a question answers it, from the project as it is now: it carries the question.
+            // A skill, a style kit or a new turn starts something else (#114 round 8).
+            if next.steer == nil, !next.startsNewTurn, next.request.skill == nil, next.request.styleKit == nil, let open = openQuestion {
+                run.question = open.question.text
+            }
+            await execute(run)
         }
     }
 
@@ -520,18 +397,20 @@ import Foundation
                                        inputIncludesCache: connector.id == .codex)
             // A stopped turn, or one whose preflight failed, sends none of its waiting steers on (#114 X1). Stopped is read
             // from the outcome too: a connector can report its own cancellation without Stop or a cancelled task (#114 Y4).
-            // Stopped, it also drops a promoted steer that never went out and the steers still waiting in the queue, such as
-            // one that waited behind an answered question; requests the creator queued stay (#114 Z3, Z7).
-            // A failed check between steps drops them too, not only Stop (#114 R12). An answer that starts again goes out
-            // as its own turn, with the steers accepted while it was checked (#114 round 7).
+            // Stopped, it also drops a promoted steer that never went out and the steers still waiting in the queue; requests
+            // the creator queued stay (#114 Z3, Z7). A turn that ends with a question ends there: everything typed before the
+            // question that hasn't gone out goes back to the composer, quoted, and nothing sends later on its own; the next
+            // request is the answer (#114 round 8).
             let stopped = stopping || Task.isCancelled || status == .stopped
+            let asked: Bool = if case .question = status { true } else { false }
             let unsentPromoted = promoted
             promoted = nil
-            if restarting != nil {
-                steering = preparing + steering
-                preparing.removeAll()
+            if asked {
+                let waiting: [AgentTurn.Request] = queue.map(\.request)
+                queue.removeAll()
+                dropUnsent([unsentPromoted].compactMap { $0 } + waiting)
             } else if dropsUnsent || stopped {
-                dropUnsent([unsentPromoted].compactMap { $0 } + takeWaitingSteers())
+                dropUnsent([unsentPromoted].compactMap { $0 } + (stopped ? takeWaitingSteers() : []))
             } else {
                 if let unsentPromoted { onNotice?(Self.notSentNotice([unsentPromoted.text])) }
                 if !(preparing + steering).isEmpty {
@@ -590,11 +469,6 @@ import Foundation
                             if !marked.isEmpty { request.images = marked.map(\.image) }
                             // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
                             guard !self.stopping, !Task.isCancelled else { throw CancellationError() }
-                            // An answer checks the project here, in the same step as the send (#114 R10).
-                            if let gate = run.gate {
-                                guard self.isFresh(gate, turnID: run.turn.id) else { throw Restart(gate: gate) }
-                                run.gate = nil
-                            }
                             self.preparing.removeAll()
                             if self.promoted != nil {
                                 self.promoted = nil
@@ -630,7 +504,7 @@ import Foundation
                 try retarget(&run)
                 if let question = reply.question, !run.asked, mode != .claude {
                     run.asked = true
-                    try finish(&run, status: .question(question), resumable: true)
+                    try finish(&run, status: .question(question))
                     return
                 }
                 guard reply.done else {
@@ -674,17 +548,9 @@ import Foundation
             } else {
                 try finish(&run, status: .budget(stepBudget), resumable: true)
             }
-        } catch let restart as Restart {
-            restartAnswer(restart.gate, turnID: run.turn.id)
         } catch HarnessFailure.toolDiscovery where !stopping && !Task.isCancelled {
             setStatus(.failed("\(harnessName) couldn't connect to VoxClip's tools. Try again."))
         } catch {
-            // An answer that failed before it went out, such as when a run was added after its turn, starts again too: it
-            // never waits in the queue as a steer (#114 round 7).
-            if let gate = run.gate, !stopping, !Task.isCancelled {
-                restartAnswer(gate, turnID: run.turn.id)
-                return
-            }
             let outcome: Status = stopping || Task.isCancelled ? .stopped : failure(error, turn: run.turn)
             do { try finish(&run, status: outcome, resumable: outcome != .stopped) }
             catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")) }
@@ -692,17 +558,6 @@ import Foundation
     }
 
     private enum HarnessFailure: Error { case toolDiscovery }
-
-    /// Readies an answer to start again: its turn goes back as it parked, and the steers accepted while it was checked go
-    /// with the new turn instead of the answer (#114 round 7).
-    private func restartAnswer(_ gate: Gate, turnID: String) {
-        settleRestarted(gate, turnID: turnID)
-        var carried = preparing + steering
-        if let at = carried.firstIndex(where: { $0.request == gate.answer }) { carried.remove(at: at) }
-        preparing = carried
-        steering.removeAll()
-        restarting = gate
-    }
 
     private final class HarnessRun {
         var run: Run
@@ -764,12 +619,6 @@ import Foundation
         if !marked.isEmpty { request.images = marked.map(\.image) }
         // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
         guard !stopping, !Task.isCancelled else { throw LLMError.cancelled }
-        // An answer checks the project here, in the same step as the send (#114 R10).
-        if let gate = run.gate {
-            guard isFresh(gate, turnID: run.turn.id) else { throw Restart(gate: gate) }
-            run.gate = nil
-            state.run.gate = nil
-        }
         preparing.removeAll()
         promoted = nil
         let finalRequest = request
@@ -877,7 +726,9 @@ import Foundation
             run.turn.completedAt = now()
             run.turn.state = mode == .claude || run.turn.changes.isEmpty && run.turn.offers.isEmpty ? .kept : .pending
         case .question:
-            run.turn.state = run.turn.changes.isEmpty ? .running : .pending
+            // A question ends its turn: it is finished, and its rows wait for review as usual (#114 round 8).
+            run.turn.completedAt = now()
+            run.turn.state = run.turn.changes.isEmpty && run.turn.offers.isEmpty ? .kept : .pending
         case .failed, .modelUnavailable:
             run.turn.state = run.turn.changes.isEmpty ? .failed : .partial
         default:
@@ -885,10 +736,8 @@ import Foundation
         }
         try save(run.turn)
         if resumable { suspended = run }
-        // Recorded with the status, so whoever it tells sees the paused turn: what the turn parked over (#114 round 7).
-        if case .question(let question) = outcome {
-            parked = .init(turnID: run.turn.id, question: question, digest: ProjectFreshness.digest(project, excludingTurn: run.turn.id))
-        }
+        // Recorded with the status, so whoever it tells sees the open question (#114 round 8).
+        if case .question(let question) = outcome { asked = .init(turnID: run.turn.id, question: question) }
         setStatus(outcome)
     }
 
@@ -927,11 +776,6 @@ import Foundation
     }
 
     private func setStatus(_ value: Status) {
-        // A question waiting behind an approval stays parked: after Allow it opens again (#114 R6).
-        switch value {
-        case .question, .approvalRequired: break
-        default: parked = nil
-        }
         if case .running = value { activityEndedAt = nil }
         else if activityStartedAt != nil, activityEndedAt == nil { activityEndedAt = now() }
         status = value
@@ -1090,7 +934,7 @@ import Foundation
     /// answers; the transcript keeps the answer alone (#114 round 6).
     private func outgoingTurn(_ run: Run) -> AgentTurn {
         var turn = run.turn
-        if let question = run.question { turn.request.text = Self.restartMessage(question: question, answer: turn.request.text) }
+        if let question = run.question { turn.request.text = Self.answerMessage(question: question, answer: turn.request.text) }
         return turn
     }
 
