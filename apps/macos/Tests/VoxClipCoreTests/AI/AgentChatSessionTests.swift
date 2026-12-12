@@ -462,6 +462,41 @@ import VoxClipTestSupport
         #expect(cuts == 1)
     }
 
+    @Test func aBuildTheProjectKeepsChangingUnderIsRefusedNotSentStale() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let connector = ScriptedConnector(replies: [reply("Which part should I blur?")])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        var trimmed = session.project
+        let index = try #require(trimmed.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        trimmed.edits.clips[index].startWordId = replay.cut.startWordId
+        var renamed = trimmed
+        renamed.edits.clips[index].title = (renamed.edits.clips[index].title ?? "") + " (saved)"
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        // The frame passes its check; then the marked frame is cut and other saves keep landing through every build.
+        var churn: Task<Void, Never>?
+        session.markedFrame = { [weak session] _ in
+            churn = Task { @MainActor in
+                var flip = false
+                for _ in 0..<5_000 {
+                    guard let session, session.isRunning else { return }
+                    session.updateProject(flip ? renamed : trimmed)
+                    flip.toggle()
+                    await Task.yield()
+                }
+            }
+            return image
+        }
+
+        await session.send(replay.request)
+        await churn?.value
+        // Nothing goes out from a project that never held still: the request is refused with the mark reason.
+        #expect(await connector.requests.isEmpty)
+        #expect(session.status == .failed(AgentChatSession.markCutReason))
+    }
+
     @Test func markWhoseFrameWasCutIsDroppedAndNoImageGoesOut() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }

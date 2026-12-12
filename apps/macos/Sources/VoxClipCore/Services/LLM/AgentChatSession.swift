@@ -351,6 +351,11 @@ import Foundation
     }
 
     public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
+    public static let markCutReason = "The marked frame was cut. Mark it again."
+    public static let staleBuildReason = "The project kept changing while this request was prepared, so nothing was sent. Try again."
+
+    /// A request the project kept changing under, even after the last allowed rebuild: it is refused, never sent stale (#112).
+    struct StaleBuild: Error { let carriesMarks: Bool }
     public static let staleResumeReason = "This request is no longer in the chat history, so it can't resume. Send it again to start over."
 
     /// Rows history retention must keep whole: a resume's row from the moment Resume is accepted until its run ends,
@@ -1093,7 +1098,7 @@ import Foundation
                     else {
                         var marked = await newMarkImages(live)
                         guard !live.stopping, !Task.isCancelled else { break }
-                        raw = try await complete(in: live) { await self.checkedRequest(live, pictures: &marked) }
+                        raw = try await complete(in: live) { try await self.checkedRequest(live, pictures: &marked) }
                     }
                     usage.append(raw.usage)
                     guard !live.stopping, !Task.isCancelled else { break }
@@ -1219,7 +1224,7 @@ import Foundation
     }
 
     private func completeHarness(_ live: LiveRun) async throws -> RawCompletion {
-        var marked = await newMarkImages(live)
+        let pictures = await newMarkImages(live)
         let state = HarnessState(project: project)
         let projectID = project.id
         let tools = try HarnessTool.mcpDefinitions(shared: shared)
@@ -1264,22 +1269,25 @@ import Foundation
             live.harnessTask = nil
         }
         guard !live.stopping else { throw LLMError.cancelled }
-        // Checked right before the request is built and sent, with no suspension between: the project can change while
-        // the tools host starts.
-        recheckMarks(&live.run, pictures: &marked)
-        let aim = aimContext(live.run)
-        var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
-            instruction: prompt.harnessInstruction(turn: live.run.turn, thread: history(excluding: live.run.turn.id), aim: aim,
-                                                   steering: live.run.steering.map(AgentChatPrompt.json), reviewLevel: reviewLevel,
-                                                   claude: mode == .claude, recordingNotes: notesBlock(live.run.turn.request, aim: aim),
-                                                   projectKit: project.styleKit, learnings: learningsBlock(live.run.turn)),
-            schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
-            timeout: .seconds(120), tag: "agent-chat-session-v1")
-        request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
-        request.harnessConnection = host.connection
-        if !marked.isEmpty { request.images = marked.map(\.image) }
-        let finalRequest = request
-        let task = Task { try await self.sendWithThoughts(finalRequest, in: live) }
+        let task = Task {
+            // Built inside the task that sends it, on the actor and with no suspension before it goes out: an edit queued
+            // while the tools host started, or ahead of this task, is in the project it is built from (#112).
+            var current = pictures
+            self.recheckMarks(&live.run, pictures: &current)
+            let aim = self.aimContext(live.run)
+            var request = LLMRequest(feature: .agentChat, system: self.prompt.harnessSystem,
+                instruction: self.prompt.harnessInstruction(turn: live.run.turn, thread: self.history(excluding: live.run.turn.id),
+                                                            aim: aim, steering: live.run.steering.map(AgentChatPrompt.json),
+                                                            reviewLevel: self.reviewLevel, claude: self.mode == .claude,
+                                                            recordingNotes: self.notesBlock(live.run.turn.request, aim: aim),
+                                                            projectKit: self.project.styleKit, learnings: self.learningsBlock(live.run.turn)),
+                schemaName: "agent_turn", schema: self.prompt.harnessSchema, maxOutputTokens: 4096, effort: self.effort,
+                timeout: .seconds(120), tag: "agent-chat-session-v1")
+            request.agentChatKeyApproved = self.keyApprovedThreads.contains(self.threadID)
+            request.harnessConnection = host.connection
+            if !current.isEmpty { request.images = current.map(\.image) }
+            return try await self.sendWithThoughts(request, in: live)
+        }
         live.harnessTask = task
         do {
             let answer = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
@@ -1294,20 +1302,20 @@ import Foundation
 
     /// Sends the step's request, trying again after a network error or timeout. Each attempt builds the request again, so
     /// a mark whose frame was cut during the wait goes without it.
-    private func complete(in live: LiveRun, _ build: () async -> LLMRequest) async throws -> RawCompletion {
+    private func complete(in live: LiveRun, _ build: () async throws -> LLMRequest) async throws -> RawCompletion {
         live.activeStep = .init(ordinal: 0, kind: nil, labelKey: "connector", targetClipID: nil, startedAt: now())
         refreshStatusAndNotify()
         defer { live.activeStep = nil; refreshStatusAndNotify() }
         let retries = [2, 8, 30]
         for seconds in retries {
-            do { return try await sendWithThoughts(await build(), in: live) }
+            do { return try await sendWithThoughts(try await build(), in: live) }
             catch let error as LLMError where error == .network || error == .timeout {
                 guard !live.stopping, !Task.isCancelled else { throw CancellationError() }
                 try await delay(.seconds(seconds))
                 guard !live.stopping, !Task.isCancelled else { throw CancellationError() }
             }
         }
-        return try await sendWithThoughts(await build(), in: live)
+        return try await sendWithThoughts(try await build(), in: live)
     }
 
     private func sendWithThoughts(_ original: LLMRequest, in live: LiveRun) async throws -> RawCompletion {
@@ -1329,6 +1337,7 @@ import Foundation
     }
 
     private func failure(_ error: Error, turn: AgentTurn) -> Status {
+        if let stale = error as? StaleBuild { return .failed(stale.carriesMarks ? Self.markCutReason : Self.staleBuildReason) }
         let hasPendingChanges = turn.wasKept != true && turn.changes.contains { $0.state == .applied }
         return switch error as? LLMError {
         case .network where hasPendingChanges, .timeout where hasPendingChanges, .cliNetworkUnreachable where hasPendingChanges:
@@ -1619,19 +1628,20 @@ import Foundation
     /// Builds the step's request with its marks, pictures and steering checked against the live project. Building reads
     /// the project across suspensions, so an edit made meanwhile (a cut marked frame) builds it again from the edited
     /// project; it goes out only as built from the revision it was checked against.
-    private func checkedRequest(_ live: LiveRun, pictures: inout [(aim: AgentAim, image: LLMImage)]) async -> LLMRequest {
+    private func checkedRequest(_ live: LiveRun, pictures: inout [(aim: AgentAim, image: LLMImage)]) async throws -> LLMRequest {
         var request: LLMRequest
         var attempts = 0
-        repeat {
+        // Whether it went to build with a mark: a recheck can drop a mark whose frame was cut.
+        let carriesMarks: Bool = !pictures.isEmpty || !live.run.outgoingMarks.isEmpty || !live.run.sentMarks.isEmpty
+        while true {
             let revision = projectRevision
             recheckMarks(&live.run, pictures: &pictures)
             request = await makeRequest(live.run)
             if projectRevision == revision { break }
             attempts += 1
-            // Still changing after several builds (other turns saving): the last build stands, without any picture
-            // whose frame was cut meanwhile.
-            if attempts == 4 { recheckMarks(&live.run, pictures: &pictures) }
-        } while attempts < 4
+            // Still changing after the last allowed rebuild (other turns saving): refused, never sent from a stale project.
+            if attempts == 4 { throw StaleBuild(carriesMarks: carriesMarks) }
+        }
         if !pictures.isEmpty { request.images = pictures.map(\.image) }
         return request
     }

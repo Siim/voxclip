@@ -608,6 +608,45 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task ABuildTheProjectKeepsChangingUnderIsRefusedNotSentStale()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Reply("Which part should I blur?"), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var basis = session.Project;
+        var renamed = basis with { Edits = basis.Edits with { Clips = basis.Edits.Clips.Select(clip => clip.Id == clipId
+            ? clip with { Title = (clip.Title ?? "") + " (saved)" } : clip).ToArray() } };
+        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(new("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180));
+        // Other clips' saves keep landing before and through every build of the marked request.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
+        var updates = 0;
+        var churn = Task.Run(async () =>
+        {
+            var flip = false;
+            while (!stop.IsCancellationRequested)
+            {
+                session.UpdateProject(flip ? renamed : basis);
+                flip = !flip;
+                Interlocked.Increment(ref updates);
+                await Task.Yield();
+            }
+        }, Cancellation);
+        while (Volatile.Read(ref updates) < 10) await Task.Delay(1, Cancellation);
+
+        await session.SendAsync(request, Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        stop.Cancel();
+        await churn.WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        // Nothing goes out from a project that never held still: the request is refused with the mark reason.
+        Assert.Empty(connector.Requests);
+        Assert.Equal(new AgentChatSession.SessionStatus.Failed(AgentChatSession.MarkCutReason), session.Status);
+    }
+
+    [Fact]
     public async Task MarkCutWhileTheRequestIsBuiltIsCheckedAgainBeforeItGoesOut()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;

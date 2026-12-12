@@ -1399,19 +1399,17 @@ public sealed partial class AgentChatSession : IDisposable
                             // built (a cut marked frame) builds it again from the edited project.
                             LlmRequest request;
                             var attempts = 0;
+                            // Whether it went to build with a mark: a recheck can drop a mark whose frame was cut.
+                            var carriesMarks = CarriesMarks(live.Run, marked);
                             while (true)
                             {
                                 var revision = ProjectRevision;
                                 marked = RecheckMarks(live.Run, marked);
                                 request = await MakeRequestAsync(live.Run, ct);
                                 if (ProjectRevision == revision) break;
-                                // Still changing after several builds (other turns saving): the last build stands, without
-                                // any picture whose frame was cut meanwhile.
-                                if (++attempts == 4)
-                                {
-                                    marked = RecheckMarks(live.Run, marked);
-                                    break;
-                                }
+                                // Still changing after the last allowed rebuild (other turns saving): refused, never sent
+                                // from a stale project.
+                                if (++attempts == 4) throw new StaleBuildException(carriesMarks);
                             }
                             return marked.Count > 0 ? request with { Images = marked.Select(picture => picture.Image).ToArray() } : request;
                         }, live, ct);
@@ -1671,6 +1669,8 @@ public sealed partial class AgentChatSession : IDisposable
             bool keyApproved;
             string instruction;
             var attempts = 0;
+            // Whether it went to build with a mark: a recheck can drop a mark whose frame was cut.
+            var carriesMarks = CarriesMarks(live.Run, marked);
             while (true)
             {
                 // Checked against the project the instruction is built from; an edit in between builds it again.
@@ -1683,7 +1683,9 @@ public sealed partial class AgentChatSession : IDisposable
                     var aim = AimContext(live.Run);
                     instruction = prompt.HarnessInstruction(live.Run.Turn, History(live.Run.Turn.Id), aim, SteeringJson(live.Run),
                         ReviewLevel, ModeLocked == AgentMode.Claude, NotesBlock(live.Run.Turn.Request, aim), project.StyleKit, learnings);
-                    if (projectRevision == revision || ++attempts == 4) break;
+                    if (projectRevision == revision) break;
+                    // Still changing after the last allowed rebuild: refused, never sent from a stale project.
+                    if (++attempts == 4) throw new StaleBuildException(carriesMarks);
                 }
             }
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
@@ -1828,7 +1830,9 @@ public sealed partial class AgentChatSession : IDisposable
         }
     }
 
-    private SessionStatus Failure(Exception error, AgentTurn turn) => (error as LlmException)?.Error.Kind switch
+    private SessionStatus Failure(Exception error, AgentTurn turn) => error is StaleBuildException stale
+        ? new SessionStatus.Failed(stale.CarriesMarks ? MarkCutReason : StaleBuildReason)
+        : (error as LlmException)?.Error.Kind switch
     {
         LlmErrorKind.ModelNotFound => new SessionStatus.ModelUnavailable(((LlmException)error).Error.Model ?? model),
         LlmErrorKind.InvalidOutput => new SessionStatus.Failed(connector.Id == ConnectorId.Codex
@@ -1871,6 +1875,15 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     public const string ChatFullReason = "This chat is full. Start a new chat or remove queued requests.";
+    public const string MarkCutReason = "The marked frame was cut. Mark it again.";
+    public const string StaleBuildReason = "The project kept changing while this request was prepared, so nothing was sent. Try again.";
+
+    /// <summary>A request the project kept changing under, even after the last allowed rebuild: it is refused, never sent
+    /// stale (#112).</summary>
+    private sealed class StaleBuildException(bool carriesMarks) : Exception("The project kept changing while the request was built.")
+    {
+        internal bool CarriesMarks { get; } = carriesMarks;
+    }
     public const string StaleResumeReason = "This request is no longer in the chat history, so it can't resume. Send it again to start over.";
 
     /// <summary>A request refused after <see cref="SendAsync"/> returned, as when its preflight can't save it while it
@@ -2144,6 +2157,9 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>Every request checks the run's marks again as it goes out, retries included: the turn's own, each steer's and
     /// each picture's. A mark whose frame was cut since goes as its clip aim, with no picture or coordinates, and the composer
     /// says so (ADR-R48).</summary>
+    private static bool CarriesMarks(Run run, IReadOnlyList<(AgentAim Aim, LlmImage Image)> pictures) =>
+        pictures.Count > 0 || run.OutgoingMarks.Count > 0 || run.SentMarks.Count > 0;
+
     private IReadOnlyList<(AgentAim Aim, LlmImage Image)> RecheckMarks(Run run, IReadOnlyList<(AgentAim Aim, LlmImage Image)> pictures)
     {
         var cut = false;
