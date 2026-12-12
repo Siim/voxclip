@@ -54,7 +54,7 @@ internal sealed partial class AgentChatViewModel
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
     private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
-    internal const string MarkCutNotice = "The marked frame was cut. Mark it again.";
+    internal const string MarkCutNotice = AgentChatSession.MarkCutReason;
     internal const string PictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position.";
     internal const string PicturesCappedNotice = "Only 3 pictures go at once, so Claude gets the other marks’ positions.";
     internal AgentAim? Aim { get; private set; }
