@@ -824,8 +824,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         ? DispatchAsync(() => ShowRefusalAsync(active.SendAsync(request, ct))) : Task.CompletedTask;
     internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
         ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
-    internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
-        session is { } active ? DispatchAsync(() => active.RespondAsync(approval, allow, ct)) : Task.CompletedTask;
+    // An approval click goes straight to the session, as on Mac: it applies to the thread, so another clip's check or a
+    // dispatch waiting for idle never drops it. Each start the answer launches takes the chat's lease itself.
+    internal async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct)
+    {
+        if (session is not { } active) return;
+        try { await active.RespondAsync(approval, allow, ct); }
+        finally { Refresh(); ReleaseChatLeaseIfIdle(); }
+    }
 
     internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId, pinned: PinnedTurnIds));
 

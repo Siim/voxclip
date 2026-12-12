@@ -384,6 +384,51 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task AnApprovalClickWhileAnotherClipsCheckIsSuspendedAppliesAtOnce()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var firstChecking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.Anthropic, (_, model, _) => Task.FromResult(new RawCompletion(null,
+            new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() }, model, new StopKind.Complete(), null, null)))
+        {
+            StatusProbe = async (callIndex, ct) =>
+            {
+                if (callIndex == 1)
+                {
+                    firstChecking.TrySetResult();
+                    await releaseFirst.Task.WaitAsync(ct);
+                }
+                return new ConnectorStatus.Ready();
+            }
+        };
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var cancellation = TestContext.Current.CancellationToken;
+
+        // Clip 1's dispatch waits on its suspended check; Clip 2 goes straight to the session and shows the card.
+        var first = chat.SendAsync(new AgentRequest("Tighten clip one", [], AgentAim.Clip(clip1)), ct: cancellation);
+        await firstChecking.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await chat.SendAsync(new AgentRequest("Tighten clip two", [], AgentAim.Clip(clip2)), ct: cancellation);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (chat.Approval is null && DateTimeOffset.UtcNow < deadline) await Task.Delay(10, cancellation);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+
+        await chat.RespondAsync(approval, true, cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.True(chat.Session!.HasKeyApproval(ConnectorId.Anthropic));
+        Assert.Null(chat.Approval);
+
+        releaseFirst.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        // Both clips reached the connector, and neither asked again.
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Null(chat.Approval);
+    }
+
+    [Fact]
     public async Task DeclinedKeyKeepsTheReopenedSkillDraftDisabled()
     {
         var connector = new ScriptedConnector(new JsonNode?[]

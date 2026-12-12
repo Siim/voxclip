@@ -307,11 +307,17 @@ public sealed partial class EditorPage
         App.Settings?.ShowSkillDraft(markdown);
     }
 
-    private Task RespondToChatAsync(AgentChatApproval approval, bool allow) => RunChatAsync((chat, ct) =>
+    // Allow and Decline go straight to the session, not through RunChatAsync: a click while another clip's request is
+    // sending or checking must apply at once, as on Mac (#112).
+    private async Task RespondToChatAsync(AgentChatApproval approval, bool allow)
     {
+        if (disposed || agentChat is not { } chat) return;
         UpdateChatContext(chat);
-        return chat.RespondAsync(approval, allow, ct);
-    });
+        try { await chat.RespondAsync(approval, allow, lifetime.Token); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception) { if (!disposed) chat.SetNotice("Couldn't finish the chat step. Your project and paid output are intact."); }
+        finally { if (!disposed) { chat.Refresh(); _ = RefreshChatAgentsAsync(); } }
+    }
 
     private Task ChatActionAsync(string action)
     {
