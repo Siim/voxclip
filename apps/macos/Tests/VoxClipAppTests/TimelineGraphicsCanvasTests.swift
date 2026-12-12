@@ -289,7 +289,9 @@ private actor GraphicsTestSettings: SettingsStore {
         let header = Double(canvas.headerWidth)
         canvas.audio.display()
         #expect(canvas.seamMarks.map(\.cut) == [cuts[0]] && canvas.seamMarks.first?.hidden == 1)
-        #expect(canvas.audio.drawn.seams.map(Double.init) == canvas.seamMarks.map { header + $0.x })
+        // Drawn on whole device pixels, so within half a point of the rule's x.
+        let drawnSeams = canvas.audio.drawn.seams.map(Double.init), ruled = canvas.seamMarks.map { header + $0.x }
+        #expect(drawnSeams.count == ruled.count && zip(drawnSeams, ruled).allSatisfy { abs($0 - $1) <= 0.5 })
         let labels = (canvas.accessibilityChildren() ?? []).compactMap { ($0 as? NSAccessibilityElement)?.accessibilityLabel() }
         #expect(labels.contains { $0.hasPrefix("Cut, ") && $0.hasSuffix("1 more cut close by") })
         let x = canvas.headerWidth + CGFloat(canvas.viewport.x(cuts[1].time))

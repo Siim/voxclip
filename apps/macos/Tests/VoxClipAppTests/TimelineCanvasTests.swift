@@ -1922,7 +1922,9 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(try pixels.shows(voiced, mid - core + 1, "timeline.wave"))
         #expect(try pixels.shows(voiced, mid - (core + peak) / 2, "timeline.wave", alpha: TimelineAudioLane.peakOpacity, over: "timeline.audioPiece"))
         let silent = x(model.timelineTime(source: 22.9, on: .edited)).rounded(.down) + 0.5
-        #expect(try pixels.shows(silent, mid, "timeline.tick"))
+        // The zero line's own pixel rows, as the lane draws them at this scale (H1).
+        let line = TimelineAudioLane.zeroLine(height: TimelineMetrics.audio.height, scale: pixels.scale)
+        #expect(try pixels.shows(silent, top + line.y + line.height / 2, "timeline.tick"))
         #expect(try pixels.shows(silent, top + 2.25, "timeline.audioPiece"))
         // The waveform keeps 2.5 pt of the piece clear above and below it.
         #expect(try pixels.shows(voiced, top + 2.25, "timeline.audioPiece"))
@@ -2177,7 +2179,14 @@ private actor TimelineTestSettings: SettingsStore {
         lane.layer?.displayIfNeeded()
         let pixels = try Pixels(lane)
         let silent = TimelineMetrics.header + 50.5
-        #expect(try pixels.shows(silent, 22, "timeline.tick"))
+        let line = TimelineAudioLane.zeroLine(height: 44, scale: pixels.scale)
+        #expect(try pixels.shows(silent, line.y + line.height / 2, "timeline.tick"))
+        // At 1x, as on a hosted runner, the line still fills whole pixel rows rather than blending into two (H1).
+        let flat = try Pixels(lane, backingScale: 1)
+        let row = TimelineAudioLane.zeroLine(height: 44, scale: 1)
+        #expect(row.height == 1 && row.y == row.y.rounded())
+        #expect(try flat.shows(silent, row.y + row.height / 2, "timeline.tick"))
+        #expect(try flat.shows(silent, row.y - 1.5, "timeline.audioPiece") && flat.shows(silent, row.y + 1.5, "timeline.audioPiece"))
         #expect(try pixels.shows(silent, 20, "timeline.audioPiece"))
         #expect(try pixels.shows(silent - 1, 22, "timeline.wave"))
         #expect(try pixels.shows(silent + 1, 22, "timeline.wave"))

@@ -1584,6 +1584,19 @@ struct TimelineOverviewLabel: Equatable {
     /// when less than a point of lane separates them, so a fitted hour of short pieces stays
     /// one box rather than none.
     nonisolated static let narrowPiece: CGFloat = 3
+    /// The zero line's rows in a lane `height` tall at `scale` device pixels per point (H1): a whole number of pixels, at
+    /// least one, on the pixel rows at the middle, so it never blends into the rows either side.
+    nonisolated static func zeroLine(height: CGFloat, scale: CGFloat) -> (y: CGFloat, height: CGFloat) {
+        let scale = max(1, scale)
+        let pixels: CGFloat = max(1, scale.rounded())
+        let top: CGFloat = (height / 2 * scale - pixels / 2).rounded()
+        return (top / scale, pixels / scale)
+    }
+    /// Device pixels per point in `context`.
+    nonisolated static func deviceScale(_ context: CGContext) -> CGFloat {
+        let transform = context.userSpaceToDeviceSpaceTransform
+        return max(1, (transform.a * transform.a + transform.b * transform.b).squareRoot())
+    }
     /// A closed cut's seam (issue #136): 2 pt of `cut.stroke` ending at `x` between 1 pt `timeline.seam` edges, so a
     /// cut reads as a coral stroke with a light or dark rule, never as colour alone, and the rule keeps the coral 3:1
     /// apart from the waveform under it (G14). Edge, stroke, edge.
@@ -1610,12 +1623,14 @@ struct TimelineOverviewLabel: Equatable {
             .map { header + CGFloat(viewport.x(pieces.pieces[$0].edited.lowerBound)) }
         return (marks.map { header + CGFloat($0.x) }, recordings)
     }
-    /// Fills an Edited lane's seams across `height`; returns every seam's x in order.
+    /// Fills an Edited lane's seams across `height`, each on whole device pixels (H1); returns every seam's x in order.
     static func drawEditedSeams(_ seams: (cuts: [CGFloat], recordings: [CGFloat]), height: CGFloat, in context: CGContext) -> [CGFloat] {
+        let scale = deviceScale(context)
+        let cuts = seams.cuts.map { ($0 * scale).rounded() / scale }, recordings = seams.recordings.map { ($0 * scale).rounded() / scale }
         context.setFillColor(DesignValues.nsColor("timeline.seam").cgColor)
-        context.fill(seams.recordings.map { CGRect(x: $0 - 1, y: 0, width: 1, height: height) })
-        fillCutSeams(seams.cuts.flatMap { cutSeam(at: $0, height: height) }, in: context)
-        return (seams.cuts + seams.recordings).sorted()
+        context.fill(recordings.map { CGRect(x: $0 - 1, y: 0, width: 1, height: height) })
+        fillCutSeams(cuts.flatMap { cutSeam(at: $0, height: height) }, in: context)
+        return (cuts + recordings).sorted()
     }
     /// The zoom, in points per second, from which A1 ticks each word's start and end.
     static let wordTickZoom = 100.0
@@ -1625,8 +1640,12 @@ struct TimelineOverviewLabel: Equatable {
     private var laneRight: CGFloat { bounds.width }
     private func x(_ time: Double) -> CGFloat { headerWidth + CGFloat(state.viewport.x(time)) }
 
+    /// Device pixels per point in the last draw.
+    private var drawScale: CGFloat = 2
+
     override func drawLane(in context: CGContext) {
         drawn = Drawn()
+        drawScale = Self.deviceScale(context)
         let lane = NSRect(x: headerWidth, y: 0, width: max(0, bounds.width - headerWidth), height: bounds.height)
         DesignValues.nsColor("timeline.lane").setFill()
         lane.fill()
@@ -1806,6 +1825,7 @@ struct TimelineOverviewLabel: Equatable {
     private func paint() -> Paint {
         var paint = Paint(origin: headerWidth, points: Int(max(0, bounds.width - headerWidth).rounded(.up)), height: bounds.height)
         paint.zeroLine = state.waveform != nil
+        paint.scale = drawScale
         return paint
     }
 
@@ -1831,6 +1851,8 @@ struct TimelineOverviewLabel: Equatable {
         var words = CGMutablePath()
         /// With a measured envelope, each box's zero line: silence stays flat on it (issue #136).
         var zeroLine = false
+        /// Device pixels per point where it draws, so the zero line fills whole pixel rows (H1).
+        var scale: CGFloat = 2
         private var zeroLines: [CGRect] = []
         /// The box being gathered, in lane x: from its first piece's start to its last's end.
         private var pending: (lower: CGFloat, upper: CGFloat)?
@@ -1860,7 +1882,10 @@ struct TimelineOverviewLabel: Equatable {
             boxCount += 1
             let radius = min(2, rect.width / 2)
             boxes.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius)
-            if zeroLine, rect.width >= 3 { zeroLines.append(CGRect(x: rect.minX + 1, y: height / 2 - 0.5, width: rect.width - 2, height: 1)) }
+            if zeroLine, rect.width >= 3 {
+                let line = TimelineAudioLane.zeroLine(height: height, scale: scale)
+                zeroLines.append(CGRect(x: rect.minX + 1, y: line.y, width: rect.width - 2, height: line.height))
+            }
             if rect.width >= 3 {
                 let inner = rect.insetBy(dx: 0.5, dy: 0.5), corner = min(1.5, inner.width / 2)
                 outlines.addRoundedRect(in: inner, cornerWidth: corner, cornerHeight: corner)
