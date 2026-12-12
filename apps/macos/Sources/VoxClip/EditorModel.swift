@@ -131,6 +131,8 @@ struct EditorRenderSnapshot {
     var textSize = DesignValues.transcriptTextSize
     var error: String?
     var projectSaveNotice: String?
+    /// Said once, inline, when a hand edit applies but the full chat can't log it (#112).
+    var chatHistoryNotice: String?
     var previewError: String?
     var previewRecordingRebinding = false
     private var previewRecordingFailureCheck: UInt64?
@@ -1453,8 +1455,14 @@ struct EditorRenderSnapshot {
         if !notesOnly, !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
            newProject.agentThread == project.agentThread, newProject != project {
             let target = trimmedPart.flatMap { trimmedPartTarget($0, in: newProject) } ?? scopeName(renderedActiveClipID)
-            newProject = (try? AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
-                target: target, at: Date(), openClipID: renderedActiveClipID, pinned: agentChat.pinnedTurnIDs)) ?? newProject
+            do {
+                newProject = try AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
+                    target: target, at: Date(), openClipID: renderedActiveClipID, pinned: agentChat.pinnedTurnIDs)
+                chatHistoryNotice = nil
+            } catch AgentTurns.Refusal.threadFull {
+                // The edit still applies; only its chat history can't be kept while the chat is full.
+                if chatHistoryNotice == nil { chatHistoryNotice = AgentChatSession.chatFullReason }
+            } catch {}
         }
         guard newProject != project else { return project }
         let previewAffected = !notesOnly && (!fromAgentChat || beforePreviewTimeline != nil || agentPreviewMode == .before

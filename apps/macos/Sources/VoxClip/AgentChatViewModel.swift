@@ -168,7 +168,13 @@ import VoxClipMedia
     }
 
     var turns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state != .queued } }
-    var persistedQueuedTurns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state == .queued } }
+    /// Saved requests waiting to start or resume when no chat session is open: turns waiting for spending approval, then
+    /// queued requests (#112).
+    var persistedQueuedTurns: [AgentTurn] { _ = editor.projectRevision; return AgentTurns.waitingTurns(in: editor.project) }
+    /// The one inline spending-approval banner, derived from the session's state (#112).
+    var approvalBanner: AgentChatApproval? { hasLiveSession ? activity.approvalBanner : nil }
+    /// The approval waiting requests need, banner shown or not; each waiting row's Allow answers it.
+    var neededApproval: AgentChatApproval? { hasLiveSession ? activity.neededApproval : nil }
     var hasLiveSession: Bool { session != nil }
     var needsResumeQueued: Bool { session?.needsResume ?? !persistedQueuedTurns.isEmpty }
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
@@ -953,6 +959,19 @@ import VoxClipMedia
 
     func stop(turnID: String) { session?.stop(turnID: turnID) }
 
+    /// Stops a turn paused on its question: it ends, keeps its transcript and frees its slot for the next request.
+    func stopQuestion(turnID: String, scopeLabel: String) {
+        guard !closed, let session, session.openQuestions.contains(where: { $0.turnID == turnID }) else { return }
+        session.stop(turnID: turnID)
+        editor.announce("Stopped \(scopeLabel).")
+    }
+
+    /// A waiting row's Allow: it approves the thread, as the banner's Allow does (#112).
+    func allowWaitingRequests() async {
+        guard let approval = neededApproval else { return }
+        await respond(approval, allow: true)
+    }
+
     @discardableResult
     func removeQueued(id: String) -> Bool {
         if let session {
@@ -964,7 +983,7 @@ import VoxClipMedia
             return removed
         }
         guard persistedQueuedTurns.contains(where: { $0.id == id }),
-              let updated = try? AgentTurns.removeQueued(editor.project, turnId: id, pinned: pinnedTurnIDs) else { return false }
+              let updated = try? AgentTurns.removeWaiting(editor.project, turnId: id, pinned: pinnedTurnIDs) else { return false }
         update(updated, name: "Remove queued request")
         return true
     }
@@ -1014,7 +1033,7 @@ import VoxClipMedia
     }
 
     private func currentSession() -> AgentChatSession? {
-        if isRunning || status.isApprovalRequired || !openQuestions.isEmpty { return session }
+        if isRunning || status.isApprovalRequired || neededApproval != nil || !openQuestions.isEmpty { return session }
         guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil else { return nil }
         let model = editor.app.effectiveModel(for: provider)
         let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)"), editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")

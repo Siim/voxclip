@@ -2409,7 +2409,7 @@ private struct ChatTestKeys: ProviderKeyStore {
     }
 
     @Test func keyApprovalIsInlineAndScopedToThisThread() async throws {
-        let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([]), reply([])])
         let editor = try open(connector)
         defer { editor.close() }
         editor.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
@@ -2426,13 +2426,35 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.isEmpty)
         await chat.respond(approval, allow: false)
         #expect(await connector.requests.isEmpty)
+        // Not Now closes the banner and drops nothing; a request sent now waits for the same approval.
+        #expect(chat.approvalBanner == nil)
         await chat.send("First approved request")
-        guard case .approvalRequired(let nextApproval) = chat.status else { Issue.record("Declining must not approve the key"); return }
-        await chat.respond(nextApproval, allow: true)
+        #expect(chat.approvalBanner == nil)
+        #expect(chat.queuedBubbles.map(\.text) == ["First attempt", "First approved request"])
+        #expect(chat.queuedBubbles.map(\.statusLabel) == ["Needs API approval", "Needs API approval"])
+        await chat.allowWaitingRequests()
+        await chat.waitUntilIdle()
         #expect(chat.skillDraftReason(for: finished) == nil)
         await chat.send("Second approved request")
-        #expect(await connector.requests.count == 2)
-        #expect(chat.turns.map(\.request.text) == ["First approved request", "Second approved request"])
+        #expect(await connector.requests.count == 3)
+        #expect(chat.turns.map(\.request.text) == ["First attempt", "First approved request", "Second approved request"])
+    }
+
+    @Test func theApprovalBannerShowsWhileRequestsWaitAndGoesWithTheLastOne() async throws {
+        let connector = ScriptedConnector(id: .anthropic, replies: [])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("First attempt")
+        #expect(chat.approvalBanner != nil)
+        #expect(chat.queuedBubbles.map(\.statusLabel) == ["Waiting for approval"])
+        #expect(chat.queuedBubbles.map(\.workingRowLabel) == ["Waiting for approval · \(chat.queuedBubbles.first?.scopeLabel ?? "")"])
+
+        let waiting = try #require(chat.queuedBubbles.first)
+        #expect(chat.removeQueued(id: waiting.id))
+        #expect(chat.approvalBanner == nil)
+        #expect(chat.queuedBubbles.isEmpty)
+        #expect(await connector.requests.isEmpty)
     }
 
     @Test func declinedKeyKeepsTheReopenedSkillDraftDisabled() async throws {
@@ -2668,8 +2690,9 @@ private struct ChatTestKeys: ProviderKeyStore {
     /// can't save the request to wait, and refuses it.
     /// 200 protected rows on an API key. With `lastRowQueued`, the last is a saved queued request, so the chat opens
     /// waiting for Resume and a new send is refused at admission, before anything is sent.
-    private func fullChatOnAKey(gate: ArmedGate? = nil, lastRowQueued: Bool = false) throws -> (EditorModel, AgentChatViewModel, ScriptedConnector) {
-        let connector = ScriptedConnector(authMethod: "api_key", script: [], availability: {
+    private func fullChatOnAKey(gate: ArmedGate? = nil, lastRowQueued: Bool = false, onPlan: Bool = false) throws
+        -> (EditorModel, AgentChatViewModel, ScriptedConnector) {
+        let connector = ScriptedConnector(authMethod: onPlan ? "plan" : "api_key", script: [], availability: {
             await gate?.check()
             return .ready
         })
@@ -2704,6 +2727,56 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.attachments == [captions])
         #expect(chat.aim == aim)
         #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func aFullChatRefusesAndRestoresTheRequestEvenWithAFreeSlot() async throws {
+        // On the plan nothing waits for approval: the request starts at once, and the chat can't hold its row.
+        let (editor, chat, connector) = try fullChatOnAKey(onPlan: true)
+        defer { editor.close() }
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.draft = "Tighten the open clip"
+        chat.attachSelection([captions], adding: true)
+        let aim = chat.currentAim
+        await chat.submitDraft()
+        try #require(await TestDeadline.until { chat.notice != nil })
+
+        #expect(chat.notice == AgentChatSession.chatFullReason)
+        #expect(chat.draft == "Tighten the open clip")
+        #expect(chat.attachments == [captions])
+        #expect(chat.aim == aim)
+        #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func aHandEditTheFullChatCantLogStillAppliesAndSaysWhyOnce() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make a clip")
+        let clip = try #require(editor.project.edits.clips.first { $0.title == "Result" })
+        let wordID = try #require(clip.parts?.first?.startWordId)
+        #expect(editor.setScope(clip.id))
+        // A turn waiting for spending approval keeps its steps through every save; the chat is a hand edit short of full.
+        var project = editor.project
+        var thread = try #require(project.agentThread)
+        for index in thread.turns.indices { thread.turns[index].steps = [] }
+        var waiting = AgentTurn(id: "waiting", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Plan clip two"),
+                                connector: "claude-code", model: "fixture", state: .running)
+        waiting.continuation = .init()
+        waiting.steps = (0..<24).map { .init(tool: "read_clips", ok: true, digest: "\($0) " + String(repeating: "Checked the pacing. ", count: 4_000), ms: 5) }
+        thread.turns.insert(waiting, at: 0)
+        let room = AgentThreadWire.maxBytes - 120 - (try AgentThreadWire.size(thread))
+        try #require(room >= 0)
+        thread.turns[0].steps[23].digest += String(repeating: "x", count: room)
+        project.agentThread = thread
+        #expect(editor.replace(project, name: "Fill the chat", fromAgentChat: true) != nil)
+
+        editor.apply(.correct(id: wordID, text: "First"), name: "Correct spelling")
+        #expect(editor.project.edits.corrections[wordID] == "First")
+        #expect(editor.chatHistoryNotice == AgentChatSession.chatFullReason)
+        #expect(!(editor.project.agentThread?.turns ?? []).contains { $0.events.contains { $0.kind == .hand } })
+        editor.apply(.correct(id: wordID, text: "Second"), name: "Correct spelling")
+        #expect(editor.project.edits.corrections[wordID] == "Second")
+        #expect(editor.chatHistoryNotice == AgentChatSession.chatFullReason)
     }
 
     @Test func anImmediateRefusalRestoresTheWholeRequestLikeALateOne() async throws {
@@ -3058,6 +3131,28 @@ private struct ChatTestKeys: ProviderKeyStore {
         try #require(editor.projectRevision != revision)
         #expect(editor.activeClip?.id == clip1)
         #expect(TranscriptTextView.Coordinator.Content(model: editor) == before)
+    }
+
+    @Test func aPausedQuestionHasItsOwnStopThatEndsItFreesItsSlotAndIsAnnounced() async throws {
+        let qReply: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let editor = try openFiveQuestions(ScriptedConnector(replies: [qReply]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Tighten Clip 1")
+        let question = try #require(chat.openQuestions.first)
+        let label = chat.scopeLabel(question.scope)
+
+        chat.stopQuestion(turnID: question.turnID, scopeLabel: label)
+        try #require(await TestDeadline.until { chat.openQuestions.isEmpty })
+        let turn = try #require(chat.turns.first { $0.id == question.turnID })
+        #expect(turn.state == .stopped)
+        #expect(turn.request.text == "Tighten Clip 1")
+        #expect(editor.announcements.contains("Stopped \(label)."))
+        #expect(!chat.isRunning)
     }
 
     @Test func questionOnClipOneKeepsInboxNeedsYouAccurateWhileClipTwoRuns() async throws {

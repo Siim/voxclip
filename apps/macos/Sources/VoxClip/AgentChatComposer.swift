@@ -35,7 +35,7 @@ import VoxClipCore
                 .accessibilityLabel(chat.isRunning ? "Queue message" : "Send message")
             }
             if let reason = chat.disabledReason { unavailable(reason) }
-            if case .approvalRequired(let approval) = chat.status { keyApproval(approval) }
+            if let approval = chat.approvalBanner { keyApproval(approval) }
             if case .failed(let reason) = chat.status {
                 Text(reason).font(.caption).foregroundStyle(.orange)
             } else if case .modelUnavailable(let reason) = chat.status {

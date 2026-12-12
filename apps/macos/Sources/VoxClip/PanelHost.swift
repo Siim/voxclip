@@ -359,6 +359,7 @@ extension WorkspaceShell {
                 }
             }
             if let notice = model.projectSaveNotice { InlineNotice(text: notice) }
+            if let notice = model.chatHistoryNotice { InlineNotice(text: notice) }
             if let error = model.error, !error.isEmpty { InlineNotice(text: error) }
             if let error = model.previewError, !error.isEmpty, model.stagePreviewError == nil { InlineNotice(text: error) }
             MediaRelinkBanner(model: model)

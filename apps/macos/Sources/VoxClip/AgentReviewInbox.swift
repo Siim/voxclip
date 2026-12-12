@@ -302,6 +302,9 @@ extension AgentChatViewModel {
                     .foregroundStyle(.secondary)
                 Text(item.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 4)
+                if item.approval == .notNow {
+                    ChatAction(title: "Allow", reason: chat.disabledReason) { Task { await chat.allowWaitingRequests() } }
+                }
                 Button {
                     _ = chat.removeQueued(id: item.id)
                 } label: {
@@ -329,6 +332,13 @@ extension AgentChatViewModel {
                 }
                 Text(question.text).font(.callout.weight(.medium))
                 if inbox { Spacer(); Text("Needs your answer").font(.caption).foregroundStyle(.orange) }
+                if let turnID {
+                    if !inbox { Spacer(minLength: 4) }
+                    // A creator who won't answer can end the turn and free its slot; the transcript stays.
+                    Button("Stop") { chat.stopQuestion(turnID: turnID, scopeLabel: scopeLabel) }
+                        .controlSize(.small)
+                        .accessibilityLabel("Stop \(scopeLabel)")
+                }
             }
             ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
                 ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.disabledReason) {

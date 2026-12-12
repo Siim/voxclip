@@ -157,9 +157,13 @@ import VoxClipCore
             }
             HStack(spacing: 6) {
                 Text(item.statusLabel).font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(item.approval == nil ? .secondary : .primary)
                 Text("·").font(.caption).foregroundStyle(.secondary)
                 Text(item.scopeLabel).font(.caption).foregroundStyle(.secondary)
+                if item.approval == .notNow {
+                    ChatAction(title: "Allow", reason: chat.disabledReason) { Task { await chat.allowWaitingRequests() } }
+                        .accessibilityIdentifier("voxclip.chat.queued.allow")
+                }
             }
         }
         .padding(8)
