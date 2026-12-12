@@ -588,6 +588,10 @@ import VoxClipMedia
             return "Choose a chat connector in Settings › AI. Find Clips still uses \(editor.app.harnessModelName(provider))."
         }
         if let reason = localChatReason(provider) { return reason }
+        if let id = ConnectorID(rawValue: provider.id), AgentChatSession.needsModel(id, model: editor.app.effectiveModel(for: provider)) {
+            // A local server with no model selected can't chat, whatever its probe says; Send stays off and the draft stays.
+            return connectorReason(.noModels, provider: provider)
+        }
         if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
         if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
         return nil

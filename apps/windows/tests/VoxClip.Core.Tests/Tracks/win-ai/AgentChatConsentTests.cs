@@ -78,6 +78,89 @@ public sealed class AgentChatConsentTests
     }
 
     [Theory]
+    [InlineData(ConnectorId.Ollama, "http://127.0.0.1:11434")]
+    [InlineData(ConnectorId.Ollama, "http://localhost:11434")]
+    [InlineData(ConnectorId.LmStudio, "http://[::1]:1234")]
+    [InlineData(ConnectorId.LmStudio, "http://localhost:1234")]
+    public async Task OrdinaryChatToAReadyLoopbackModelSendsWithoutKeyApproval(ConnectorId id, string baseUrl)
+    {
+        const string say = "Trimmed the opening pause.";
+        var reply = new JsonObject { ["say"] = say, ["calls"] = new JsonArray(), ["done"] = true }.ToJsonString();
+        using var handler = new StubHttp((request, _, _) => Task.FromResult(LocalServer(id, request.RequestUri!.AbsolutePath, reply)));
+        using var http = new HttpClient(handler, disposeHandler: false);
+        var connector = new LlmConnector(id, Catalog(), http, new MemoryKeys(null), new Redactor(), baseUrl: baseUrl);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "local-chat");
+
+        await session.SendAsync(new("Tighten the opening", []), Cancellation);
+
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        var turn = session.Project.AgentThread!.Turns[^1];
+        Assert.Equal(AgentTurnState.Kept, turn.State);
+        Assert.Contains(say, turn.Summary);
+        Assert.False(session.HasKeyApproval(id));
+        var chat = new Uri(handler.Requests[^1].Url);
+        Assert.Equal(new Uri(baseUrl).Host, chat.Host);
+        Assert.EndsWith(id == ConnectorId.Ollama ? "/api/chat" : "/chat/completions", chat.AbsolutePath);
+    }
+
+    [Theory]
+    [InlineData(ConnectorId.Ollama, "")]
+    [InlineData(ConnectorId.LmStudio, " ")]
+    public async Task ReadyLocalServerWithNoSelectedModelRefusesBeforeAnyChatRequest(ConnectorId id, string model)
+    {
+        using var handler = new StubHttp((request, _, _) => Task.FromResult(LocalServer(id, request.RequestUri!.AbsolutePath, "{}")));
+        using var http = new HttpClient(handler, disposeHandler: false);
+        var connector = new LlmConnector(id, Catalog(), http, new MemoryKeys(null), new Redactor());
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, model);
+
+        await session.SendAsync(new("Tighten the opening", []), Cancellation);
+
+        Assert.IsType<ConnectorStatus.NoModels>(Assert.IsType<AgentChatSession.SessionStatus.Unavailable>(session.Status).Availability);
+        Assert.Empty(session.Project.AgentThread?.Turns ?? []);
+        Assert.NotEmpty(handler.Requests);
+        Assert.DoesNotContain(handler.Requests, request => new Uri(request.Url).AbsolutePath.Contains("chat", StringComparison.Ordinal));
+        Assert.IsType<ConnectorStatus.NoModels>(AgentChatSession.ChatAvailability(new ConnectorStatus.Ready(), id, model));
+        Assert.IsType<ConnectorStatus.Ready>(AgentChatSession.ChatAvailability(new ConnectorStatus.Ready(), id, "local-chat"));
+        Assert.IsType<ConnectorStatus.NotRunning>(AgentChatSession.ChatAvailability(new ConnectorStatus.NotRunning("http://127.0.0.1:1234"), id, model));
+    }
+
+    [Theory]
+    [InlineData(ConnectorId.Ollama, "http://localhost.example.com:11434")]
+    [InlineData(ConnectorId.LmStudio, "http://192.168.1.20:1234")]
+    public async Task LookAlikeLocalHostStaysAnInvalidServerAddress(ConnectorId id, string baseUrl)
+    {
+        using var handler = new StubHttp((_, _, _) => throw new InvalidOperationException("An invalid server address must not be called."));
+        using var http = new HttpClient(handler, disposeHandler: false);
+        var connector = new LlmConnector(id, Catalog(), http, new MemoryKeys(null), new Redactor(), baseUrl: baseUrl);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "local-chat");
+
+        await session.SendAsync(new("Tighten the opening", []), Cancellation);
+
+        var status = Assert.IsType<ConnectorStatus.Unavailable>(Assert.IsType<AgentChatSession.SessionStatus.Unavailable>(session.Status).Availability);
+        Assert.Contains("server address in Settings isn't valid", status.Reason);
+        var direct = await Assert.ThrowsAsync<LlmException>(() =>
+            connector.SendAsync(Request(id) with { Feature = LlmFeature.AgentChat }, "local-chat", Cancellation));
+        Assert.Equal(LlmErrorKind.Unavailable, direct.Error.Kind);
+        Assert.Empty(handler.Requests);
+    }
+
+    /// <summary>A ready local server with one listed chat model, answered by path.</summary>
+    private static HttpResponseMessage LocalServer(ConnectorId id, string path, string reply) => path switch
+    {
+        "/api/version" => Response(200, "{\"version\":\"test\"}"),
+        "/api/tags" => Response(200, "{\"models\":[{\"name\":\"local-chat\"}]}"),
+        "/api/show" => Response(200, "{\"model_info\":{\"gemma4.context_length\":32768},\"capabilities\":[\"completion\"]}"),
+        "/v1/models" => Response(200, "{\"data\":[{\"id\":\"local-chat\"}]}"),
+        _ when path.StartsWith("/api/v0/models/", StringComparison.Ordinal) =>
+            Response(200, "{\"state\":\"loaded\",\"loaded_context_length\":32768,\"max_context_length\":65536}"),
+        "/api/chat" or "/v1/chat/completions" => Response(200, Completion(id, reply)),
+        _ => throw new InvalidOperationException($"Unexpected local server path {path}.")
+    };
+
+    [Theory]
     [InlineData(ConnectorId.ClaudeCode)]
     [InlineData(ConnectorId.Codex)]
     public async Task CliRejectsUnapprovedAgentChatBeforeLaunchingGeneration(ConnectorId id)
