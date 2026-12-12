@@ -589,6 +589,8 @@ public sealed partial class AgentChatSession : IDisposable
             }
             if (!removed) return false;
             if (pendingRequests.Remove(id, out var pending)) removedTurnId = pending.TurnId;
+            // A removed resume leaves its turn an ordinary stopped row (#112).
+            resumingRuns.Remove(id);
             if (scheduler.Queued.Count == 0) awaitingResume = false;
             ClearApprovalIfIdleLocked();
             started = [.. started, .. scheduler.Schedule()];
@@ -639,6 +641,15 @@ public sealed partial class AgentChatSession : IDisposable
         lock (gate)
         {
             if (!IsBusyLocked) return;
+            // Promoted but not launched yet: it goes back to the queue like any follower.
+            foreach (var entry in scheduler.Running.ToArray())
+                if (!IsEntryRunningLocked(entry.Id) && !entryCancellations.ContainsKey(entry.Id) && !resumingRuns.ContainsKey(entry.Id))
+                    scheduler.RequeueFront(entry.Id);
+            // A held resume is dropped: its turn stays an ordinary stopped row.
+            foreach (var entry in scheduler.Queued.ToArray())
+                if (entry.IsResume && resumingRuns.TryGetValue(entry.Id, out var held) && held.AnsweredQuestion is null &&
+                    scheduler.RemoveQueuedWithoutScheduling(entry.Id))
+                    resumingRuns.Remove(entry.Id);
             if (scheduler.Queued.Count > 0) awaitingResume = true;
             questions = pausedRuns.Values.Select(item => item.Run.Turn.Id).ToArray();
         }
@@ -694,7 +705,6 @@ public sealed partial class AgentChatSession : IDisposable
         List<(HarnessHttp? Harness, CancellationTokenSource? HarnessCts, CancellationTokenSource? RunCts)> toCancel = [];
         lock (gate)
         {
-            if (!IsRunningLocked) return;
             foreach (var id in preflightingIds)
             {
                 preflightStoppingIds.Add(id);
@@ -757,6 +767,7 @@ public sealed partial class AgentChatSession : IDisposable
         try { harnessCts?.Cancel(); } catch (ObjectDisposedException) { }
         if (started.Count > 0) Launch(started);
         if (changed) RefreshStatusAndNotify();
+        if (changed) FinishIdleIfNeeded();
     }
 
     /// <summary>Answers an open question. Returns the reason when the answer is refused and nothing was sent; null once it is
@@ -833,6 +844,8 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 lastTerminalStatus = new SessionStatus.Idle();
                 keyApprovedBindings.Add(ApprovalKeyLocked(approval.BindingKey));
+                // Allow is the release edge for both holds (#112): the resumes and the queue behind them run.
+                awaitingResume = false;
                 approvalNeeded = null;
                 ResumeApprovalStoppedRunsLocked();
                 started = scheduler.Schedule();
@@ -1049,16 +1062,20 @@ public sealed partial class AgentChatSession : IDisposable
 
     private bool IsRunningLocked => activeRuns.Count > 0 || preflightingIds.Count > 0;
 
-    /// <summary>Busy (#112): work runs, checks its connector, resumes, waits unheld in the queue, or a question is open.
-    /// Held work (waiting for approval or for Run on) isn't busy and pins nothing.</summary>
-    private bool IsBusyLocked => activeRuns.Count > 0 || preflightingIds.Count > 0 || resumingRuns.Count > 0 || pausedRuns.Count > 0
-        || (scheduler.Queued.Count > 0 && !scheduler.HoldsPromotion);
+    /// <summary>Busy (#112), the one derivation: work runs, checks its connector, was promoted and not yet launched, resumes,
+    /// waits unheld in the queue, or a question is open. Held work (waiting for approval or for Run on, a held resume
+    /// included) isn't busy and pins nothing.</summary>
+    private bool IsBusyLocked => scheduler.Running.Count > 0 || scheduler.Paused.Count > 0 || activeRuns.Count > 0
+        || preflightingIds.Count > 0 || pausedRuns.Count > 0 || (scheduler.Queued.Count > 0 && !scheduler.HoldsPromotion);
 
     /// <summary>Whether the session is busy; while it is, the pinned <see cref="Binding"/> stands (#112).</summary>
     public bool IsBusy { get { lock (gate) return IsBusyLocked; } }
 
     /// <summary>Refused when the agent changed between what the banner or queue header showed and what it would run on.</summary>
     public const string AgentChangedReason = "The agent changed. Check where these will run, then try again.";
+
+    /// <summary>A connector check that failed unexpectedly (#112).</summary>
+    public const string UncheckedConnectorReason = "VoxClip couldn't check this agent. Try again.";
 
     /// <summary>
     /// The idle → busy edge (#112), under <c>gate</c>: reads the app's provider and pins its binding until the session is idle
@@ -1067,8 +1084,16 @@ public sealed partial class AgentChatSession : IDisposable
     /// </summary>
     private string? AdmitBindingLocked(string? expected = null)
     {
-        if (IsBusyLocked && binding is { } pinned)
+        if (IsBusyLocked)
+        {
+            // A busy period always began at an edge that pinned its binding; the provider is never read while busy.
+            if (binding is not { } pinned)
+            {
+                System.Diagnostics.Debug.Fail("A busy chat session has no pinned binding.");
+                return AgentChangedReason;
+            }
             return expected is not null && expected != pinned.Key ? AgentChangedReason : null;
+        }
         switch (provider())
         {
             case AgentChatProvision.Refused refused:
@@ -1195,6 +1220,12 @@ public sealed partial class AgentChatSession : IDisposable
             bool cancelled;
             lock (gate)
             {
+                // An entry Stop sent back to the queue between its promotion and this launch stays there.
+                if (!scheduler.Running.Any(item => item.Id == entry.Id))
+                {
+                    cts.Dispose();
+                    continue;
+                }
                 preflightingIds.Add(entry.Id);
                 entryCancellations[entry.Id] = cts;
                 cancelled = cancelledRequestIds.Contains(entry.Id);
@@ -1219,6 +1250,11 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 catch (OperationCanceledException) { blocker = null; cancelledDuringPreflight = true; }
                 catch (LlmException error) when (error.Error.Kind == LlmErrorKind.Cancelled) { blocker = null; cancelledDuringPreflight = true; }
+                // Any other failure of the check ends like a failed check, so nothing is left checking (#112).
+                catch (Exception) when (!cts.IsCancellationRequested)
+                {
+                    blocker = new SessionStatus.Unavailable(new ConnectorStatus.Unavailable(UncheckedConnectorReason));
+                }
             }
 
             bool wasStopping;
@@ -2357,8 +2393,6 @@ public sealed partial class AgentChatSession : IDisposable
         lock (gate)
         {
             ClearApprovalIfIdleLocked();
-            // The busy period ended: the next edge reads the provider again (#112).
-            if (binding is not null && !IsBusyLocked) binding = null;
             if (PrimaryLiveRunLocked() is { } primary)
                 status = new SessionStatus.Running(primary.Progress, primary.Step);
             else if (ApprovalBannerLocked is { } banner)
@@ -2377,6 +2411,9 @@ public sealed partial class AgentChatSession : IDisposable
         List<TaskCompletionSource>? readyEntries = null;
         lock (gate)
         {
+            // The one place a busy period ends (#112): the drain settled with nothing left, so the next edge reads the
+            // provider again.
+            if (binding is not null && !IsBusyLocked) binding = null;
             if (entryWaiters.Count > 0)
             {
                 for (var idx = entryWaiters.Count - 1; idx >= 0; idx--)

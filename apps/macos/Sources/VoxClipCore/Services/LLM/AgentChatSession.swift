@@ -350,11 +350,12 @@ import Foundation
                       now: now, delay: delay, agentWorkers: agentWorkers)
     }
 
-    /// Busy (#112): work runs, checks its connector, resumes, waits unheld in the queue, or a question is open. Held work
-    /// (waiting for approval or for Run on) isn't busy and pins nothing.
+    /// Busy (#112), the one derivation: work runs, checks its connector, was promoted and not yet launched, resumes, waits
+    /// unheld in the queue, or a question is open. Held work (waiting for approval or for Run on, a held resume included)
+    /// isn't busy and pins nothing.
     public var isBusy: Bool {
-        !activeRuns.isEmpty || !preflightingIDs.isEmpty || !resumingRuns.isEmpty || !pausedRuns.isEmpty
-            || (!scheduler.queued.isEmpty && !scheduler.holdsPromotion)
+        !scheduler.running.isEmpty || !scheduler.paused.isEmpty || !activeRuns.isEmpty || !preflightingIDs.isEmpty
+            || !pausedRuns.isEmpty || (!scheduler.queued.isEmpty && !scheduler.holdsPromotion)
     }
 
     /// Refused when the agent changed between what the banner or queue header showed and what it would run on.
@@ -364,7 +365,12 @@ import Foundation
     /// busy the pinned binding stands, whatever the provider says. An action that showed a binding (Allow, Run on) carries
     /// its key and is refused on any mismatch. A stale Unavailable status clears here.
     private func admitBinding(expecting expected: String? = nil) -> String? {
-        if isBusy, let binding {
+        if isBusy {
+            // A busy period always began at an edge that pinned its binding; the provider is never read while busy.
+            guard let binding else {
+                assertionFailure("A busy chat session has no pinned binding")
+                return Self.agentChangedReason
+            }
             if let expected, expected != binding.key { return Self.agentChangedReason }
             return nil
         }
@@ -599,6 +605,8 @@ import Foundation
         if let pending = pendingRequests.removeValue(forKey: id), let turnID = pending.turnID {
             removePersistedQueuedTurn(turnID)
         }
+        // A removed resume leaves its turn an ordinary stopped row (#112).
+        resumingRuns.removeValue(forKey: id)
         if scheduler.queued.isEmpty { awaitingResume = false }
         clearApprovalIfIdle()
         launch(started + scheduler.schedule())
@@ -636,6 +644,15 @@ import Foundation
     /// queued requests stay saved behind the queue header's Run on, so nothing more goes to the agent.
     public func stop() {
         guard isBusy else { return }
+        // Promoted but not launched yet: it goes back to the queue like any follower.
+        for entry in scheduler.running where !isEntryRunning(entry.id) && resumingRuns[entry.id] == nil {
+            scheduler.requeueFront(id: entry.id)
+        }
+        // A held resume is dropped: its turn stays an ordinary stopped row.
+        for entry in scheduler.queued where entry.isResume && resumingRuns[entry.id]?.answeredQuestion == nil {
+            guard scheduler.removeQueuedWithoutScheduling(id: entry.id) else { continue }
+            resumingRuns.removeValue(forKey: entry.id)
+        }
         if !scheduler.queued.isEmpty { awaitingResume = true }
         for id in preflightingIDs {
             preflightStoppingIDs.insert(id)
@@ -702,6 +719,7 @@ import Foundation
         clearApprovalIfIdle()
         launch(started + scheduler.schedule())
         refreshStatusAndNotify()
+        finishIdleIfNeeded()
     }
 
     /// Answers an open question. Returns the reason when the answer is refused and nothing was sent; nil once it is accepted
@@ -760,6 +778,8 @@ import Foundation
         }
         lastTerminalStatus = .idle
         keyApprovedBindings.insert(approvalKey(approval.bindingKey))
+        // Allow is the release edge for both holds (#112): the resumes and the queue behind them run.
+        awaitingResume = false
         approvalNeeded = nil
         resumeApprovalStoppedRuns()
         let started = scheduler.schedule()
@@ -937,7 +957,8 @@ import Foundation
     }
 
     private func launch(_ entries: [AgentChatScheduler.Entry]) {
-        for entry in entries {
+        // An entry Stop sent back to the queue between its promotion and this launch stays there.
+        for entry in entries where scheduler.running.contains(where: { $0.id == entry.id }) {
             preflightingIDs.insert(entry.id)
             let task: Task<Void, Never> = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1615,8 +1636,6 @@ import Foundation
 
     private func refreshStatusAndNotify() {
         clearApprovalIfIdle()
-        // The busy period ended: the next edge reads the provider again (#112).
-        if binding != nil, !isBusy { binding = nil }
         let computed: Status
         if let primary = primaryLiveRun {
             computed = .running(primary.progress, step: primary.step)
@@ -1632,6 +1651,9 @@ import Foundation
     }
 
     private func finishIdleIfNeeded() {
+        // The one place a busy period ends (#112): the drain settled with nothing left, so the next edge reads the
+        // provider again.
+        if binding != nil, !isBusy { binding = nil }
         if !entryWaiters.isEmpty {
             var remaining: [EntryWaiter] = []
             var ready: [EntryWaiter] = []

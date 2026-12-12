@@ -38,6 +38,124 @@ public sealed class AgentChatBindingTests
 
     private static AgentRequest Ask(string text, string clip) => new(text, [], AgentAim.Clip(clip));
 
+    private static string Message(string instruction)
+    {
+        const string marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n";
+        var start = instruction.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0) return instruction;
+        start += marker.Length;
+        var end = instruction.IndexOf('\n', start);
+        return end < 0 ? instruction[start..] : instruction[start..end];
+    }
+
+    private static RawCompletion Completion(JsonObject reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);
+
+    private static async Task Until(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
+        Assert.True(condition(), "The session never reached the state the test waits for.");
+    }
+
+    [Fact]
+    public async Task APromotedFollowerKeepsThePinAndASendDuringItStaysOnA()
+    {
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var follower = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var message = Message(request.Instruction);
+            if (message.Contains("Tighten clip one", StringComparison.Ordinal)) await first.Task.WaitAsync(ct);
+            if (message.Contains("Then trim clip one", StringComparison.Ordinal)) await follower.Task.WaitAsync(ct);
+            return Completion(Done(), model);
+        });
+        var b = new ScriptedConnector([Done(), Done(), Done()], ConnectorId.Codex);
+        var choice = new Choice(Bound(a, "model-a"));
+        var (session, clip1, clip2) = Make(choice);
+        var running = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await Until(() => a.Requests.Count == 1);
+        Assert.Null(await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation));
+
+        // Settings changes, then the first request ends and its follower is promoted (#112): the busy period never ends.
+        choice.Current = Bound(b, "model-b");
+        first.SetResult();
+        await Until(() => a.Requests.Count == 2);
+        Assert.True(session.IsBusy);
+        Assert.Equal("model-a", session.Binding?.Model);
+        Assert.Null(await session.SendAsync(Ask("Tighten clip two", clip2), Cancellation));
+        Assert.Equal("model-a", session.Binding?.Model);
+        follower.SetResult();
+        await running.WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        Assert.Equal(3, a.Requests.Count);
+        Assert.Empty(b.Requests);
+    }
+
+    [Fact]
+    public async Task AllowWhileTheQueueIsHeldRunsTheResumeAndTheQueueThenGoesIdle()
+    {
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var reading = new JsonObject { ["say"] = "Reading the clip.", ["calls"] = new JsonArray(), ["done"] = false };
+        var a = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var index = Interlocked.Increment(ref calls);
+            var message = Message(request.Instruction);
+            if (index == 1 && message.Contains("Tighten clip one", StringComparison.Ordinal))
+            {
+                await first.Task.WaitAsync(ct);
+                return Completion(reading, model);
+            }
+            if (message.Contains("Tighten clip two", StringComparison.Ordinal)) await second.Task.WaitAsync(ct);
+            return Completion(Done(), model);
+        });
+        var (session, clip1, clip2) = Make(new Choice(Bound(a, "model-a")));
+        var one = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await Until(() => a.Requests.Count == 1);
+        var two = session.SendAsync(Ask("Tighten clip two", clip2), Cancellation);
+        await Until(() => a.Requests.Count == 2);
+        Assert.Null(await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation));
+
+        // Clip one's next check finds a key: it stops for approval while clip two still runs.
+        a.AuthMethod = "api_key";
+        first.SetResult();
+        await Until(() => session.ApprovalBanner is not null);
+        var approval = session.ApprovalBanner!;
+        // Stop holds the follower and stops clip two; then Allow is the release edge for both holds (#112).
+        session.Stop();
+        second.SetResult();
+        await Until(() => session.Project.AgentThread?.Turns.FirstOrDefault(turn => turn.Request.Text == "Tighten clip two")?.State == AgentTurnState.Stopped);
+        var allowed = session.RespondAsync(approval, true, Cancellation);
+        await Until(() => a.Requests.Count == 4);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        Assert.Null(await allowed.WaitAsync(TimeSpan.FromSeconds(10), Cancellation));
+        await Task.WhenAll(one, two).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        Assert.False(session.IsBusy);
+        Assert.Null(session.ApprovalBanner);
+        Assert.False(session.NeedsResume);
+        Assert.Equal(AgentTurnState.Kept, session.Project.AgentThread!.Turns.First(turn => turn.Request.Text == "Tighten clip one").State);
+        Assert.Equal(AgentTurnState.Kept, session.Project.AgentThread!.Turns.First(turn => turn.Request.Text == "Then trim clip one").State);
+    }
+
+    [Fact]
+    public async Task APreflightThatThrowsSettlesAndLeavesTheChatIdle()
+    {
+        var a = new ScriptedConnector([Done()])
+        {
+            StatusProbe = (_, _) => throw new InvalidOperationException("The model list had a number where a name belongs."),
+        };
+        var (session, clip1, _) = Make(new Choice(Bound(a, "model-a")));
+        var sent = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        // An unexpected check failure ends like any failed check (#112): nothing is left checking, so the picker is free.
+        await Until(() => !session.IsBusy);
+        await sent.WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        Assert.Null(session.Binding);
+        Assert.Empty(a.Requests);
+        Assert.IsType<AgentChatSession.SessionStatus.Unavailable>(session.Status);
+    }
+
     [Fact]
     public async Task EveryStartInABusyPeriodRunsOnTheBindingItBeganWith()
     {

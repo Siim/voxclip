@@ -69,6 +69,95 @@ import VoxClipTestSupport
         #expect(await a.requests.count == 3)
     }
 
+    private nonisolated static func message(_ instruction: String) -> String {
+        let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+        guard let range = instruction.range(of: marker) else { return instruction }
+        return String(instruction[range.upperBound...].prefix { $0 != "\n" })
+    }
+
+    private func until(_ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(await condition(), "The session never reached the state the test waits for")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aPromotedFollowerKeepsThePinAndASendDuringItStaysOnA() async throws {
+        let first = Gate(), follower = Gate()
+        let done = Self.done
+        let a = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                let message = Self.message(request.instruction)
+                if message.contains("Tighten clip one") { await first.wait() }
+                if message.contains("Then trim clip one") { await follower.wait() }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let b = ScriptedConnector(id: .codex, replies: [done, done, done])
+        let choice = Choice(bound(a, "model-a"))
+        let (session, clips) = try session(choice)
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await until { await a.requests.count == 1 }
+        let queued = Task { await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) }
+        try await until { session.scheduler.queued.count == 1 }
+
+        // Settings changes, then the first request ends and its follower is promoted (#112): the busy period never ends.
+        choice.current = bound(b, "model-b")
+        await first.open()
+        try await until { await a.requests.count == 2 }
+        #expect(session.isBusy && session.binding?.model == "model-a")
+        #expect(await session.send(.init(text: "Tighten clip two", aim: .clip(clips.clip2))) == nil)
+        #expect(session.binding?.model == "model-a")
+        await follower.open()
+        _ = await (running.value, queued.value)
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 3)
+        #expect(await b.requests.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func allowWhileTheQueueIsHeldRunsTheResumeAndTheQueueThenGoesIdle() async throws {
+        let first = Gate(), second = Gate()
+        let done = Self.done
+        let reading: JSONValue = .object(["say": .string("Reading the clip."), "calls": .array([]), "done": .bool(false)])
+        let a = ScriptedConnector(script: (0..<5).map { index in
+            { request, model in
+                let message = Self.message(request.instruction)
+                if index == 0, message.contains("Tighten clip one") {
+                    await first.wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                if message.contains("Tighten clip two") { await second.wait() }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let choice = Choice(bound(a, "model-a"))
+        let (session, clips) = try session(choice)
+        let one = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await until { await a.requests.count == 1 }
+        let two = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(clips.clip2))) }
+        try await until { await a.requests.count == 2 }
+        let queued = Task { await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) }
+        try await until { session.scheduler.queued.count == 1 }
+
+        // Clip one's next check finds a key: it stops for approval while clip two still runs.
+        await a.setAuthMethod("api_key")
+        await first.open()
+        try await until { session.approvalBanner != nil }
+        let approval = try #require(session.approvalBanner)
+        // Stop holds the follower and stops clip two; then Allow is the release edge for both holds (#112).
+        session.stop()
+        await second.open()
+        try await until { session.project.agentThread?.turns.first { $0.request.text == "Tighten clip two" }?.state == .stopped }
+        let allowed = Task { await session.respond(to: approval, allow: true) }
+        try await until { await a.requests.count == 4 }
+        await session.waitUntilIdle()
+        _ = await (one.value, two.value, queued.value)
+        #expect(await allowed.value == nil)
+        #expect(!session.isBusy && session.approvalBanner == nil && !session.needsResume)
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(turns.first { $0.request.text == "Tighten clip one" }?.state == .kept)
+        #expect(turns.first { $0.request.text == "Then trim clip one" }?.state == .kept)
+    }
+
     @Test func anIdleStartTheProviderRefusesReturnsItsReasonAndKeepsNothing() async throws {
         let choice = Choice(.refused("Choose an agent in Settings."))
         let (session, clips) = try session(choice)
