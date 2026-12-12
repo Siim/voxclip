@@ -1111,7 +1111,7 @@ These keys live in the one settings file of architecture §2 (`<data>/settings.j
 
 The model is stored **per connector**, so switching connector never keeps another connector's model id. On launch, a stored model id that appears in the connector's `retiredModels` is replaced by `defaultModel`.
 
-A non-loopback base URL for Ollama or LM Studio is allowed. The Settings row then shows "Transcripts are sent to {host}". The URL must be `http` or `https`.
+On macOS, a non-loopback base URL for Ollama or LM Studio is allowed. The Settings row then shows "Transcripts are sent to {host}". The URL must be `http` or `https`. On Windows, Ollama and LM Studio accept only a loopback address. Any other address is rejected as an invalid server address and never called.
 
 On macOS, non-loopback Ollama and LM Studio servers require the same first-use request consent as cloud connectors. The consent and Find clips footnote name the receiving host, not an API key. Changing the host clears that connector's consent; changing only its port or path does not. Loopback means `localhost`, `127.0.0.0/8`, or `::1`. An unreadable host never qualifies as loopback.
 
