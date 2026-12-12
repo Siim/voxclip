@@ -1,3 +1,4 @@
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.LLM;
 
 namespace VoxClip.App.ViewModels;
@@ -8,6 +9,11 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
     private string? learningsProject;
 
     internal LearningsSettingsModel? Learnings { get; private set; }
+
+    /// <summary>Why a priced action can't run: the chat has nowhere durable for its receipt (#112). Null when it has.</summary>
+    internal string? ReceiptRoomReason => AgentTurns.HasReceiptRoom(project()) ? null : AgentChatSession.ChatFullReason;
+
+    string? ILearningsChat.ReceiptRoomReason => ReceiptRoomReason;
     /// <summary>Opens Settings → Learnings at a rule.</summary>
     internal Action<string>? ReviewLearning { get; set; }
 

@@ -1434,6 +1434,22 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void APricedActionIsDisabledWhenTheChatHasNowhereDurableForItsReceipt()
+    {
+        var project = FiveQuestions();
+        AgentTurn Queued(int index) => Turn() with { Id = $"q{index}", State = AgentTurnState.Queued, Request = new($"Tighten clip {index}", [], null) };
+        var Chat = (int queued) => project with
+        {
+            AgentThread = new($"agent-{project.Id}", AgentMode.Propose, Enumerable.Range(0, queued).Select(Queued).ToArray()),
+        };
+        var full = Chat(AgentThreadWire.MaxTurns);
+        // Every row is a queued request and there's no room for a kept receipt row: a priced action waits, before any charge.
+        Assert.Equal(AgentChatSession.ChatFullReason, new AgentChatViewModel(() => full, (next, _) => { full = next; return true; }).ReceiptRoomReason);
+        var roomy = Chat(AgentThreadWire.MaxTurns - 1);
+        Assert.Null(new AgentChatViewModel(() => roomy, (next, _) => { roomy = next; return true; }).ReceiptRoomReason);
+    }
+
+    [Fact]
     public async Task AnOpenQuestionKeepsItsConnectorUntilItIsAnsweredOrStopped()
     {
         var ct = TestContext.Current.CancellationToken;

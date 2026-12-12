@@ -35,6 +35,8 @@ internal interface ILearningsChat
     bool KeyApproved(ConnectorId connector);
     MakeItBudget? Cap { get; }
     bool IsRunning { get; }
+    /// <summary>Why a priced action can't run: the chat has nowhere durable for its receipt (#112). Null when it has.</summary>
+    string? ReceiptRoomReason => null;
     bool RevealChange(string turnId, string changeId);
     /// <summary>Records a paid learning request on the project as it is sent, so a reopened editor counts it against the video's cap.</summary>
     void RecordCharge(string turnId, string skill, decimal amount);
@@ -284,6 +286,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         if (Quote is not { } quote || quote.Id != learning.Id || quote.Prepared.MaximumUsd is not { } amount) return null;
         if (OpenChat(learning.ProjectId) is not { } chat) return OpenProjectReason;
         if (!chat.KeyApproved(quote.Prepared.ConnectorId)) return AgentSkillDraft.KeyApprovalReason;
+        if (chat.ReceiptRoomReason is { } full) return full;
         if (chat.Cap?.Remaining is not { } left || left < amount) return "This request would exceed the video's cap.";
         return chat.IsRunning ? "Wait until the running turn finishes." : null;
     }
