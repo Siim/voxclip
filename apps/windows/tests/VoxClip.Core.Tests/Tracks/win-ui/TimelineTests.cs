@@ -205,7 +205,7 @@ public sealed class TimelineTests
         Assert.Equal(0.18, story.SourceAt(0.975, true), 4);
         Assert.InRange(story.Display(3.3, true), 0.30, 0.32);
         var cut = Assert.Single(new TimelineTileCache().Get(plan, null, new(0, rendering.Duration), 600, true, story).Seams);
-        Assert.Equal(1, cut.Width);
+        Assert.Equal(2, cut.Width); // A closed cut stays a 2 epx coral seam beside the 3 epx part seam (issue #136).
         Assert.True(cut.X > 600 * 0.975 / rendering.Duration);
         Assert.Single(story.OpenCuts);
     }
@@ -885,7 +885,7 @@ public sealed class TimelineTests
         Assert.NotEmpty(source.GhostPeaks);
         Assert.All(source.GhostPeaks, mark => Assert.True(mark.X >= 200 && mark.X + mark.Width <= 400));
         Assert.Empty(edited.Gaps); Assert.Empty(edited.GhostPeaks);
-        Assert.Equal(250, Assert.Single(edited.Seams).X);
+        Assert.Equal(248, Assert.Single(edited.Seams).X); // 2 epx coral, ending at the cut (issue #136).
         Assert.Equal(2, edited.Video.Length);
         Assert.Equal(edited.Video[0].X + edited.Video[0].Width, edited.Video[1].X);
         Assert.NotEmpty(edited.Core);

@@ -61,7 +61,9 @@ internal sealed class TimelineTileCache
             var right = Math.Clamp(window.X(range.End, width), 0, width);
             if (right <= left) continue;
             video.Add(new(left, 0, right - left, 30));
-            if (edited && tilePieces.IsSeam(index) && (story is null || !tilePieces.IsPartSeam(index))) seams.Add(new(left, 0, 1, 30));
+            // A closed cut: a 2 epx coral seam ending at the cut (issue #136). Joins and recording changes draw their own.
+            if (edited && tilePieces.IsSeam(index) && !tilePieces.IsRecordingSeam(index) && (story is null || !tilePieces.IsPartSeam(index)))
+                seams.Add(new(left - 2, 0, 2, 30));
             var scale = (piece.Source.End - piece.Source.Start) / (range.End - range.Start);
             Wave(left, right, piece.Source.Start - range.Start * scale, peaks, core, scale);
         }

@@ -52,7 +52,7 @@ public sealed partial class TimelineView
     private Button StoryJoinButton(int partNumber)
     {
         if (joinButtons.TryGetValue(partNumber, out var existing)) return existing;
-        var button = new Button { Content = "◇", Width = 24, Height = 22, Padding = new Thickness(0) };
+        var button = new Button { MinWidth = TimelineGraphics.MinimumHitTarget, MinHeight = TimelineGraphics.MinimumHitTarget, Padding = new Thickness(6, 0, 6, 0) };
         button.Click += (_, _) =>
         {
             if (model?.ActiveClip is not { Parts: { } parts } clip || partNumber < 2 || partNumber > parts.Count) return;

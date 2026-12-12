@@ -344,6 +344,7 @@ public sealed partial class TimelineView : UserControl
         handles.Children.Add(startHandle); handles.Children.Add(endHandle);
         InitializeItemEditing(layout);
         InitializeStoryJoinControls(layout);
+        InitializeTimelineGraphics();
         Content = layout;
         for (var index = 0; index < headerNames.Length; index++)
         {
@@ -558,7 +559,8 @@ public sealed partial class TimelineView : UserControl
     {
         total.Foreground = Brush("VcTextSecondaryBrush");
         clockPrefix.Foreground = Brush("VcTextTertiaryBrush");
-        playhead.Fill = head.Fill = Brush("VcTintDefaultBrush");
+        // The needle is ink, so it never reads as a coral cut seam (issue #136).
+        playhead.Fill = head.Fill = Brush("VcTimelinePlayheadBrush");
         sourceClock.Foreground = selectionLength.Foreground = Brush("VcTextSecondaryBrush");
         rangeSpan.Foreground = Brush("VcTextTertiaryBrush");
         stateMessage.Foreground = videoName.Foreground = Brush("VcTextTertiaryBrush");
@@ -904,7 +906,7 @@ public sealed partial class TimelineView : UserControl
             if (model.Project.Media.Source.Audio is not null) occupied.Add(TimelineLane.A1);
             if (captionCues.Count > 0) occupied.Add(TimelineLane.CC);
         }
-        metrics = TimelineLayout.Tracks(heightPicker.SelectedIndex, itemLayout?.RowCounts, occupied);
+        metrics = TimelineLayout.Tracks(heightPicker.SelectedIndex, itemLayout?.RowCounts, occupied, CollapsedLanes(), JoinRowHeight);
         RefreshItemBar();
         track.Height = canvas.Height = handles.Height = metrics.Height;
         // WinUI geometry is single-owner, including identical clips on separate layers.
@@ -945,10 +947,10 @@ public sealed partial class TimelineView : UserControl
         mediaPaths[1].Fill = mediaPaths[2].Fill = Brush("VcTimelineWaveBrush"); mediaPaths[1].Opacity = .62;
         mediaPaths[3].Fill = mediaPaths[4].Fill = Brush("VcTimelineGhostWaveBrush");
         mediaPaths[5].Stroke = Brush("VcTimelineCutOutlineBrush"); mediaPaths[5].StrokeThickness = 1; mediaPaths[5].StrokeDashArray = [3, 3];
-        mediaPaths[6].Fill = Brush("VcTimelineSeamBrush");
+        mediaPaths[6].Fill = Brush("VcCutStrokeBrush");
         mediaPaths[7].Stroke = mediaPaths[9].Stroke = Brush("VcTimelinePieceBrush"); mediaPaths[7].StrokeThickness = mediaPaths[9].StrokeThickness = 1;
         mediaPaths[8].Fill = Brush("VcTimelineVideoPieceBrush");
-        videoSeams.Data = data.VideoSeams; videoSeams.Fill = Brush("VcTimelineSeamBrush");
+        videoSeams.Data = data.VideoSeams; videoSeams.Fill = Brush("VcCutStrokeBrush");
         scrollThumb.Fill = Brush("VcTimelineScrollerBrush"); Canvas.SetTop(scrollThumb, metrics.Height - 6);
         scrollRange.Visibility = scrollThumb.Visibility = view.Duration + .001 < AxisDuration ? Visibility.Visible : Visibility.Collapsed;
         for (var index = 0; index < scene.Layers.Length; index++)
@@ -961,6 +963,7 @@ public sealed partial class TimelineView : UserControl
             path.Opacity = index == 8 ? .07 : .1;
         }
         DrawHeaders(); DrawOverview(width); DrawRuler(width); DrawCaptions(width); DrawAskRange(width); DrawStory(width); DrawWordTicks(width);
+        DrawGraphics(width, tile);
         DrawSelectionReadout();
         RefreshCutEdgeRow();
         updatingControls = true;
@@ -1152,10 +1155,19 @@ public sealed partial class TimelineView : UserControl
             storyLane.Children.Add(label);
             visibleJoins.Add(seam.PartNumber);
             var button = StoryJoinButton(seam.PartNumber);
-            AutomationProperties.SetName(button, $"Join into part {seam.PartNumber}");
-            ToolTipService.SetToolTip(button, seam.Description);
-            Canvas.SetLeft(button, Math.Clamp(left - 12, 0, Math.Max(0, width - 24)));
-            Canvas.SetTop(button, metrics.AudioTop + 2);
+            if (StoryJoin(seam.PartNumber, seam.Position) is { } join)
+            {
+                SetJoinContent(button, join);
+                AutomationProperties.SetName(button, join.AccessibilityLabel);
+                ToolTipService.SetToolTip(button, join.AccessibilityLabel);
+            }
+            // In the join row, centred on the edit, at least 32 epx each way (issue #136).
+            button.Width = double.NaN;
+            button.Measure(new(double.PositiveInfinity, TimelineGraphics.MinimumHitTarget));
+            var target = TimelineMarksLayout.JoinButton(left, button.DesiredSize.Width, metrics.JoinTop, width);
+            button.Width = target.Width; button.Height = target.Height;
+            Canvas.SetLeft(button, target.X);
+            Canvas.SetTop(button, target.Y);
         }
         foreach (var (number, button) in joinButtons) button.Visibility = visibleJoins.Contains(number) ? Visibility.Visible : Visibility.Collapsed;
         foreach (var position in story.RecordingOverview.Count == 0 ? story.Overview : [])
@@ -1262,8 +1274,13 @@ public sealed partial class TimelineView : UserControl
             var left = Math.Clamp(view.X(bar.Start, width), 0, width);
             var right = Math.Clamp(view.X(bar.End, width), 0, width);
             Canvas.SetLeft(selectionBar, left); selectionBar.Width = Math.Max(0, right - left);
+            DrawRangeBrackets(left, right);
         }
-        else selectionBar.Width = 0;
+        else
+        {
+            selectionBar.Width = 0;
+            DrawRangeBrackets(null, null);
+        }
     }
     /// <summary>From 100 epx per second, A1 ticks each word's start from its top and each end from its bottom, 1 epx wide and
     /// 5 tall in <c>timeline.tick</c>: what a word drag grabs (issue #41).</summary>
