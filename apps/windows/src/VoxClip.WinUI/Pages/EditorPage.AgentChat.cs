@@ -189,6 +189,8 @@ public sealed partial class EditorPage
     private string? ChatSendReason()
     {
         if (ViewModel.IsReadOnly) return "This project opened read-only, so the chat can't change it. Save a copy to edit.";
+        // A busy chat holds the project's lease; when another AI job holds it, the draft is never taken (#112).
+        if (agentChat?.HoldsChatLease != true && ViewModel.LlmRuns.IsBusy) return AgentChatViewModel.LeaseBusyReason;
         // While busy the pinned agent already passed these checks; they read the provider again once idle (#112).
         if (agentChat?.Busy == true || agentChat?.Question is not null) return null;
         if (App.Services.SharedRoot is null) return "VoxClip is missing some of its files. Reinstall VoxClip. Your edits are safe.";
@@ -202,7 +204,6 @@ public sealed partial class EditorPage
         }
         if (!ViewModel.HasTranscript) return $"The chat starts when {ProjectClock.Label(ViewModel.Project.Media.Source)} is transcribed · 0%.";
         if (!demo && MediaPath is null) return "Locate the recording to chat. Your edits are all here.";
-        if (agentChat?.HoldsChatLease != true && ViewModel.LlmRuns.IsBusy) return "Another AI request on this project is still running. Try again when it finishes.";
         return null;
     }
 
@@ -233,6 +234,7 @@ public sealed partial class EditorPage
                 if (disposed || revision != chatProbeRevision) return;
                 chatAvailability = status;
                 probingChat = false;
+                if (status is ConnectorStatus.Ready) chat.ConnectorReady();
                 chat.Provider = PresentChatAgent(provider, connector);
                 chat.Agents = chatProviders.Where(SupportsChat).Select(entry => PresentChatAgent(entry, entry.Id == provider.Id ? connector : null)).ToArray();
                 chatView?.SetAgents(chat.Agents);
@@ -272,7 +274,7 @@ public sealed partial class EditorPage
     {
         if (disposed || agentChat is not { } chat || chat.SendReason is not null) return Task.CompletedTask;
         if (sendingChat) return chat.SendAsync(request, steer, lifetime.Token, startsNewTurn, onAccepted);
-        return RunChatAsync((current, ct) => current.SendAsync(request, steer, ct, startsNewTurn, onAccepted));
+        return RunChatAsync((current, ct) => current.SendAsync(request, steer, ct, startsNewTurn, onAccepted), current => current.TryBeginSend(request));
     }
 
     private async Task AnswerChatQuestionAsync(string turnId, string answer)
@@ -341,10 +343,15 @@ public sealed partial class EditorPage
     /// <summary>Run on (#112): the saved queue's one action, carrying the binding its header showed.</summary>
     private Task RunQueueAsync(string? binding) => RunChatAsync((chat, ct) => chat.ResumeQueuedAsync(binding, ct));
 
-    private async Task RunChatAsync(Func<AgentChatViewModel, CancellationToken, Task> action)
+    private async Task RunChatAsync(Func<AgentChatViewModel, CancellationToken, Task> action, Func<AgentChatViewModel, bool>? begin = null)
     {
         if (disposed || sendingChat || agentChat is not { } chat) return;
-        if (!chat.BeginChatLeaseUse()) { chat.SetNotice("Another AI request on this project is still running. Try again when it finishes."); return; }
+        // A send takes the lease through the chat, which hands the request back when another AI job holds it (#112).
+        if (begin is not null ? !begin(chat) : !chat.BeginChatLeaseUse())
+        {
+            if (begin is null) chat.SetNotice(AgentChatViewModel.LeaseBusyReason);
+            return;
+        }
         sendingChat = true;
         try
         {

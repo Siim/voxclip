@@ -1285,7 +1285,7 @@ public sealed class AgentChatTests
         var announcements = new List<string>();
         chat.Announced += (_, line) => announcements.Add(line.Text);
         chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
-        const string Refusal = "This chat is full. Start a new chat or remove queued requests. Your request: “Tighten Clip 2”";
+        const string Refusal = AgentChatSession.ChatFullReason;
 
         chat.SetAim(AgentAim.Clip("fq-clip-1"));
         var sending = chat.SendAsync("Start on Clip 1", ct);
@@ -1298,10 +1298,10 @@ public sealed class AgentChatTests
             chat.Draft = "Tighten Clip 2";
             await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             for (var attempt = 0; attempt < 500 && chat.Notice is null; attempt++) await Task.Delay(10, ct);
-            // The Clip 2 aim chip is still on the composer, so the request isn't restored: the notice quotes it instead.
+            // The composer holds only the Clip 2 aim the request itself kept, so the whole request comes back (#112).
             Assert.Equal(Refusal, chat.Notice?.Text);
             Assert.Equal(Refusal, announcements[^1]);
-            Assert.Equal("", chat.Draft);
+            Assert.Equal("Tighten Clip 2", chat.Draft);
         }
         finally { release.TrySetResult(); }
         await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
@@ -1654,6 +1654,124 @@ public sealed class AgentChatTests
         await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Equal(AgentMode.Claude, project.AgentThread?.Mode);
+    }
+
+    [Fact]
+    public async Task AStopWithTwoSteersAndADraftQuotesBothAndLeavesTheDraft()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            await release.Task.WaitAsync(token);
+            return new RawCompletion(null, JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""), model, new StopKind.Complete(), null, null);
+        });
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        new Choice(connector, "Claude Code").Wire(chat, () => project);
+        var running = chat.SendAsync("Tighten the open clip", ct);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (connector.Requests.Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(2, ct);
+        Assert.Single(connector.Requests);
+        await chat.SendAsync(new AgentRequest("Keep the music low", [], null), steer: true, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.SendAsync(new AgentRequest("And trim the pause", [], null), steer: true, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.Draft = "A new idea";
+
+        // One Stop (#112): both steers come back in one notice, in the order they were sent, and the draft being typed stays.
+        chat.StopFromComposer();
+        release.TrySetResult();
+        await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal("A new idea", chat.Draft);
+        Assert.Equal($"{AgentChatSession.StoppedBeforeSentReason} Your requests: “Keep the music low” · “And trim the pause”", chat.Notice?.Text);
+        Assert.Single(connector.Requests);
+    }
+
+    [Fact]
+    public void ALeaseAnotherJobHoldsHandsTheSendBackWithItsDraft()
+    {
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        using var other = editor.LlmRuns.TryAcquire();
+        Assert.NotNull(other);
+        var captions = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+        chat.Draft = "Tighten the open clip";
+        chat.Attach(captions);
+        var request = Assert.IsType<AgentRequest>(chat.TakeDraft());
+
+        // Another AI job holds the project (#112): the send is refused and the whole request comes back.
+        Assert.False(chat.TryBeginSend(request));
+        Assert.Equal(AgentChatViewModel.LeaseBusyReason, chat.Notice?.Text);
+        Assert.Equal("Tighten the open clip", chat.Draft);
+        Assert.Equal([captions], chat.Attachments);
+    }
+
+    [Fact]
+    public async Task TryAgainResendsOnlyTheRequestThatFailed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var failClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip1Calls = 0;
+        var okReply = new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Polish Clip 2", StringComparison.Ordinal))
+                return new RawCompletion(null, okReply.DeepClone(), model, new StopKind.Complete(), null, null);
+            if (Interlocked.Increment(ref clip1Calls) == 1)
+            {
+                await failClip1.Task.WaitAsync(token);
+                throw new InvalidOperationException("The agent dropped the connection.");
+            }
+            return new RawCompletion(null, okReply.DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        var first = chat.SendAsync("Polish Clip 1", ct);
+        await WaitUntilAsync(() => connector.Requests.Count == 1, ct);
+        chat.SetAim(AgentAim.Clip("fq-clip-2"));
+        await chat.SendAsync("Polish Clip 2", ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        // Clip 2 ends first, then Clip 1 fails.
+        await WaitUntilAsync(() => editor.Project.AgentThread!.Turns.Any(turn => turn.Request.Text == "Polish Clip 2"
+            && turn.State is not (AgentTurnState.Queued or AgentTurnState.Running)), ct);
+        failClip1.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.True(chat.Notice?.Action == "Try Again", $"{chat.Session!.Status} · {chat.Notice?.Text}");
+
+        // Clip 2 succeeded beside it; Try Again resends the request that failed, never the one that worked (#112).
+        await chat.RetryAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Contains("Polish Clip 1", CurrentPromptMessage(connector.Requests[^1].Instruction), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ANewerReadyProbeLetsTheNextSendThrough()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var connector = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")])
+        {
+            StatusProbe = (n, _) => Task.FromResult<ConnectorStatus>(n == 1 ? new ConnectorStatus.Unavailable("The agent isn't running.") : new ConnectorStatus.Ready()),
+        };
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        new Choice(connector, "Claude Code").Wire(chat, () => project);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(chat.SendReason);
+
+        // The page's newer probe finds the same agent ready (#112): the stale check no longer blocks, and the send's own
+        // admission clears it.
+        chat.ConnectorReady();
+        Assert.Null(chat.SendReason);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Single(connector.Requests);
+        Assert.Null(chat.SendReason);
     }
 
     [Fact]
@@ -4602,11 +4720,11 @@ public sealed class AgentChatTests
         Assert.True(release >= 0 && rebuild > release, "UpdatePreviewAsync releases previewChanges before it schedules the extra build");
     }
 
-    // Every chat start takes the project AI lease or waits for it inline, including a start the budget triggers. Clip 1 is
-    // paused on a question and Clip 2 waits for cap while another AI job holds the lease; freeing the cap must not start
-    // Clip 2 alongside that job, and answering Clip 1 can't skip the lease just because Clip 2 is starting.
+    // An open question keeps the chat's project AI lease (#112, ZW4): another AI job can't take the project meanwhile, so a
+    // send typed then isn't lost to a lease refusal. Stopping Clip 1's question starts its queued skill, and answering Clip 2
+    // resumes it, both on the lease the chat already holds; the chat gives it back once idle.
     [Fact]
-    public async Task QueuePromotedStartAndAnswerWaitForTheProjectLeaseInline()
+    public async Task AnOpenQuestionKeepsTheProjectLeaseSoAPromotedStartAndAnAnswerRunOnIt()
     {
         var ct = TestContext.Current.CancellationToken;
         var runs = 0;
@@ -4648,42 +4766,37 @@ public sealed class AgentChatTests
             Assert.Equal(2, chat.OpenQuestions.Count);
             var clip1Question = chat.OpenQuestions.Single(item => item.Scope == new AgentChatScope.Clip("fq-clip-1"));
             var clip2Question = chat.OpenQuestions.Single(item => item.Scope == new AgentChatScope.Clip("fq-clip-2"));
-            Assert.False(editor.LlmRuns.IsBusy);
+            // The open questions keep the lease: no other AI job can start on the project.
+            Assert.True(chat.HoldsChatLease);
+            Assert.True(editor.LlmRuns.IsBusy);
+            otherJob = editor.LlmRuns.TryAcquire();
+            Assert.Null(otherJob);
 
             // A skill on Clip 1 waits behind its open question.
             chat.SetAim(AgentAim.Clip("fq-clip-1"));
             await chat.SendAsync(new AgentRequest("Tighten Clip 1", [], chat.CurrentAim, Skill: new ResolvedSkill("tighten", "Tighten it.")), ct: ct);
             Assert.Single(chat.QueuedBubbles);
 
-            otherJob = editor.LlmRuns.TryAcquire();
-            Assert.NotNull(otherJob);
-            // Stopping Clip 1's question promotes the skill; it waits for the project lease inline instead of running.
+            // Stopping Clip 1's question starts the skill on the chat's lease, with no wait.
             chat.Stop(clip1Question.TurnId);
-            await WaitUntilAsync(() => chat.QueuedBubbles.Count == 0, ct);
-            await WaitUntilAsync(() => chat.Notice?.Text == AgentChatViewModel.WaitingToStartReason, ct);
-            Assert.Equal(0, runs);
-            Assert.False(chat.HoldsChatLease);
+            await WaitUntilAsync(() => runs == 1, ct);
+            Assert.NotEqual(AgentChatViewModel.WaitingToStartReason, chat.Notice?.Text);
 
-            var answering = chat.AnswerQuestionAsync(clip2Question.TurnId, "Crisp", ct);
-            await Task.Delay(50, ct);
-            Assert.Equal(0, runs);
-            Assert.False(answering.IsCompleted);
-            Assert.Equal(AgentChatViewModel.WaitingForLeaseReason, chat.QuestionWaitReason(clip2Question.TurnId));
-
-            otherJob.Dispose();
-            otherJob = null;
-            await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.AnswerQuestionAsync(clip2Question.TurnId, "Crisp", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Null(chat.QuestionWaitReason(clip2Question.TurnId));
             await chat.WaitUntilIdleAsync(ct);
             await WaitUntilAsync(() => runs == 2, ct);
             Assert.Equal(2, runsHoldingLease);
+            // Idle, the chat gives the lease back.
             await WaitUntilAsync(() => !editor.LlmRuns.IsBusy, ct);
+            Assert.False(chat.HoldsChatLease);
             Assert.Null(chat.Notice);
         }
         finally { otherJob?.Dispose(); }
     }
 
     [Fact]
-    public async Task AnsweringQuestionAcquiresProjectLlmLeaseAndWaitsWithInlineReasonWhenBusy()
+    public async Task AnsweringQuestionResumesOnTheLeaseTheOpenQuestionHeld()
     {
         var ct = TestContext.Current.CancellationToken;
         var calls = 0;
@@ -4725,31 +4838,21 @@ public sealed class AgentChatTests
             await chat.SendAsync("Tighten Clip 1", ct);
             var paused = Assert.Single(chat.OpenQuestions);
             Assert.Equal(1, calls);
-            Assert.False(editor.LlmRuns.IsBusy);
+            // Paused on the question, the chat still holds the project lease, so another AI job can't take it.
+            Assert.True(chat.HoldsChatLease);
+            Assert.Null(editor.LlmRuns.TryAcquire());
 
-            // Another AI job acquires the project lease while chat is paused on the question.
-            var otherJob = editor.LlmRuns.TryAcquire();
-            Assert.NotNull(otherJob);
             var answering = chat.AnswerQuestionAsync(paused.TurnId, "Crisp", ct);
-
-            // Answer must wait (not resume the paused turn) and surface an inline reason.
-            await Task.Delay(50, ct);
-            Assert.Equal(1, calls);
-            Assert.False(answering.IsCompleted);
-            Assert.NotNull(chat.Notice);
-            Assert.Contains("Waiting", chat.Notice!.Text, StringComparison.OrdinalIgnoreCase);
-
-            // Disposing the other job's lease lets the waiting answer acquire LlmRuns and resume.
-            otherJob.Dispose();
             await resumedEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.True(resumedLeaseHeld);
             Assert.Equal(2, calls);
+            Assert.Null(chat.QuestionWaitReason(paused.TurnId));
 
             releaseResumed.TrySetResult();
             await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);
             await chat.WaitUntilIdleAsync(ct);
             Assert.Empty(chat.OpenQuestions);
-            Assert.False(editor.LlmRuns.IsBusy);
+            await WaitUntilAsync(() => !editor.LlmRuns.IsBusy, ct);
 
             var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
             var inboxView = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.Inbox.cs"));

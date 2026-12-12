@@ -91,7 +91,6 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private AgentChatSession? session;
     private long syncedSessionProjectRevision;
     private Project? presentedProject;
-    private AgentRequest? lastRequest;
     private AgentChatNotice? localNotice;
     private string? aimResetNotice;
     private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
@@ -241,11 +240,23 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal string? SendReason => sendReason() ?? (session?.Status switch
     {
         Status.ApprovalRequired => "Approve this key for the thread to send.",
-        // A check's Unavailable status counts only for the agent it checked (#112).
-        Status.Unavailable unavailable when UnavailableIsCurrent => ConnectorReason(unavailable.Availability, ShownAgent),
+        // A check's Unavailable status counts only for the agent it checked, until a newer probe finds it ready (#112).
+        Status.Unavailable unavailable when UnavailableIsCurrent && !ReferenceEquals(unavailable, supersededUnavailable) =>
+            ConnectorReason(unavailable.Availability, ShownAgent),
         _ => null,
     });
     internal event EventHandler? Changed;
+
+    // A newer successful probe of the agent supersedes the session's last Unavailable check (#112), so the composer lets the
+    // next send through; its admission clears the status in the session.
+    private Status? supersededUnavailable;
+
+    internal void ConnectorReady()
+    {
+        if (session?.Status is not Status.Unavailable stale || ReferenceEquals(stale, supersededUnavailable)) return;
+        supersededUnavailable = stale;
+        Refresh();
+    }
 
     internal void AttachSession(AgentChatSession next, string? activitySharedRoot = null)
     {
@@ -314,7 +325,6 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (next.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && turn.Id != lastObservedTurn)
         {
             lastObservedTurn = turn.Id;
-            lastRequest = turn.Request;
             stopRequested = false;
         }
         if (current.Status is Status.Stopped) stopRequested = false;
@@ -329,46 +339,76 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                 syncedSessionProjectRevision = current.ProjectRevision;
             }
         }
-        var refusalNotices = current.TakeRefusedRequests().Select(RestoreRefused).ToArray();
+        var handedBack = current.TakeRefusedRequests();
+        var refusalNotice = handedBack.Count > 0 ? HandBack(handedBack) : null;
         // A turn that finishes while another clip's turn still runs saves the project: its learning shows then.
         if (current.Status is not Status.Running || projectChanged) RefreshLearnings();
         Refresh();
         ReleaseChatLeaseIfIdle();
         AnnounceActivityStep();
         AnnounceSessionChange(current);
-        foreach (var notice in refusalNotices) Announced?.Invoke(this, new(notice, "chat.message"));
+        if (refusalNotice is not null) Announced?.Invoke(this, new(refusalNotice, "chat.message"));
     }
 
-    // A request Core refused, at admission or after it was sent: its reason goes on the composer line, never in a status
-    // another turn can hide. The whole request (text, attachments, aim, skill or kit) comes back only into an empty composer; otherwise
-    // the notice quotes its text so the creator can copy it, and the two drafts are never mixed.
+    internal const string LeaseBusyReason = "Another AI request on this project is still running. Try again when it finishes.";
+
+    /// <summary>Takes the chat's lease for a page send, or hands the request back with the reason when another AI job holds
+    /// it (#112), so a lease refusal never consumes the draft.</summary>
+    internal bool TryBeginSend(AgentRequest request)
+    {
+        if (BeginChatLeaseUse()) return true;
+        ShowRefusal(request, LeaseBusyReason);
+        return false;
+    }
+
+    // Everything the session hands back (#112), its one owner: a refused request, a stopped steer, an unsent answer. Its
+    // reason goes on the composer line, never in a status another turn can hide. Each joins one "Not sent" notice in the order
+    // it was accepted, so nothing shown before is overwritten. The first comes back whole (text, attachments, aim, skill or
+    // kit) only into an empty composer; the rest are quoted so the creator can copy them, and two drafts are never mixed.
     private int refusalsRestored;
+    private readonly List<(AgentRequest Request, string Reason, bool Restored)> notSent = [];
+    private AgentChatNotice? notSentNotice;
 
     // True when the composer holds nothing: no text, attachments, aim chip, skill or style kit.
     internal bool ComposerIsEmpty => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 && Aim is null &&
         ChosenSkill is null && ChosenStyleKit is null;
 
-    private string RestoreRefused(AgentChatSession.RefusedRequest refused)
+    // The composer can take this request back: it holds nothing but, at most, the aim the request itself kept (#112).
+    private bool ComposerTakes(AgentRequest request) => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 &&
+        (Aim is null || Aim == request.Aim) && ChosenSkill is null && ChosenStyleKit is null;
+
+    private string HandBack(IReadOnlyList<AgentChatSession.RefusedRequest> items)
     {
-        refusalsRestored++;
-        var request = refused.Request;
-        string notice;
-        if (ComposerIsEmpty)
+        // A notice the creator has moved on from (a send was accepted, another notice replaced it) starts a new list.
+        if (localNotice is null || !ReferenceEquals(localNotice, notSentNotice)) notSent.Clear();
+        foreach (var refused in items)
         {
-            var generated = request.Skill is { } skill ? $"/{skill.Name}"
-                : request.StyleKit is { } kit ? $"Apply @{kit.MentionName()}." : null;
-            Draft = request.Text == generated ? "" : request.Text;
-            attachments.AddRange(request.Context);
-            Aim = request.Aim;
-            ChosenSkill = request.Skill;
-            ChosenStyleKit = request.StyleKit;
-            notice = refused.Reason;
+            refusalsRestored++;
+            var request = refused.Request;
+            var restore = !notSent.Any(item => item.Restored) && ComposerTakes(request);
+            if (restore)
+            {
+                var generated = request.Skill is { } skill ? $"/{skill.Name}"
+                    : request.StyleKit is { } kit ? $"Apply @{kit.MentionName()}." : null;
+                Draft = request.Text == generated ? "" : request.Text;
+                attachments.Clear();
+                attachments.AddRange(request.Context);
+                Aim = request.Aim;
+                ChosenSkill = request.Skill;
+                ChosenStyleKit = request.StyleKit;
+            }
+            notSent.Add((request, refused.Reason, restore));
         }
-        else
+        var reasons = string.Join(" ", notSent.Select(item => item.Reason).Distinct());
+        var quoted = notSent.Where(item => !item.Restored).Select(item => $"“{item.Request.Text}”").ToArray();
+        var notice = quoted.Length switch
         {
-            notice = $"{refused.Reason} Your request: “{request.Text}”";
-        }
-        localNotice = new(notice);
+            0 => reasons,
+            1 => $"{reasons} Your request: {quoted[0]}",
+            _ => $"{reasons} Your requests: {string.Join(" · ", quoted)}",
+        };
+        notSentNotice = new(notice);
+        localNotice = notSentNotice;
         aimResetNotice = null;
         return notice;
     }
@@ -611,7 +651,6 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             if (refusalsRestored == refusalsBefore) Announced?.Invoke(this, new("Message queued.", "chat.message"));
             return ShowRefusalAsync(request, queued);
         }
-        lastRequest = request;
         return DispatchAsync(() => ShowRefusalAsync(request, SendRequest()));
     }
 
@@ -623,7 +662,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     // Refused at admission: the same path as a refusal Core reports later, so the request is never lost.
     private void ShowRefusal(AgentRequest request, string refusal)
     {
-        var notice = RestoreRefused(new(request, refusal));
+        var notice = HandBack([new(request, refusal)]);
         Refresh();
         Announced?.Invoke(this, new(notice, "chat.message"));
     }
@@ -718,13 +757,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         ReleaseChatLeaseIfIdle();
     }
 
-    // Gives the lease back once nothing in this chat starts or runs and no page action or dispatch uses it.
+    // Gives the lease back once the chat is idle and no page action or dispatch uses it. An open question keeps it, as on
+    // main, so another AI job can't take the project meanwhile (#112).
     private void ReleaseChatLeaseIfIdle(bool force = false)
     {
         IDisposable? release;
         lock (chatLeaseGate)
         {
-            if (chatLease is null || !force && (chatLeaseUsers > 0 || dispatching || session?.IsRunning == true)) return;
+            if (chatLease is null || !force && (chatLeaseUsers > 0 || dispatching || session?.IsRunning == true || Busy)) return;
             release = chatLease;
             chatLease = null;
         }
@@ -845,7 +885,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal Task WaitUntilIdleAsync(CancellationToken ct = default) => session?.WaitUntilIdleAsync(ct) ?? Task.CompletedTask;
 
-    internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request
+    // Try Again resends the request whose run failed (#112), not the last one seen running.
+    internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && active.FailedRequest is { } request
         ? DispatchAsync(() => ShowRefusalAsync(request, active.SendAsync(request, ct))) : Task.CompletedTask;
     internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
         ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
