@@ -11,8 +11,6 @@ internal sealed partial class AgentChatViewModel
     private ((string Turn, string Change) Cursor, ChangeCardSource Source)? changeCard;
     private (string Turn, string Change)? changePreview;
     private string? showingAlternateId;
-    /// <summary>The open card whose wait for a turn was last announced (#114 W2).</summary>
-    private (string Turn, string Change)? announcedHold;
     private string? changePreviewAlternateId;
     internal ReviewRow? OpenChange => ReviewRows.FirstOrDefault(row => changeCard?.Cursor == Key(row.Entry));
     internal AgentTurns.UndoPlan? ChangeUndoConfirmation { get; private set; }
@@ -56,7 +54,6 @@ internal sealed partial class AgentChatViewModel
         changeCard = (target, source);
         showingAlternateId = entry.Change.ChosenAlternate ?? entry.Change.Alternates?.FirstOrDefault()?.Id;
         Review(entry, false);
-        AnnounceCardHold();
     }
 
     internal void OpenTimelineChangeCard(string changeId)
@@ -68,7 +65,6 @@ internal sealed partial class AgentChatViewModel
     internal void CloseChangeCard()
     {
         changeCard = null;
-        announcedHold = null;
         showingAlternateId = null;
         cursor = null;
         ChangeUndoConfirmation = null;
@@ -76,35 +72,16 @@ internal sealed partial class AgentChatViewModel
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>Why the open card waits for a turn: its row is being revised, or its versions' turn can still publish.</summary>
-    internal string? CardWaitReason(ReviewRow row) => VersionWaitReason(row) ?? RevisionWaitReason(row.Entry.Turn.Id, row.Change.Id);
+    /// <summary>The line a row's card shows while a running Revise is aimed at it. Nothing waits: the creator's Keep or Undo wins
+    /// at the revision's publish (#114).</summary>
+    internal const string RevisingNote = "Claude is revising this. If you keep or undo it first, your choice wins.";
 
-    /// <summary>Says once that the open card waits for a turn when it starts to, and not again while it stays held. The
-    /// inline reason stays on the card (#114 W2).</summary>
-    internal void AnnounceCardHold()
-    {
-        var held = OpenChange is { } row && CardWaitReason(row) is not null ? Key(row.Entry) : ((string Turn, string Change)?)null;
-        if (held == announcedHold) return;
-        announcedHold = held;
-        if (held is not null) Announced?.Invoke(this, new(AgentTurns.WaitForTurn, "chat.change.wait"));
-    }
-
-    /// <summary>While the row's turn can still publish (running, or parked on a question), its versions can't be chosen:
-    /// its next save would bring the others back (#114 S6). The pills and Keep stay visible, disabled with this reason.</summary>
-    internal string? VersionWaitReason(ReviewRow row) =>
-        !row.Change.HasAlternates ? null
-        : PublishingTurnId == row.Entry.Turn.Id ? AgentTurns.WaitForTurn
-        : RevisionWaitReason(row.Entry.Turn.Id, row.Change.Id);
+    internal static string? RevisingNoteFor(ReviewRow row) => row.DisplayState == AgentReviewState.Revising ? RevisingNote : null;
 
     internal void SelectChangeAlternate(ReviewRow row, string alternateId)
     {
         if (row.Change.Alternates is not { Count: > 1 } alternates) return;
         if (alternates.FirstOrDefault(item => item.Id == alternateId) is not { } alt) return;
-        if (VersionWaitReason(row) is { } wait)
-        {
-            Announced?.Invoke(this, new(wait, "chat.change.version"));
-            return;
-        }
         showingAlternateId = alternateId;
         Announced?.Invoke(this, new(VersionSpoken(alt, alternates.Count), "chat.change.version"));
         if (ChangeCompareReason(row) is null)
@@ -128,11 +105,10 @@ internal sealed partial class AgentChatViewModel
         }
     }
 
-    /// <summary>False when there is nothing to cycle, or cycling waits for a turn (#114 B5): Tab then stays focus
-    /// traversal.</summary>
+    /// <summary>False when there is nothing to cycle: Tab then stays focus traversal.</summary>
     internal bool CycleChangeAlternate(ReviewRow row)
     {
-        if (row.Change.Alternates is not { Count: > 1 } alternates || VersionWaitReason(row) is not null) return false;
+        if (row.Change.Alternates is not { Count: > 1 } alternates) return false;
         var current = ActiveAlternateId(row) ?? alternates[0].Id;
         var index = alternates.ToList().FindIndex(item => item.Id == current);
         var next = alternates[(index < 0 ? 0 : index + 1) % alternates.Count];
@@ -156,12 +132,10 @@ internal sealed partial class AgentChatViewModel
 
     internal string? KeepCardReason(ReviewRow row)
     {
-        if (RevisionWaitReason(row.Entry.Turn.Id, row.Change.Id) is { } revising) return revising;
-        if (EditReason is { } edit) return edit;
+        if (DecisionReason is { } reason) return reason;
         if (row.State == AgentReviewState.Undone) return "This change is undone.";
         if (row.Change.HasAlternates)
         {
-            if (VersionWaitReason(row) is { } wait) return wait;
             if (ActiveAlternateId(row) is { } altId && altId != row.Change.ChosenAlternate)
             {
                 try
@@ -178,11 +152,7 @@ internal sealed partial class AgentChatViewModel
 
     internal void KeepChangeCard(ReviewRow row)
     {
-        if (KeepCardReason(row) is not null)
-        {
-            if (CardWaitReason(row) is { } wait) Announced?.Invoke(this, new(wait, "chat.change.wait"));
-            return;
-        }
+        if (KeepCardReason(row) is not null) return;
         var waiting = ReviewRows.Where(item => item.State == AgentReviewState.NeedsYou).ToArray();
         var index = Array.FindIndex(waiting, item => Key(item.Entry) == Key(row.Entry));
         if (row.Change.HasAlternates && ActiveAlternateId(row) is { } altId)
@@ -236,7 +206,6 @@ internal sealed partial class AgentChatViewModel
 
     internal void UndoChangeCard(ReviewRow row)
     {
-        if (WaitsForRevision(row.Entry.Turn.Id, row.Change.Id)) return;
         var undo = UndoAction(row.Entry.Turn.Id, row.Change.Id);
         if (undo.Plan is not { } plan) return;
         EndChangePreview();
@@ -305,7 +274,7 @@ internal sealed partial class AgentChatViewModel
         if (InputState.IsTextFocus(focusedElement) || OpenChange is not { } row) return false;
         if (key == "tab")
         {
-            if (!focusInCard || !row.Change.HasAlternates || VersionWaitReason(row) is not null) return false;
+            if (!focusInCard || !row.Change.HasAlternates) return false;
             return isRepeat || CycleChangeAlternate(row);
         }
         if (isRepeat && key is not ("up" or "down"))

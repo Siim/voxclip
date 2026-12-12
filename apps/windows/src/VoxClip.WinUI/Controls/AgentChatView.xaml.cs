@@ -394,15 +394,15 @@ public sealed partial class AgentChatView : UserControl
             card.Children.Add(DetailLine($"{row.Agent} offered this. It runs only if you click it."));
         var actions = Ui.Stack(4);
         if (turn.Changes.Count > 0) actions.Children.Add(ActionRow("▶ Play", row.TurnPlaybackReason, () => model.PlayTurn(turn), actionId: IdFor("play")));
-        actions.Children.Add(ActionRow("Keep", row.EditReason ?? (turn.IsPending ? model.RevisionWaitReason(turn.Id, null) : "This turn isn't pending."),
+        actions.Children.Add(ActionRow("Keep", model.DecisionReason ?? (turn.IsPending ? null : "This turn isn't pending."),
             () => model.Keep(turn.Id), actionId: IdFor("keep")));
         var undo = row.UndoActions[0];
         actions.Children.Add(ActionRow(undo.Label, undo.Reason, () => { if (undo.Plan is { } plan) model.UndoReviewed(plan); }, undo.Explanation, IdFor("undo")));
         card.Children.Add(actions);
         if (row.ShowBulkActions)
         {
-            card.Children.Add(ActionRow("Keep All", row.EditReason ?? model.KeepAllWaitReason, model.KeepAll, actionId: IdFor("keep-all")));
-            card.Children.Add(ActionRow("Undo All", row.EditReason, model.UndoAll, actionId: IdFor("undo-all")));
+            card.Children.Add(ActionRow("Keep All", model.DecisionReason, model.KeepAll, actionId: IdFor("keep-all")));
+            card.Children.Add(ActionRow("Undo All", model.DecisionReason, model.UndoAll, actionId: IdFor("undo-all")));
         }
         return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
     }

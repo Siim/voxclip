@@ -12,14 +12,14 @@ internal static class ChangeCardPresentation
     internal static string VersionRowAutomationId(string alternateId) => $"Chat.ChangeCard.VersionRow.{alternateId}";
     internal static string ControlAutomationId(string key) => $"Chat.ChangeCard.{key}";
 
-    internal static string[] SectionKeys(bool hasAlternates, bool hasVersionWait, bool hasCheck, bool hasDisabled,
+    internal static string[] SectionKeys(bool hasAlternates, bool revising, bool hasCheck, bool hasDisabled,
         bool hasUndoConfirmation)
     {
         var keys = new List<string> { "header" };
+        if (revising) keys.Add("revising");
         if (hasAlternates)
         {
             keys.Add("versions");
-            if (hasVersionWait) keys.Add("versionWait");
         }
         else
         {

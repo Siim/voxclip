@@ -61,7 +61,7 @@ public sealed partial class EditorPage
         internal TextBlock HintText { get; } = new() { Text = "↑ ↓ step · Esc closes", FontSize = 12 };
         internal VersionSelectionPanel VersionsPanel { get; } = new() { Spacing = 3 };
         internal Dictionary<string, UIElement> VersionRowParts { get; } = new(StringComparer.Ordinal);
-        internal TextBlock VersionWaitText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        internal TextBlock RevisingText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         internal TextBlock BeforeText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
         internal TextBlock AfterText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
         internal TextBlock CheckText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
@@ -89,7 +89,7 @@ public sealed partial class EditorPage
             Header.Children.Add(HeaderTrailing);
             AutomationProperties.SetName(PillsPanel, "Versions");
             AutomationProperties.SetName(VersionsPanel, "Versions");
-            AutomationProperties.SetAutomationId(VersionWaitText, "Chat.ChangeCard.VersionWait");
+            AutomationProperties.SetAutomationId(RevisingText, "Chat.ChangeCard.Revising");
         }
 
         internal void Invoke(string automationId)
@@ -137,10 +137,9 @@ public sealed partial class EditorPage
             var ordinal = clips.ToList().FindIndex(clip => clip.Id == ViewModel.Project.Edits.ActiveClipId);
             if (ordinal >= 0) title += $" · Clip {ordinal + 1}";
         }
-        if (row.DisplayState == AgentReviewState.Revising) title += " · Revising…";
         if (row.Change.ReviewVersion > 1) title += $" · v{row.Change.ReviewVersion}";
 
-        var versionWait = chat.VersionWaitReason(row);
+        var revising = AgentChatViewModel.RevisingNoteFor(row);
         var check = chat.CardCheckReason(row);
         var before = chat.ChangeShowingBefore;
         var compareReason = chat.ChangeCompareReason(row);
@@ -159,13 +158,13 @@ public sealed partial class EditorPage
         var secondaryBrush = Ui.ThemeBrush(this, "VcTextSecondaryBrush");
         var elevatedBrush = Ui.ThemeBrush(this, "VcBgElevatedBrush");
 
-        var sectionKeys = ChangeCardPresentation.SectionKeys(hasAlternates, versionWait is not null, check is not null,
+        var sectionKeys = ChangeCardPresentation.SectionKeys(hasAlternates, revising is not null, check is not null,
             disabled.Length > 0, confirmation is not null);
         KeyedParts.Reconcile(card.Root.Children, card.Sections, sectionKeys, key => key switch
         {
             "header" => card.Header,
             "versions" => card.VersionsPanel,
-            "versionWait" => card.VersionWaitText,
+            "revising" => card.RevisingText,
             "before" => card.BeforeText,
             "after" => card.AfterText,
             "check" => card.CheckText,
@@ -196,7 +195,7 @@ public sealed partial class EditorPage
                                         var selected = alt.Id == activeId;
                                         var spoken = AgentChatViewModel.VersionSpoken(alt, altList.Count);
                                         UpdateCardButton(card, pill, ChangeCardPresentation.PillAutomationId(alt.Id), alt.Id, spoken,
-                                            versionWait, versionWait ?? $"Version {alt.Id} of {altList.Count}",
+                                            null, $"Version {alt.Id} of {altList.Count}",
                                             () => chat.SelectChangeAlternate(row, alt.Id), enabledById, pendingEnabled);
                                         pill.FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
                                         if (selected) pill.Background = elevatedBrush;
@@ -236,14 +235,14 @@ public sealed partial class EditorPage
                                 label.Foreground = secondaryBrush;
                                 versionRow.ClearValue(Control.BackgroundProperty);
                             }
-                            RegisterButton(card, versionRow, automationId, spoken, versionWait, versionWait ?? spoken,
+                            RegisterButton(card, versionRow, automationId, spoken, null, spoken,
                                 () => chat.SelectChangeAlternate(row, alt.Id), enabledById, pendingEnabled);
                         });
                     card.VersionsPanel.SelectOption(activeId);
                     break;
-                case "versionWait":
-                    card.VersionWaitText.Text = versionWait!;
-                    card.VersionWaitText.Foreground = secondaryBrush;
+                case "revising":
+                    card.RevisingText.Text = revising!;
+                    card.RevisingText.Foreground = secondaryBrush;
                     break;
                 case "before":
                     var beforeContext = AgentChangeContext.Build(row.Change, ViewModel.Project);
@@ -279,7 +278,7 @@ public sealed partial class EditorPage
                                     break;
                                 case "NextVersion":
                                     UpdateCardButton(card, button, ChangeCardPresentation.NextVersionAutomationId,
-                                        "Tab  next version", "Next version, Tab", versionWait, versionWait ?? "Switch to the next version (Tab)",
+                                        "Tab  next version", "Next version, Tab", null, "Switch to the next version (Tab)",
                                         () => chat.CycleChangeAlternate(row), enabledById, pendingEnabled);
                                     break;
                                 case "Revise":

@@ -50,22 +50,20 @@ internal sealed partial class AgentChatViewModel
     internal void OpenReviewRow(ReviewRow row) => OpenChangeCard(row.Entry, ChangeCardSource.Changes);
     internal void KeepSafeReviewRows()
     {
-        if (KeepSafeWaitReason is { } reason) { Announced?.Invoke(this, new(reason, "chat.change.wait")); return; }
-        Edit("Keep safe changes", current => AgentTurns.KeepSafe(current));
+        Edit("Keep safe changes", current => AgentTurns.KeepSafe(current), decision: true);
     }
 
     internal void KeepReviewRow(ReviewRow row)
     {
-        if (WaitsForRevision(row.Entry.Turn.Id, row.Change.Id)) return;
-        Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
+        Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id), decision: true);
     }
 
     internal void KeepAlternateRow(ReviewRow row, string alternateId)
     {
-        if (WaitsForRevision(row.Entry.Turn.Id, row.Change.Id)) return;
         Edit($"Keep version {alternateId}",
-            current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId, PublishingTurnId),
-            afterEdit: (_, _) => Announced?.Invoke(this, new($"You kept version {alternateId} of {row.Change.Label}.", "chat.change.keep")));
+            current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId),
+            afterEdit: (_, _) => Announced?.Invoke(this, new($"You kept version {alternateId} of {row.Change.Label}.", "chat.change.keep")),
+            decision: true);
     }
 
     internal (string Time, string Marker) ReviewRowDetails(ReviewRow row)
@@ -173,8 +171,7 @@ internal sealed partial class AgentChatViewModel
 
     internal void UndoReviewed(AgentTurns.UndoPlan plan)
     {
-        if (WaitsForRevision(plan.TurnId, plan.ChangeId)) return;
-        Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true));
+        Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true), decision: true);
     }
 
     internal bool IsSelectedPreview(Project? loaded) => loaded is not null && (UsesTemporaryPreview
