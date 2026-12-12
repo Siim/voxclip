@@ -37,12 +37,11 @@ public sealed partial class AgentChatSession
     };
 
     /// <summary>A revision replaces its aimed row, so the row must still be as it was when the turn took aim: one kept,
-    /// chosen or undone meanwhile is the creator's decision, and it wins. The revision is refused with no change
-    /// (#114 T4).</summary>
-    private static void RequireAimedChange(AgentTurns.RowDecision? expected, AgentAim? aim, ClipProject project)
+    /// chosen or undone meanwhile is the creator's decision, and the revision is refused with no change (#114 T4).</summary>
+    private static void RequireAimedChange(AgentChange? expected, AgentAim? aim, ClipProject project)
     {
         if (aim?.ChangeId is null) return;
-        if (expected is null || !expected.Equals(AgentTurns.RowDecision.ForAim(aim, project)))
+        if (expected is null || AimedChange(aim, project) is not { } current || !SameValue(expected, current))
             throw new HarnessException(AgentTurns.StaleRevision);
     }
 
@@ -65,8 +64,6 @@ public sealed partial class AgentChatSession
         try
         {
             if (!HarnessToolDefinition.AgentTools.TryGetValue(call.Tool, out var tool)) throw new HarnessException($"Unknown tool: {call.Tool}");
-            // The creator decided the aimed row first: that is the reason, before any other (#114 T4).
-            if (tool == HarnessTool.ProposeTimeline) RequireAimedChange(run.AimBaseline, turn.Request.Aim, snapshot);
             if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(expectedProposalInputs, snapshot))
                 throw new HarnessException("stale: the words changed");
             if (tool == HarnessTool.ProposeTimeline && Mode == AgentMode.AskFirst) throw new HarnessException("Waiting for Go.");
@@ -121,7 +118,7 @@ public sealed partial class AgentChatSession
                 if (aim is null && original?.IsPending != true)
                     throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
             }
-            RequireAimedChange(run.AimBaseline, aim, snapshot);
+            RequireAimedChange(run.AimedChange, aim, snapshot);
             // The revision's new effects and cues take the aimed change's ids; others get ids outside it.
             Func<IReadOnlyList<ClipAutopilotOperation>, ClipProject, IReadOnlyList<ClipAutopilotOperation>>? RevisionIds(ClipProject applied, ClipProject without) =>
                 revision is not null && aim?.ChangeId is { } changeId && applied.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?
@@ -139,7 +136,7 @@ public sealed partial class AgentChatSession
             var live = Project;
             if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, live))
                 throw new HarnessException("stale: the words changed");
-            RequireAimedChange(run.AimBaseline, aim, live);
+            RequireAimedChange(run.AimedChange, aim, live);
             if (tool == HarnessTool.ProposeTimeline)
             {
                 var currentAim = turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
@@ -203,13 +200,8 @@ public sealed partial class AgentChatSession
                 AgentTurnException { Error: AgentTurnError.OutsideAim } => AgentAimBounds.ChangeRefusal,
                 _ => "The change was refused.",
             };
-            // The creator decided the aimed row first: the turn says so on its row instead of a refusal line (#114).
-            if (error is HarnessException { Message: AgentTurns.StaleRevision }) NoteForCreator(AgentTurns.RevisionNotApplied);
-            else
-            {
-                run.Refusal = refusal;
-                run.RefusedTool = call.Tool;
-            }
+            run.Refusal = refusal;
+            run.RefusedTool = call.Tool;
             output = new() { ["refusal"] = refusal };
         }
         var digest = string.Concat(AgentChatPrompt.Text(output).EnumerateRunes().Take(240).Select(rune => rune.ToString()));

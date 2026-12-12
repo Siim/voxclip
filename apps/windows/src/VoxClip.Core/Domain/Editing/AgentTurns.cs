@@ -231,9 +231,7 @@ public static class AgentTurns
         var turn = turns[turnIndex];
         var changes = turn.Changes.ToArray();
         var changeIndex = Array.FindIndex(changes, change => change.Id == changeId);
-        // A running turn's row can be kept too: the turn's publish keeps the creator's decision (#114).
-        if (changeIndex < 0 || !(turn.IsPending || turn.State == AgentTurnState.Running)
-            || turn.ReviewState(changes[changeIndex]) is not (AgentReviewState.NeedsYou or AgentReviewState.Applied)) return project;
+        if (changeIndex < 0 || !turn.IsPending || turn.ReviewState(changes[changeIndex]) is not (AgentReviewState.NeedsYou or AgentReviewState.Applied)) return project;
         var change = changes[changeIndex];
         if (change.HasAlternates && change.ChosenAlternate is { } chosen)
             return ChooseAlternate(project, turnId, changeId, chosen, at: at, automatic: automatic);
@@ -278,86 +276,11 @@ public static class AgentTurns
         return ProjectFrom(wire);
     }
 
-    /// <summary>What the model is told when a revision's aimed change was kept, chosen or undone while the turn ran (#114 T4).</summary>
+    /// <summary>Why a revision is refused when its aimed change was kept, chosen or undone while the turn ran (#114 T4).</summary>
     public const string StaleRevision = "stale: the aimed change was kept or undone while this turn ran. Nothing changed.";
-    /// <summary>What a Revise turn says on its row when the creator decided its aimed change first, so the revision wasn't
-    /// applied.</summary>
-    public const string RevisionNotApplied =
-        "You changed this while Claude was revising it, so the revision wasn't applied. Revise again to try once more.";
-    /// <summary>What any other turn says on its row when its publish left a change as the creator decided it meanwhile.</summary>
-    public const string UpdateNotApplied =
-        "You decided this change while Claude was working, so Claude's later update to it wasn't applied.";
-
-    /// <summary>What the creator decides about a row: its review state, chosen version, kept or undone, and its patch. A turn
-    /// records each row it will write as it last saw it; at its publish, a row whose decision differs is the creator's, and it
-    /// wins (#114). Nothing waits on it: Keep, Undo and choosing a version are never blocked by a turn.</summary>
-    public sealed class RowDecision : IEquatable<RowDecision>
-    {
-        private readonly AgentReviewState review;
-        private readonly string? chosenAlternate;
-        private readonly AgentChangeState state;
-        private readonly JsonElement patch;
-
-        public RowDecision(AgentChange change, AgentTurn turn)
-        {
-            review = turn.ReviewState(change);
-            chosenAlternate = change.ChosenAlternate;
-            state = change.State;
-            patch = JsonSerializer.SerializeToElement(change.Patch, typeof(IReadOnlyList<AgentPatch>), ProjectJsonContext.Default);
-        }
-
-        /// <summary>The row a change aim names, as it is in <paramref name="project"/>; null for any other aim.</summary>
-        public static RowDecision? ForAim(AgentAim? aim, Project project) =>
-            aim is { Kind: AgentAimKind.Change, TurnId: { } turnId, ChangeId: { } changeId }
-            && project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == turnId) is { } turn
-            && turn.Changes.FirstOrDefault(change => change.Id == changeId) is { } change
-                ? new RowDecision(change, turn) : null;
-
-        /// <summary>Each row of <paramref name="turn"/> as it is now, by change ID.</summary>
-        public static Dictionary<string, RowDecision> Rows(AgentTurn turn)
-        {
-            var rows = new Dictionary<string, RowDecision>();
-            foreach (var change in turn.Changes) rows[change.Id] = new RowDecision(change, turn);
-            return rows;
-        }
-
-        public bool Equals(RowDecision? other) => other is not null && review == other.review && chosenAlternate == other.chosenAlternate
-            && state == other.state && JsonElement.DeepEquals(patch, other.patch);
-        public override bool Equals(object? obj) => Equals(obj as RowDecision);
-        public override int GetHashCode() => HashCode.Combine(review, chosenAlternate, state);
-    }
-
-    /// <summary>A turn's publish over its live copy (#114): a row the creator changed since <paramref name="baselines"/> (the rows
-    /// as the turn last saw them) is written as the creator left it, and a clip the creator kept stays kept. Returns the turn to
-    /// write and the rows it left as the creator set them.</summary>
-    public static (AgentTurn Turn, IReadOnlyList<string> LeftAlone) Publishing(AgentTurn turn, AgentTurn live,
-        IReadOnlyDictionary<string, RowDecision> baselines)
-    {
-        var changes = turn.Changes.ToArray();
-        var leftAlone = new List<string>();
-        for (var index = 0; index < changes.Length; index++)
-        {
-            var id = changes[index].Id;
-            if (!baselines.TryGetValue(id, out var baseline) || live.Changes.FirstOrDefault(change => change.Id == id) is not { } current
-                || new RowDecision(current, live).Equals(baseline) || SameRow(changes[index], current)) continue;
-            changes[index] = current;
-            leftAlone.Add(id);
-        }
-        var clips = turn.ProposedClips is { } proposed && live.ProposedClips is { } liveClips
-            ? proposed.Select(clip => !clip.WasKept && liveClips.Any(other => other.Id == clip.Id && other.WasKept)
-                ? clip with { WasKept = true } : clip).ToArray()
-            : turn.ProposedClips;
-        return (turn with { Changes = changes, ProposedClips = clips }, leftAlone);
-    }
-
-    private static bool SameRow(AgentChange row, AgentChange other) =>
-        ReferenceEquals(row, other) || JsonElement.DeepEquals(
-            JsonSerializer.SerializeToElement(row, typeof(AgentChange), ProjectJsonContext.Default),
-            JsonSerializer.SerializeToElement(other, typeof(AgentChange), ProjectJsonContext.Default));
 
     /// <summary>Keeps one version of a change. A creator's choice records <c>decidedAt</c>; <paramref name="automatic"/> is Claude
-    /// mode's own keep, which records none (#113). A turn that is still running never blocks it: the turn's publish keeps the
-    /// choice (#114).</summary>
+    /// mode's own keep, which records none (#113).</summary>
     public static Project ChooseAlternate(Project project, string turnId, string changeId, string alternateId,
         DateTimeOffset? at = null, bool automatic = false)
     {
@@ -646,8 +569,6 @@ public static class AgentTurns
 
     private static AgentTurn RefreshState(AgentTurn turn)
     {
-        // A running turn stays running while the creator undoes its rows: its own publish settles its state (#114).
-        if (turn.State == AgentTurnState.Running) return turn;
         var applied = turn.Changes.Count(change => change.State == AgentChangeState.Applied);
         return ResolveKeptClipChanges(turn with { State = applied == 0 ? AgentTurnState.Undone : applied != turn.Changes.Count ? AgentTurnState.Partial :
             turn.WasKept == true ? AgentTurnState.Kept : AgentTurnState.Pending });

@@ -723,10 +723,8 @@ pause_b = dict(clipId="clip-main", label="Tighter pause without filler", reason=
                pauseCuts=[dict(afterWord=7, reason="Shorten the pause after um.")],
                cuts=[dict(startWord=7, endWord=7, kind="filler", reason="Remove hesitation.")])
 
-# The creator's choice wins at a turn's publish (#114 round 4): what each turn says when it leaves a row as the creator set it.
+# A Revise turn's stale check (#114 T4): what the model is told when its aimed row was decided while the turn ran.
 stale_revision = "stale: the aimed change was kept or undone while this turn ran. Nothing changed."
-revision_not_applied = "You changed this while Claude was revising it, so the revision wasn't applied. Revise again to try once more."
-update_not_applied = "You decided this change while Claude was working, so Claude's later update to it wasn't applied."
 hook_versions_replies = [step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)]
 takeaway_revision_replies = [step("Opened on the simple takeaway.",
                                   call("propose_timeline", clipId="clip-main", label="Hook", reason="Open on the takeaway.",
@@ -904,8 +902,8 @@ write(replays / "alternates.json", dict(
         receipt=dict(assetId="take-b", usd="0.04"),
         expectedSpentUSD="0.04",
     ),
-    # T4: a Revise turn aimed at a version row protects it while it runs. If the row is kept anyway before the revision
-    # arrives (the apps disable Keep, so only a race gets here), the revision is refused as stale and the kept row stays.
+    # T4: a Revise turn's aimed row must still be as it was when the turn took aim. The apps block Keep while the turn can
+    # still publish, so only a race gets here: the revision is refused as stale and the kept row stays.
     reviseAfterKeep=dict(
         initialRequest="Give me two ways to open this clip.",
         initialReplies=hook_versions_replies,
@@ -914,45 +912,13 @@ write(replays / "alternates.json", dict(
         keep="A",
         expectedStartWordId="w1",
         expectedRefusal=stale_revision,
-        expectedNote=revision_not_applied,
         # V1: the revision parks on a question; Stop ends the turn, keeping its transcript.
         reviseQuestion=dict(step("Should it open on the takeaway or the result?", done=False),
                             question=dict(text="Open on the takeaway or the result?", answers=["Takeaway", "Result"])),
     ),
-    # Undo during Revise: the creator undoes the aimed row while the revision runs. The row stays undone, the revision is
-    # refused, and the Revise turn says why.
-    reviseAfterUndo=dict(
-        initialRequest="Open with the client result.",
-        initialReplies=[step("Opened with the client result.", call("propose_timeline", **hook_a), done=True)],
-        reviseRequest="Open on the simple takeaway instead.",
-        reviseReplies=takeaway_revision_replies,
-        expectedRefusal=stale_revision,
-        expectedNote=revision_not_applied,
-    ),
-    # Keep All during a turn: it is never blocked. A Revise turn aimed at a row Keep All kept leaves the row kept.
-    keepAllDuringRevise=dict(
-        initialRequest="Add a warm music bed.",
-        initialReplies=[step("Added a warm music bed.", call("propose_timeline", **music_a), done=True)],
-        reviseRequest="Use the upbeat bed instead.",
-        reviseReplies=[step("Switched to the upbeat bed.", call("propose_timeline", **dict(music_b, label="Music")), done=True)],
-        expectedMusicTitle="Warm acoustic",
-        expectedRefusal=stale_revision,
-        expectedNote=revision_not_applied,
-    ),
-    # Undo Both during a turn: the creator undoes a row whose dependant the running turn made. The running turn keeps
-    # publishing its other rows, leaves the undone one as the creator set it, and says so once.
-    undoBothDuringTurn=dict(
-        initialRequest="Open with the client result.",
-        initialReplies=[step("Opened with the client result.", call("propose_timeline", **hook_a), done=True)],
-        laterRequest="Open on the takeaway and add a warm bed.",
-        laterReplies=[step("Opened on the takeaway and added a warm bed.", call("propose_timeline", **dict(hook_c, label="Hook")),
-                           call("propose_timeline", **music_a), done=False),
-                      step("Both are on the card.", done=True)],
-        expectedMusicTitle="Warm acoustic",
-        expectedNote=update_not_applied,
-    ),
-    # V3: a steer's row is recorded when the steer is accepted. If the creator keeps the row before the steer goes out, the
-    # steered revision is refused as stale, the kept row stays, and the turn says why.
+    # V3: a steer's row is recorded when the steer is accepted. If the row is kept before the steer goes out (the apps block
+    # Keep while the turn can still publish, so only a race gets here), the steered revision is refused as stale and the kept
+    # row stays.
     steerAfterKeep=dict(
         initialRequest="Give me two ways to open this clip.",
         initialReplies=[step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)],
@@ -963,7 +929,6 @@ write(replays / "alternates.json", dict(
                        step("Switched to the upbeat bed.", call("propose_timeline", **dict(music_b, label="Music")), done=True)],
         steerRequest="Use the upbeat bed instead.",
         expectedRefusal=stale_revision,
-        expectedNote=revision_not_applied,
     ),
     # X1: a turn whose preflight fails, or that is stopped, drops its accepted steers that never went out and quotes them.
     # They never reach a later turn.
@@ -980,25 +945,15 @@ write(replays / "alternates.json", dict(
         nextRequest="Tighten the ending.",
         nextReplies=[step("The ending is already tight.", done=True)],
     ),
-    # Choosing while the turn that made the versions is parked is never blocked. The answer resumes the turn from the live
-    # thread, so its later publish keeps the choice without a note.
-    chooseWhileParked=dict(
+    # A turn proposes two versions, then parks on a question (#114). While it can still publish, the apps block every
+    # decision on its rows (Keep, Undo, choosing a version); auditioning stays free. Answer or Stop frees them.
+    parkedVersions=dict(
         request="Give me two ways to open this clip.",
         replies=[dict(step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=False),
                       question=dict(text="Add music under the clip?", answers=["Yes", "No"])),
                  step("No music, then. Both hooks are on the card.", done=True)],
         answer="No",
         hookBStartWordId="w13",
-    ),
-    # Choosing B while the turn that made the versions is still running: its next publish writes its other rows, leaves the
-    # chosen row as the creator set it, and says so once.
-    chooseWhileRunning=dict(
-        request="Give me two ways to open this clip.",
-        replies=[step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=False),
-                 step("Both hooks are on the card.", done=True)],
-        choose="B",
-        hookBStartWordId="w13",
-        expectedNote=update_not_applied,
     ),
     # S5: a Claude-mode revision keeps only the revised row; the flagged row still needs the creator.
     claudeReviseKeepsOneRow=dict(

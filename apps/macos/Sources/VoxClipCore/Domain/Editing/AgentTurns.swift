@@ -125,9 +125,7 @@ public enum AgentTurns {
         var thread = try thread(in: project)
         let turnIndex = try index(of: turnId, in: thread)
         var turn = thread.turns[turnIndex]
-        // A running turn's row can be kept too: the turn's publish keeps the creator's decision (#114).
-        guard turn.isPending || turn.state == .running, let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId })
-        else { return project }
+        guard turn.isPending, let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId }) else { return project }
         let change = turn.changes[changeIndex]
         if change.hasAlternates, let chosen = change.chosenAlternate {
             return try chooseAlternate(project, turnId: turnId, changeId: changeId, alternateId: chosen, at: at)
@@ -175,70 +173,11 @@ public enum AgentTurns {
         return try Self.project(from: wire, basedOn: project)
     }
 
-    /// What the model is told when a revision's aimed change was kept, chosen or undone while the turn ran (#114 T4).
+    /// Why a revision is refused when its aimed change was kept, chosen or undone while the turn ran (#114 T4).
     public static let staleRevision = "stale: the aimed change was kept or undone while this turn ran. Nothing changed."
-    /// What a Revise turn says on its row when the creator decided its aimed change first, so the revision wasn't applied.
-    public static let revisionNotApplied =
-        "You changed this while Claude was revising it, so the revision wasn't applied. Revise again to try once more."
-    /// What any other turn says on its row when its publish left a change as the creator decided it meanwhile.
-    public static let updateNotApplied =
-        "You decided this change while Claude was working, so Claude's later update to it wasn't applied."
-
-    /// What the creator decides about a row: its review state, chosen version, kept or undone, and its patch. A turn records
-    /// each row it will write as it last saw it; at its publish, a row whose decision differs is the creator's, and it wins
-    /// (#114). Nothing waits on it: Keep, Undo and choosing a version are never blocked by a turn.
-    public struct RowDecision: Equatable, Sendable {
-        let review: AgentChange.Review
-        let chosenAlternate: String?
-        let state: AgentChange.State
-        let patch: [AgentPatch]
-
-        public init(_ change: AgentChange, in turn: AgentTurn) {
-            review = turn.reviewState(for: change)
-            chosenAlternate = change.chosenAlternate
-            state = change.state
-            patch = change.patch
-        }
-
-        /// The row a change aim names, as it is in `project`; nil for any other aim.
-        public init?(aim: AgentAim?, in project: Project) {
-            guard let aim, aim.kind == .change, let turnID = aim.turnId, let changeID = aim.changeId,
-                  let turn = project.agentThread?.turns.first(where: { $0.id == turnID }),
-                  let change = turn.changes.first(where: { $0.id == changeID }) else { return nil }
-            self.init(change, in: turn)
-        }
-
-        /// Each row of `turn` as it is now, by change ID.
-        public static func rows(of turn: AgentTurn) -> [String: RowDecision] {
-            Dictionary(turn.changes.map { ($0.id, RowDecision($0, in: turn)) }, uniquingKeysWith: { _, last in last })
-        }
-    }
-
-    /// A turn's publish over its live copy (#114): a row the creator changed since `baselines` (the rows as the turn last
-    /// saw them) is written as the creator left it, and a clip the creator kept stays kept. Returns the turn to write and
-    /// the rows it left as the creator set them.
-    public static func publishing(_ turn: AgentTurn, over live: AgentTurn, baselines: [String: RowDecision])
-        -> (turn: AgentTurn, leftAlone: [String]) {
-        var merged = turn
-        var leftAlone: [String] = []
-        for index in merged.changes.indices {
-            let id = merged.changes[index].id
-            guard let baseline = baselines[id], let current = live.changes.first(where: { $0.id == id }),
-                  RowDecision(current, in: live) != baseline, merged.changes[index] != current else { continue }
-            merged.changes[index] = current
-            leftAlone.append(id)
-        }
-        if var clips = merged.proposedClips, let liveClips = live.proposedClips {
-            for index in clips.indices where liveClips.contains(where: { $0.id == clips[index].id && $0.wasKept == true }) {
-                clips[index].wasKept = true
-            }
-            merged.proposedClips = clips
-        }
-        return (merged, leftAlone)
-    }
 
     /// Keeps one version of a change. `at` is when the creator chose it; Claude mode's own keep passes nil, so it records no
-    /// decision (#113). A turn that is still running never blocks it: the turn's publish keeps the choice (#114).
+    /// decision (#113).
     public static func chooseAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String,
                                        at: Date? = Date()) throws -> Project {
         var thread = try thread(in: project)
@@ -643,8 +582,6 @@ public enum AgentTurns {
     }
 
     private static func refreshState(_ turn: inout AgentTurn) {
-        // A running turn stays running while the creator undoes its rows: its own publish settles its state (#114).
-        guard turn.state != .running else { return }
         let applied = turn.changes.filter { $0.state == .applied }.count
         if applied == 0 { turn.state = .undone }
         else if applied != turn.changes.count { turn.state = .partial }

@@ -98,7 +98,8 @@ public sealed partial class AgentChatSession
     private readonly AgentChatPrompt prompt;
     private readonly (decimal Minimum, decimal Maximum)? estimatedUSD;
     private readonly HashSet<string> keyApprovedThreads = [];
-    /// <summary>Requests waiting for a turn. A steer that didn't go out before its run ended waits here with its held row.</summary>
+    /// <summary>Requests waiting for a turn. A steer that didn't go out before its run ended waits here with the aimed row it
+    /// recorded when it was accepted, for the steered revision's stale check.</summary>
     private Queue<(AgentRequest Request, bool StartsNewTurn, Steer? Steer)> queue = [];
     private readonly List<Steer> steering = [];
     private bool active;
@@ -107,21 +108,15 @@ public sealed partial class AgentChatSession
     private Run? suspended;
     /// <summary>The turn parked on a question that an answer resumes. Stop ends it (#114 V1).</summary>
     private string? parkedTurnId;
-    /// <summary>What the turn that can still publish last saw of its rows, and the notes it owes the creator (#114).</summary>
-    private Publication? publication;
 
-    /// <summary>An accepted steer and its aimed row's decision as it was then. The steered revision is checked against it: a
-    /// row kept, chosen or undone meanwhile makes the revision stale (#114 V3).</summary>
-    private sealed record Steer(AgentRequest Request, AgentTurns.RowDecision? Baseline);
+    /// <summary>An accepted steer and its aimed row as it was then. The steered revision is checked against it: a row kept,
+    /// chosen or undone meanwhile makes the revision stale (#114 V3).</summary>
+    private sealed record Steer(AgentRequest Request, AgentChange? Row);
 
-    /// <summary>The creator's choice wins at a turn's publish (#114). <c>Baselines</c> holds each of the turn's rows as the turn
-    /// last saw it (when it resumed, or after its own last save of the row); a row whose decision differs at the next save is
-    /// the creator's, and it is written as they left it. <c>Notes</c> are the lines the turn shows the creator about that.</summary>
-    private sealed record Publication(string TurnId)
-    {
-        public IReadOnlyDictionary<string, AgentTurns.RowDecision> Baselines { get; init; } = new Dictionary<string, AgentTurns.RowDecision>();
-        public IReadOnlyList<string> Notes { get; init; } = [];
-    }
+    internal static AgentChange? AimedChange(AgentAim? aim, ClipProject project) =>
+        aim is { Kind: AgentAimKind.Change, TurnId: { } turnId, ChangeId: { } changeId }
+            ? project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == turnId)?.Changes.FirstOrDefault(change => change.Id == changeId)
+            : null;
 
     private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range)
     {
@@ -142,9 +137,9 @@ public sealed partial class AgentChatSession
         internal List<AgentAim> SentMarks { get; } = [];
         /// <summary>The marks on the messages going out with the next request, in order: the turn's own, then each steer's.</summary>
         internal List<AgentAim> OutgoingMarks { get; } = [];
-        /// <summary>The aimed row's decision as it was when the turn (or its latest steer) took aim. A revision of a row kept,
-        /// chosen or undone since then is stale (#114 T4).</summary>
-        internal AgentTurns.RowDecision? AimBaseline;
+        /// <summary>The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen
+        /// or undone since then is stale (#114 T4).</summary>
+        internal AgentChange? AimedChange;
     }
 
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
@@ -213,7 +208,7 @@ public sealed partial class AgentChatSession
 
     /// <summary>Records the steer's aimed row now, while the creator can still act on it, not when the steer goes out
     /// (#114 V3).</summary>
-    private void Accept(AgentRequest steer) => steering.Add(new(steer, AgentTurns.RowDecision.ForAim(steer.Aim, Project)));
+    private void Accept(AgentRequest steer) => steering.Add(new(steer, AimedChange(steer.Aim, Project)));
 
     /// <summary>Drops the accepted steers that never went out, because their turn's preflight failed or the turn was stopped,
     /// and quotes them once. They never go out with a later turn (#114 X1).</summary>
@@ -280,12 +275,6 @@ public sealed partial class AgentChatSession
             suspended = null;
             run.Turn = current with { State = AgentTurnState.Running };
             Project = Project with { AgentThread = thread with { Turns = [.. thread.Turns.SkipLast(1), run.Turn] } };
-            string[] notes = [AgentTurns.RevisionNotApplied, AgentTurns.UpdateNotApplied];
-            publication = new(current.Id)
-            {
-                Baselines = AgentTurns.RowDecision.Rows(run.Turn),
-                Notes = (current.Check?.Lines ?? []).Where(notes.Contains).ToArray(),
-            };
             await ExecuteAsync(run, ct);
         }
         finally { active = false; }
@@ -334,10 +323,9 @@ public sealed partial class AgentChatSession
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
-                // A steer that waited here keeps the baseline it took when it was accepted (#114 V3).
-                var aimBaseline = next.Steer is { } steer ? steer.Baseline : AgentTurns.RowDecision.ForAim(request.Aim, Project);
-                publication = new(turn.Id);
-                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)) { AimBaseline = aimBaseline }, ct);
+                // A steer that waited here keeps the row it took when it was accepted (#114 V3).
+                var aimedChange = next.Steer is { } steer ? steer.Row : AimedChange(request.Aim, Project);
+                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)) { AimedChange = aimedChange }, ct);
             }
         }
         finally { active = false; }
@@ -683,39 +671,18 @@ public sealed partial class AgentChatSession
     {
         var basis = candidate ?? Project;
         var thread = basis.AgentThread ?? new AgentThread(ThreadId, Mode, []);
-        var publishing = publication?.TurnId == turn.Id ? publication : null;
         if (thread.Turns.LastOrDefault() is { } current && current.Id == turn.Id)
         {
             var offers = current.Offers.ToDictionary(offer => offer.Id);
             turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
-            // The creator's choice wins (#114): a row they kept, chose or undid since this turn last saw it is written as they
-            // left it. Save runs synchronously on the session's thread, the one the creator's actions use, with no await between
-            // the compare and the write, so no creator action can land in between.
-            if (publishing is not null)
-            {
-                var published = AgentTurns.Publishing(turn, current, publishing.Baselines);
-                turn = published.Turn;
-                if (published.LeftAlone.Count > 0 && !publishing.Notes.Contains(AgentTurns.UpdateNotApplied))
-                    publishing = publishing with { Notes = [.. publishing.Notes, AgentTurns.UpdateNotApplied] };
-            }
         }
-        foreach (var note in publishing?.Notes ?? [])
-            if (turn.Check?.Lines.Contains(note) != true) turn = turn with { Check = new(false, [.. turn.Check?.Lines ?? [], note]) };
         var previous = Project;
         var checkpoint = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
         Project = checkpoint;
         var saved = appliedProposal && SaveProposal is { } saveProposal ? saveProposal(checkpoint) : checkpoint;
         if (ReferenceEquals(Project, checkpoint)) Project = saved ?? previous;
-        if (publishing is not null && saved?.AgentThread?.Turns.LastOrDefault() is { } written && written.Id == turn.Id)
-            publication = publishing with { Baselines = AgentTurns.RowDecision.Rows(written) };
         OnChange?.Invoke();
         return saved;
-    }
-
-    /// <summary>Adds a line the turn shows the creator about their choice winning, once (#114).</summary>
-    private void NoteForCreator(string note)
-    {
-        if (publication is { } current && !current.Notes.Contains(note)) publication = current with { Notes = [.. current.Notes, note] };
     }
 
     private AgentMode Mode => Project.AgentThread?.Mode ?? defaultMode;
@@ -776,7 +743,7 @@ public sealed partial class AgentChatSession
         run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
         run.Range = AgentAimBounds.ResolveRange(aim, Project);
         // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
-        run.AimBaseline = steered.Baseline;
+        run.AimedChange = steered.Row;
         if (publish) Save(run.Turn);
     }
 

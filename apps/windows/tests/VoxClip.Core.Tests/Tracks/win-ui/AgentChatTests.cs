@@ -2851,7 +2851,7 @@ public sealed class AgentChatTests
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
         var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
-        var section = replay["chooseWhileParked"]!;
+        var section = replay["parkedVersions"]!;
         var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
         var cancellation = TestContext.Current.CancellationToken;
         await session.SendAsync(new(section["request"]!.GetValue<string>(), []), cancellation);
@@ -2872,63 +2872,6 @@ public sealed class AgentChatTests
         chat.UpdateProject();
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
         Assert.Equal(AgentReviewState.Kept, Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id).State);
-        Assert.DoesNotContain(AgentTurns.UpdateNotApplied, live.AgentThread!.Turns[^1].Check?.Lines ?? []);
-    }
-
-    /// <summary>#114: a running Revise never blocks the row it aims at. The card says so in one quiet line and Keep stays
-    /// available; when the creator keeps first, the revision isn't applied and its turn says why, announced once.</summary>
-    [Fact]
-    public async Task KeepingARowWhileItIsRevisedWins()
-    {
-        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
-        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
-        var section = replay["reviseAfterKeep"]!;
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        static RawCompletion Completion(JsonNode reply, string model) => new(null, reply.DeepClone(), model, new StopKind.Complete(), null, null);
-        var initial = section["initialReplies"]![0]!;
-        var revision = section["reviseReplies"]![0]!;
-        ScriptedConnector.Reply[] script =
-        [
-            (_, model, _) => Task.FromResult(Completion(initial, model)),
-            async (_, model, token) =>
-            {
-                entered.SetResult();
-                await release.Task.WaitAsync(token);
-                return Completion(revision, model);
-            },
-        ];
-        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(script), "fixture");
-        var cancellation = TestContext.Current.CancellationToken;
-        await session.SendAsync(new(section["initialRequest"]!.GetValue<string>(), []), cancellation);
-        var live = session.Project;
-        var chat = new AgentChatViewModel(() => live, (next, _) => { live = next; return true; });
-        chat.AttachSession(session);
-        var said = new List<string>();
-        chat.Announced += (_, announcement) => said.Add(announcement.Text);
-        var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
-        var revising = session.SendAsync(new(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(row.Entry.Turn.Id, row.Change.Id)),
-            cancellation);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-        try
-        {
-            chat.UpdateProject();
-            var aimed = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
-            Assert.Equal(AgentChatViewModel.RevisingNote, AgentChatViewModel.RevisingNoteFor(aimed));
-            Assert.Null(chat.KeepCardReason(aimed));
-            Assert.Null(chat.UndoAction(aimed.Entry.Turn.Id, aimed.Change.Id).Reason);
-            chat.OpenReviewRow(aimed);
-            chat.KeepChangeCard(aimed);
-        }
-        finally { release.TrySetResult(); }
-        await revising.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-        chat.UpdateProject();
-
-        var kept = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
-        Assert.Equal(AgentReviewState.Kept, kept.State);
-        Assert.Null(kept.Change.Alternates);
-        Assert.Single(live.AgentThread!.Turns[^1].Check?.Lines ?? [], line => line == AgentTurns.RevisionNotApplied);
-        Assert.Single(said, text => text == AgentTurns.RevisionNotApplied);
     }
 
     /// <summary>A row with two versions whose Revise turn is parked on a question, its card open; the chat edits a live

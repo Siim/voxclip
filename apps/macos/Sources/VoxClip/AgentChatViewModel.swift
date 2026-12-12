@@ -43,8 +43,6 @@ import VoxClipMedia
     var proposalFocus: ProposalFocus?
     var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
     var showingAlternateID: String?
-    /// The notes turns showed when the creator's choice won at their publish, already announced (#114).
-    private var announcedNotes: Set<String> = []
     var reviewDoneOpen = false
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
@@ -947,7 +945,6 @@ import VoxClipMedia
                 self?.notice = notSent
                 self?.editor.announce(notSent)
             }
-            announcedNotes = creatorNotes()
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")
@@ -960,7 +957,6 @@ import VoxClipMedia
                 self.refreshActivity()
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")
-                self.announceCreatorNotes()
                 if case .running = session.status {} else { self.refreshLearnings() }
                 if let turn = self.turns.last {
                     self.announceProgress(turn, from: previousStatus)
@@ -977,21 +973,6 @@ import VoxClipMedia
             sessionKey = key
             return session
         } catch { notice = error.localizedDescription; return nil }
-    }
-
-    /// Each note a turn shows on its row because the creator's choice won at its publish, keyed by turn (#114).
-    private func creatorNotes() -> Set<String> {
-        let notes = [AgentTurns.revisionNotApplied, AgentTurns.updateNotApplied]
-        return Set(turns.flatMap { turn in (turn.check?.lines ?? []).filter(notes.contains).map { "\(turn.id) \($0)" } })
-    }
-
-    /// Says each new note once; the line stays on the turn's row in the chat (#114).
-    private func announceCreatorNotes() {
-        let notes = creatorNotes()
-        for key in notes.subtracting(announcedNotes).sorted() {
-            editor.announce(String(key.drop { $0 != " " }.dropFirst()))
-        }
-        announcedNotes.formUnion(notes)
     }
 
     @discardableResult private func update(_ project: Project, name: String) -> Project? {

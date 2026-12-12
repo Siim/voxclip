@@ -973,7 +973,6 @@
     "keep": "A",
     "expectedStartWordId": "w1",
     "expectedRefusal": "stale: the aimed change was kept or undone while this turn ran. Nothing changed.",
-    "expectedNote": "You changed this while Claude was revising it, so the revision wasn't applied. Revise again to try once more.",
     "reviseQuestion": {
       "say": "Should it open on the takeaway or the result?",
       "calls": [],
@@ -986,186 +985,6 @@
         ]
       }
     }
-  },
-  "reviseAfterUndo": {
-    "initialRequest": "Open with the client result.",
-    "initialReplies": [
-      {
-        "say": "Opened with the client result.",
-        "calls": [
-          {
-            "tool": "propose_timeline",
-            "args": {
-              "clipId": "clip-main",
-              "label": "Hook",
-              "reason": "Open with the client result.",
-              "parts": [
-                {
-                  "startWord": 0,
-                  "endWord": 5
-                },
-                {
-                  "startWord": 6,
-                  "endWord": 11
-                }
-              ]
-            }
-          }
-        ],
-        "done": true
-      }
-    ],
-    "reviseRequest": "Open on the simple takeaway instead.",
-    "reviseReplies": [
-      {
-        "say": "Opened on the simple takeaway.",
-        "calls": [
-          {
-            "tool": "propose_timeline",
-            "args": {
-              "clipId": "clip-main",
-              "label": "Hook",
-              "reason": "Open on the takeaway.",
-              "parts": [
-                {
-                  "startWord": 18,
-                  "endWord": 23
-                },
-                {
-                  "startWord": 6,
-                  "endWord": 11
-                }
-              ]
-            }
-          }
-        ],
-        "done": true
-      }
-    ],
-    "expectedRefusal": "stale: the aimed change was kept or undone while this turn ran. Nothing changed.",
-    "expectedNote": "You changed this while Claude was revising it, so the revision wasn't applied. Revise again to try once more."
-  },
-  "keepAllDuringRevise": {
-    "initialRequest": "Add a warm music bed.",
-    "initialReplies": [
-      {
-        "say": "Added a warm music bed.",
-        "calls": [
-          {
-            "tool": "propose_timeline",
-            "args": {
-              "clipId": "clip-main",
-              "label": "Music",
-              "reason": "Warm acoustic bed.",
-              "music": {
-                "trackId": "track-warm",
-                "duckDb": -12
-              }
-            }
-          }
-        ],
-        "done": true
-      }
-    ],
-    "reviseRequest": "Use the upbeat bed instead.",
-    "reviseReplies": [
-      {
-        "say": "Switched to the upbeat bed.",
-        "calls": [
-          {
-            "tool": "propose_timeline",
-            "args": {
-              "clipId": "clip-main",
-              "reason": "Upbeat pulse bed.",
-              "music": {
-                "trackId": "track-pulse",
-                "duckDb": -12
-              },
-              "label": "Music"
-            }
-          }
-        ],
-        "done": true
-      }
-    ],
-    "expectedMusicTitle": "Warm acoustic",
-    "expectedRefusal": "stale: the aimed change was kept or undone while this turn ran. Nothing changed.",
-    "expectedNote": "You changed this while Claude was revising it, so the revision wasn't applied. Revise again to try once more."
-  },
-  "undoBothDuringTurn": {
-    "initialRequest": "Open with the client result.",
-    "initialReplies": [
-      {
-        "say": "Opened with the client result.",
-        "calls": [
-          {
-            "tool": "propose_timeline",
-            "args": {
-              "clipId": "clip-main",
-              "label": "Hook",
-              "reason": "Open with the client result.",
-              "parts": [
-                {
-                  "startWord": 0,
-                  "endWord": 5
-                },
-                {
-                  "startWord": 6,
-                  "endWord": 11
-                }
-              ]
-            }
-          }
-        ],
-        "done": true
-      }
-    ],
-    "laterRequest": "Open on the takeaway and add a warm bed.",
-    "laterReplies": [
-      {
-        "say": "Opened on the takeaway and added a warm bed.",
-        "calls": [
-          {
-            "tool": "propose_timeline",
-            "args": {
-              "clipId": "clip-main",
-              "reason": "Open with the simple takeaway.",
-              "parts": [
-                {
-                  "startWord": 18,
-                  "endWord": 23
-                },
-                {
-                  "startWord": 6,
-                  "endWord": 11
-                }
-              ],
-              "label": "Hook"
-            }
-          },
-          {
-            "tool": "propose_timeline",
-            "args": {
-              "clipId": "clip-main",
-              "label": "Music",
-              "reason": "Warm acoustic bed.",
-              "music": {
-                "trackId": "track-warm",
-                "duckDb": -12
-              }
-            }
-          }
-        ],
-        "done": false
-      },
-      {
-        "say": "Both are on the card.",
-        "calls": [],
-        "done": true
-      }
-    ],
-    "expectedMusicTitle": "Warm acoustic",
-    "expectedNote": "You decided this change while Claude was working, so Claude's later update to it wasn't applied."
   },
   "steerAfterKeep": {
     "initialRequest": "Give me two ways to open this clip.",
@@ -1259,8 +1078,7 @@
       }
     ],
     "steerRequest": "Use the upbeat bed instead.",
-    "expectedRefusal": "stale: the aimed change was kept or undone while this turn ran. Nothing changed.",
-    "expectedNote": "You changed this while Claude was revising it, so the revision wasn't applied. Revise again to try once more."
+    "expectedRefusal": "stale: the aimed change was kept or undone while this turn ran. Nothing changed."
   },
   "steerNotSent": {
     "initialRequest": "Give me two ways to open this clip.",
@@ -1351,7 +1169,7 @@
       }
     ]
   },
-  "chooseWhileParked": {
+  "parkedVersions": {
     "request": "Give me two ways to open this clip.",
     "replies": [
       {
@@ -1409,59 +1227,6 @@
     ],
     "answer": "No",
     "hookBStartWordId": "w13"
-  },
-  "chooseWhileRunning": {
-    "request": "Give me two ways to open this clip.",
-    "replies": [
-      {
-        "say": "Two hooks are on the card.",
-        "calls": [
-          {
-            "tool": "propose_timeline",
-            "args": {
-              "clipId": "clip-main",
-              "label": "Hook",
-              "reason": "Open with the client result.",
-              "parts": [
-                {
-                  "startWord": 0,
-                  "endWord": 5
-                },
-                {
-                  "startWord": 6,
-                  "endWord": 11
-                }
-              ],
-              "alternates": [
-                {
-                  "clipId": "clip-main",
-                  "reason": "Open with the partner twist.",
-                  "parts": [
-                    {
-                      "startWord": 12,
-                      "endWord": 17
-                    },
-                    {
-                      "startWord": 6,
-                      "endWord": 11
-                    }
-                  ]
-                }
-              ]
-            }
-          }
-        ],
-        "done": false
-      },
-      {
-        "say": "Both hooks are on the card.",
-        "calls": [],
-        "done": true
-      }
-    ],
-    "choose": "B",
-    "hookBStartWordId": "w13",
-    "expectedNote": "You decided this change while Claude was working, so Claude's later update to it wasn't applied."
   },
   "claudeReviseKeepsOneRow": {
     "initialRequest": "Open on the result and drop the filler.",

@@ -2624,54 +2624,6 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("No")
         #expect(chat.status == .finished)
         #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.change == kept.change)
-        #expect(chat.turns.last?.check?.lines.contains(AgentTurns.updateNotApplied) != true)
-    }
-
-    /// #114: a running Revise never blocks the row it aims at. The card says so in one quiet line and Keep stays available;
-    /// when the creator keeps first, the revision isn't applied and its turn says why once.
-    @Test func keepingARowWhileItIsRevisedWins() async throws {
-        let args = try twoOpenings()
-        let (entered, started) = AsyncStream<Void>.makeStream()
-        let (released, release) = AsyncStream<Void>.makeStream()
-        let versions: JSONValue = .object(["say": .string("Two openings are on the card."), "done": .bool(true),
-                                           "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])])])
-        guard case .object(var fields) = args else { Issue.record("Expected the versions' arguments"); return }
-        fields["alternates"] = nil
-        let revision: JSONValue = .object(fields)
-        let revised: JSONValue = .object(["say": .string("Tightened the opening."), "done": .bool(true),
-                                          "calls": .array([.object(["tool": .string("propose_timeline"), "args": revision])])])
-        let connector = ScriptedConnector(script: [
-            { _, model in RawCompletion(object: versions, model: model, stop: .complete) },
-            { _, model in
-                started.yield(())
-                for await _ in released { break }
-                return RawCompletion(object: revised, model: model, stop: .complete)
-            },
-        ])
-        let editor = try open(connector)
-        defer { editor.close() }
-        let chat = editor.agentChat
-        await chat.send("Give me two ways to open this clip.")
-        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
-        chat.openReviewRow(row)
-        chat.reviseChangeCard(row)
-        let revising = Task { await chat.send("Make the opening tighter.") }
-        for await _ in entered { break }
-        let aimed = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
-        #expect(aimed.displayState == .revising)
-        #expect(chat.keepCardReason(aimed) == nil)
-        #expect(chat.undoReason(aimed.turnID, change: aimed.change.id) == nil)
-        chat.keepChangeCard(aimed)
-        release.yield(())
-        await revising.value
-
-        let kept = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
-        #expect(kept.state == .kept)
-        #expect(kept.change.alternates == nil)
-        #expect(chat.turns.last?.check?.lines.filter { $0 == AgentTurns.revisionNotApplied }.count == 1)
-        #if DEBUG
-        #expect(editor.announcements.filter { $0 == AgentTurns.revisionNotApplied }.count == 1)
-        #endif
     }
 
     /// A row with two versions, opened on its card, whose Revise turn is parked on a question.
