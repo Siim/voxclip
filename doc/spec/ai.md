@@ -360,7 +360,7 @@ Your previous reply was not valid JSON for the required schema ({reason}). Reply
 
 Mac v2 uses one inline confirmation row under the clip bar, pushing the transcript down (v5 f22–f22d). Settings → Test uses the same row inside Settings. No editor sheet presents connector consent or an API-key send. Windows Rewrite uses an inline first-use / per-send row inside its right-panel job, with the same event-time Return guard. Its other shell and Find clips confirmation routes still need their separate v2 hookup; see `doc/windows-v2-workflows.md` for that ownership boundary. A remote local-server Rewrite names and pins its server and asks for privacy approval for the session; it never claims the text stays on this PC.
 
-Readiness is checked when the user starts an action, before consent. Detection is not a request: the catalogue version/help/sign-in commands and a key-presence check may run then. Unknown CLI sign-in methods neither send nor ask. Local models on this computer and Apple on-device need no privacy consent; a local server on another computer names its host and asks once. Ollama and LM Studio are keyless local servers: agent chat preflight and the HTTP send gate share one test for them, so a chat send to a ready local model never needs API-key approval, whatever its host or send flags. The host consent above still applies.
+Readiness is checked when the user starts an action, before consent. Detection is not a request: the catalogue version/help/sign-in commands and a key-presence check may run then. Unknown CLI sign-in methods neither send nor ask. Local models on this computer and Apple on-device need no privacy consent; a local server on another computer names its host and asks once.
 
 For a cloud connector, store `llm.cloudConsent.<connectorId> = true` only after the user approves its first request. One approval covers Find clips, Rewrite, Tighten, Hook, Ask and Settings → Test for that connector. Cancel stores no new consent and sends nothing. A plan-signed-in CLI asks once; later free sends start at once.
 
@@ -1114,6 +1114,8 @@ The model is stored **per connector**, so switching connector never keeps anothe
 A non-loopback base URL for Ollama or LM Studio is allowed. The Settings row then shows "Transcripts are sent to {host}". The URL must be `http` or `https`.
 
 On macOS, non-loopback Ollama and LM Studio servers require the same first-use request consent as cloud connectors. The consent and Find clips footnote name the receiving host, not an API key. Changing the host clears that connector's consent; changing only its port or path does not. Loopback means `localhost`, `127.0.0.0/8`, or `::1`. An unreadable host never qualifies as loopback.
+
+Ollama and LM Studio are keyless local servers. Agent chat preflight and the HTTP send gate share one test for them, so a chat send to a ready local model never asks for API-key approval, whatever its send flags. A non-loopback host still gets the request consent above.
 
 ---
 
