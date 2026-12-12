@@ -947,9 +947,14 @@ import Foundation
             approvalStoppedRuns.removeAll { $0 === live }
             refuse(live.run.turn.request, reason: Self.staleResumeReason)
             refreshStatusAndNotify()
+            // A Continue that admitted a binding and then found nothing to start leaves no pin behind (#112).
+            finishIdleIfNeeded()
             return
         }
-        if case .question = status, answer == nil { return }
+        if case .question = status, answer == nil {
+            finishIdleIfNeeded()
+            return
+        }
         resumableRun = nil
         approvalStoppedRuns.removeAll { $0 === live }
         live.run.turn = current

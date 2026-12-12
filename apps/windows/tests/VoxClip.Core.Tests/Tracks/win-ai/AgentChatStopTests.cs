@@ -172,6 +172,135 @@ public sealed class AgentChatStopTests
     }
 
     [Fact]
+    public async Task AStopAtAcceptanceSavesTheHeldRequestAndReleasesThePin()
+    {
+        var a = new ScriptedConnector([Done()]);
+        var (project, clip1) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation, onAccepted: session.Stop).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Empty(a.Requests);
+        // Held behind Run on, the request is saved, and nothing stays pinned (#112).
+        Assert.False(session.IsBusy);
+        Assert.Null(session.Binding);
+        Assert.Contains(session.Project.AgentThread!.Turns, turn => turn.State == AgentTurnState.Queued && turn.Request.Text == "Tighten clip one");
+        var reopened = new AgentChatSession(session.Project, FixtureLoader.SharedRoot, a, "fixture");
+        Assert.True(reopened.NeedsResume);
+        Assert.Equal(["Tighten clip one"], reopened.QueuedRequests.Select(item => item.Request.Text));
+    }
+
+    [Fact]
+    public async Task AFaultInAStoppedCheckStillSettlesTheChatIdle()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector([Done()])
+        {
+            // The model list arrives, Stop lands, and then an unexpected value in it throws (#112).
+            StatusProbe = async (_, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+                throw new InvalidOperationException("The model list had a malformed id.");
+            },
+        };
+        var (project, clip1) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        var sending = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await entered.Task.WaitAsync(Bound, Cancellation);
+        session.Stop();
+        release.TrySetResult();
+        await sending.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.False(session.IsBusy);
+        Assert.False(session.IsRunning);
+        Assert.Null(session.Binding);
+        Assert.Empty(a.Requests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStopInTheLastGapBeforeAnAnswerStartsEndsTheQuestionAndHandsTheAnswerBack(bool checkPasses)
+    {
+        var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector([Asking(), Done()])
+        {
+            StatusProbe = async (count, _) =>
+            {
+                if (count == 1) return new ConnectorStatus.Ready();
+                // The answer's check is done only once another clip's save holds the commit gate.
+                probing.TrySetResult();
+                await held.Task;
+                return checkPasses ? new ConnectorStatus.Ready() : new ConnectorStatus.Unavailable("Claude Code isn't running.");
+            },
+        };
+        var (project, clip1) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        Assert.Null(await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation));
+        var question = Assert.Single(session.OpenQuestions);
+        var commitGate = typeof(AgentChatSession).GetField("commitGate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(session)!;
+        using var release = new ManualResetEventSlim(false);
+        var answering = session.AnswerAsync(question.TurnId, Ask("Crisp", clip1), Cancellation);
+        await probing.Task.WaitAsync(Bound, Cancellation);
+        var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = Task.Factory.StartNew(() =>
+        {
+            lock (commitGate)
+            {
+                holding.TrySetResult();
+                release.Wait(Bound);
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            await holding.Task.WaitAsync(Bound, Cancellation);
+            held.TrySetResult();
+            // The check is done and its start waits for the commit gate: Stop lands in that last gap (#112).
+            await Task.Delay(100, Cancellation);
+            session.Stop();
+        }
+        finally { release.Set(); }
+        await holder.WaitAsync(Bound, Cancellation);
+        await answering.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Empty(session.OpenQuestions);
+        Assert.False(session.IsBusy);
+        Assert.Contains(session.TakeRefusedRequests(), item => item.Request.Text == "Crisp" && item.Reason == AgentChatSession.StoppedBeforeSentReason);
+        Assert.NotEqual(AgentTurnState.Running, session.Project.AgentThread!.Turns.Single(turn => turn.Id == question.TurnId).State);
+        Assert.Single(a.Requests);
+    }
+
+    [Fact]
+    public async Task AStopWhileAQuestionIsBeingSavedEndsItAndLeavesTheChatIdle()
+    {
+        var replied = 0;
+        var stops = 0;
+        var a = new ScriptedConnector([(_, model, _) =>
+        {
+            Volatile.Write(ref replied, 1);
+            return Task.FromResult(Completion(Asking(), model));
+        }]);
+        var (project, clip1) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        // The composer's Stop lands from the save that records the question, before the run registers it (#112).
+        session.OnChange = () =>
+        {
+            if (Volatile.Read(ref replied) == 1 && session.Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } row &&
+                row.Summary.Contains("Which tone?", StringComparison.Ordinal) && Interlocked.Exchange(ref stops, 1) == 0)
+                session.Stop();
+        };
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(1, stops);
+        Assert.Empty(session.OpenQuestions);
+        Assert.False(session.IsBusy);
+        Assert.Null(session.Binding);
+        Assert.NotEqual(AgentTurnState.Running, session.Project.AgentThread!.Turns[^1].State);
+    }
+
+    [Fact]
     public async Task AStopDuringAStepCheckNeverWaitsForApproval()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

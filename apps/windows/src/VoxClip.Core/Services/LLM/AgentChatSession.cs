@@ -308,6 +308,27 @@ public sealed partial class AgentChatSession : IDisposable
 
     /// <summary>Ends a turn paused on its question: it stops, keeps its transcript, and frees its slot for the next
     /// request. Returns what starts in its place.</summary>
+    /// <summary>The one settle for a request that ends stopped or cancelled, wherever that lands (#112): after its check,
+    /// at the start locks or while its check waited. A stopped answer ends its question and hands the answer and steers back,
+    /// never reopening it. Anything else stops: its saved queued row goes (<paramref name="removedTurnId"/>) and nothing is
+    /// kept to run. Returns what starts in its place.</summary>
+    private IReadOnlyList<AgentChatScheduler.Entry> SettleStoppedLocked(string id, out string? removedTurnId)
+    {
+        removedTurnId = null;
+        cancelledRequestIds.Remove(id);
+        preflightStoppingIds.Remove(id);
+        entryCancellations.Remove(id);
+        if (resumingRuns.TryGetValue(id, out var answering) && answering.AnsweredQuestion is not null)
+            return EndAnsweringLocked(answering, id);
+        IReadOnlyList<AgentChatScheduler.Entry> next = [];
+        if (approvalNeeded is null && !awaitingResume) next = scheduler.Stop(id);
+        else scheduler.StopWithoutScheduling(id);
+        if (pendingRequests.Remove(id, out var pending)) removedTurnId = pending.TurnId;
+        resumingRuns.Remove(id);
+        ClearApprovalIfIdleLocked();
+        return next;
+    }
+
     private IReadOnlyList<AgentChatScheduler.Entry> StopPausedLocked(LiveRun paused)
     {
         pausedRuns.Remove(paused.Run.RequestId);
@@ -669,24 +690,55 @@ public sealed partial class AgentChatSession : IDisposable
     public void Stop()
     {
         string[] questions;
+        List<string> requeued = [];
         lock (gate)
         {
             if (!IsBusyLocked) return;
             // Promoted but not launched yet: it goes back to the queue like any follower.
             foreach (var entry in scheduler.Running.ToArray())
                 if (!IsEntryRunningLocked(entry.Id) && !entryCancellations.ContainsKey(entry.Id) && !resumingRuns.ContainsKey(entry.Id))
+                {
                     scheduler.RequeueFront(entry.Id);
+                    requeued.Add(entry.Id);
+                }
             // A held resume is dropped: its turn stays an ordinary stopped row.
             foreach (var entry in scheduler.Queued.ToArray())
                 if (entry.IsResume && resumingRuns.TryGetValue(entry.Id, out var held) && held.AnsweredQuestion is null &&
                     scheduler.RemoveQueuedWithoutScheduling(entry.Id))
                     resumingRuns.Remove(entry.Id);
             if (scheduler.Queued.Count > 0) awaitingResume = true;
+            // Marked in the same section as the snapshot, so no run can open a question between them (#112).
+            foreach (var live in activeRuns.Values) live.Stopping = true;
             questions = pausedRuns.Values.Select(item => item.Run.Turn.Id).ToArray();
         }
         StopInternal(cancelActiveStepTokens: false);
         foreach (var turnId in questions) Stop(turnId);
+        // A request Stop held as it was accepted is saved behind Run on, or handed back when the chat can't hold it: never
+        // kept only in memory (#112).
+        var saved = false;
+        if (requeued.Count > 0)
+        {
+            lock (commitGate)
+            lock (gate)
+            {
+                foreach (var id in requeued)
+                {
+                    if (!pendingRequests.TryGetValue(id, out var pending) || pending.TurnId is not null || scheduler.Queued.All(item => item.Id != id))
+                        continue;
+                    if (PersistQueuedLocked(id)) saved = true;
+                    else
+                    {
+                        scheduler.RemoveQueuedWithoutScheduling(id);
+                        pendingRequests.Remove(id);
+                        RefuseLocked(pending.Request, ChatFullReason);
+                    }
+                }
+                if (scheduler.Queued.Count == 0) awaitingResume = false;
+            }
+        }
+        if (saved) OnChange?.Invoke();
         RefreshStatusAndNotify();
+        FinishIdleIfNeeded();
     }
 
     public void Dispose() => Close();
@@ -964,7 +1016,12 @@ public sealed partial class AgentChatSession : IDisposable
                 }
             }
         }
-        if (refreshOnly) RefreshStatusAndNotify();
+        if (refreshOnly)
+        {
+            RefreshStatusAndNotify();
+            // A Continue that admitted a binding and then found nothing to start leaves no pin behind (#112).
+            FinishIdleIfNeeded();
+        }
         else if (pausedTurnId is not null && answer is not null) await AnswerAsync(pausedTurnId, answer, ct);
         else if (resumable is not null)
         {
@@ -1272,12 +1329,17 @@ public sealed partial class AgentChatSession : IDisposable
                     if (BeforeStartAsync is { } beforeStart) await beforeStart(cts.Token);
                     blocker = await PreflightAsync(cts.Token);
                 }
-                catch (OperationCanceledException) { blocker = null; cancelledDuringPreflight = true; }
-                catch (LlmException error) when (error.Error.Kind == LlmErrorKind.Cancelled) { blocker = null; cancelledDuringPreflight = true; }
-                // Any other failure of the check ends like a failed check, so nothing is left checking (#112).
-                catch (Exception) when (!cts.IsCancellationRequested)
+                // Every failure of the check settles (#112): one after Stop or cancellation, whatever it is, counts as Stop;
+                // any other ends like a failed check, so nothing is left checking.
+                catch (Exception error)
                 {
-                    blocker = new SessionStatus.Unavailable(new ConnectorStatus.Unavailable(UncheckedConnectorReason));
+                    if (cts.IsCancellationRequested || error is OperationCanceledException ||
+                        error is LlmException { Error.Kind: LlmErrorKind.Cancelled })
+                    {
+                        blocker = null;
+                        cancelledDuringPreflight = true;
+                    }
+                    else blocker = new SessionStatus.Unavailable(new ConnectorStatus.Unavailable(UncheckedConnectorReason));
                 }
             }
 
@@ -1294,24 +1356,7 @@ public sealed partial class AgentChatSession : IDisposable
                 IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
                 lock (commitGate)
                 lock (gate)
-                {
-                    if (resumingRuns.TryGetValue(entry.Id, out var answering) && answering.AnsweredQuestion is not null)
-                    {
-                        // Stopped during the answer's check (#112): the question ends and the answer comes back.
-                        nextEntries = EndAnsweringLocked(answering, entry.Id);
-                    }
-                    else
-                    {
-                        if (approvalNeeded is null && !awaitingResume)
-                            nextEntries = scheduler.Stop(entry.Id);
-                        else
-                            scheduler.StopWithoutScheduling(entry.Id);
-                        if (pendingRequests.Remove(entry.Id, out var pending)) removedTurnId = pending.TurnId;
-                        resumingRuns.Remove(entry.Id);
-                        ClearApprovalIfIdleLocked();
-                    }
-                    entryCancellations.Remove(entry.Id);
-                }
+                    nextEntries = SettleStoppedLocked(entry.Id, out removedTurnId);
                 if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
                 SetPreflightStatus(new SessionStatus.Stopped());
                 if (nextEntries.Count > 0)
@@ -1340,26 +1385,16 @@ public sealed partial class AgentChatSession : IDisposable
                 lock (commitGate)
                 lock (gate)
                 {
-                    if (blocker is SessionStatus.ApprovalRequired approval)
+                    if (cancelledRequestIds.Contains(entry.Id) || cts.IsCancellationRequested)
                     {
-                        if (cancelledRequestIds.Remove(entry.Id) || cts.IsCancellationRequested)
-                        {
-                            // Stopped while it waited for this gate: never save it for approval or keep it to resume.
-                            if (resumingRuns.TryGetValue(entry.Id, out var answering) && answering.AnsweredQuestion is not null)
-                                nextEntries = EndAnsweringLocked(answering, entry.Id);
-                            else
-                            {
-                                if (approvalNeeded is null && !awaitingResume)
-                                    nextEntries = scheduler.Stop(entry.Id);
-                                else
-                                    scheduler.StopWithoutScheduling(entry.Id);
-                                if (pendingRequests.Remove(entry.Id, out var cancelled)) removedTurnId = cancelled.TurnId;
-                                resumingRuns.Remove(entry.Id);
-                                ClearApprovalIfIdleLocked();
-                            }
-                            shown = new SessionStatus.Stopped();
-                        }
-                        else if (KeyApprovedLocked)
+                        // Stopped while it waited for this gate, whatever its check found (#112): never save it for approval,
+                        // keep it to resume or reopen its question.
+                        nextEntries = SettleStoppedLocked(entry.Id, out removedTurnId);
+                        shown = new SessionStatus.Stopped();
+                    }
+                    else if (blocker is SessionStatus.ApprovalRequired approval)
+                    {
+                        if (KeyApprovedLocked)
                         {
                             // Allow landed while this check waited for the commit gate: it runs without asking.
                             approvedMeanwhile = true;
@@ -1423,17 +1458,11 @@ public sealed partial class AgentChatSession : IDisposable
             lock (commitGate)
             lock (gate)
             {
-                if (cancelledRequestIds.Remove(entry.Id) || cts.IsCancellationRequested)
+                if (cancelledRequestIds.Contains(entry.Id) || cts.IsCancellationRequested)
                 {
-                    // Stopped between its check and its run: never start it.
+                    // Stopped between its check and its run: never start it. A stopped answer ends its question (#112).
                     refusedAtStart = true;
-                    if (approvalNeeded is null && !awaitingResume)
-                        fallbackNext = scheduler.Stop(entry.Id);
-                    else
-                        scheduler.StopWithoutScheduling(entry.Id);
-                    if (pendingRequests.Remove(entry.Id, out var refused)) refusedTurnId = refused.TurnId;
-                    resumingRuns.Remove(entry.Id);
-                    entryCancellations.Remove(entry.Id);
+                    fallbackNext = SettleStoppedLocked(entry.Id, out refusedTurnId);
                 }
                 else if (approvalNeeded is { } held && !KeyApprovedLocked)
                 {
@@ -1840,7 +1869,15 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                 }
 
-                if (pausedOnQuestion is not null)
+                if (pausedOnQuestion is not null && live.Stopping)
+                {
+                    // Stopped while its question was being saved (#112): the question ends with the turn, as Stop ends an
+                    // open one, and anything steered meanwhile comes back.
+                    live.WaitsForApproval = false;
+                    nextEntries = StopPausedLocked(live);
+                    shouldLaunchNext = nextEntries.Count > 0 && approvalNeeded is null;
+                }
+                else if (pausedOnQuestion is not null)
                 {
                     live.PendingQuestion = pausedOnQuestion;
                     pausedRuns[live.Run.RequestId] = live;
