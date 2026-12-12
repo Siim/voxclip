@@ -730,10 +730,8 @@ import VoxClipMedia
                 syncProject()
             }
         }
-        if let refusal {
-            notice = refusal
-            editor.announce(refusal)
-        }
+        // Refused at admission: the same path as a refusal Core reports later, so the request is never lost.
+        if let refusal { showRefusal(request, reason: refusal) }
     }
 
     /// True when the composer holds nothing: no text, attachments, aim chip, skill or style kit.
@@ -742,11 +740,10 @@ import VoxClipMedia
             && chosenSkill == nil && chosenStyleKit == nil
     }
 
-    /// A request Core refused after it was sent: its reason goes on the composer line, never in a status another turn
-    /// can hide. The whole request (text, attachments, aim, skill or kit) comes back only into an empty composer;
-    /// otherwise the notice quotes its text so the creator can copy it, and the two drafts are never mixed.
-    private func showRefusal(_ refused: AgentChatSession.RefusedRequest) {
-        let request = refused.request
+    /// A request Core refused, at admission or after it was sent: its reason goes on the composer line, never in a status
+    /// another turn can hide. The whole request (text, attachments, aim, skill or kit) comes back only into an empty
+    /// composer; otherwise the notice quotes its text so the creator can copy it, and the two drafts are never mixed.
+    private func showRefusal(_ request: AgentTurn.Request, reason: String) {
         if composerIsEmpty {
             let generated = request.skill.map { "/\($0.name)" } ?? request.styleKit.map { "Apply @\($0.mentionName)." }
             draft = request.text == generated ? "" : request.text
@@ -756,11 +753,11 @@ import VoxClipMedia
             aim = request.aim
             chosenSkill = request.skill
             chosenStyleKit = request.styleKit
-            notice = refused.reason
+            notice = reason
         } else {
-            notice = "\(refused.reason) Your request: “\(request.text)”"
+            notice = "\(reason) Your request: “\(request.text)”"
         }
-        editor.announce(notice ?? refused.reason)
+        editor.announce(notice ?? reason)
     }
 
     func submitDraft(steer: Bool = false) async {
@@ -1049,7 +1046,7 @@ import VoxClipMedia
                 self.status = session.status
                 self.refreshActivity()
                 self.next = session.next
-                for refused in session.takeRefusedRequests() { self.showRefusal(refused) }
+                for refused in session.takeRefusedRequests() { self.showRefusal(refused.request, reason: refused.reason) }
                 let projectChanged = session.projectRevision != self.syncedSessionProjectRevision
                 if projectChanged {
                     self.syncedSessionProjectRevision = session.projectRevision

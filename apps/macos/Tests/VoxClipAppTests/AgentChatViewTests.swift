@@ -2666,7 +2666,9 @@ private struct ChatTestKeys: ProviderKeyStore {
 
     /// A chat whose 200 rows are all pending, on a CLI billed to a key: a request's preflight asks for spending approval,
     /// can't save the request to wait, and refuses it.
-    private func fullChatOnAKey(gate: ArmedGate? = nil) throws -> (EditorModel, AgentChatViewModel, ScriptedConnector) {
+    /// 200 protected rows on an API key. With `lastRowQueued`, the last is a saved queued request, so the chat opens
+    /// waiting for Resume and a new send is refused at admission, before anything is sent.
+    private func fullChatOnAKey(gate: ArmedGate? = nil, lastRowQueued: Bool = false) throws -> (EditorModel, AgentChatViewModel, ScriptedConnector) {
         let connector = ScriptedConnector(authMethod: "api_key", script: [], availability: {
             await gate?.check()
             return .ready
@@ -2678,7 +2680,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
         project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...200).map { index in
             AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
-                      connector: "claude-code", model: "default", state: .pending)
+                      connector: "claude-code", model: "default", state: lastRowQueued && index == 200 ? .queued : .pending)
         })
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
@@ -2696,6 +2698,22 @@ private struct ChatTestKeys: ProviderKeyStore {
         let aim = chat.currentAim
         await chat.submitDraft()
         try #require(await TestDeadline.until { chat.notice != nil })
+
+        #expect(chat.notice == AgentChatSession.chatFullReason)
+        #expect(chat.draft == "Tighten the open clip")
+        #expect(chat.attachments == [captions])
+        #expect(chat.aim == aim)
+        #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func anImmediateRefusalRestoresTheWholeRequestLikeALateOne() async throws {
+        let (editor, chat, connector) = try fullChatOnAKey(lastRowQueued: true)
+        defer { editor.close() }
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.draft = "Tighten the open clip"
+        chat.attachSelection([captions], adding: true)
+        let aim = chat.currentAim
+        await chat.submitDraft()
 
         #expect(chat.notice == AgentChatSession.chatFullReason)
         #expect(chat.draft == "Tighten the open clip")
@@ -2758,7 +2776,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
         await chat.send("Follow-up on Clip 1")
 
-        #expect(chat.notice == "This chat is full. Start a new chat or remove queued requests.")
+        // The aim chip is still in the composer, so the request isn't restored into it: the notice quotes it instead.
+        #expect(chat.notice == "This chat is full. Start a new chat or remove queued requests. Your request: “Follow-up on Clip 1”")
         #expect(chat.queuedBubbles.isEmpty)
         release.open()
         await running.value
