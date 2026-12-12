@@ -185,9 +185,11 @@ public sealed partial class AgentChatView
         for (var index = 0; index < question.Answers.Count; index++)
         {
             var answer = question.Answers[index];
-            panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.SendReason, () => _ = send(new(answer, []), false)));
+            // An answer is an ordinary request; the card answers only while its turn is the latest (#114 R2, round 8).
+            panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.QuestionReason, () =>
+            {
+                if (model.QuestionReason is null) _ = send(new(answer, []), false);
+            }));
         }
-        // Stop ends the parked turn and keeps its transcript, so the changes waiting on it can be decided (#114 X3).
-        panel.Children.Add(ActionRow("Stop", null, model.StopQuestion, actionId: inbox ? "Chat.Inbox.QuestionStop" : "Chat.QuestionStop"));
     }
 }

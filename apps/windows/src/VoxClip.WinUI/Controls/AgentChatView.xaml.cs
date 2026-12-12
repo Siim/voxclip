@@ -67,7 +67,10 @@ public sealed partial class AgentChatView : UserControl
         List<object> next = [.. model.Turns];
         if (next.Count == 0 && model.Notice is null)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
-        if (model.Question is { } question) next.Add(question);
+        // The question a turn ended with sits under that turn. It stays in the transcript and answers only while its turn is
+        // the latest and nothing runs (#114 round 8).
+        if (model.Asked is { } asked && next.FindIndex(item => item is AgentChatTurnRow row && row.Turn.Id == asked.TurnId) is var at and >= 0)
+            next.Insert(at + 1, asked.Question);
         if (model.Notice is { } notice) next.Add(notice);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;

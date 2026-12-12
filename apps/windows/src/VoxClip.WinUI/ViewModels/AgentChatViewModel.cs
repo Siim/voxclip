@@ -92,6 +92,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private Project? presentedProject;
     private AgentRequest? lastRequest;
     private AgentChatNotice? localNotice;
+    /// <summary>The session's last quote of steers that never went out (#114 X1, R14).</summary>
+    private AgentChatNotice? quoted;
     private string? aimResetNotice;
     private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
     private bool buying;
@@ -219,28 +221,30 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         else if (RunWorkspaceJob is { } run) await run(workspace);
     }
     internal AgentChatNotice? Notice { get; private set; }
-    internal AgentChatSession.Question? Question => (session?.Status as Status.Waiting)?.Question;
+    /// <summary>The question the latest question turn asked. Its card sits under that turn, and a session built for another
+    /// connector or model takes it over, so the answer still carries it (#114 round 8).</summary>
+    internal AgentChatSession.AskedQuestion? Asked { get; private set; }
+    /// <summary>The question waiting for the creator: its turn is the thread's latest and nothing runs (#114 round 8).</summary>
+    internal AgentChatSession.Question? Question =>
+        Asked is { } asked && !TurnCanPublish && project().AgentThread?.Turns.LastOrDefault()?.Id == asked.TurnId ? asked.Question : null;
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
-    internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;
-    /// <summary>A turn can still publish: it is running or being checked before it starts, including an answer's Resume.
-    /// Every decision on the project (Keep, Undo, choosing a version, effects, offers, settings, clips) waits for it. A turn
-    /// paused on a question blocks nothing: its answer checks once that the project still matches and starts again if it
-    /// doesn't (#114 round 6).</summary>
+    internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null;
+    /// <summary>A turn can still publish: it is running or being checked before it starts. Every decision on the project
+    /// (Keep, Undo, choosing a version, effects, offers, settings, clips) waits for it. A question ends its turn, so it
+    /// blocks nothing (#114 round 8).</summary>
     internal bool TurnCanPublish => IsRunning || dispatching && Approval is null;
 
     /// <summary>Why a decision waits for a running or checked turn (#114): “Stop the running turn to …”. Null when no turn can
     /// publish.</summary>
     internal string? PublishReason(string action) => TurnCanPublish ? $"Stop the running turn to {action}." : null;
 
-    /// <summary>Ends a turn paused on a question while the project can still save it: before closing or switching the project,
-    /// closing the window or restarting. Its transcript stays and the steers that waited for it are quoted (#114 Z6).</summary>
-    internal void StopPausedTurn()
-    {
-        if (session?.PausedTurnId is not null && !dispatching) session.Stop();
-    }
+    /// <summary>Why the question card can't answer now. It answers only while its turn is the thread's latest and nothing runs
+    /// or is checked, so a second answer can't go out (#114 R2, round 8).</summary>
+    internal string? QuestionReason => SendReason ?? (TurnCanPublish ? "Claude is working on a later request."
+        : Question is null ? "A later request came after this question." : null);
 
-    /// <summary>The turn the session still runs or waits on; a restored snapshot keeps only it running (#114 round 7).</summary>
+    /// <summary>The turn the session still runs; a restored snapshot keeps only it running (#114 round 7).</summary>
     internal string? LiveTurnId => session?.LiveTurnId;
     internal string? EditReason => editReason() ?? PublishReason("change this proposal");
     internal string? SendReason => sendReason() ?? (session?.Status switch
@@ -262,6 +266,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.Notice = null;
         }
         session = next;
+        // A session built for another connector or model takes the question over; one that asked its own keeps it (#114 round 8).
+        if (next.Asked is null) next.Adopt(Asked);
+        else Asked = next.Asked;
         session.UpdateProject(project());
         session.SaveProposal = saveProposal;
         session.Learnings = Learnings?.Store;
@@ -303,11 +310,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     }
 
     /// <summary>Steers that never went out were dropped; the composer quotes them and says so once (#114 X1).</summary>
-    /// <summary>Shows and announces the session's notice once: steers that weren't sent, or an answer that started again
-    /// (#114 X1, round 6).</summary>
     private void ShowNotice(string notice)
     {
-        localNotice = new(notice);
+        localNotice = quoted = new(notice);
         Announced?.Invoke(this, new(notice, "chat.message"));
         Refresh();
     }
@@ -315,6 +320,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void SessionChanged()
     {
         if (session is not { } current) return;
+        Asked = current.Asked;
         var next = current.Project;
         if (next.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && turn.Id != lastObservedTurn)
         {
@@ -566,24 +572,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             return steer ? current.SteerAsync(request, ct) : SendRequest();
         }
         lastRequest = request;
-        var answering = !steer && !startsNewTurn && request.Skill is null && request.StyleKit is null && current.PausedTurnId is not null;
-        return answering ? KeepAnswerBehindApprovalAsync(DispatchAsync(SendRequest), current, request.Text) : DispatchAsync(SendRequest);
-    }
-
-    /// <summary>An answer that met an approval, because the billing changed while the question waited, stays in the field, so
-    /// answering again after Allow sends it (#114 R6).</summary>
-    private async Task KeepAnswerBehindApprovalAsync(Task dispatch, AgentChatSession current, string text)
-    {
-        await dispatch;
-        if (current.Status is not Status.ApprovalRequired || current.PausedTurnId is null || !string.IsNullOrEmpty(Draft)) return;
-        Draft = text;
-        Refresh();
+        return DispatchAsync(SendRequest);
     }
 
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request
         ? DispatchAsync(() => active.SendAsync(request, ct)) : Task.CompletedTask;
     internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
-        ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
+        ? DispatchAsync(() => active.ResumeAsync(ct)) : Task.CompletedTask;
     internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
         session is { } active ? DispatchAsync(() => active.RespondAsync(approval, allow, ct)) : Task.CompletedTask;
 

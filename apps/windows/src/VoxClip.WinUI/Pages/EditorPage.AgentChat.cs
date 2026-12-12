@@ -150,7 +150,7 @@ public sealed partial class EditorPage
     private string? ChatSendReason()
     {
         if (ViewModel.IsReadOnly) return "This project opened read-only, so the chat can't change it. Save a copy to edit.";
-        if (agentChat?.IsRunning == true || agentChat?.Question is not null) return null;
+        if (agentChat?.IsRunning == true) return null;
         if (App.Services.SharedRoot is null) return "VoxClip is missing some of its files. Reinstall VoxClip. Your edits are safe.";
         if (ChatSelection.Length == 0) return $"Choose an AI in {SettingsSections.ProviderSettingsPath} to chat. Start from a recording, the panels and Export work without one.";
         if (ChatConnectorReason() is { } unavailable) return unavailable;
@@ -238,18 +238,16 @@ public sealed partial class EditorPage
         if (sendingChat) return chat.IsRunning ? chat.SendAsync(request, steer, lifetime.Token, startsNewTurn, onAccepted) : Task.CompletedTask;
         return RunChatAsync((current, ct) =>
         {
-            if (current.Question is null)
+            // An answer is an ordinary send: it goes to the connector and model selected now (#114 round 8).
+            if (App.Services.SharedRoot is not { } root || ChatProvider is not { } provider || !SupportsChat(provider)) return Task.CompletedTask;
+            var model = ChatModel(provider);
+            var key = ChatProviderKey(provider);
+            if (current.Session is null || agentChatProvider != key)
             {
-                if (App.Services.SharedRoot is not { } root || ChatProvider is not { } provider || !SupportsChat(provider)) return Task.CompletedTask;
-                var model = ChatModel(provider);
-                var key = ChatProviderKey(provider);
-                if (current.Session is null || agentChatProvider != key)
-                {
-                    (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
-                    current.AttachSession(current.NewSession(ViewModel.Project, root, id => App.Services.Connector(id), provider.Id, model,
-                        estimate, owner.ProjectPath, ViewModel.MakeIt.AgentWorkers, markComposer, RecaptureMark), root);
-                    agentChatProvider = key;
-                }
+                (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
+                current.AttachSession(current.NewSession(ViewModel.Project, root, id => App.Services.Connector(id), provider.Id, model,
+                    estimate, owner.ProjectPath, ViewModel.MakeIt.AgentWorkers, markComposer, RecaptureMark), root);
+                agentChatProvider = key;
             }
             UpdateChatContext(current);
             return current.SendAsync(request, steer, ct, startsNewTurn, onAccepted);
