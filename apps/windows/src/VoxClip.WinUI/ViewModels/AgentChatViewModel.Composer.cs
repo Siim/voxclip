@@ -276,13 +276,34 @@ internal sealed partial class AgentChatViewModel
     /// <summary>The connector a switch left the saved queue waiting to run on, until the creator runs it there (#112).</summary>
     private string? queueRebindConnector;
 
+    /// <summary>Quoted with what was never sent when the agent changed (#112).</summary>
+    internal const string ConnectorChangedReason = "The agent changed before this went out, so nothing was sent. Send it again.";
+    /// <summary>Announced once when a switch closes an open question; its transcript stays in the chat.</summary>
+    internal const string QuestionClosedNotice = "The agent changed, so its question was closed.";
+
+    /// <summary>The one session lookup every entry point uses (#112): send, steer, answers, Allow and Not Now, Run on and
+    /// Resume. The editor compares the current effective connector (the chat's choice, else the default from Settings) with
+    /// the session's before it returns anything, even while another clip is sending; on a mismatch it rebinds, so the action
+    /// goes to a session on the current connector, whose check reads billing, and nothing reaches the old one.</summary>
+    internal Func<AgentChatSession?>? ResolveSession { get; set; }
+
+    private AgentChatSession? CurrentSession() => ResolveSession is { } resolve ? resolve() : session;
+
     /// <summary>Another connector was chosen (#112): the old session closes at once, so nothing it holds (its queue, its
     /// approval banner or the header's Allow) can send to the connector the creator left. Its queued rows stay saved, and
     /// the queue header waits for the creator to run them on the new connector, whose check reads each request's billing
     /// before it goes out.</summary>
     internal void RebindForNewConnector(string? name)
     {
-        if (session is not null) DetachSession();
+        if (session is { } old)
+        {
+            // The old session stops and closes: a running turn stops, an open question closes with its transcript, and
+            // what it never sent is quoted here.
+            var retired = old.Retire();
+            DetachSession();
+            if (retired.ClosedQuestions > 0) Announced?.Invoke(this, new(QuestionClosedNotice, "chat.question.closed"));
+            foreach (var request in retired.Unsent) ShowRefusal(request, ConnectorChangedReason);
+        }
         if (name is null || project().AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) != true)
         {
             queueRebindConnector = null;

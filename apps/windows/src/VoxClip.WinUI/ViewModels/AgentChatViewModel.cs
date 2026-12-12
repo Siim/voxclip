@@ -584,7 +584,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null)
     {
-        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
+        if (SendReason is not null || string.IsNullOrWhiteSpace(request.Text) || CurrentSession() is not { } current) return Task.CompletedTask;
         current.ReviewLevel = ReadReviewLevel();
         request = request with { Text = request.Text.Trim() };
         Task<string?> SendRequest() => current.SendAsync(request, ct, startsNewTurn, () =>
@@ -644,7 +644,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal Task ResumeQueuedAsync(CancellationToken ct = default)
     {
-        if (SendReason is not null || session is not { } active || !active.NeedsResume) return Task.CompletedTask;
+        if (SendReason is not null || CurrentSession() is not { } active || !active.NeedsResume) return Task.CompletedTask;
         queueRebindConnector = null;
         active.ReviewLevel = ReadReviewLevel();
         localNotice = null;
@@ -754,8 +754,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal async Task AnswerQuestionWithLeaseAsync(string turnId, string answer,
         Action? onLeaseAcquired, Action? onLeaseReleased, CancellationToken ct = default)
     {
-        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(answer)) return;
+        if (SendReason is not null || string.IsNullOrWhiteSpace(answer) || CurrentSession() is not { } current) return;
         var request = new AgentRequest(answer.Trim(), [], CurrentAim);
+        if (!current.OpenQuestions.Any(paused => paused.TurnId == turnId))
+        {
+            // Its question closed when the agent changed: the answer stays here, quoted, and nothing is sent (#112).
+            ShowRefusal(request, ConnectorChangedReason);
+            return;
+        }
         // An answer skips the lease only while this chat holds it, not because another request is starting or running.
         if (HoldsChatLease)
         {
@@ -848,7 +854,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     // dispatch waiting for idle never drops it. Each start the answer launches takes the chat's lease itself.
     internal async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct)
     {
-        if (session is not { } active) return;
+        // Through the one lookup: after a connector change this approval belongs to a closed session and does nothing.
+        if (CurrentSession() is not { } active) return;
         try { await active.RespondAsync(approval, allow, ct); }
         finally { Refresh(); ReleaseChatLeaseIfIdle(); }
     }

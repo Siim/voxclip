@@ -59,6 +59,8 @@ public sealed partial class EditorPage
         chat.WriteReviewLevel = level => _ = RunAsync(() => App.Services.SetAsync("llm.reviewLevel", level.ToString().ToLowerInvariant(), lifetime.Token), "Save settings");
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
+        // Every chat action resolves its session here, so a connector changed in Settings never gets the creator's action (#112).
+        chat.ResolveSession = () => EnsureChatSession(chat) ? chat.Session : null;
         chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity,
             announcement.Queue ? AutomationNotificationProcessing.All : AutomationNotificationProcessing.MostRecent);
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
@@ -180,7 +182,6 @@ public sealed partial class EditorPage
             var switched = agentChatProvider is not null ? agentChatProvider != key : chatProbeKey is not null && chatProbeKey != key;
             if (switched)
             {
-                if (agentChatProvider is not null) chat.DetachSession();
                 chat.RebindForNewConnector(provider?.ShortName);
                 agentChatProvider = null;
             }
@@ -264,6 +265,8 @@ public sealed partial class EditorPage
         var key = ChatProviderKey(provider);
         if (current.Session is null || agentChatProvider != key)
         {
+            // The effective connector changed, here or in Settings: the old session stops and closes before anything else.
+            if (current.Session is not null) current.RebindForNewConnector(provider.ShortName);
             (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
             current.AttachSession(current.NewSession(ViewModel.Project, root, id => App.Services.Connector(id), provider.Id, model,
                 estimate, owner.ProjectPath, ViewModel.MakeIt.AgentWorkers, markComposer, RecaptureMark), root);

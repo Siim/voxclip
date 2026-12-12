@@ -1433,6 +1433,106 @@ public sealed class AgentChatTests
         Assert.Empty(connector.Requests);
     }
 
+    /// <summary>The editor's one session lookup (#112), as EditorPage wires it: a changed effective connector rebinds before
+    /// any session is returned.</summary>
+    private sealed class Lookup
+    {
+        internal string Key = "old";
+        private string attached = "";
+        internal Lookup(AgentChatViewModel chat, Func<Project> project, ILlmConnector old, ILlmConnector fresh)
+        {
+            chat.ResolveSession = () =>
+            {
+                if (chat.Session is null || attached != Key)
+                {
+                    if (chat.Session is not null) chat.RebindForNewConnector("Codex");
+                    chat.AttachSession(new(project(), FixtureLoader.SharedRoot, Key == "old" ? old : fresh, "fixture"));
+                    attached = Key;
+                }
+                return chat.Session;
+            };
+        }
+    }
+
+    [Fact]
+    public async Task ASettingsChangeClosesTheOpenQuestionAndItsAnswerNeverReachesTheOldConnector()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var old = new ScriptedConnector([JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")]);
+        var fresh = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.Codex);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        var announcements = new List<string>();
+        chat.Announced += (_, line) => announcements.Add(line.Text);
+        var lookup = new Lookup(chat, () => project, old, fresh);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var question = Assert.Single(chat.OpenQuestions);
+
+        // The default changes in Settings; the chat never chose a connector itself. The suggested answer goes nowhere.
+        lookup.Key = "new";
+        await chat.AnswerQuestionAsync(question.TurnId, "Crisp", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Single(old.Requests);
+        Assert.Empty(fresh.Requests);
+        Assert.Empty(chat.OpenQuestions);
+        Assert.Equal(AgentTurnState.Stopped, project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Tighten the open clip").State);
+        Assert.Equal("Crisp", chat.Draft);
+        Assert.Single(announcements, text => text == AgentChatViewModel.QuestionClosedNotice);
+    }
+
+    [Fact]
+    public async Task ASettingsChangeWhileAnotherRequestRunsStopsItAndSendsOnlyToTheNewConnector()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var old = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            await release.Task.WaitAsync(token).ContinueWith(_ => { }, TaskScheduler.Default);
+            return new RawCompletion(null, JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""), model, new StopKind.Complete(), null, null);
+        });
+        var fresh = new ScriptedConnector([JsonNode.Parse("""{"say":"Trimmed.","calls":[],"done":true}""")], ConnectorId.Codex);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        var lookup = new Lookup(chat, () => project, old, fresh);
+        var running = chat.SendAsync("Tighten the open clip", ct);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (old.Requests.Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(2, ct);
+        Assert.True(chat.IsRunning);
+
+        // The default changes in Settings while the first request runs; the next send stops it and goes to the new one.
+        lookup.Key = "new";
+        await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        release.TrySetResult();
+        await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.Session!.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Single(old.Requests);
+        Assert.Single(fresh.Requests);
+        Assert.Equal(AgentTurnState.Stopped, project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Tighten the open clip").State);
+        Assert.Equal(AgentTurnState.Kept, project.AgentThread.Turns.Single(turn => turn.Request.Text == "Trim the pause").State);
+    }
+
+    [Fact]
+    public async Task ASettingsChangeBeforeAllowNeverAllowsTheOldConnector()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var keyed = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.Anthropic);
+        var seat = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.Codex);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        var lookup = new Lookup(chat, () => project, keyed, seat);
+        await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+
+        // The default changes in Settings before Allow: the banner's Allow reaches nothing, and the queue waits for the new one.
+        lookup.Key = "new";
+        await chat.RespondAsync(approval, true, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Empty(keyed.Requests);
+        Assert.Null(chat.Approval);
+        Assert.Equal("Run on Codex", chat.QueueRebindAction);
+        await chat.ResumeQueuedAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Empty(keyed.Requests);
+        Assert.Single(seat.Requests);
+    }
+
     [Fact]
     public void APricedActionIsDisabledWhenTheChatHasNowhereDurableForItsReceipt()
     {
