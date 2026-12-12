@@ -260,12 +260,8 @@ public sealed partial class EditorPage
 
     private static AgentChatAgent PresentChatAgent(ProviderEntry provider, LlmConnector? connector = null)
     {
-        var billing = connector?.CliDetection?.UsesApiKey == true || provider.Cloud ? "billed to your key" : provider.Id switch
-        {
-            ConnectorId.ClaudeCode => "on your plan",
-            ConnectorId.Codex => "on your ChatGPT plan",
-            _ => "on this PC",
-        };
+        // Before detection a CLI's billing is unknown, never assumed to be its plan (#112).
+        var billing = provider.Cloud ? "billed to your key" : AgentChatBinding.BillingLabel(provider.Id, connector?.CliDetection?.UsesApiKey);
         string? Hint(string key) => provider.Metadata.TryGetProperty("cli", out var cli) && cli.TryGetProperty(key, out var hint) ? hint.GetString() : null;
         var name = provider.Id switch { ConnectorId.Anthropic => "Anthropic key", ConnectorId.OpenAI => "OpenAI key", _ => provider.ShortName };
         return new(provider.Id, name, billing, Hint("installHint"), Hint("signInHint"), AgentChatApproval.UsesKey(connector?.KnownCliAuthMethod, provider.Id));

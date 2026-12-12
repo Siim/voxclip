@@ -1829,6 +1829,30 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task ACliSwitchedToAKeyShowsKeyBillingFromTheNextCheck()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        var cli = new ScriptedConnector([done, done?.DeepClone()]);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            Provider = new AgentChatAgent(ConnectorId.ClaudeCode, "Claude Code", "on your plan"),
+        };
+        new Choice(cli, "Claude Code", "on your plan").Wire(chat, () => project);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal("on your plan", chat.ShownAgent?.Billing);
+
+        // The CLI is now signed in with an API key, which the app's own probe hasn't seen: the next check finds it (#112).
+        cli.AuthMethod = "api_key";
+        await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.IsType<AgentChatApproval>(chat.Approval);
+        Assert.Equal("billed to your key", chat.ShownAgent?.Billing);
+        Assert.Single(cli.Requests);
+    }
+
+    [Fact]
     public void ALeaseAnotherJobHoldsHandsTheSendBackWithItsDraft()
     {
         var editor = new EditorViewModel(FiveQuestions());
