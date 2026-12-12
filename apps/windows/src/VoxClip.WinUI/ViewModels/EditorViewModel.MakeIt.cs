@@ -1388,6 +1388,7 @@ public sealed partial class EditorViewModel
                     var texts = new Dictionary<string, string>(project.Share.Captions);
                     if (share.Previous is { } previous) texts[share.ClipId] = previous; else texts.Remove(share.ClipId);
                     project = project with { Share = new(texts), ModifiedAt = now() };
+                    Chat?.UpdateProject();
                     SaveRequested?.Invoke(this, EventArgs.Empty);
                     return true;
                 }

@@ -46,6 +46,7 @@ public sealed partial class EditorPage
             PrepareSkill = PrepareSkillAsync,
             OpenSkill = OpenSkillDraft
         };
+        ViewModel.Chat = chat;
         chat.ReviewLearning = id =>
         {
             App.OpenSettings();

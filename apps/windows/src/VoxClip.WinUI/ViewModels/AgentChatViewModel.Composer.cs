@@ -274,19 +274,22 @@ internal sealed partial class AgentChatViewModel
 
     internal void DetachSession()
     {
+        var kept = (AgentChatNotice?)null;
         if (session is not null)
         {
             // A turn parked on a question belongs to this session. Stop ends it, keeping its transcript and quoting the steers
             // that waited for it, while its callbacks are still attached, so no turn is left running that nothing can answer
-            // (#114 Y13, as on Mac).
-            if (Question is not null) session.Stop();
+            // (#114 Y13, as on Mac). The notice that Stop shows stays until it has been seen (#114 R14).
+            var before = localNotice;
+            if (session.PausedTurnId is not null) session.Stop();
+            if (!ReferenceEquals(localNotice, before)) kept = localNotice;
             session.OnChange = null;
             session.SaveProposal = null;
             session.Notice = null;
         }
         session = null;
         lastRequest = null;
-        localNotice = null;
+        localNotice = kept;
         aimResetNotice = null;
     }
 
@@ -660,7 +663,7 @@ internal sealed partial class AgentChatViewModel
             if (!work.IsCompleted) Refresh();
             await work;
         }
-        finally { dispatching = false; stopRequested = false; checkingAim = null; Refresh(); }
+        finally { dispatching = false; stopRequested = false; Refresh(); }
     }
 
     private void AnnounceSessionChange(AgentChatSession current)

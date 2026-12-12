@@ -21,12 +21,15 @@ internal sealed class ProjectLeaveBoundary(EditorViewModel model)
     internal bool HasBusyWork => model.Busy || model.LlmRuns.IsBusy || model.HasRewriteWorkInFlight ||
         model.HasProjectWorkInFlight || model.ClaudeExporting;
 
-    public async Task BeginAsync(Func<Task> save)
+    /// <summary>Leaves once nothing holds the project. <paramref name="finish"/> runs after those checks and before edits
+    /// lock, for work the save must hold, such as stopping a turn paused on a question (#114 R5).</summary>
+    public async Task BeginAsync(Func<Task> save, Action? finish = null)
     {
         if (IsLeaving) throw new InvalidOperationException("Project transition is already active.");
         if (model.HasRewriteWorkInFlight) throw new ProjectLeaveHeldException(ProjectLeaveHeldException.InFlightCopy);
         if (IsHeldByPaidTakes) throw new ProjectLeaveHeldException(ProjectLeaveHeldException.Copy);
         if (HasBusyWork) throw new ProjectLeaveHeldException(ProjectLeaveHeldException.BusyCopy);
+        finish?.Invoke();
         IsLeaving = true;
         model.BeginLeaving();
         try { await save(); }

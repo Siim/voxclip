@@ -237,8 +237,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// closing the window or restarting. Its transcript stays and the steers that waited for it are quoted (#114 Z6).</summary>
     internal void StopPausedTurn()
     {
-        if (Question is not null && !dispatching) session?.Stop();
+        if (session?.PausedTurnId is not null && !dispatching) session.Stop();
     }
+
+    /// <summary>The turn the session still runs or waits on; a restored snapshot keeps only it running (#114 round 7).</summary>
+    internal string? LiveTurnId => session?.LiveTurnId;
     internal string? EditReason => editReason() ?? PublishReason("change this proposal");
     internal string? SendReason => sendReason() ?? (session?.Status switch
     {
@@ -563,8 +566,18 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             return steer ? current.SteerAsync(request, ct) : SendRequest();
         }
         lastRequest = request;
-        checkingAim = request.Aim;
-        return DispatchAsync(SendRequest);
+        var answering = !steer && !startsNewTurn && request.Skill is null && request.StyleKit is null && current.PausedTurnId is not null;
+        return answering ? KeepAnswerBehindApprovalAsync(DispatchAsync(SendRequest), current, request.Text) : DispatchAsync(SendRequest);
+    }
+
+    /// <summary>An answer that met an approval, because the billing changed while the question waited, stays in the field, so
+    /// answering again after Allow sends it (#114 R6).</summary>
+    private async Task KeepAnswerBehindApprovalAsync(Task dispatch, AgentChatSession current, string text)
+    {
+        await dispatch;
+        if (current.Status is not Status.ApprovalRequired || current.PausedTurnId is null || !string.IsNullOrEmpty(Draft)) return;
+        Draft = text;
+        Refresh();
     }
 
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request

@@ -193,6 +193,9 @@ public sealed partial class EditorViewModel : ObservableObject
     private int projectWorkHolds;
     internal bool HasProjectWorkInFlight => projectWorkHolds > 0;
     internal Func<Task>? SaveProjectWork { get; set; }
+    /// <summary>The project's chat: Undo and Redo close a question it waits on first, and a restored snapshot keeps running
+    /// only the turn it still runs (#114 round 7).</summary>
+    internal AgentChatViewModel? Chat { get; set; }
     internal Task SaveProjectWorkAsync() => SaveProjectWork?.Invoke() ?? Task.CompletedTask;
 
     internal IDisposable? TryHoldProjectWork()
@@ -827,6 +830,9 @@ public sealed partial class EditorViewModel : ObservableObject
         if (isLeaving) return;
         var captions = new Dictionary<string, string>(project.Share.Captions) { [targetId] = text };
         project = project with { Share = new(captions), ModifiedAt = DateTimeOffset.UtcNow };
+        // A post caption changes the project without a model change: the chat's copy follows it, so an answer sees it and a
+        // chat update never writes the old caption back (#114 R4).
+        Chat?.UpdateProject();
         SaveRequested?.Invoke(this, EventArgs.Empty);
     }
 
@@ -837,6 +843,9 @@ public sealed partial class EditorViewModel : ObservableObject
     {
         if (isLeaving || from.Count == 0 || IsReadOnly && (!ReferenceEquals(from.Peek().State, state) ||
             !ReferenceEquals(from.Peek().Project.VoiceLab, project.VoiceLab))) return;
+        // Undo or Redo while a question waits closes it first, as its Stop does: the transcript stays, the steers that waited
+        // are quoted and it is announced once. Then the snapshot is restored (#114 round 7).
+        Chat?.StopPausedTurn();
         var next = from.Peek();
         AgentThread? thread;
         try { thread = RestoreReview(next, project.AgentThread); }
@@ -845,6 +854,9 @@ public sealed partial class EditorViewModel : ObservableObject
             Notice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
             return;
         }
+        // A restored snapshot never brings back a live turn: one it holds running is stopped unless the chat still runs it.
+        if (Chat is { } chat && thread?.Turns.Any(turn => turn.State == AgentTurnState.Running && turn.Id != chat.LiveTurnId) == true)
+            thread = AgentTurns.RecoveringAfterRelaunch(project with { AgentThread = thread }, chat.LiveTurnId).AgentThread;
         CaptionDrag.Cancel();
         if (undoGroup is not null) undoGroup.Interrupted = true;
         from.Pop();
