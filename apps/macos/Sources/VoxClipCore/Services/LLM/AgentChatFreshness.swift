@@ -37,9 +37,10 @@ enum ProjectFreshness {
         case .string(let text): return quoted(text)
         case .array(var items):
             if path == ["agentThread", "turns"], let turnID {
-                items = items.map { item in
+                items = items.map { (item: JSONValue) -> JSONValue in
                     guard case .object(let turn) = item, case .string(turnID)? = turn["id"] else { return item }
-                    return .object(turn.filter { pausedTurnKeeps.contains($0.key) })
+                    let kept: [String: JSONValue] = turn.filter { pausedTurnKeeps.contains($0.key) }
+                    return .object(kept)
                 }
             }
             var parts: [String] = items.map { canonical($0, path: path, turnID: turnID) ?? "null" }
@@ -84,7 +85,12 @@ enum ProjectFreshness {
         var digits = Substring(whole + fraction)
         while digits.first == "0" { digits.removeFirst(); exponent -= 1 }
         while digits.last == "0" { digits.removeLast() }
-        let head = digits.prefix(1), tail = digits.dropFirst()
-        return (negative ? "-" : "") + head + (tail.isEmpty ? "" : "." + tail) + "e" + String(exponent)
+        // Spelled out step by step: hosted Xcode 26 is slow to type-check long mixed String and Substring expressions.
+        var result: String = negative ? "-" : ""
+        result += String(digits.prefix(1))
+        let tail = String(digits.dropFirst())
+        if !tail.isEmpty { result += "." + tail }
+        result += "e" + String(exponent)
+        return result
     }
 }
