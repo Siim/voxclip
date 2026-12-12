@@ -21231,8 +21231,10 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field public AgentChangedRe
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public ChatFullReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public MarkCutReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public MaxMarkPictures
+member VoxClip.Core.Services.LLM.AgentChatSession :: field public QuestionClosedReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public StaleBuildReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public StaleResumeReason
+member VoxClip.Core.Services.LLM.AgentChatSession :: field public StoppedBeforeSentReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal get_LastRequestMetrics()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private .cctor()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ActiveOtherClips(string)
@@ -21451,6 +21453,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Step
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Stopping
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal ThoughtAttempt
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal ThoughtSummary
+member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Undispatched
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: method public .ctor(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.DateTimeOffset)
 member VoxClip.Core.Services.LLM.AgentChatSession+ProjectMovedException :: method public .ctor(long)
 member VoxClip.Core.Services.LLM.AgentChatSession+ProjectMovedException :: method public get_Revision()
