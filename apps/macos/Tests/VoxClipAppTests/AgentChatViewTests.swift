@@ -2632,6 +2632,58 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.agentChangeReason == nil)
     }
 
+    @Test func aQuestionAloneStillOffersTheComposerStop() async throws {
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let editor = try open(ScriptedConnector(replies: [asking]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        #expect(!chat.openQuestions.isEmpty && !chat.isRunning)
+        // Busy only because a question is open (#112): the composer's Stop is still there, and one press reaches idle.
+        #expect(chat.stopAvailable)
+        chat.stopFromComposer()
+        #expect(chat.openQuestions.isEmpty && chat.agentChangeReason == nil && !chat.stopAvailable)
+    }
+
+    @Test func aSettingsChangeWhileBusyKeepsTheLabelsAndGatesOnThePinnedAgent() async throws {
+        actor Gate {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+            func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+        }
+        let gate = Gate()
+        let done = reply([])
+        let a = ScriptedConnector(id: .ollama, script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
+        let label = chat.agentLabel
+        let key = chat.gateBinding?.key
+
+        // Settings moves the local server to another machine while the request runs: the pinned agent's labels and gates
+        // stand, and a follow-up joins it (#112).
+        editor.app.set("llm.baseUrl.ollama", .string("http://192.168.1.20:11434"))
+        #expect(chat.agentLabel == label && chat.gateBinding?.key == key)
+        #expect(chat.disabledReason == nil)
+        await chat.send("Trim the pause")
+        await gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(await a.requests.count == 2)
+
+        // Idle: the replacement's gate applies.
+        #expect(chat.disabledReason == "For chat, use a server on this Mac or choose another connector.")
+    }
+
     @Test func anAnswerToAQuestionThatClosedComesBackWithItsReason() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),

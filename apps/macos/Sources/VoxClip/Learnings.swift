@@ -137,7 +137,7 @@ import VoxClipCore
         default: break
         }
         guard let chat else { return "Open the project this rule came from to approve it with an API key." }
-        return chat.learningKeyApproved(connector) ? nil : AgentSkillDraft.keyApprovalReason
+        return chat.keyApproved(for: connector) ? nil : AgentSkillDraft.keyApprovalReason
     }
 
     /// A rule whose approval may already be in its skill is read-only until recovery has checked that skill: reloading
@@ -161,7 +161,7 @@ import VoxClipCore
     func priceReason(_ learning: Learning) -> String? {
         guard let prepared = quote?.prepared, quote?.id == learning.id, let amount = prepared.maximumUSD else { return nil }
         guard let chat = app?.openChat(project: learning.projectId) else { return "Open the project this rule came from to approve it with an API key." }
-        if !chat.learningKeyApproved(prepared.connectorID) { return AgentSkillDraft.keyApprovalReason }
+        if !chat.keyApproved(for: prepared.connectorID) { return AgentSkillDraft.keyApprovalReason }
         if let full = chat.receiptRoomReason { return full }
         guard let left = chat.capLeft, left >= amount else { return "This request would exceed the video's cap." }
         return chat.isRunning ? "Wait until the running turn finishes." : nil
@@ -189,7 +189,9 @@ import VoxClipCore
             guard let self else { return }
             defer { if quote == nil { busy = nil }; self.task = nil }
             do {
-                let prepared = try await AgentSkillDraft.prepareLearning(learning, skills: skills, shared: shared, connector: app.connector(learning.connector))
+                // It sends on the agent its approval is checked for (#112).
+                let connector = app.openChat(project: learning.projectId)?.requestConnector(for: learning.connector) ?? app.connector(learning.connector)
+                let prepared = try await AgentSkillDraft.prepareLearning(learning, skills: skills, shared: shared, connector: connector)
                 try Task.checkCancellation()
                 if prepared.maximumUSD != nil {
                     quote = (learning.id, learning.rule, learning.skill, prepared)
@@ -246,7 +248,7 @@ import VoxClipCore
             return nil
         }
         busy = learning.id
-        let keyApproved = chat.learningKeyApproved(prepared.connectorID)
+        let keyApproved = chat.keyApproved(for: prepared.connectorID)
         let task = Task { [weak self] in
             var captured = false
             // Charged once, when the request is sent: held against the cap now, and recorded on the project so a reopened

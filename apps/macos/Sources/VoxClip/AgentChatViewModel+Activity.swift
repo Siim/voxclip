@@ -114,7 +114,10 @@ extension AgentChatViewModel {
 
     var queueRunOn: QueueRunOn? {
         guard needsResumeQueued, !queuedBubbles.isEmpty else { return nil }
-        guard case .success(let (binding, provider)) = currentBinding() else { return .init(header: nil, action: "Resume", binding: nil) }
+        // It names the binding the chat shows: the pinned one while busy, Settings' choice while idle (#112).
+        guard let binding = gateBinding, let provider = editor.app.providers.first(where: { $0.id == binding.connectorID.rawValue }) else {
+            return .init(header: nil, action: "Resume", binding: nil)
+        }
         return .init(header: "Waiting for you to run these on \(provider.shortName)", action: "Run on \(provider.shortName)",
                      binding: binding.key)
     }

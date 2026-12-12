@@ -162,7 +162,26 @@ import VoxClipMedia
     @ObservationIgnored private let learningProject: String
 
     /// Whether this thread approved the connector's API key; Approve for a learning needs it, as Save as skill does.
-    func learningKeyApproved(_ connector: ConnectorID) -> Bool { session?.hasKeyApproval(for: connector) == true }
+    /// Spending approval for a learning or a skill draft on `connector` (#112): it runs on the agent the chat shows, so it is
+    /// approved only when that agent is this connector and the thread allowed that binding.
+    func keyApproved(for connector: ConnectorID) -> Bool {
+        guard let binding = gateBinding, binding.connectorID == connector else { return false }
+        return session?.isApproved(binding) == true
+    }
+
+    /// The model an approval banner names: the one its binding runs (#112), whatever the picker says now.
+    func modelName(of approval: AgentChatApproval) -> String {
+        guard let provider = editor.app.providers.first(where: { $0.id == approval.connector.rawValue }),
+              editor.app.effectiveModel(for: provider) == approval.model else { return approval.model }
+        return editor.app.harnessModelName(provider)
+    }
+
+    /// The connector a learning or a skill draft on `id` sends through: the pinned one while busy, Settings' while idle, so
+    /// it is the binding its approval was checked for.
+    func requestConnector(for id: String) -> any LLMConnector {
+        if busy, pinnedBinding?.connectorID.rawValue == id, let pinned = session?.pinnedConnector { return pinned }
+        return editor.app.connector(id)
+    }
 
     func learning(for turn: AgentTurn) -> Learning? {
         guard turn.kind == .agent, let learning = editor.app.learnings.learning(project: editor.project.id, turn: turn.id) else { return nil }
@@ -189,7 +208,8 @@ import VoxClipMedia
         if case .running = status { return true }
         return sending > 0 && !status.isApprovalRequired && openQuestions.isEmpty
     }
-    var stopAvailable: Bool { isRunning }
+    /// The composer's Stop is there whenever the chat is busy (#112), an open question alone included.
+    var stopAvailable: Bool { isRunning || busy }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
@@ -256,15 +276,23 @@ import VoxClipMedia
 
     var providers: [ProviderChoice] { editor.app.providers.filter(Self.supports) }
 
+    /// The binding the app shows and gates on (#112), its one owner: the session's pinned binding while busy, the provider's
+    /// while idle. Labels, billing, the queue header, approval for learnings and skill drafts, and the composer's gates read it.
+    var gateBinding: AgentChatBinding? {
+        if busy { return pinnedBinding }
+        guard case .success(let (binding, _)) = currentBinding() else { return nil }
+        return binding
+    }
+
     /// The agent the chat shows (#112): while busy, the one its session pinned; while idle, the provider's.
     var shownProvider: ProviderChoice? {
-        guard let pinned = pinnedBinding else { return provider }
+        guard busy, let pinned = pinnedBinding else { return provider }
         return editor.app.providers.first { $0.id == pinned.connectorID.rawValue }
     }
 
-    /// The agent picker's label: the pinned agent and its billing while busy, the provider's while idle.
+    /// The agent picker's label, with the billing of the binding the chat shows.
     var agentLabel: String {
-        if let pinned = pinnedBinding, let shown = shownProvider { return "\(shown.choiceName) · \(pinned.billing)" }
+        if let binding = gateBinding, let shown = shownProvider { return "\(shown.choiceName) · \(binding.billing)" }
         return provider.map { "\($0.choiceName) · \(billing($0))" } ?? "No agent chosen"
     }
 
@@ -383,16 +411,16 @@ import VoxClipMedia
         case .claudeCode, .codex:
             if case .approvalRequired(let approval) = status, approval.connector == connector { return AgentSkillDraft.keyApprovalReason }
             guard let signIn = editor.app.cliSignIn(connector) else { return "Select this agent to check how it’s signed in." }
-            if signIn == .apiKey && session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
+            if signIn == .apiKey && !keyApproved(for: connector) { return AgentSkillDraft.keyApprovalReason }
         case .ollama, .lmstudio, .appleFoundation: break
         default:
-            if session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
+            if !keyApproved(for: connector) { return AgentSkillDraft.keyApprovalReason }
         }
         return skillDraftReason
     }
 
     var skillDraftPriceReason: String? {
-        if let prepared = skillDraftQuote, session?.hasKeyApproval(for: prepared.connectorID) != true {
+        if let prepared = skillDraftQuote, !keyApproved(for: prepared.connectorID) {
             return AgentSkillDraft.keyApprovalReason
         }
         guard let amount = skillDraftQuote?.maximumUSD, let left = capLeft, left >= amount else {
@@ -413,10 +441,10 @@ import VoxClipMedia
             guard let self else { return }
             defer { skillDraftBusy = false; skillDraftTask = nil }
             do {
-                let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: editor.app.connector(turn.connector))
+                let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: requestConnector(for: turn.connector))
                 try Task.checkCancellation()
                 if prepared.maximumUSD != nil {
-                    guard session?.hasKeyApproval(for: prepared.connectorID) == true else {
+                    guard keyApproved(for: prepared.connectorID) else {
                         skillDraftError = AgentSkillDraft.keyApprovalReason
                         return
                     }
@@ -458,7 +486,7 @@ import VoxClipMedia
     func cancelSkillDraftQuote() { skillDraftQuote = nil }
 
     private func openSkillDraft(_ prepared: AgentSkillDraft.Prepared, approved: Bool, dispatch: AgentSkillDraft.Dispatch? = nil) async throws {
-        let markdown = try await prepared.send(approved: approved, keyApproved: session?.hasKeyApproval(for: prepared.connectorID) == true,
+        let markdown = try await prepared.send(approved: approved, keyApproved: keyApproved(for: prepared.connectorID),
                                                dispatch: dispatch)
         try Task.checkCancellation()
         guard !closed, let shared = editor.app.shared else { return }
@@ -600,6 +628,8 @@ import VoxClipMedia
     /// The composer's connector reason. While busy it reads the pinned agent, which already passed these checks; while idle it
     /// reads the provider (#112). A check's Unavailable status counts only for the agent it checked.
     var connectorDisabledReason: String? {
+        // The pinned agent already passed these checks; a replacement's URL, path or status applies only once idle (#112).
+        if busy { return nil }
         guard let provider = shownProvider else { return nil }
         guard Self.supports(provider) else { return unsupportedReason(provider) }
         if let reason = localChatReason(provider) { return reason }
@@ -995,7 +1025,7 @@ import VoxClipMedia
     func stop() { session?.stop() }
 
     /// Requests the composer's Stop cancels: running turns and those still checking their connector.
-    var stopAllCount: Int { max(activity.stoppableRequestCount, workingRows.count) }
+    var stopAllCount: Int { max(activity.stoppableRequestCount, workingRows.count) + openQuestions.count }
 
     var composerStopLabel: String {
         let count = stopAllCount
@@ -1011,7 +1041,7 @@ import VoxClipMedia
 
     func stopFromComposer() {
         let count = stopAllCount
-        let wasRunning = isRunning
+        let wasRunning = stopAvailable
         stop()
         if count > 1 {
             editor.announce("Stopping all \(count) requests.")

@@ -487,6 +487,32 @@ import VoxClipTestSupport
         #expect(try skills.history("music-bed").count == 1)
     }
 
+    @Test func anAllowedKeyCoversOnlyItsAgentSoAChangedPathAsksAgainEverywhere() async throws {
+        let done: JSONValue = .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+        let connector = ScriptedConnector(authMethod: CLISignIn.apiKey.rawValue, replies: [done])
+        let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue, connector: connector)
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.app.set("llm.connector", .string(connector.id.rawValue))
+        let chat = fixture.chat
+        await chat.send("Tighten the open clip")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected key approval, got \(chat.status) \(chat.disabledReason ?? "-")"); return }
+        await chat.respond(approval, allow: true)
+        await chat.waitUntilIdle()
+        let turn = try #require(chat.turns.last { $0.request.text == "Tighten the open clip" })
+        // Allowed for Claude Code at its path: a learning and a skill draft on it need no new approval.
+        #expect(fixture.app.learnings.approveReason(fixture.learning) == nil)
+        #expect(chat.skillDraftReason(for: turn) != AgentSkillDraft.keyApprovalReason)
+
+        // Idle, the CLI path changes in Settings: that's another agent, so the chat, a learning and a skill draft ask again.
+        fixture.app.set("llm.cliPath.claude-code", .string("/opt/other/claude"))
+        fixture.app.knownCLIAuthMethods["claude-code:/opt/other/claude"] = CLISignIn.apiKey.rawValue
+        #expect(fixture.app.learnings.approveReason(fixture.learning) == AgentSkillDraft.keyApprovalReason)
+        #expect(chat.skillDraftReason(for: turn) == AgentSkillDraft.keyApprovalReason)
+        await chat.send("Trim the pause")
+        guard case .approvalRequired = chat.status else { Issue.record("Expected key approval again"); return }
+        #expect(await connector.requests.count == 1)
+    }
+
     @Test func approveWithAnAPIKeyNeedsTheProjectAndKeyApproval() throws {
         let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
