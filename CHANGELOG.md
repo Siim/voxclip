@@ -4,8 +4,8 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
-- A paused chat question's answer starts again after any change to the project, Undo and Redo close the question first, leaving saves it stopped, and an answer that needs API-key approval waits in the composer.
-- While Claude is working, keeping, undoing and picking versions wait and say why (you can still listen to every version); a question Claude is waiting on blocks nothing, and if you change the project before answering, Claude starts again from your answer and says so. A question has its own Stop, closing the project or changing the model stops it, steers that never went out are quoted as not sent, and on the Mac a tall change card scrolls with only its buttons pinned.
+- When Claude asks a question, its turn ends there: your answer goes out as a new message with the question, built from the project as it is then and sent to the AI you have selected, and anything you typed while it worked comes back to you quoted.
+- While Claude is working, keeping, undoing and picking versions wait and say why (you can still listen to every version); a question Claude asked blocks nothing, steers that never went out are quoted as not sent, and on the Mac a tall change card scrolls with only its buttons pinned.
 - Versions on a chat change are free changes you can hear and keep at once (paid voice and music versions come later), and a new music bed costs the same on Windows as on Mac.
 - Hear up to three versions of a taste-call chat edit on the change card, cycle them with Tab or A/B/C pills without saving, and keep the one you want in a single undo step.
 - Tab cycles versions only while focus is inside a multi-version change card, clean versions show no warning from another version, reopening a card resets the preview to the applied version, and Windows keeps focus, wrapping and Narrator selection state on the card.
