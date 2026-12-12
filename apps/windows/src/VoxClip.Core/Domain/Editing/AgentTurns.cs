@@ -230,6 +230,26 @@ public static class AgentTurns
         return Finish(project, thread with { Turns = turns }, pinned: pinned);
     }
 
+    /// <summary>Settles a turn whose run ended without a saved terminal state, because its terminal save failed or a CLI
+    /// couldn't reach VoxClip's tools (#112). A truly empty reservation goes. Any other row keeps its last saved checkpoint,
+    /// with its steps, changes and paid events, and takes a terminal state, so no saved row is left running without a live
+    /// run.</summary>
+    public static Project SettleUnsaved(Project project, string turnId, bool stopped, DateTimeOffset at, IReadOnlySet<string>? pinned = null)
+    {
+        if (project.AgentThread is not { } thread) return project;
+        var turns = thread.Turns.ToList();
+        var index = turns.FindIndex(existing => existing.Id == turnId && existing.State is AgentTurnState.Running or AgentTurnState.Queued);
+        if (index < 0) return project;
+        var turn = turns[index];
+        if (turn.Steps.Count == 0 && turn.Changes.Count == 0 && turn.Offers.Count == 0 && turn.Events.Count == 0) turns.RemoveAt(index);
+        else
+        {
+            var state = stopped ? AgentTurnState.Stopped : turn.Changes.Count == 0 ? AgentTurnState.Failed : AgentTurnState.Partial;
+            turns[index] = turn with { State = state, CompletedAt = turn.CompletedAt ?? at };
+        }
+        return Finish(project, thread with { Turns = turns }, pinned: pinned);
+    }
+
     public static Project RemoveQueued(Project project, string turnId, IReadOnlySet<string>? pinned = null)
     {
         if (project.AgentThread is not { } thread) return project;

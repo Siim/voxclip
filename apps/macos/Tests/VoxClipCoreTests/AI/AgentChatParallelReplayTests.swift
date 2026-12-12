@@ -1463,6 +1463,68 @@ import VoxClipTestSupport
         session.close()
     }
 
+    @Test func aQueuedRequestWhoseRunningRowCantBeSavedIsRefusedNotSent() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        var queued = AgentTurn(id: "waiting", createdAt: Date(timeIntervalSince1970: 1_795_790_000),
+                               request: .init(text: "Tighten clip one. ", aim: .clip(fixture.clip1)), connector: "claude-code",
+                               model: "fixture", state: .queued)
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [queued])
+        // The saved queued row fits with 64 bytes to spare; as a running row under a longer model name it doesn't.
+        let room: Int = AgentThreadWire.maxBytes - (try AgentThreadWire.size(try #require(project.agentThread))) - 64
+        queued.request.text += String(repeating: "x", count: room)
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [queued])
+        let done = reply("Done.")
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: done, model: model, stop: .complete) }],
+                                          availability: { .ready })
+        await connector.setAuthMethod("plan")
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                           model: String(repeating: "m", count: 200))
+        #expect(session.needsResume)
+        session.resumeQueued()
+        await session.waitUntilIdle()
+
+        #expect(await connector.requests.isEmpty)
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.reason) == [AgentChatSession.chatFullReason])
+        #expect(refused.map(\.request.text) == [queued.request.text])
+        #expect(session.queuedRequests.isEmpty)
+        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.state == .running || $0.state == .queued })
+        session.close()
+    }
+
+    @Test func aTurnWhoseFinalSaveDoesntFitLeavesNoRowRunning() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let at = Date(timeIntervalSince1970: 1_795_790_000)
+        let request = AgentTurn.Request(text: "Tighten clip one", aim: .clip(fixture.clip1))
+        var filler = AgentTurn(id: "filler", createdAt: at, request: .init(text: "Earlier request. "), connector: "claude-code",
+                               model: "fixture", summary: "Done", state: .kept)
+        filler.completedAt = at
+        // The new request's running row fits with 200 bytes to spare; its 500-character summary doesn't.
+        let reservation = AgentTurn(id: "turn-1", createdAt: at, request: request, connector: "claude-code", model: "fixture")
+        let room: Int = AgentThreadWire.maxBytes - 200
+            - (try AgentThreadWire.size(AgentThread(id: "agent-\(project.id)", turns: [filler, reservation])))
+        filler.request.text += String(repeating: "x", count: room)
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [filler])
+        let long: JSONValue = .object(["say": .string(String(repeating: "Trimmed. ", count: 55)), "calls": .array([]), "done": .bool(true)])
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: long, model: model, stop: .complete) }],
+                                          availability: { .ready })
+        await connector.setAuthMethod("plan")
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(request)
+        await session.waitUntilIdle()
+
+        #expect(await connector.requests.count == 1)
+        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.state == .running })
+        #expect(session.project.agentThread?.turns.first?.id == "filler")
+        guard case .failed = session.status else {
+            Issue.record("Expected a failed save, got \(session.status)")
+            return
+        }
+        session.close()
+    }
+
     @Test func sendWithCancellationAlreadyRequestedNeverStartsAParallelTurn() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

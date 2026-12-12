@@ -163,6 +163,23 @@ public enum AgentTurns {
         return try finish(project, thread, pinned: pinned)
     }
 
+    /// Settles a turn whose run ended without a saved terminal state, because its terminal save failed or a CLI couldn't
+    /// reach VoxClip's tools (#112). A truly empty reservation goes. Any other row keeps its last saved checkpoint, with its
+    /// steps, changes and paid events, and takes a terminal state, so no saved row is left running without a live run.
+    public static func settleUnsaved(_ project: Project, turnId: String, stopped: Bool, at: Date, pinned: Set<String> = []) throws -> Project {
+        guard var thread = project.agentThread,
+              let index = thread.turns.firstIndex(where: { $0.id == turnId && ($0.state == .running || $0.state == .queued) })
+        else { return project }
+        let turn = thread.turns[index]
+        if turn.steps.isEmpty && turn.changes.isEmpty && turn.offers.isEmpty && turn.events.isEmpty {
+            thread.turns.remove(at: index)
+        } else {
+            thread.turns[index].state = stopped ? .stopped : turn.changes.isEmpty ? .failed : .partial
+            thread.turns[index].completedAt = turn.completedAt ?? at
+        }
+        return try finish(project, thread, pinned: pinned)
+    }
+
     /// `at` is when the creator decided; Claude mode's automatic keep passes nil, so it records no decision (#113).
     public static func keep(_ project: Project, turnId: String, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
         var thread = try thread(in: project)

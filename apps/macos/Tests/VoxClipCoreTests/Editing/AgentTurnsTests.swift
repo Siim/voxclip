@@ -244,6 +244,27 @@ import Testing
         }
     }
 
+    /// Replays the shared settle-unsaved vector (#112): no saved row is left running without a live run.
+    @Test func aTurnThatEndedWithoutASavedTerminalStateSettles() throws {
+        struct Row: Decodable { let state: String; let bought: Bool?; let step: Bool? }
+        struct Case: Decodable { let name: String; let row: Row; let stopped: Bool; let expect: String? }
+        struct Vector: Decodable { let boughtUndoName: String; let cases: [Case] }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/agent-chat/settle-unsaved.json")
+        #expect(vector.cases.count >= 6)
+        for testCase in vector.cases {
+            var turn = AgentTurn(id: "row", createdAt: Self.at, request: .init(text: "Tighten clip one"), connector: "claude-code",
+                                 model: "default", state: try #require(AgentTurn.State(rawValue: testCase.row.state)))
+            if testCase.row.bought == true { turn.events = [.init(kind: .bought, undoName: vector.boughtUndoName, target: "music", at: Self.at)] }
+            if testCase.row.step == true { turn.steps = [.init(tool: "read_clip", ok: true, digest: "Read clip one", ms: 5)] }
+            var project = try Self.base()
+            project.agentThread = AgentThread(id: "th-test", turns: [turn])
+            let settled = try AgentTurns.settleUnsaved(project, turnId: "row", stopped: testCase.stopped, at: Self.at)
+            let row = settled.agentThread?.turns.first { $0.id == "row" }
+            #expect(row?.state.rawValue == testCase.expect, "\(testCase.name)")
+            #expect(row.map { $0.events.count } ?? 0 == (testCase.row.bought == true ? 1 : 0), "\(testCase.name): purchase")
+        }
+    }
+
     @Test func aThreadThatFitsOnlyByStrippingAPinnedRowRefusesTheSave() throws {
         let before = try Self.base()
         let after = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: before)

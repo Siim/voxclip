@@ -1,0 +1,12 @@
+{
+  "$comment": "Settling a turn whose run ended without a saved terminal state (#112): its terminal save failed, or a CLI couldn't reach VoxClip's tools. Each case has one row as last saved; settling it removes a truly empty reservation (no steps, changes, offers or events), or keeps the row with everything it holds and gives it a terminal state: 'stopped' when the run was stopped, else 'failed' ('partial' with changes). A row already in a terminal state is left as it is. 'expect' is the row's state afterwards, or null when it's gone; a bought event always survives.",
+  "boughtUndoName": "Bought: Music track $0.40",
+  "cases": [
+    { "name": "an empty running reservation goes", "row": { "state": "running" }, "stopped": false, "expect": null },
+    { "name": "a running row that holds a purchase keeps it and fails", "row": { "state": "running", "bought": true }, "stopped": false, "expect": "failed" },
+    { "name": "a running row with a step keeps its transcript and fails", "row": { "state": "running", "step": true }, "stopped": false, "expect": "failed" },
+    { "name": "a stopped run's row stops and keeps its purchase", "row": { "state": "running", "bought": true }, "stopped": true, "expect": "stopped" },
+    { "name": "a queued receipt row that never started keeps its purchase and fails", "row": { "state": "queued", "bought": true }, "stopped": false, "expect": "failed" },
+    { "name": "a row already kept is left as it is", "row": { "state": "kept" }, "stopped": false, "expect": "kept" }
+  ]
+}

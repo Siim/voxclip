@@ -1192,7 +1192,6 @@ public sealed partial class AgentChatSession : IDisposable
             }
 
             LiveRun? live = null;
-            AgentTurn? transitionTurn = null;
             var markCut = false;
             IReadOnlyList<AgentChatScheduler.Entry> fallbackNext = [];
             var refusedAtStart = false;
@@ -1267,18 +1266,19 @@ public sealed partial class AgentChatSession : IDisposable
                     (var request, markCut) = RecheckMark(pending.Request);
                     var turn = new AgentTurn(turnId, AgentTurnKind.Agent, createdAt, request,
                         LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Running, [], [], []);
-                    if (pending.TurnId is null && !(reservedRow = ReserveRowLocked(turn)))
+                    if (!(reservedRow = AdmitRowLocked(turn)))
                     {
-                        // The chat can't hold the new row: refuse the request on its own composer line before anything is
-                        // sent, even with a free slot, so the app restores or quotes it.
+                        // The chat can't save the running row: refuse the request on its own composer line before anything
+                        // is sent, even with a free slot, so the app restores or quotes it. A saved queued row goes with
+                        // it, so nothing on disk waits for an entry the scheduler no longer has.
                         refusedRequests.Add(new(pending.Request, ChatFullReason));
+                        refusedTurnId = pending.TurnId;
                         fullAtStart = true;
                         fallbackNext = scheduler.Stop(entry.Id);
                         entryCancellations.Remove(entry.Id);
                     }
                     else
                     {
-                        if (pending.TurnId is not null) transitionTurn = turn;
                         var run = new Run(turn, AgentAimBounds.ResolveRange(request.Aim, project), entry.Id, entry.Scope);
                         live = new LiveRun(run, now()) { RunCancellation = cts };
                     }
@@ -1295,11 +1295,8 @@ public sealed partial class AgentChatSession : IDisposable
             }
 
             if (markCut) MarkCut?.Invoke();
-            if (transitionTurn is not null)
-            {
-                try { Save(transitionTurn); } catch (Exception) { }
-            }
-            else if (reservedRow) OnChange?.Invoke();
+            if (reservedRow) OnChange?.Invoke();
+            if (fullAtStart && refusedTurnId is not null) RemovePersistedQueuedTurn(refusedTurnId);
 
             if (refusedAtStart)
             {
@@ -1533,20 +1530,8 @@ public sealed partial class AgentChatSession : IDisposable
         {
             toolDiscoveryFailed = true;
             outcome = new SessionStatus.Failed($"{harnessName} couldn't connect to VoxClip's tools. Try again.");
-            // A request saved while it queued became a running row at launch; it did nothing, so drop it.
-            var removedUnstarted = false;
-            lock (commitGate)
-            lock (gate)
-            {
-                var next = AgentTurns.RemoveUnstarted(project, live.Run.Turn.Id, PinnedTurnIdsLocked);
-                if (!ReferenceEquals(next, project))
-                {
-                    project = next;
-                    projectRevision++;
-                    removedUnstarted = true;
-                }
-            }
-            if (removedUnstarted) OnChange?.Invoke();
+            // Its reservation did nothing, so it goes; a row that holds anything keeps it and fails.
+            SettleUnsaved(live, stopped: false);
         }
         catch (Exception error)
         {
@@ -1556,6 +1541,7 @@ public sealed partial class AgentChatSession : IDisposable
             catch (Exception)
             {
                 saveFailed = true;
+                SettleUnsaved(live, outcome is SessionStatus.Stopped);
                 outcome = new SessionStatus.Failed("Couldn't save the chat turn. The project and paid output are intact.");
             }
         }
@@ -1985,16 +1971,41 @@ public sealed partial class AgentChatSession : IDisposable
     private HashSet<string> PinnedTurnIdsLocked =>
         resumingRuns.Values.Select(live => live.Run.Turn.Id).Concat(activeRuns.Values.Select(live => live.Run.Turn.Id)).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>Reserves a new turn's row in the history now, under the commit gate and the gate and before anything is sent,
-    /// on both the step loop and the CLI session, so two requests can't claim the same last free row (#112). False only when
-    /// the chat is full; any other save failure surfaces at the run's own saves. A CLI that can't reach the tools drops the
-    /// empty row again.</summary>
-    private bool ReserveRowLocked(AgentTurn turn)
+    /// <summary>Saves a new or promoted turn's running row now, under the commit gate and the gate and before anything is
+    /// sent, on both the step loop and the CLI session, so two requests can't claim the same last free row (#112). A promoted
+    /// row keeps what its saved queued row holds. A transition that can't be saved never sends: false for any save failure.
+    /// A run that ends without a saved terminal state settles its row again.</summary>
+    private bool AdmitRowLocked(AgentTurn turn)
     {
+        if (project.AgentThread?.Turns.FirstOrDefault(existing => existing.Id == turn.Id) is { } current)
+            turn = turn with { Events = current.Events, Offers = current.Offers };
         try { RecordLocked(turn); }
-        catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull) { return false; }
-        catch (Exception) { }
+        catch (Exception) { return false; }
         return true;
+    }
+
+    /// <summary>The run ended without a saved terminal state (#112): its terminal save failed, or a CLI couldn't reach
+    /// VoxClip's tools. The row falls back to its last saved checkpoint with a terminal state, or goes when it is an empty
+    /// reservation, so no saved row is left running without a live run. Its paid events and changes stay.</summary>
+    private void SettleUnsaved(LiveRun live, bool stopped)
+    {
+        var settled = false;
+        lock (commitGate)
+        lock (gate)
+        {
+            try
+            {
+                var next = AgentTurns.SettleUnsaved(project, live.Run.Turn.Id, stopped, now(), PinnedTurnIdsLocked);
+                if (!ReferenceEquals(next, project))
+                {
+                    project = next;
+                    projectRevision++;
+                    settled = true;
+                }
+            }
+            catch (Exception) { }
+        }
+        if (settled) OnChange?.Invoke();
     }
 
     private void RecordLocked(AgentTurn turn)

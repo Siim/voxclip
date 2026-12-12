@@ -1051,6 +1051,60 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task AQueuedRequestWhoseRunningRowCantBeSavedIsRefusedNotSent()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
+        AgentTurn Queued(string text) => new("waiting", AgentTurnKind.Agent, at,
+            new(text, [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), "claude-code", "fixture", "", [], AgentTurnState.Queued, [], [], []);
+        // The saved queued row fits with 64 bytes to spare; as a running row under a longer model name it doesn't.
+        var room = AgentThreadWire.MaxBytes - 64 - AgentThreadWire.Size(new AgentThread($"agent-{project.Id}", AgentMode.Propose, [Queued("Tighten clip one. ")]));
+        var text = "Tighten clip one. " + new string('x', room);
+        project = project with { AgentThread = new($"agent-{project.Id}", AgentMode.Propose, [Queued(text)]) };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
+            Task.FromResult(new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null)));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, new string('m', 200));
+        Assert.True(session.NeedsResume);
+        session.ResumeQueued();
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.Empty(connector.Requests);
+        var refused = session.TakeRefusedRequests();
+        Assert.Equal([AgentChatSession.ChatFullReason], refused.Select(item => item.Reason));
+        Assert.Equal([text], refused.Select(item => item.Request.Text));
+        Assert.Empty(session.QueuedRequests);
+        Assert.DoesNotContain(session.Project.AgentThread?.Turns ?? [], turn => turn.State is AgentTurnState.Running or AgentTurnState.Queued);
+        session.Close();
+    }
+
+    [Fact]
+    public async Task ATurnWhoseFinalSaveDoesntFitLeavesNoRowRunning()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
+        var request = new AgentRequest("Tighten clip one", [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>()));
+        AgentTurn Filler(string text) => new("filler", AgentTurnKind.Agent, at, new(text, [], null), "claude-code", "fixture", "Done", [],
+            AgentTurnState.Kept, [], [], []) { CompletedAt = at };
+        var reservation = new AgentTurn("turn-1", AgentTurnKind.Agent, at, request, "claude-code", "fixture", "", [], AgentTurnState.Running, [], [], []);
+        // The new request's running row fits with 200 bytes to spare; its 500-character summary doesn't.
+        var room = AgentThreadWire.MaxBytes - 200 - AgentThreadWire.Size(new AgentThread($"agent-{project.Id}", AgentMode.Propose, [Filler("Earlier request. "), reservation]));
+        project = project with { AgentThread = new($"agent-{project.Id}", AgentMode.Propose, [Filler("Earlier request. " + new string('x', room))]) };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(new RawCompletion(null,
+            Reply(string.Concat(Enumerable.Repeat("Trimmed. ", 55)), true), model, new StopKind.Complete(), null, null)));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(request, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.Single(connector.Requests);
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.State == AgentTurnState.Running);
+        Assert.Equal("filler", session.Project.AgentThread.Turns[0].Id);
+        Assert.IsType<AgentChatSession.SessionStatus.Failed>(session.Status);
+        session.Close();
+    }
+
+    [Fact]
     public async Task CancellingDuringCliAuthProbePreflightMarksStopped()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;

@@ -963,11 +963,12 @@ import Foundation
             let request = outgoing(pending.request)
             let turn = AgentTurn(id: turnID, createdAt: createdAt, request: request,
                                  connector: connector.id.rawValue, model: model)
-            if pending.turnID != nil { _ = try? save(turn) }
-            else if !reserveRow(turn) {
-                // The chat can't hold the new row: refuse the request on its own composer line before anything is sent,
-                // even with a free slot, so the app restores or quotes it.
+            if !admit(turn) {
+                // The chat can't save the running row: refuse the request on its own composer line before anything is sent,
+                // even with a free slot, so the app restores or quotes it. A saved queued row goes with it, so nothing on
+                // disk waits for an entry the scheduler no longer has.
                 refuse(pending.request, reason: Self.chatFullReason)
+                if let queuedID = pending.turnID { removePersistedQueuedTurn(queuedID) }
                 let nextEntries = scheduler.stop(id: entry.id)
                 launch(nextEntries)
                 refreshStatusAndNotify()
@@ -1232,18 +1233,15 @@ import Foundation
         } catch HarnessFailure.toolDiscovery where !live.stopping && !Task.isCancelled {
             toolDiscoveryFailed = true
             outcome = .failed("\(harnessName) couldn't connect to VoxClip's tools. Try again.")
-            // A request saved while it queued became a running row at launch; it did nothing, so drop it.
-            if let next = try? AgentTurns.removeUnstarted(project, turnId: live.run.turn.id, pinned: pinnedTurnIDs), next != project {
-                project = next
-                projectRevision &+= 1
-                onChange?()
-            }
+            // Its reservation did nothing, so it goes; a row that holds anything keeps it and fails.
+            settleUnsaved(live, stopped: false)
         } catch {
             outcome = live.stopping || Task.isCancelled ? .stopped : failure(error, turn: live.run.turn)
             resumable = outcome != .stopped
             do { try finish(live, status: outcome) }
             catch {
                 saveFailed = true
+                settleUnsaved(live, stopped: outcome == .stopped)
                 outcome = .failed("Couldn't save the chat turn. The project and paid output are intact.")
             }
         }
@@ -1412,14 +1410,22 @@ import Foundation
         return .approvalRequired(.init(connector: connector.id, model: model, estimatedUSD: estimatedUSD, threadID: threadID))
     }
 
-    /// Reserves a new turn's row in the history now, on the actor and before anything is sent, on both the step loop and the
-    /// CLI session, so two requests can't claim the same last free row (#112). False only when the chat is full; any other
-    /// save failure surfaces at the run's own saves. A CLI that can't reach the tools drops the empty row again.
-    private func reserveRow(_ turn: AgentTurn) -> Bool {
-        do { _ = try save(turn) }
-        catch AgentTurns.Refusal.threadFull { return false }
-        catch {}
-        return true
+    /// Saves a new or promoted turn's running row now, on the actor and before anything is sent, on both the step loop and
+    /// the CLI session, so two requests can't claim the same last free row (#112). A transition that can't be saved never
+    /// sends: false for any save failure. A run that ends without a saved terminal state settles its row again.
+    private func admit(_ turn: AgentTurn) -> Bool {
+        (try? save(turn)) != nil
+    }
+
+    /// The run ended without a saved terminal state (#112): its terminal save failed, or a CLI couldn't reach VoxClip's
+    /// tools. The row falls back to its last saved checkpoint with a terminal state, or goes when it is an empty
+    /// reservation, so no saved row is left running without a live run. Its paid events and changes stay.
+    private func settleUnsaved(_ live: LiveRun, stopped: Bool) {
+        guard let next = try? AgentTurns.settleUnsaved(project, turnId: live.run.turn.id, stopped: stopped, at: now(), pinned: pinnedTurnIDs),
+              next != project else { return }
+        project = next
+        projectRevision &+= 1
+        onChange?()
     }
 
     private func finish(_ live: LiveRun, status outcome: Status) throws {

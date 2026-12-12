@@ -218,6 +218,35 @@ public sealed class AgentTurnsTests
         }
     }
 
+    /// <summary>Replays the shared settle-unsaved vector (#112): no saved row is left running without a live run.</summary>
+    [Fact]
+    public void ATurnThatEndedWithoutASavedTerminalStateSettles()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/settle-unsaved.json"))!;
+        var undoName = vector["boughtUndoName"]!.GetValue<string>();
+        var cases = vector["cases"]!.AsArray();
+        Assert.True(cases.Count >= 6);
+        foreach (var testCase in cases)
+        {
+            var name = testCase!["name"]!.GetValue<string>();
+            var row = testCase["row"]!;
+            var state = Enum.Parse<AgentTurnState>(row["state"]!.GetValue<string>(), ignoreCase: true);
+            var bought = row["bought"]?.GetValue<bool>() == true;
+            var turn = Turn("row", []) with
+            {
+                Request = new("Tighten clip one", [], null), State = state,
+                Events = bought ? [new(AgentEventKind.Bought, undoName, "music", At)] : [],
+                Steps = row["step"]?.GetValue<bool>() == true ? [new AgentStep("read_clip", true, "Read clip one", 5)] : [],
+            };
+            var project = Basis() with { AgentThread = new("th-test", AgentMode.Propose, [turn]) };
+            var settled = AgentTurns.SettleUnsaved(project, "row", testCase["stopped"]!.GetValue<bool>(), At);
+            var after = settled.AgentThread!.Turns.FirstOrDefault(item => item.Id == "row");
+            var expected = testCase["expect"]?.GetValue<string>();
+            Assert.True(string.Equals(after?.State.ToString(), expected, StringComparison.OrdinalIgnoreCase), $"{name}: {after?.State}");
+            Assert.True((after?.Events.Count ?? 0) == (bought ? 1 : 0), $"{name}: purchase");
+        }
+    }
+
     [Fact]
     public void AThreadThatFitsOnlyByStrippingAPinnedRowRefusesTheSave()
     {
