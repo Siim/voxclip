@@ -635,6 +635,47 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.agentThread?.turns.last?.model == "second-chat")
     }
 
+    @Test func anOlderProbeFinishingLastNeverOverwritesTheCurrentEndpoint() async throws {
+        let older = ProbeGate(), newer = ProbeGate()
+        let portA = ScriptedConnector(id: .lmstudio, script: [], availability: { await older.pass(); return .noModels })
+        let portB = ScriptedConnector(id: .lmstudio, script: [], availability: { await newer.pass(); return .ready })
+        let editor = try open(portA)
+        defer { editor.close() }
+        let app = editor.app
+        let provider = try #require(editor.agentChat.provider)
+        app.set("llm.baseUrl.lmstudio", .string("http://127.0.0.1:1111"))
+        let first = Task { await app.connectorStatus(provider) }
+        await older.arrival()
+        app.connectorOverride = { _ in portB }
+        app.set("llm.baseUrl.lmstudio", .string("http://127.0.0.1:2222"))
+        let second = Task { await app.connectorStatus(provider) }
+        await newer.arrival()
+
+        await newer.open()
+        #expect(await second.value == .ready)
+        await older.open()
+        #expect(await first.value == nil)
+        #expect(app.detectedConnectorStatus[ConnectorID.lmstudio.rawValue] == .ready)
+    }
+
+    @Test func aCancelledProbeNeverReachesTheCache() async throws {
+        let gate = ProbeGate()
+        let connector = ScriptedConnector(id: .lmstudio, script: [], availability: { await gate.pass(); return .unavailable(reason: "") })
+        let editor = try open(connector)
+        defer { editor.close() }
+        let app = editor.app
+        let provider = try #require(editor.agentChat.provider)
+        app.detectedConnectorStatus[ConnectorID.lmstudio.rawValue] = .ready
+        let probe = Task { await app.connectorStatus(provider) }
+        await gate.arrival()
+
+        probe.cancel()
+        await gate.open()
+
+        #expect(await probe.value == nil)
+        #expect(app.detectedConnectorStatus[ConnectorID.lmstudio.rawValue] == .ready)
+    }
+
     @Test func localConnectorAskClaudeFocusesChatWithWordsClipAndRange() throws {
         let editor = try open(ScriptedConnector(id: .ollama, replies: []))
         defer { editor.close() }
@@ -2619,4 +2660,31 @@ private actor ChatServerStatus {
     private(set) var value: ConnectorStatus
     init(_ value: ConnectorStatus) { self.value = value }
     func set(_ value: ConnectorStatus) { self.value = value }
+}
+
+/// Holds a connector's status probe until the test opens it, so probes can finish in a chosen order.
+private actor ProbeGate {
+    private var arrived = false
+    private var isOpen = false
+    private var arrivalWaiters: [CheckedContinuation<Void, Never>] = []
+    private var passWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func pass() async {
+        arrived = true
+        arrivalWaiters.forEach { $0.resume() }
+        arrivalWaiters = []
+        if isOpen { return }
+        await withCheckedContinuation { passWaiters.append($0) }
+    }
+
+    func arrival() async {
+        if arrived { return }
+        await withCheckedContinuation { arrivalWaiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        passWaiters.forEach { $0.resume() }
+        passWaiters = []
+    }
 }
