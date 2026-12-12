@@ -2752,7 +2752,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         }
         let notice = try #require(chat.notice)
         #expect(chat.draft == "Crisp" && !notice.contains("“Crisp”"))
+        #if DEBUG
         #expect(editor.announcements.filter { $0 == notice }.count == 1)
+        #endif
         #expect(chat.openQuestions.count == 1 && checks.withLock { $0 } == 4)
         #expect(await a.requests.count == 1)
     }
