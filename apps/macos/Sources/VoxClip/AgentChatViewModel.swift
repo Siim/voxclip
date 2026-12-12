@@ -764,7 +764,7 @@ import VoxClipMedia
         }
         guard !closed, draftReason == nil else { return }
         // A question from a replaced model or connector closes instead of taking this message; the draft stays (#114 R7).
-        if connectorSettingsChanged() { return }
+        if pausedTurnID != nil, connectorSettingsChanged() { return }
         let answering = !steer && skill == nil && chosenStyleKit == nil && pausedTurnID != nil
         let kit = chosenStyleKit
         let preserveWhitespace = skillQuery != nil
