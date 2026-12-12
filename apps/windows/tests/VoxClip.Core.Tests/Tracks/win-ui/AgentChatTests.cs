@@ -3091,14 +3091,14 @@ public sealed class AgentChatTests
         chat.DetachSession();
         Assert.Equal(asked.State, live().AgentThread!.Turns.Single(turn => turn.Id == asked.Id).State);
         Assert.DoesNotContain("Claude stopped.", said);
-        Assert.Equal(asked.Id, chat.Asked?.TurnId);
+        Assert.NotNull(chat.QuestionCard(asked));
         Assert.NotNull(chat.Question);
     }
 
     /// <summary>An editor and its chat wired as the page wires them, with a turn that ended on <c>answerAfterChange</c>'s
     /// question and has no rows; with <paramref name="steer"/> a steer was typed while it ran.</summary>
     private static async Task<(EditorViewModel Editor, AgentChatViewModel Chat, AgentChatSession Session, ScriptedConnector Connector,
-        List<string> Said)> EditorAskedAsync(bool steer = false, ScriptedConnector.Reply? answer = null)
+        List<string> Said)> EditorAskedAsync(bool steer = false, ScriptedConnector.Reply? answer = null, Func<DateTimeOffset>? now = null)
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
         var section = replay["answerAfterChange"]!;
@@ -3115,7 +3115,7 @@ public sealed class AgentChatTests
             }).ToArray();
         var connector = new ScriptedConnector(script);
         var editor = new EditorViewModel(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()));
-        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture", now: now);
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
         editor.Chat = chat;
         chat.AttachSession(session);
@@ -3151,7 +3151,7 @@ public sealed class AgentChatTests
         Assert.DoesNotContain("Claude stopped.", said);
         editor.Redo();
         chat.UpdateProject();
-        Assert.Null(chat.QuestionReason);
+        Assert.Null(chat.QuestionReason(AgentChatSession.TurnKey.Of(asked)));
         await chat.SendAsync(new AgentRequest("Takeaway", []), ct: TestContext.Current.CancellationToken);
         Assert.Equal(2, connector.Requests.Count);
         Assert.Contains("You asked: “Open on the takeaway or the result?” My answer: Takeaway", connector.Requests[^1].Instruction, StringComparison.Ordinal);
@@ -3269,7 +3269,7 @@ public sealed class AgentChatTests
         chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, next, "fixture"));
         chat.UpdateProject();
         Assert.NotNull(chat.Question);
-        Assert.Null(chat.QuestionReason);
+        Assert.Null(chat.QuestionReason(AgentChatSession.TurnKey.Of(editor.Project.AgentThread!.Turns[^1])));
 
         await chat.SendAsync(new AgentRequest("Takeaway", []), ct: TestContext.Current.CancellationToken);
         Assert.Single(connector.Requests);
@@ -3293,21 +3293,23 @@ public sealed class AgentChatTests
             return Completion(done, model);
         });
         var asked = session.Project.AgentThread!.Turns[^1];
-        Assert.Null(chat.QuestionReason);
+        var key = AgentChatSession.TurnKey.Of(asked);
+        Assert.Null(chat.QuestionReason(key));
         var cancellation = TestContext.Current.CancellationToken;
         var answering = chat.SendAsync(new AgentRequest("Takeaway", []), ct: cancellation);
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-            Assert.Equal("Claude is working on a later request.", chat.QuestionReason);
+            Assert.Equal("A later request came after this question.", chat.QuestionReason(key));
+            Assert.Null(chat.Question);
         }
         finally { release.TrySetResult(); }
         await answering.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         chat.UpdateProject();
         Assert.Equal(2, connector.Requests.Count);
-        Assert.Equal(asked.Id, chat.Asked?.TurnId);
+        Assert.Equal("A later request came after this question.", chat.QuestionCard(asked)?.Reason);
         Assert.Null(chat.Question);
-        Assert.Equal("A later request came after this question.", chat.QuestionReason);
+        Assert.Equal("A later request came after this question.", chat.QuestionReason(key));
     }
 
     /// <summary>#114 T5, round 8: a typed answer with a picture mark, a word selection and a second clip meets the key
@@ -3346,6 +3348,129 @@ public sealed class AgentChatTests
         var saved = session.Project.AgentThread!.Turns[^1].Request;
         Assert.Equal([words, second], saved.Context);
         Assert.Equal(mark.ResolvingMark(session.Project), saved.Aim);
+    }
+
+    /// <summary>#114 V3: a question belongs to its turn instance. A project change that removes its turn, as a revert or a
+    /// reload does, then an unrelated request that becomes the new first turn and finishes: no card, no inbox entry.</summary>
+    [Fact]
+    public async Task AnUndoneQuestionLeavesNoCardOnALaterTurnWithItsId()
+    {
+        var tick = 0;
+        var done = JsonNode.Parse("""{"say":"Added a warm bed.","calls":[],"done":true}""")!;
+        var (editor, chat, _, connector, _) = await EditorAskedAsync(answer: (_, model, _) => Task.FromResult(Completion(done, model)),
+            now: () => DateTimeOffset.FromUnixTimeSeconds(1_800_000_000 + Interlocked.Increment(ref tick)));
+        var asked = editor.Project.AgentThread!.Turns[^1];
+        Assert.True(editor.ReplaceProject(editor.Project with { AgentThread = null }, "Revert"));
+        chat.UpdateProject();
+        Assert.Null(chat.Question);
+
+        await chat.SendAsync(new AgentRequest("Add a warm music bed.", []), ct: TestContext.Current.CancellationToken);
+        chat.UpdateProject();
+        var reused = editor.Project.AgentThread!.Turns[^1];
+        Assert.Equal(asked.Id, reused.Id);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.DoesNotContain("You asked:", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.Null(chat.QuestionCard(reused));
+        Assert.Null(chat.Question);
+        Assert.Equal(chat.ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou), chat.NeedsYouCount);
+    }
+
+    /// <summary>#114 V4, XW1: a card answer is an ordinary send of the option with the composer's aim and attachments; the
+    /// draft stays. Through the key approval, the request that goes out carries all of it and the question.</summary>
+    [Fact]
+    public async Task ACardAnswerCarriesTheAimAndAttachmentsThroughTheKeyApproval()
+    {
+        var (editor, chat, session, connector, _) = await EditorAskedAsync();
+        connector.AuthMethod = "api_key";
+        var project = editor.Project;
+        var asked = project.AgentThread!.Turns[^1];
+        var clip = project.Edits.Clips[0];
+        var other = project.Edits.Clips.First(candidate => candidate.Id != clip.Id);
+        var words = new AgentContext(AgentContextKind.Words, ClipId: clip.Id, StartWordId: clip.StartWordId, EndWordId: clip.StartWordId);
+        var second = new AgentContext(AgentContextKind.Clip, ClipId: other.Id);
+        var word = ProjectClock.Build(project).Words.First(item => item.Id == clip.StartWordId);
+        var mark = new AgentAim(AgentAimKind.Mark, ClipId: clip.Id, Seconds: 0, RecordingKey: project.Media.Source.FootageKey,
+            Shape: new FrameMark(FrameMarkKind.Box, X: 0.25, Y: 0.25, W: 0.5, H: 0.5), SourceSeconds: word.Start + 0.05);
+        chat.SetAim(mark);
+        chat.AttachSelection([words], adding: false);
+        chat.Attach(second);
+        chat.Draft = "A note I'm still writing";
+        var answer = chat.TakeAnswer(AgentChatSession.TurnKey.Of(asked), "Takeaway");
+        Assert.NotNull(answer);
+        Assert.Equal("A note I'm still writing", chat.Draft);
+        Assert.Empty(chat.Attachments);
+        await chat.SendAsync(answer, ct: TestContext.Current.CancellationToken);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
+        Assert.Single(connector.Requests);
+
+        await chat.RespondAsync(approval, allow: true, TestContext.Current.CancellationToken);
+        Assert.Equal(2, connector.Requests.Count);
+        var sent = connector.Requests[^1].Instruction;
+        Assert.Contains("You asked: “Open on the takeaway or the result?” My answer: Takeaway", sent, StringComparison.Ordinal);
+        Assert.Contains("\"kind\":\"mark\"", sent, StringComparison.Ordinal);
+        Assert.Contains("\"kind\":\"words\"", sent, StringComparison.Ordinal);
+        var saved = session.Project.AgentThread!.Turns[^1].Request;
+        Assert.Equal("Takeaway", saved.Text);
+        Assert.Equal([words, second], saved.Context);
+        Assert.Equal(mark.ResolvingMark(session.Project), saved.Aim);
+    }
+
+    /// <summary>#114 V7: while an answer waits for the key approval, the question can't be answered again: the inbox neither
+    /// shows nor counts it, and its card says why.</summary>
+    [Fact]
+    public async Task AnAnswerWaitingForApprovalTakesTheQuestionOutOfTheInbox()
+    {
+        var (editor, chat, session, connector, _) = await EditorAskedAsync();
+        var asked = editor.Project.AgentThread!.Turns[^1];
+        Assert.Equal(1, chat.NeedsYouCount - chat.ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou));
+        connector.AuthMethod = "api_key";
+        await chat.SendAsync(new AgentRequest("Takeaway", []), ct: TestContext.Current.CancellationToken);
+        Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        Assert.Null(chat.Question);
+        Assert.Null(chat.ReviewQuestion);
+        Assert.Equal(chat.ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou), chat.NeedsYouCount);
+        Assert.NotNull(chat.QuestionCard(asked)?.Reason);
+        Assert.Null(chat.TakeAnswer(AgentChatSession.TurnKey.Of(asked), "Result"));
+    }
+
+    /// <summary>#114 V8: a question is announced once when it is asked, not again on a refresh or when another session takes
+    /// it over.</summary>
+    [Fact]
+    public async Task AQuestionIsAnnouncedOnce()
+    {
+        var (editor, chat, _, _, said) = await EditorAskedAsync();
+        const string asks = "Claude asks: Open on the takeaway or the result?";
+        Assert.Single(said, text => text == asks);
+        chat.Refresh();
+        chat.DetachSession();
+        var next = new ScriptedConnector(new JsonNode?[] { JsonNode.Parse("""{"say":"Opening on the takeaway.","calls":[],"done":true}""") });
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, next, "fixture"));
+        chat.UpdateProject();
+        Assert.Single(said, text => text == asks);
+    }
+
+    /// <summary>#114 V2, V6: every question keeps its card under its turn. The card's reason is part of the row, so the row
+    /// renders again when the card stops being answerable; an earlier card stays, disabled with its reason.</summary>
+    [Fact]
+    public async Task EveryQuestionKeepsItsCardAndItsRowChangesWithItsReason()
+    {
+        var again = JsonNode.Parse("""{"say":"Opening on the takeaway.","calls":[],"done":false,"question":{"text":"Louder?","answers":["Yes","No"]}}""")!;
+        var (editor, chat, _, _, _) = await EditorAskedAsync(answer: (_, model, _) => Task.FromResult(Completion(again, model)));
+        var first = editor.Project.AgentThread!.Turns[^1];
+        var before = chat.QuestionCard(first);
+        Assert.Null(before?.Reason);
+
+        await chat.SendAsync(new AgentRequest("Takeaway", []), ct: TestContext.Current.CancellationToken);
+        chat.UpdateProject();
+        var second = editor.Project.AgentThread!.Turns[^1];
+        var after = chat.QuestionCard(first);
+        Assert.Equal("A later request came after this question.", after?.Reason);
+        Assert.NotEqual(before, after);
+        Assert.Equal("Louder?", chat.QuestionCard(second)?.Question.Text);
+        Assert.Null(chat.QuestionCard(second)?.Reason);
+        Assert.Equal("Louder?", chat.Question?.Text);
+        Assert.Contains("model.QuestionCard(turnRow.Turn)", AppSource("Controls", "AgentChatView.xaml.cs"), StringComparison.Ordinal);
+        Assert.Contains("model.TakeAnswer(card.Turn, answer)", AppSource("Controls", "AgentChatView.Inbox.cs"), StringComparison.Ordinal);
     }
 
     /// <summary>#114 R8: “Revising…” follows the request actually being checked: a clip-only request queued behind a Revise

@@ -20,6 +20,7 @@ internal sealed partial class AgentChatViewModel
     private readonly List<AgentContext> attachments = [];
     private readonly HashSet<AgentContext> selectionAttachments = [];
     private readonly HashSet<(string Turn, string Offer)> announcedOffers = [];
+    private readonly HashSet<AgentChatSession.TurnKey> announcedQuestions = [];
     private Status? announcedStatus;
     private (string Turn, int Step)? announcedProgress;
     private (string Turn, int Step)? announcedActivityStep;
@@ -367,6 +368,19 @@ internal sealed partial class AgentChatViewModel
         return request;
     }
 
+    /// <summary>A card's answer: an ordinary request with the option's text, the composer's aim and its attached context. The
+    /// draft stays as typed. Null when the card can't answer now (#114 V4, XW1).</summary>
+    internal AgentRequest? TakeAnswer(AgentChatSession.TurnKey turn, string answer)
+    {
+        if (!Questions.ContainsKey(turn) || QuestionReason(turn) is not null) return null;
+        ValidateAim();
+        var request = new AgentRequest(answer, attachments.ToArray(), CurrentAim);
+        attachments.Clear();
+        selectionAttachments.Clear();
+        Refresh();
+        return request;
+    }
+
     internal void Stop()
     {
         if (!CanStop || session is not { } current) return;
@@ -662,6 +676,7 @@ internal sealed partial class AgentChatViewModel
                 Status.Running running when announcedProgress != (row.Turn.Id, running.Step) => $"{row.Agent} is working, step {running.Step}.",
                 Status.Finished when row.Turn.IsPending && row.Turn.Changes.FirstOrDefault() is { } change => $"{row.Agent} proposed {change.Label}, pending. Keep, Undo.",
                 Status.Finished => $"{row.Agent} finished.",
+                Status.Waiting waiting when announcedQuestions.Add(AgentChatSession.TurnKey.Of(row.Turn)) => $"{row.Agent} asks: {waiting.Question.Text}",
                 Status.Stopped => $"{row.Agent} stopped.",
                 _ => null,
             };

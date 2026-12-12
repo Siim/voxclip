@@ -16,6 +16,9 @@ namespace VoxClip.App.ViewModels;
 internal enum AgentChatSteps { Show, HideSuccessful, Hide }
 
 internal sealed record AgentChatNotice(string Text, string? Action = null);
+/// <summary>A question card under the turn that asked it. Why it can't answer now is part of the card, so its transcript row
+/// renders again, with its accessible state, when that changes (#114 V2).</summary>
+internal sealed record AgentChatQuestionCard(AgentChatSession.TurnKey Turn, AgentChatSession.Question Question, string? Reason);
 internal sealed record AgentChatOfferRow(AgentOffer Offer, string Label, string? Reason, decimal? TopUpUSD = null)
 {
     internal string? TopUpLabel => TopUpUSD is { } amount ? $"Continue · ${amount.ToString("0.00", CultureInfo.InvariantCulture)}" : null;
@@ -221,12 +224,15 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         else if (RunWorkspaceJob is { } run) await run(workspace);
     }
     internal AgentChatNotice? Notice { get; private set; }
-    /// <summary>The question the latest question turn asked. Its card sits under that turn, and a session built for another
-    /// connector or model takes it over, so the answer still carries it (#114 round 8).</summary>
-    internal AgentChatSession.AskedQuestion? Asked { get; private set; }
-    /// <summary>The question waiting for the creator: its turn is the thread's latest and nothing runs (#114 round 8).</summary>
-    internal AgentChatSession.Question? Question =>
-        Asked is { } asked && !TurnCanPublish && project().AgentThread?.Turns.LastOrDefault()?.Id == asked.TurnId ? asked.Question : null;
+    /// <summary>The questions turns ended with, by turn instance. Each card sits under its turn, and a session built for
+    /// another connector or model takes them over, so an answer still carries its question (#114 round 8, V6).</summary>
+    internal IReadOnlyDictionary<AgentChatSession.TurnKey, AgentChatSession.Question> Questions { get; private set; } =
+        new Dictionary<AgentChatSession.TurnKey, AgentChatSession.Question>();
+    /// <summary>The card the creator can answer now: the latest turn's, by the same rule as in the transcript. The inbox shows
+    /// and counts only it (#114 V7).</summary>
+    internal AgentChatQuestionCard? ReviewQuestion =>
+        project().AgentThread?.Turns.LastOrDefault() is { } last && QuestionCard(last) is { Reason: null } card ? card : null;
+    internal AgentChatSession.Question? Question => ReviewQuestion?.Question;
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null;
@@ -239,10 +245,20 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// publish.</summary>
     internal string? PublishReason(string action) => TurnCanPublish ? $"Stop the running turn to {action}." : null;
 
-    /// <summary>Why the question card can't answer now. It answers only while its turn is the thread's latest and nothing runs
-    /// or is checked, so a second answer can't go out (#114 R2, round 8).</summary>
-    internal string? QuestionReason => SendReason ?? (TurnCanPublish ? "Claude is working on a later request."
-        : Question is null ? "A later request came after this question." : null);
+    /// <summary>Why a question card can't answer now. It answers only while its turn is the thread's latest, nothing runs or
+    /// is checked, no message waits to go out and the connector can send, so its answer is always the request that answers
+    /// it. The transcript, the inbox and the announcements all follow this rule (#114 R2, V7).</summary>
+    internal string? QuestionReason(AgentChatSession.TurnKey turn) =>
+        project().AgentThread?.Turns.LastOrDefault() is not { } last || AgentChatSession.TurnKey.Of(last) != turn
+            ? "A later request came after this question."
+            : SendReason ?? (TurnCanPublish ? "Claude is working on a later request."
+                : session?.HasWaitingRequests == true ? "A message is waiting to go out." : null);
+
+    /// <summary>The card under a turn that ended with a question, with why it can't answer now. The reason is part of the
+    /// card, so its row renders again when the reason changes (#114 V2).</summary>
+    internal AgentChatQuestionCard? QuestionCard(AgentTurn turn) =>
+        Questions.TryGetValue(AgentChatSession.TurnKey.Of(turn), out var question)
+            ? new(AgentChatSession.TurnKey.Of(turn), question, QuestionReason(AgentChatSession.TurnKey.Of(turn))) : null;
 
     /// <summary>The turn the session still runs; a restored snapshot keeps only it running (#114 round 7).</summary>
     internal string? LiveTurnId => session?.LiveTurnId;
@@ -266,9 +282,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.Notice = null;
         }
         session = next;
-        // A session built for another connector or model takes the question over; one that asked its own keeps it (#114 round 8).
-        if (next.Asked is null) next.Adopt(Asked);
-        else Asked = next.Asked;
+        // A session built for another connector or model takes the cards over and keeps its own (#114 round 8, V6).
+        next.Adopt(Questions);
+        Questions = next.Questions;
         session.UpdateProject(project());
         session.SaveProposal = saveProposal;
         session.Learnings = Learnings?.Store;
@@ -282,6 +298,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         lastObservedTurn = next.Project.AgentThread?.Turns.LastOrDefault()?.Id;
         foreach (var turn in project().AgentThread?.Turns ?? [])
             foreach (var offer in turn.Offers) announcedOffers.Add((turn.Id, offer.Id));
+        // A question is announced once, when it is asked, not again when a session takes it over (#114 V8).
+        announcedQuestions.UnionWith(Questions.Keys);
         Refresh();
     }
 
@@ -320,7 +338,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void SessionChanged()
     {
         if (session is not { } current) return;
-        Asked = current.Asked;
+        Questions = current.Questions;
         var next = current.Project;
         if (next.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && turn.Id != lastObservedTurn)
         {

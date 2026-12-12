@@ -219,8 +219,8 @@ internal sealed partial class AgentChatViewModel
             return;
         }
         ChangeUndoConfirmation = null;
-        // The plan was rechecked above. UndoReviewed also waits while a turn can still publish, so a turn that started or
-        // parked on a question since the confirmation opened leaves the row as it is (#114 W1).
+        // The plan was rechecked above. UndoReviewed also waits while a turn can still publish, so a turn that started or is
+        // being checked since the confirmation opened leaves the row as it is (#114 W1).
         if (confirm && displayed is not null) UndoReviewed(displayed);
         Changed?.Invoke(this, EventArgs.Empty);
     }

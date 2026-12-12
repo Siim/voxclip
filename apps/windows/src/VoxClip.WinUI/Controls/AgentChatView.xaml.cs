@@ -67,13 +67,10 @@ public sealed partial class AgentChatView : UserControl
         List<object> next = [.. model.Turns];
         if (next.Count == 0 && model.Notice is null)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
-        // The question a turn ended with sits under that turn. It stays in the transcript and answers only while its turn is
-        // the latest and nothing runs (#114 round 8).
-        if (model.Asked is { } asked)
-        {
-            var askedAt = next.FindIndex(item => item is AgentChatTurnRow turnRow && turnRow.Turn.Id == asked.TurnId);
-            if (askedAt >= 0) next.Insert(askedAt + 1, asked.Question);
-        }
+        // Each question sits under the turn that asked it. Only the latest turn's answers, by the rule the inbox follows; the
+        // card carries its reason, so its row renders again when that changes (#114 round 8, V2, V6).
+        for (var at = next.Count - 1; at >= 0; at--)
+            if (next[at] is AgentChatTurnRow turnRow && model.QuestionCard(turnRow.Turn) is { } card) next.Insert(at + 1, card);
         if (model.Notice is { } notice) next.Add(notice);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
@@ -207,8 +204,8 @@ public sealed partial class AgentChatView : UserControl
             case AgentChatTurnRow row:
                 RenderTurn(panel, row);
                 break;
-            case AgentChatSession.Question question:
-                RenderReviewQuestion(panel, question, false);
+            case AgentChatQuestionCard card:
+                RenderReviewQuestion(panel, card, false);
                 break;
             case AgentChatNotice notice:
                 panel.Children.Add(Line(notice.Text));
