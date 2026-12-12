@@ -257,7 +257,7 @@ import VoxClipTestSupport
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector)
         var notices: [String] = []
-        session.onNotice = { notices.append($0) }
+        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let (framing, frameStarted) = AsyncStream<Void>.makeStream()
         let (framed, finishFrame) = AsyncStream<Void>.makeStream()
         let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
@@ -300,7 +300,7 @@ import VoxClipTestSupport
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector, budget: 1)
         var notices: [String] = []
-        session.onNotice = { notices.append($0) }
+        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let (framing, frameStarted) = AsyncStream<Void>.makeStream()
         let (framed, finishFrame) = AsyncStream<Void>.makeStream()
         let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)

@@ -433,7 +433,7 @@ public sealed class AgentChatSessionTests
         }) { SupportsImages = true };
         var session = SyntheticSession(connector);
         var notices = new List<string>();
-        session.Notice = notices.Add;
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
         var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
         session.MarkedFrame = async (_, _) =>
         {
@@ -485,7 +485,7 @@ public sealed class AgentChatSessionTests
         }) { SupportsImages = true };
         var session = SyntheticSession(connector, budget: 1);
         var notices = new List<string>();
-        session.Notice = notices.Add;
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
         var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
         session.MarkedFrame = async (_, _) =>
         {
@@ -1832,7 +1832,7 @@ public sealed class AgentChatSessionTests
         };
         var session = Session(connector);
         var notices = new List<string>();
-        session.Notice = notices.Add;
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
         var sending = session.SendAsync(new("First request", []), Cancellation);
         await entered.Task.WaitAsync(Cancellation);
         await session.SendAsync(new("Queued request", []), Cancellation);

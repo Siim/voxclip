@@ -86,10 +86,14 @@ public sealed partial class AgentChatSession
     /// <summary>Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
     /// positions, and the composer says so.</summary>
     public Action? PicturesCapped { get; set; }
-    /// <summary>Called with a notice for the composer, quoting accepted steers that never went out because their turn's
-    /// preflight failed, the turn was stopped or it ended with a question. They are dropped, never sent with a later turn
-    /// (#114 X1, V5, XM2).</summary>
-    public Action<string>? Notice { get; set; }
+    /// <summary>A request the session accepted and never sent, with the number it was accepted under. The app quotes it
+    /// under that number, never by its text, so two requests with the same words are both quoted (#114 C5).</summary>
+    public sealed record UnsentRequest(int Order, AgentRequest Request);
+
+    /// <summary>Called with the accepted requests that never went out, in the order they were accepted: steers whose turn's
+    /// preflight failed, was stopped or ended with a question, and whatever was still queued when the session settled. They
+    /// are dropped, never sent with a later turn (#114 X1, V5, XM2, C1).</summary>
+    public Action<IReadOnlyList<UnsentRequest>>? Unsent { get; set; }
     /// <summary>The most marked pictures one request carries (ADR-R48).</summary>
     public const int MaxMarkPictures = 3;
     private readonly HarnessMusicLibrary? music;
@@ -246,7 +250,15 @@ public sealed partial class AgentChatSession
         // kit or a new turn starts something else (#114 XM4).
         var answering = !active && queue.Count == 0 && !startsNewTurn && request.Skill is null && request.StyleKit is null;
         queue.Enqueue((request, startsNewTurn, null, answering ? OpenQuestion : null, ++accepted));
-        onAccepted?.Invoke();
+        try { onAccepted?.Invoke(); }
+        catch
+        {
+            // A failed acceptance callback ends this send like any other exit: with no drain running, the session settles, so
+            // it never sits idle holding the request. A running drain keeps its own queue; an approval keeps it for Allow
+            // (#114 C4).
+            if (!active) Settle();
+            throw;
+        }
         if (!active && Status is not SessionStatus.ApprovalRequired) await DrainAsync(ct);
     }
 
@@ -297,11 +309,11 @@ public sealed partial class AgentChatSession
     /// never go out with a later turn (#114 X1, W2, W3).</summary>
     private void DropUnsent(IEnumerable<(int Order, AgentRequest Request)>? waiting = null)
     {
-        var texts = (waiting ?? []).Concat(preparing.Concat(steering).Select(steer => (steer.Order, steer.Request)))
-            .OrderBy(item => item.Order).Select(item => item.Request.Text).ToArray();
+        var unsent = (waiting ?? []).Concat(preparing.Concat(steering).Select(steer => (steer.Order, steer.Request)))
+            .OrderBy(item => item.Order).Select(item => new UnsentRequest(item.Order, item.Request)).ToArray();
         preparing.Clear();
         steering.Clear();
-        if (texts.Length > 0) Notice?.Invoke(NotSentNotice(texts));
+        if (unsent.Length > 0) Unsent?.Invoke(unsent);
     }
 
     /// <summary>The notice for dropped steers: “Not sent: “…””, quoting each in order (#114 X1).</summary>
@@ -351,10 +363,11 @@ public sealed partial class AgentChatSession
         active = true;
         stopping = false;
         WorkingAim = run.Turn.Request.Aim;
-        OnChange?.Invoke();
         var continues = false;
         try
         {
+            // Inside the try, so a failing notification still settles and frees the session (#114 C4).
+            OnChange?.Invoke();
             if (await PreflightOrStoppedAsync(ct) is { } blocker)
             {
                 if (blocker is SessionStatus.Stopped) suspended = null;
@@ -610,10 +623,13 @@ public sealed partial class AgentChatSession
             var unsentPromoted = promoted;
             promoted = null;
             (int Order, AgentRequest Request)[] promotedUnsent = unsentPromoted is null ? [] : [(unsentPromoted.Order, unsentPromoted.Request)];
-            if (Status is SessionStatus.Waiting || dropsUnsent || stopped) DropUnsent([.. promotedUnsent, .. TakeWaitingSteers()]);
+            // The caller's cancellation ends the drain too: nothing queued goes out, so the steers and the creator's queued
+            // requests are quoted together, in the order they were accepted (#114 C1).
+            if (ct.IsCancellationRequested) DropUnsent([.. promotedUnsent, .. TakeQueue()]);
+            else if (Status is SessionStatus.Waiting || dropsUnsent || stopped) DropUnsent([.. promotedUnsent, .. TakeWaitingSteers()]);
             else
             {
-                if (unsentPromoted is not null) Notice?.Invoke(NotSentNotice([unsentPromoted.Request.Text]));
+                if (unsentPromoted is not null) Unsent?.Invoke([new(unsentPromoted.Order, unsentPromoted.Request)]);
                 // Steers left over wait behind the steers already waiting, which were accepted before them, and ahead of the
                 // creator's queued requests (#114 Z7, W3).
                 if (preparing.Count + steering.Count > 0)

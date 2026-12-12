@@ -81,9 +81,16 @@ import Foundation
     /// Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
     /// positions, and the composer says so.
     public var onPicturesCapped: (@MainActor () -> Void)?
-    /// Called with the notice quoting accepted steers that never went out because their turn's preflight failed or the turn
-    /// was stopped. They are dropped, never sent with a later turn (#114 X1).
-    public var onNotice: (@MainActor (String) -> Void)?
+    /// A request the session accepted and never sent, with the number it was accepted under. The app quotes it under that
+    /// number, never by its text, so two requests with the same words are both quoted (#114 C5).
+    public struct UnsentRequest: Sendable, Equatable {
+        public let order: Int
+        public let request: AgentTurn.Request
+    }
+    /// Called with the accepted requests that never went out, in the order they were accepted: steers whose turn's preflight
+    /// failed or was stopped, and whatever was still queued when the session settled. They are dropped, never sent with a
+    /// later turn (#114 X1, C1).
+    public var onUnsent: (@MainActor ([UnsentRequest]) -> Void)?
     /// The most marked pictures one request carries (ADR-R48).
     public static let maxMarkPictures = 3
     private let model: String
@@ -314,11 +321,11 @@ import Foundation
     /// turn (#114 X1, W2, W3).
     private func dropUnsent(_ waiting: [Unsent] = []) {
         let unsent: [Unsent] = waiting + (preparing + steering).map { ($0.order, $0.request) }
-        let texts: [String] = unsent.sorted { $0.order < $1.order }.map(\.request.text)
+        let sorted = unsent.sorted { $0.order < $1.order }.map { UnsentRequest(order: $0.order, request: $0.request) }
         preparing.removeAll()
         steering.removeAll()
-        guard !texts.isEmpty else { return }
-        onNotice?(Self.notSentNotice(texts))
+        guard !sorted.isEmpty else { return }
+        onUnsent?(sorted)
     }
 
     /// The notice for dropped steers: “Not sent: “…””, quoting each in order (#114 X1).
@@ -490,10 +497,15 @@ import Foundation
             let asked: Bool = if case .question = status { true } else { false }
             let unsentPromoted = promoted
             promoted = nil
-            if asked || dropsUnsent || stopped {
-                dropUnsent([unsentPromoted].compactMap { $0 }.map { ($0.order, $0.request) } + takeWaitingSteers())
+            let promotedUnsent: [Unsent] = [unsentPromoted].compactMap { $0 }.map { ($0.order, $0.request) }
+            if Task.isCancelled {
+                // The caller's cancellation ends the drain too: nothing queued goes out, so the steers and the creator's
+                // queued requests are quoted together, in the order they were accepted (#114 C1).
+                dropUnsent(promotedUnsent + takeQueue())
+            } else if asked || dropsUnsent || stopped {
+                dropUnsent(promotedUnsent + takeWaitingSteers())
             } else {
-                if let unsentPromoted { onNotice?(Self.notSentNotice([unsentPromoted.request.text])) }
+                if let unsentPromoted { onUnsent?([.init(order: unsentPromoted.order, request: unsentPromoted.request)]) }
                 // Steers left over wait behind the steers already waiting, which were accepted before them, and ahead of the
                 // creator's queued requests (#114 Z7, W3).
                 if !(preparing + steering).isEmpty {

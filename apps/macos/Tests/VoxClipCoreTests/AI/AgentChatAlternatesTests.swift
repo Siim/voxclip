@@ -499,7 +499,7 @@ import VoxClipTestSupport
                                           availability: { await availability.status() })
         let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
         var notices: [String] = []
-        session.onNotice = { notices.append($0) }
+        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
         await session.send(.init(text: try #require(section[ai: "musicRequest"].aiString)))
         let turns = try #require(session.project.agentThread?.turns)
@@ -537,7 +537,7 @@ import VoxClipTestSupport
         let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
                                            connector: ScriptedConnector(script: gated.script), model: "fixture")
         var notices: [String] = []
-        session.onNotice = { notices.append($0) }
+        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let request = try #require(section[ai: "initialRequest"].aiString)
         let running = Task { await session.send(.init(text: request)) }
         for await _ in gated.entered { break }
@@ -571,7 +571,7 @@ import VoxClipTestSupport
         let connector = ScriptedConnector(script: script)
         let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
         var notices: [String] = []
-        session.onNotice = { notices.append($0) }
+        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let request = try #require(section[ai: "initialRequest"].aiString)
         let running = Task { await session.send(.init(text: request)) }
         for await _ in entered { break }
@@ -604,7 +604,7 @@ import VoxClipTestSupport
         let connector = ScriptedConnector(script: gated.script, availability: { await availability.status() })
         let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
         var notices: [String] = []
-        session.onNotice = { notices.append($0) }
+        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let request = try #require(section[ai: "initialRequest"].aiString)
         let running = Task { await session.send(.init(text: request)) }
         for await _ in gated.entered { break }
@@ -633,7 +633,7 @@ import VoxClipTestSupport
                                            shared: SharedResources.locate(), connector: connector, model: "fixture")
         final class Notices { var said: [String] = [] }
         let notices = Notices()
-        session.onNotice = { notices.said.append($0) }
+        session.onUnsent = { notices.said.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let request = try #require(section[ai: "initialRequest"].aiString)
         let running = Task { await session.send(.init(text: request)) }
         for await _ in gated.entered { break }
@@ -683,7 +683,7 @@ import VoxClipTestSupport
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         final class Notices { var said: [String] = [] }
         let notices = Notices()
-        session.onNotice = { notices.said.append($0) }
+        session.onUnsent = { notices.said.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let request = try #require(section[ai: "request"].aiString)
         let running = Task { await session.send(.init(text: request)) }
         for await _ in gated.entered { break }
@@ -1155,7 +1155,7 @@ import VoxClipTestSupport
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)),
                                            shared: SharedResources.locate(), connector: connector, model: "fixture")
         var notices: [String] = []
-        session.onNotice = { notices.append($0) }
+        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let running = Task { await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString))) }
         for await _ in gated.entered { break }
         let steer = try #require(section[ai: "steerRequest"].aiString)
@@ -1191,7 +1191,7 @@ import VoxClipTestSupport
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)),
                                            shared: SharedResources.locate(), connector: connector, model: "fixture", stepBudget: 1)
         var notices: [String] = []
-        session.onNotice = { notices.append($0) }
+        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let running = Task { await session.send(.init(text: "Tighten the opening.")) }
         for await _ in gated.entered { break }
         await session.steer(.init(text: "Use the first hook."))
@@ -1345,7 +1345,7 @@ import VoxClipTestSupport
                                            connector: connector, model: "fixture", stepBudget: 1)
         final class Notices { var said: [String] = [] }
         let notices = Notices()
-        session.onNotice = { notices.said.append($0) }
+        session.onUnsent = { notices.said.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let running = Task { _ = await session.send(.init(text: "Tighten the opening.")) }
         for await _ in gated.entered { break }
         await session.steer(.init(text: "S1: use the first hook."))
@@ -1418,7 +1418,7 @@ import VoxClipTestSupport
                                            connector: connector, model: "fixture", stepBudget: 1)
         final class Notices { var said: [String] = [] }
         let notices = Notices()
-        session.onNotice = { notices.said.append($0) }
+        session.onUnsent = { notices.said.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         await session.send(.init(text: try #require(section[ai: "request"].aiString)))
         let open = try #require(session.openQuestion)
         let asked = session.project
@@ -1472,7 +1472,7 @@ import VoxClipTestSupport
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
                                            connector: connector, model: "fixture")
         var notices: [String] = []
-        session.onNotice = { notices.append($0) }
+        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let running = Task { await session.send(.init(text: "Tighten the opening.")) }
         for await _ in gated.entered { break }
         await session.send(.init(text: "Make it shorter."))
@@ -1480,6 +1480,28 @@ import VoxClipTestSupport
         gated.release.yield(())
         await running.value
         #expect(notices == [AgentChatSession.notSentNotice(["Make it shorter."])])
+        #expect(!session.hasWaitingRequests)
+        #expect(await connector.requests.count == 1)
+    }
+
+    /// #114 C1: the caller's cancellation quotes a queued message and a later steer together, in the order they were
+    /// accepted, not the steer first.
+    @Test func aCancelledSendQuotesItsQueueAndSteersInTheOrderTheyWereAccepted() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let gated = gatedScript([done("Tightened."), done("Shorter now.")], gate: 0)
+        let connector = ScriptedConnector(script: gated.script)
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture")
+        var notices: [String] = []
+        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
+        let running = Task { await session.send(.init(text: "Tighten the opening.")) }
+        for await _ in gated.entered { break }
+        await session.send(.init(text: "Make it shorter."))
+        await session.steer(.init(text: "Keep the joke."))
+        running.cancel()
+        gated.release.yield(())
+        await running.value
+        #expect(notices == [AgentChatSession.notSentNotice(["Make it shorter.", "Keep the joke."])])
         #expect(!session.hasWaitingRequests)
         #expect(await connector.requests.count == 1)
     }
