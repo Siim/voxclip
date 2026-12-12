@@ -125,14 +125,11 @@ public sealed partial class AgentChatSession
     /// (#114 round 6).</summary>
     internal static string PublishBasis(ClipProject project)
     {
-        var node = JsonSerializer.SerializeToNode(project, ProjectJsonContext.Default.Project)!.AsObject();
-        var basis = new JsonObject();
-        foreach (var name in (string[])["edits", "captions", "clipStyle", "styleKit", "motionCues", "music", "clipEffects", "clipControls"])
-            basis[name] = node[name]?.DeepClone();
-        (basis["edits"] as JsonObject)?.Remove("activeClipId");
-        basis["turns"] = new JsonArray([.. (project.AgentThread?.Turns ?? []).Select(turn => (JsonNode)new JsonArray(turn.Id, turn.State.ToString(),
+        static JsonNode? Node<T>(T value) => JsonSerializer.SerializeToNode(value, typeof(T), ProjectJsonContext.Default);
+        var turns = new JsonArray([.. (project.AgentThread?.Turns ?? []).Select(turn => (JsonNode)new JsonArray(turn.Id, turn.State.ToString(),
             new JsonArray([.. turn.Changes.Select(change => (JsonNode)new JsonArray(change.Id, change.State.ToString(), change.Review?.ToString(), change.ChosenAlternate))])))]);
-        return basis.ToJsonString();
+        return new JsonArray(Node(project.Edits with { ActiveClipId = null }), Node(project.Captions), Node(project.ClipStyle), Node(project.StyleKit),
+            Node(project.MotionCues), Node(project.Music), Node(project.ClipEffects), Node(project.ClipControls), turns).ToJsonString();
     }
 
     /// <summary>An accepted steer and its aimed row as it was then. The steered revision is checked against it: a row kept,
