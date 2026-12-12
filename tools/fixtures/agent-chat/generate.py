@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 from copy import deepcopy
-import hashlib
 import json
 import re
 import math
@@ -8,7 +7,6 @@ from pathlib import Path
 import sys
 
 
-BACKSLASH = chr(92)
 ROOT = Path(__file__).resolve().parents[3] / "shared" / "fixtures"
 
 
@@ -110,142 +108,6 @@ v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/me
                   changeAlternates="/agentThread/turns/0/changes/0/alternates",
                   changeChosenAlternate="/agentThread/turns/0/changes/0/chosenAlternate",
                   changeDecided="/agentThread/turns/0/changes/0/decidedAt", notes="/notes")
-# Whole-project freshness (#114 round 7): an answer to a paused question starts again when the project's canonical text
-# changed since the turn parked. Both Cores write the project with their save serializer, read it back and hash the same
-# canonical text: members sorted by UTF-8 bytes, null and empty members dropped, the save stamps left out, the paused turn
-# cut to its decisions (rows, events, offers, Keep mark), set-like arrays sorted and numbers in one shortest form.
-FRESHNESS_STAMPS = ["modifiedAt", "savedBy"]
-FRESHNESS_PAUSED_KEEPS = ["changes", "events", "id", "offers", "wasKept"]
-FRESHNESS_UNORDERED = [["edits", "cutWordIds"], ["edits", "cutPauseIds"], ["edits", "keptPauseIds"]]
-
-
-def canonical_number(value):
-    value = float(value)
-    if value == 0:
-        return "0"
-    if value == round(value) and abs(value) < 1e15:
-        return str(int(value))
-    text = repr(value)
-    negative = text.startswith("-")
-    if negative:
-        text = text[1:]
-    mantissa, _, exp = text.lower().partition("e")
-    whole, _, fraction = mantissa.partition(".")
-    exponent = (int(exp) if exp else 0) + len(whole) - 1
-    digits = whole + fraction
-    stripped = digits.lstrip("0")
-    exponent -= len(digits) - len(stripped)
-    digits = stripped.rstrip("0")
-    return ("-" if negative else "") + digits[0] + ("." + digits[1:] if len(digits) > 1 else "") + "e" + str(exponent)
-
-
-def canonical_quoted(text):
-    out = ['"']
-    for char in text:
-        if char == '"':
-            out.append(BACKSLASH + '"')
-        elif char == BACKSLASH:
-            out.append(BACKSLASH + BACKSLASH)
-        elif ord(char) < 0x20:
-            out.append(BACKSLASH + "u" + format(ord(char), "04x"))
-        else:
-            out.append(char)
-    return "".join(out) + '"'
-
-
-def canonical_text(value, path=(), turn=None):
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return canonical_number(value)
-    if isinstance(value, str):
-        return canonical_quoted(value)
-    if isinstance(value, list):
-        if list(path) == ["agentThread", "turns"] and turn is not None:
-            value = [{key: member for key, member in item.items() if key in FRESHNESS_PAUSED_KEEPS}
-                     if isinstance(item, dict) and item.get("id") == turn else item for item in value]
-        parts = [canonical_text(item, path, turn) or "null" for item in value]
-        if list(path) in FRESHNESS_UNORDERED:
-            parts.sort(key=lambda part: part.encode())
-        return "[" + ",".join(parts) + "]" if parts else None
-    parts = []
-    for key, member in value.items():
-        if not path and key in FRESHNESS_STAMPS:
-            continue
-        text = canonical_text(member, path + (key,), turn)
-        if text is not None:
-            parts.append((key, canonical_quoted(key) + ":" + text))
-    parts.sort(key=lambda part: part[0].encode())
-    return "{" + ",".join(part[1] for part in parts) + "}" if parts else None
-
-
-def canonical_timestamps(value):
-    if isinstance(value, dict):
-        return {key: canonical_timestamps(member) for key, member in value.items()}
-    if isinstance(value, list):
-        return [canonical_timestamps(member) for member in value]
-    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value):
-        return value[:-1] + ".000Z"
-    return value
-
-
-def pointer_edit(document, pointer, value, remove=False):
-    keys = pointer.split("/")[1:]
-    target = document
-    for key in keys[:-1]:
-        target = target[int(key)] if isinstance(target, list) else target[key]
-    last = int(keys[-1]) if isinstance(target, list) else keys[-1]
-    if remove:
-        del target[last]
-    elif isinstance(target, list) and last == len(target):
-        target.append(value)
-    else:
-        target[last] = value
-
-
-fresh = canonical_timestamps(deepcopy(v10))
-fresh["edits"]["cutWordIds"] = ["w2", "r2.w2"]
-fresh["edits"]["corrections"] = {"r2.w1": "Report", "w1": "Hello"}
-paused = deepcopy(fresh["agentThread"]["turns"][0])
-paused.update(id="t2", createdAt="2026-11-27T14:20:00.000Z", summary="Which intro should I tighten?", steps=[], state="running",
-              changes=[], offers=[], events=[])
-paused["request"] = dict(text="Tighten the intro", context=[], aim=dict(kind="clip", clipId="clip-main"))
-paused.pop("check", None)
-fresh["agentThread"]["turns"].append(paused)
-freshness_cases = [
-    dict(name="the project as it parked", same=True, set={}, remove=[]),
-    dict(name="the paused turn's own question, state and request", same=True, remove=[],
-         set={"/agentThread/turns/1/summary": "You answered: the first one.", "/agentThread/turns/1/state": "pending",
-              "/agentThread/turns/1/request/aim": dict(kind="clip", clipId="clip-main", seconds=0.5)}),
-    dict(name="a Keep on the paused turn", same=False, remove=[], set={"/agentThread/turns/1/wasKept": True}),
-    dict(name="a save's stamps", same=True, remove=[],
-         set={"/modifiedAt": "2026-12-12T08:00:00.000Z", "/savedBy/platform": "windows", "/savedBy/version": "0.2.0"}),
-    dict(name="the same cuts in another order", same=True, remove=[], set={"/edits/cutWordIds": ["r2.w2", "w2"]}),
-    dict(name="the same corrections inserted in reverse", same=True, remove=[],
-         set={"/edits/corrections": {"w1": "Hello", "r2.w1": "Report"}}),
-    dict(name="a post caption", same=False, remove=[], set={"/share/captions/full": "Today we shipped it."}),
-    dict(name="a kept partial turn", same=False, remove=[], set={"/agentThread/turns/0/state": "partial", "/agentThread/turns/0/wasKept": True}),
-    dict(name="another turn's decision time", same=False, remove=[],
-         set={"/agentThread/turns/0/changes/0/decidedAt": "2026-10-25T09:20:00.000Z"}),
-    dict(name="a cut", same=False, remove=[], set={"/edits/cutWordIds": ["r2.w2"]}),
-    dict(name="a recording note", same=False, remove=["/notes/0"], set={}),
-    dict(name="a transcript word", same=False, remove=[], set={"/transcript/words/0/text": "Hullo"}),
-    dict(name="a later turn", same=False, remove=[], set={"/agentThread/turns/2": dict(paused, id="t3", state="stopped")}),
-]
-for case in freshness_cases:
-    document = deepcopy(fresh)
-    for pointer in case["remove"]:
-        pointer_edit(document, pointer, None, remove=True)
-    for pointer, value in case["set"].items():
-        pointer_edit(document, pointer, value)
-    case["digest"] = hashlib.sha256((canonical_text(document, turn="t2") or "{}").encode()).hexdigest()
-assert all((case["digest"] == freshness_cases[0]["digest"]) == case["same"] for case in freshness_cases)
-write(ROOT / "agent-chat/freshness-cases.json", dict(
-    stamps=FRESHNESS_STAMPS, pausedTurnKeeps=FRESHNESS_PAUSED_KEEPS, unordered=FRESHNESS_UNORDERED, pausedTurn="t2",
-    project=fresh, cases=freshness_cases))
-
 write(ROOT / "agent-chat/v10-cases.json", dict(
     project="agent-chat/v10-project.voxclip", version=10, previous=9, fields=v10_fields,
     cases=[dict(name=name, keep=keep, writes=10 if set(keep) - {"notes"} else 9 if keep else 8) for name, keep in [
