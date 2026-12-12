@@ -577,7 +577,7 @@ public sealed partial class AgentChatSession
             return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("This connector isn't available for agent chat."));
         var availability = await connector.GetStatusAsync(ct);
         if (availability is not ConnectorStatus.Ready) return new SessionStatus.Unavailable(availability);
-        if (connector.Id is ConnectorId.Ollama or ConnectorId.LmStudio) return null;
+        if (connector.Id.IsLocalServer()) return null;
         var usesKey = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : true;
         if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
         return usesKey == true && !keyApprovedThreads.Contains(ThreadId) ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadId)) : null;

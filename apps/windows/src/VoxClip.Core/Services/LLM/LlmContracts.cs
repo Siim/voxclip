@@ -28,6 +28,16 @@ public enum ConnectorId
     /// <summary>Installed Codex CLI.</summary>
     [JsonStringEnumMemberName("codex")] Codex
 }
+
+/// <summary>Connector id tests shared by agent chat preflight and the HTTP send gate.</summary>
+internal static class ConnectorIdExtensions
+{
+    /// <summary>
+    /// Ollama or LM Studio at the loopback server address the connector validated: a keyless local server. Agent chat
+    /// preflight and the HTTP send gate both use this one test, so a ready local model never needs API-key approval; AI §8.
+    /// </summary>
+    internal static bool IsLocalServer(this ConnectorId id) => id is ConnectorId.Ollama or ConnectorId.LmStudio;
+}
 /// <summary>Requested operation; AI §3.2.</summary>
 public enum LlmFeature
 {
