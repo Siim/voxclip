@@ -32,14 +32,15 @@ import VoxClipCore
                     ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
                         if index == chat.turns.count - 1 || turn.isPending || turn.proposedClips?.isEmpty == false || !chat.effectCards(for: turn).isEmpty || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
                             AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
+                            TurnQuestion(chat: chat, turn: turn)
                         } else {
                             DisclosureGroup("Turn \(index + 1) · \(title(turn)) · \(state(turn))") {
                                 AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
+                                TurnQuestion(chat: chat, turn: turn)
                             }.font(.callout).padding(.leading, 12)
                         }
                     }
                     AgentWorkingActivity(chat: chat)
-                    if let question = chat.reviewQuestion { AgentChatQuestion(chat: chat, question: question) }
                     if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
                 }
                 .padding(12)
@@ -374,6 +375,17 @@ import VoxClipCore
                 .controlSize(.small).disabled(reason != nil)
             if showsReason, let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
+    }
+}
+
+/// The question a turn ended with sits under that turn. It stays in the transcript and answers only while its turn is the
+/// latest and nothing runs (#114 round 8).
+@MainActor private struct TurnQuestion: View {
+    let chat: AgentChatViewModel
+    let turn: AgentTurn
+
+    var body: some View {
+        if let question = chat.question, question.turnID == turn.id { AgentChatQuestion(chat: chat, question: question.question) }
     }
 }
 

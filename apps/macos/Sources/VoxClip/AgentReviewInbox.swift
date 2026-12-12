@@ -46,7 +46,6 @@ extension AgentChatViewModel {
     var waitingReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .needsYou } }
     var doneReviewRows: [ReviewRow] { reviewRows.filter { $0.state != .needsYou && ($0.state != .applied || $0.change.check != nil) } }
     var visibleReviewRows: [ReviewRow] { waitingReviewRows + safeReviewRows + (reviewDoneOpen ? doneReviewRows : []) }
-    var reviewQuestion: AgentChatSession.Question? { if case .question(let question) = status { question } else { nil } }
     var needsYouCount: Int { waitingReviewRows.count + (reviewQuestion == nil ? 0 : 1) }
     /// Why the creator can't keep, undo or choose now: a turn that can still publish, or a project that can't be edited.
     var reviewEditReason: String? {
@@ -242,15 +241,11 @@ extension AgentChatViewModel {
                 if inbox { Spacer(); Text("Needs your answer").font(.caption).foregroundStyle(.orange) }
             }
             ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
-                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.disabledReason) {
-                    // The answer goes to the question this card shows, once (#114 R2).
-                    let turnID = chat.pausedTurnID
-                    Task { await chat.answer(answer, toQuestionOf: turnID) }
+                // An answer is an ordinary request; the card answers only while its turn is the latest (#114 R2, round 8).
+                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.questionReason) {
+                    Task { await chat.answer(answer) }
                 }
             }
-            // Stop ends the parked turn and keeps its transcript, so the changes waiting on it can be decided (#114 X3).
-            ChatAction(title: "Stop", reason: nil) { chat.stop() }
-                .accessibilityIdentifier(inbox ? "agent-question-stop-inbox" : "agent-question-stop")
         }
     }
 }
