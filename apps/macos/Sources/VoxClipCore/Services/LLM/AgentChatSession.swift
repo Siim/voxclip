@@ -365,7 +365,8 @@ import Foundation
             active = false
             // The question reopens on the same turn, so answering again resumes it and nothing is left running (#114 Z8).
             if case .approvalRequired = blocker { setStatus(blocker) }
-            else { setStatus(waiting.map { .question($0.question) } ?? blocker) }
+            else if let waiting { setStatus(.question(waiting.question)) }
+            else { setStatus(blocker) }
             return
         }
         // The live thread after the preflight: nothing read before it is written back (#114 X2).
@@ -478,7 +479,12 @@ import Foundation
             // Stopped, it also drops a promoted steer that never went out and the steers still waiting in the queue, such as
             // one that waited behind an answered question; requests the creator queued stay (#114 Z3, Z7).
             let stopped = stopping || Task.isCancelled || status == .stopped
-            if dropsUnsent || stopped { dropUnsent([promoted].compactMap { $0 } + (stopped ? takeWaitingSteers() : [])) }
+            if dropsUnsent || stopped {
+                var unsent: [AgentTurn.Request] = []
+                if let promoted { unsent.append(promoted) }
+                if stopped { unsent += takeWaitingSteers() }
+                dropUnsent(unsent)
+            }
             else if !(preparing + steering).isEmpty {
                 queue.insert(contentsOf: (preparing + steering).map { ($0.request, false, $0) }, at: 0)
             }
