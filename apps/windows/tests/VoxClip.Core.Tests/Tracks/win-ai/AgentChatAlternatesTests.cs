@@ -458,6 +458,248 @@ public sealed class AgentChatAlternatesTests
         Assert.Single(notices);
     }
 
+    /// <summary>Y4: a connector that reports its own cancellation, with no Stop and no cancelled token, ends the turn as stopped.
+    /// A steer waiting for it is dropped and quoted once; it never becomes a request of its own.</summary>
+    [Fact]
+    public async Task ASteerWaitingWhenTheConnectorCancelsIsDroppedAndQuoted()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var script = new ScriptedConnector.Reply[]
+        {
+            async (_, _, token) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(token);
+                throw new LlmException(new(LlmErrorKind.Cancelled, VoxClipErrorCode.Cancelled, "The request was cancelled."));
+            },
+        }.Concat(section["nextReplies"]!.AsArray().Select(reply => (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply!, model)))))
+            .ToArray();
+        var connector = new ScriptedConnector(script);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new List<string>();
+        session.NotSent = notices.Add;
+        var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        var steer = section["steerRequest"]!.GetValue<string>();
+        try { await session.SteerAsync(new AgentRequest(steer, []), cancellation); }
+        finally { release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Single(connector.Requests);
+        Assert.Equal([section["expectedNotice"]!.GetValue<string>()], notices);
+
+        var next = section["nextRequest"]!.GetValue<string>();
+        await session.SendAsync(new AgentRequest(next, []), cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains(next, connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(steer, connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.Single(notices);
+    }
+
+    /// <summary>A connector whose status check number <paramref name="call"/> signals <c>Entered</c>, then waits for
+    /// <c>Release</c> and says ready. With <paramref name="honorsToken"/>, a cancelled caller token ends the wait by throwing.</summary>
+    private static (ScriptedConnector Connector, TaskCompletionSource Entered, TaskCompletionSource Release) HeldCheck(
+        ScriptedConnector.Reply[] script, int call, bool honorsToken = true)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(script)
+        {
+            StatusProbe = async (index, token) =>
+            {
+                if (index == call)
+                {
+                    entered.SetResult();
+                    if (honorsToken) await release.Task.WaitAsync(token);
+                    else await release.Task;
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        return (connector, entered, release);
+    }
+
+    /// <summary>Y5: a steer counts as sent only when its request goes out. Stopped while the between-step check waits, and that
+    /// check then says ready, the steer is dropped and quoted once, and no request carries it.</summary>
+    [Fact]
+    public async Task ASteerStoppedDuringTheBetweenStepCheckIsDroppedAndQuoted()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var looking = Section("steerAfterKeep")["reviseReplies"]!.AsArray()[0];
+        var gated = Gated(new[] { looking }.Concat(section["nextReplies"]!.AsArray()), 0);
+        var held = HeldCheck(gated.Script, call: 2);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, held.Connector, "fixture");
+        var notices = new List<string>();
+        session.NotSent = notices.Add;
+        var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new AgentRequest(section["steerRequest"]!.GetValue<string>(), []), cancellation);
+            gated.Release.TrySetResult();
+            await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            session.Stop();
+        }
+        finally
+        {
+            gated.Release.TrySetResult();
+            held.Release.TrySetResult();
+        }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Single(held.Connector.Requests);
+        Assert.Equal([section["expectedNotice"]!.GetValue<string>()], notices);
+    }
+
+    /// <summary>A turn whose request asks a question while a steer waits for it: the steer stays behind the question, unsent.</summary>
+    private static async Task<(AgentChatSession Session, List<string> Notices)> QuestionWithASteerBehindIt(
+        JsonNode section, ScriptedConnector connector, TaskCompletionSource entered, TaskCompletionSource release)
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new List<string>();
+        session.NotSent = notices.Add;
+        var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try { await session.SteerAsync(new AgentRequest(section["steerRequest"]!.GetValue<string>(), []), cancellation); }
+        finally { release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        Assert.Single(connector.Requests);
+        return (session, notices);
+    }
+
+    private static ScriptedConnector.Reply[] QuestionScript(JsonNode section, out TaskCompletionSource entered, out TaskCompletionSource release)
+    {
+        var gated = Gated(new[] { section["reviseQuestion"] }.Concat(section["nextReplies"]!.AsArray()), 0);
+        entered = gated.Entered;
+        release = gated.Release;
+        return gated.Script;
+    }
+
+    /// <summary>Y11: when the answer's Resume can't start, the steer that waited behind the question and the answer are both
+    /// dropped and quoted once, in order. The next send goes out alone.</summary>
+    [Fact]
+    public async Task ASteerBehindAQuestionIsDroppedWhenResumeFails()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var connector = new ScriptedConnector(QuestionScript(section, out var entered, out var release));
+        var (session, notices) = await QuestionWithASteerBehindIt(section, connector, entered, release);
+        var steer = section["steerRequest"]!.GetValue<string>();
+        var answer = section["reviseQuestion"]!["question"]!["answers"]![0]!.GetValue<string>();
+
+        connector.Status = new ConnectorStatus.Unavailable("The connector is offline.");
+        await session.SendAsync(new AgentRequest(answer, []), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Unavailable>(session.Status);
+        Assert.Equal([AgentChatSession.NotSentNotice([steer, answer])], notices);
+
+        connector.Status = new ConnectorStatus.Ready();
+        var next = section["nextRequest"]!.GetValue<string>();
+        await session.SendAsync(new AgentRequest(next, []), cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains(next, connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(steer, connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.Equal(next, session.Project.AgentThread!.Turns[^1].Request.Text);
+        Assert.Single(notices);
+    }
+
+    /// <summary>Y11: a new turn started while one is parked on a question ends the parked turn. The steer that waited behind the
+    /// question is dropped and quoted once and never opens the new turn.</summary>
+    [Fact]
+    public async Task ASteerBehindAQuestionIsDroppedWhenANewTurnStarts()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var connector = new ScriptedConnector(QuestionScript(section, out var entered, out var release));
+        var (session, notices) = await QuestionWithASteerBehindIt(section, connector, entered, release);
+        var steer = section["steerRequest"]!.GetValue<string>();
+        var parked = session.Project.AgentThread!.Turns[^1];
+
+        var next = section["nextRequest"]!.GetValue<string>();
+        await session.SendAsync(new AgentRequest(next, []), cancellation, startsNewTurn: true);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains(next, connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(steer, connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.Equal(AgentTurnState.Stopped, session.Project.AgentThread!.Turns.Single(turn => turn.Id == parked.Id).State);
+        Assert.Equal([AgentChatSession.NotSentNotice([steer])], notices);
+    }
+
+    /// <summary>Y4: the caller's token cancelled while the answer's Resume checks the connector ends the parked turn. The answer
+    /// is dropped and quoted once, nothing escapes, and the next send goes out alone.</summary>
+    [Fact]
+    public async Task AnAnswerWhoseResumeCheckIsCancelledIsDroppedAndQuoted()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var question = Gated(new[] { section["reviseQuestion"] }.Concat(section["nextReplies"]!.AsArray()), -1);
+        var held = HeldCheck(question.Script, call: 2);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, held.Connector, "fixture");
+        var notices = new List<string>();
+        session.NotSent = notices.Add;
+        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        var parked = session.Project.AgentThread!.Turns[^1];
+        var answer = section["reviseQuestion"]!["question"]!["answers"]![0]!.GetValue<string>();
+
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var answering = session.SendAsync(new AgentRequest(answer, []), caller.Token);
+        await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        caller.Cancel();
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Equal(AgentTurnState.Stopped, session.Project.AgentThread!.Turns.Single(turn => turn.Id == parked.Id).State);
+        Assert.Equal([AgentChatSession.NotSentNotice([answer])], notices);
+
+        var next = section["nextRequest"]!.GetValue<string>();
+        await session.SendAsync(new AgentRequest(next, []), cancellation);
+        Assert.Equal(2, held.Connector.Requests.Count);
+        Assert.Equal(next, session.Project.AgentThread!.Turns[^1].Request.Text);
+        Assert.Single(notices);
+    }
+
+    /// <summary>Y4: the caller's token cancelled while a send's first check waits, which then says ready, starts nothing. A
+    /// steer accepted meanwhile is dropped and quoted once, and the next send goes out alone.</summary>
+    [Fact]
+    public async Task ASteerAcceptedWhileACancelledSendIsCheckedIsDroppedAndQuoted()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var replies = section["nextReplies"]!.AsArray().Select(reply => (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply!, model))));
+        var held = HeldCheck(replies.ToArray(), call: 1, honorsToken: false);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, held.Connector, "fixture");
+        var notices = new List<string>();
+        session.NotSent = notices.Add;
+        var request = section["initialRequest"]!.GetValue<string>();
+        var steer = section["steerRequest"]!.GetValue<string>();
+
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var sending = session.SendAsync(new AgentRequest(request, []), caller.Token);
+        await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new AgentRequest(steer, []), cancellation);
+            caller.Cancel();
+        }
+        finally { held.Release.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Empty(held.Connector.Requests);
+        Assert.Equal([AgentChatSession.NotSentNotice([steer])], notices);
+
+        var next = section["nextRequest"]!.GetValue<string>();
+        await session.SendAsync(new AgentRequest(next, []), cancellation);
+        var sent = Assert.Single(held.Connector.Requests);
+        Assert.DoesNotContain(steer, sent.Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(request, sent.Instruction, StringComparison.Ordinal);
+        Assert.Equal(next, session.Project.AgentThread!.Turns[^1].Request.Text);
+        Assert.Single(notices);
+    }
+
     private static JsonNode Section(string name) =>
         JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))![name]!;
 

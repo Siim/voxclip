@@ -104,6 +104,8 @@ import Foundation
     /// Requests waiting for a turn. A steer that didn't go out before its run finished waits here with its aimed row.
     private var queue: [(request: AgentTurn.Request, startsNewTurn: Bool, steer: Steer?)] = []
     private var steering: [Steer] = []
+    /// The steers taken for the request being prepared. They count as sent only when that request goes out (#114 Y5).
+    private var preparing: [Steer] = []
     /// The retry snapshot of a turn that parked on a question, ran out of steps, was blocked or failed.
     private var suspended: Run?
     /// The turn parked on a question that an answer resumes. Stop ends it (#114 V1).
@@ -186,7 +188,7 @@ import Foundation
         guard !Task.isCancelled else { return }
         if !active, case .question = status {
             if startsNewTurn || request.skill != nil || request.styleKit != nil {
-                guard stopWaitingTurn() else { return }
+                guard abandonParkedTurn() else { return }
             } else if suspended != nil {
                 await resume(with: request)
                 return
@@ -208,6 +210,20 @@ import Foundation
         return true
     }
 
+    /// Ends the turn parked on a question, keeping its transcript. The steers that waited behind its question belong to it, so
+    /// they are dropped and quoted; requests the creator queued themselves stay (#114 V1, X1, Y11).
+    private func abandonParkedTurn(status: Status = .idle) -> Bool {
+        dropUnsent(takeWaitingSteers())
+        return stopWaitingTurn(status: status)
+    }
+
+    /// The steers waiting in the queue behind a parked question, taken out of it in order (#114 Y11).
+    private func takeWaitingSteers() -> [AgentTurn.Request] {
+        let waiting = queue.compactMap { $0.steer?.request }
+        queue.removeAll { $0.steer != nil }
+        return waiting
+    }
+
     public func steer(_ request: AgentTurn.Request) async {
         if active && !stopping { accept(steer: request) }
         else { await send(request) }
@@ -221,7 +237,8 @@ import Foundation
     /// Drops the accepted steers that never went out, because their turn's preflight failed or the turn was stopped, and
     /// quotes them once. They never go out with a later turn (#114 X1).
     private func dropUnsent(_ waiting: [AgentTurn.Request] = []) {
-        let texts = (waiting + steering.map(\.request)).map(\.text)
+        let texts = (waiting + (preparing + steering).map(\.request)).map(\.text)
+        preparing.removeAll()
         steering.removeAll()
         guard !texts.isEmpty else { return }
         onNotSent?(Self.notSentNotice(texts))
@@ -234,13 +251,9 @@ import Foundation
 
     public func stop() {
         guard active else {
-            // Stop on a parked question ends the turn, keeping its transcript. Steers that were waiting for it are dropped
-            // and quoted (#114 V1, X1).
+            // Stop on a parked question ends the turn, keeping its transcript (#114 V1).
             guard parkedTurnID != nil else { return }
-            let waiting = queue.compactMap { $0.steer?.request }
-            queue.removeAll { $0.steer != nil }
-            dropUnsent(waiting)
-            _ = stopWaitingTurn(status: .stopped)
+            _ = abandonParkedTurn(status: .stopped)
             return
         }
         stopping = true
@@ -267,11 +280,12 @@ import Foundation
         if case .question = status, answer == nil { return }
         if let answer { accept(steer: answer) }
         active = true; stopping = false
-        if let blocker = await preflight() { dropUnsent(); setStatus(blocker); active = false; return }
+        // A Resume that can't start sends neither the answer nor the steers that waited behind the question (#114 X1, Y11).
+        if let blocker = await preflight() { dropUnsent(takeWaitingSteers()); setStatus(blocker); active = false; return }
         // The live thread after the preflight: the creator may have kept, chosen or undone rows while it waited, so nothing
         // read before it is written back (#114 X2). The aim's stale check keeps the row the run recorded before it parked.
         guard var thread = project.agentThread, let current = thread.turns.last, current.id == parked.turn.id else {
-            dropUnsent(); active = false; return
+            dropUnsent(takeWaitingSteers()); active = false; return
         }
         var run = parked
         suspended = nil
@@ -290,7 +304,7 @@ import Foundation
         defer { active = false }
         while !queue.isEmpty {
             if case .question = status {
-                guard queue.contains(where: { $0.startsNewTurn }), stopWaitingTurn() else { break }
+                guard queue.contains(where: { $0.startsNewTurn }), abandonParkedTurn() else { break }
             }
             if case .approvalRequired = status { break }
             suspended = nil; stopping = false
@@ -346,9 +360,13 @@ import Foundation
                                        cacheReadTokens: total(\.cacheRead, missingAsZero: true),
                                        cacheWriteTokens: total(\.cacheWrite, missingAsZero: true),
                                        inputIncludesCache: connector.id == .codex)
-            // A stopped turn, or one whose preflight failed, sends none of its waiting steers on (#114 X1).
-            if dropsUnsent || stopping || Task.isCancelled { dropUnsent() }
-            else if !steering.isEmpty { queue.insert(contentsOf: steering.map { ($0.request, false, $0) }, at: 0) }
+            // A stopped turn, or one whose preflight failed, sends none of its waiting steers on (#114 X1). Stopped is read
+            // from the outcome too: a connector can report its own cancellation without Stop or a cancelled task (#114 Y4).
+            if dropsUnsent || stopping || Task.isCancelled || status == .stopped { dropUnsent() }
+            else if !(preparing + steering).isEmpty {
+                queue.insert(contentsOf: (preparing + steering).map { ($0.request, false, $0) }, at: 0)
+            }
+            preparing.removeAll()
             steering.removeAll()
         }
         var run = initial
@@ -371,7 +389,10 @@ import Foundation
                     try finish(&run, status: blocker, resumable: true)
                     return
                 }
+                // Stopped while that check waited: nothing more goes out, even when it said ready (#114 Y5).
+                if stopping || Task.isCancelled { break }
                 try retarget(&run)
+                preparing += steering
                 let steers = steering.map { outgoing($0.request) }
                 steering.removeAll()
                 run.steering += steers
@@ -391,6 +412,9 @@ import Foundation
                             self.recheckMarks(&run, pictures: &marked)
                             var request = await self.makeRequest(run)
                             if !marked.isEmpty { request.images = marked.map(\.image) }
+                            // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
+                            guard !self.stopping, !Task.isCancelled else { throw CancellationError() }
+                            self.preparing.removeAll()
                             return request
                         }
                     }
@@ -534,6 +558,9 @@ import Foundation
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         request.harnessConnection = host.connection
         if !marked.isEmpty { request.images = marked.map(\.image) }
+        // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
+        guard !stopping, !Task.isCancelled else { throw LLMError.cancelled }
+        preparing.removeAll()
         let finalRequest = request
         let task = Task { try await self.sendWithThoughts(finalRequest) }
         harnessTask = task
@@ -550,20 +577,20 @@ import Foundation
 
     /// Sends the step's request, trying again after a network error or timeout. Each attempt builds the request again, so
     /// a mark whose frame was cut during the wait goes without it.
-    private func complete(_ build: () async -> LLMRequest) async throws -> RawCompletion {
+    private func complete(_ build: () async throws -> LLMRequest) async throws -> RawCompletion {
         activeStep = .init(ordinal: 0, kind: nil, labelKey: "connector", targetClipID: nil, startedAt: now())
         onChange?()
         defer { activeStep = nil; onChange?() }
         let retries = [2, 8, 30]
         for seconds in retries {
-            do { return try await sendWithThoughts(await build()) }
+            do { return try await sendWithThoughts(try await build()) }
             catch let error as LLMError where error == .network || error == .timeout {
                 guard !stopping, !Task.isCancelled else { throw CancellationError() }
                 try await delay(.seconds(seconds))
                 guard !stopping, !Task.isCancelled else { throw CancellationError() }
             }
         }
-        return try await sendWithThoughts(await build())
+        return try await sendWithThoughts(try await build())
     }
 
     private func sendWithThoughts(_ original: LLMRequest) async throws -> RawCompletion {

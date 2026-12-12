@@ -519,6 +519,141 @@ import VoxClipTestSupport
         #expect(notices.count == 1)
     }
 
+    /// Y4: a connector that reports its own cancellation, with no Stop and no task cancellation, ends the turn as stopped. A
+    /// steer waiting for it is dropped and quoted once; it never becomes a request of its own.
+    @Test func aSteerWaitingWhenTheConnectorCancelsIsDroppedAndQuoted() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.steerNotSent
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        var script: [ScriptedConnector.Reply] = [{ _, _ in
+            started.yield(())
+            for await _ in released { break }
+            throw LLMError.cancelled
+        }]
+        script += section[ai: "nextReplies"].aiArray.map { reply in { _, model in RawCompletion(object: reply, model: model, stop: .complete) } }
+        let connector = ScriptedConnector(script: script)
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        var notices: [String] = []
+        session.onNotSent = { notices.append($0) }
+        let request = try #require(section[ai: "initialRequest"].aiString)
+        let running = Task { await session.send(.init(text: request)) }
+        for await _ in entered { break }
+        let steer = try #require(section[ai: "steerRequest"].aiString)
+        await session.steer(.init(text: steer))
+        release.yield(())
+        await running.value
+        #expect(session.status == .stopped)
+        #expect(await connector.requests.count == 1)
+        #expect(notices == [try #require(section[ai: "expectedNotice"].aiString)])
+
+        let next = try #require(section[ai: "nextRequest"].aiString)
+        await session.send(.init(text: next))
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains(next) == true)
+        #expect(requests.last?.instruction.contains(steer) == false)
+        #expect(notices.count == 1)
+    }
+
+    /// Y5: a steer counts as sent only when its request goes out. Stopped while the between-step check waits, and that check
+    /// then says ready, the steer is dropped and quoted once, and no request carries it.
+    @Test func aSteerStoppedDuringTheBetweenStepCheckIsDroppedAndQuoted() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.steerNotSent
+        let looking = try #require(replay.steerAfterKeep[ai: "reviseReplies"].aiArray.first)
+        let gated = gatedScript([looking] + section[ai: "nextReplies"].aiArray, gate: 0)
+        let availability = Availability()
+        let connector = ScriptedConnector(script: gated.script, availability: { await availability.status() })
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        var notices: [String] = []
+        session.onNotSent = { notices.append($0) }
+        let request = try #require(section[ai: "initialRequest"].aiString)
+        let running = Task { await session.send(.init(text: request)) }
+        for await _ in gated.entered { break }
+        await session.steer(.init(text: try #require(section[ai: "steerRequest"].aiString)))
+        let (checking, checkStarted) = AsyncStream<Void>.makeStream()
+        let (checked, finishCheck) = AsyncStream<Void>.makeStream()
+        await availability.holdNextCheck(entered: checkStarted, released: checked)
+        gated.release.yield(())
+        for await _ in checking { break }
+        session.stop()
+        finishCheck.yield(())
+        await running.value
+        #expect(session.status == .stopped)
+        #expect(await connector.requests.count == 1)
+        #expect(notices == [try #require(section[ai: "expectedNotice"].aiString)])
+    }
+
+    /// A turn whose request asks a question while a steer waits for it: the steer stays behind the question, unsent.
+    private func questionWithASteerBehindIt(_ section: JSONValue, availability: Availability)
+        async throws -> (session: AgentChatSession, connector: ScriptedConnector, notices: () -> [String]) {
+        let gated = gatedScript([section[ai: "reviseQuestion"]] + section[ai: "nextReplies"].aiArray, gate: 0)
+        let connector = ScriptedConnector(script: gated.script, availability: { await availability.status() })
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)),
+                                           shared: SharedResources.locate(), connector: connector, model: "fixture")
+        final class Notices { var said: [String] = [] }
+        let notices = Notices()
+        session.onNotSent = { notices.said.append($0) }
+        let request = try #require(section[ai: "initialRequest"].aiString)
+        let running = Task { await session.send(.init(text: request)) }
+        for await _ in gated.entered { break }
+        await session.steer(.init(text: try #require(section[ai: "steerRequest"].aiString)))
+        gated.release.yield(())
+        await running.value
+        guard case .question = session.status else { throw CancellationError() }
+        #expect(await connector.requests.count == 1)
+        return (session, connector, { notices.said })
+    }
+
+    /// Y11: when the answer's Resume can't start, the steer that waited behind the question and the answer are both dropped
+    /// and quoted once, in order. The next send goes out alone.
+    @Test func aSteerBehindAQuestionIsDroppedWhenResumeFails() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let section = replay.steerNotSent
+        let availability = Availability()
+        let (session, connector, notices) = try await questionWithASteerBehindIt(section, availability: availability)
+        let steer = try #require(section[ai: "steerRequest"].aiString)
+        let answer = try #require(section[ai: "reviseQuestion"][ai: "question"][ai: "answers"].aiArray.first?.aiString)
+
+        await availability.set(ready: false)
+        await session.send(.init(text: answer))
+        guard case .unavailable = session.status else { Issue.record("Expected the connector to be unavailable, got \(session.status)"); return }
+        #expect(notices() == [AgentChatSession.notSentNotice([steer, answer])])
+
+        await availability.set(ready: true)
+        let next = try #require(section[ai: "nextRequest"].aiString)
+        await session.send(.init(text: next))
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains(next) == true)
+        #expect(requests.last?.instruction.contains(steer) == false)
+        #expect(session.project.agentThread?.turns.last?.request.text == next)
+        #expect(notices().count == 1)
+    }
+
+    /// Y11: a new turn started while one is parked on a question ends the parked turn. The steer that waited behind the
+    /// question is dropped and quoted once and never opens the new turn.
+    @Test func aSteerBehindAQuestionIsDroppedWhenANewTurnStarts() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let section = replay.steerNotSent
+        let (session, connector, notices) = try await questionWithASteerBehindIt(section, availability: Availability())
+        let steer = try #require(section[ai: "steerRequest"].aiString)
+        let parked = try #require(session.project.agentThread?.turns.last)
+
+        let next = try #require(section[ai: "nextRequest"].aiString)
+        await session.send(.init(text: next), startsNewTurn: true)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains(next) == true)
+        #expect(requests.last?.instruction.contains(steer) == false)
+        #expect(session.project.agentThread?.turns.first { $0.id == parked.id }?.state == .stopped)
+        #expect(notices() == [AgentChatSession.notSentNotice([steer])])
+    }
+
     /// X2: Resume reads the live thread after its preflight and never writes back one captured before it. A Keep made while
     /// the preflight waited stays.
     @Test func resumeKeepsAKeepMadeWhileItsPreflightWaited() async throws {

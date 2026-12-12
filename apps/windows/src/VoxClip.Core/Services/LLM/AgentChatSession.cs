@@ -102,6 +102,9 @@ public sealed partial class AgentChatSession
     /// recorded when it was accepted, for the steered revision's stale check.</summary>
     private Queue<(AgentRequest Request, bool StartsNewTurn, Steer? Steer)> queue = [];
     private readonly List<Steer> steering = [];
+    /// <summary>The steers taken for the request being prepared. They count as sent only when that request goes out
+    /// (#114 Y5).</summary>
+    private readonly List<Steer> preparing = [];
     private bool active;
     private bool stopping;
     /// <summary>The retry snapshot of a turn that parked on a question, ran out of steps, was blocked or failed.</summary>
@@ -179,7 +182,7 @@ public sealed partial class AgentChatSession
         if (ct.IsCancellationRequested) return;
         if (!active && Status is SessionStatus.Waiting)
         {
-            if (startsNewTurn || request.Skill is not null || request.StyleKit is not null) StopWaitingTurn();
+            if (startsNewTurn || request.Skill is not null || request.StyleKit is not null) AbandonParkedTurn();
             else if (suspended is not null)
             {
                 await ResumeAsync(request, ct);
@@ -199,6 +202,34 @@ public sealed partial class AgentChatSession
         SetStatus(status ?? new SessionStatus.Idle());
     }
 
+    /// <summary>Ends the turn parked on a question, keeping its transcript. The steers that waited behind its question belong
+    /// to it, so they are dropped and quoted; requests the creator queued themselves stay (#114 V1, X1, Y11).</summary>
+    private void AbandonParkedTurn(SessionStatus? status = null)
+    {
+        DropUnsent(TakeWaitingSteers());
+        StopWaitingTurn(status);
+    }
+
+    /// <summary>The steers waiting in the queue behind a parked question, taken out of it in order (#114 Y11).</summary>
+    private AgentRequest[] TakeWaitingSteers()
+    {
+        var waiting = queue.Where(item => item.Steer is not null).Select(item => item.Request).ToArray();
+        queue = new(queue.Where(item => item.Steer is null));
+        return waiting;
+    }
+
+    /// <summary>The preflight's outcome, where cancellation (Stop, or the caller's token, even when the check then says
+    /// ready) is Stopped, so the caller drops what was waiting instead of keeping it for a later send (#114 Y4).</summary>
+    private async Task<SessionStatus?> PreflightOrStoppedAsync(CancellationToken ct)
+    {
+        try
+        {
+            var blocker = await PreflightAsync(ct);
+            return stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : blocker;
+        }
+        catch (OperationCanceledException) { return new SessionStatus.Stopped(); }
+    }
+
     public Task SteerAsync(AgentRequest request, CancellationToken ct = default)
     {
         if (!active || stopping) return SendAsync(request, ct);
@@ -214,7 +245,8 @@ public sealed partial class AgentChatSession
     /// and quotes them once. They never go out with a later turn (#114 X1).</summary>
     private void DropUnsent(IEnumerable<AgentRequest>? waiting = null)
     {
-        var texts = (waiting ?? []).Concat(steering.Select(steer => steer.Request)).Select(request => request.Text).ToArray();
+        var texts = (waiting ?? []).Concat(preparing.Concat(steering).Select(steer => steer.Request)).Select(request => request.Text).ToArray();
+        preparing.Clear();
         steering.Clear();
         if (texts.Length > 0) NotSent?.Invoke(NotSentNotice(texts));
     }
@@ -226,13 +258,9 @@ public sealed partial class AgentChatSession
     {
         if (!active)
         {
-            // Stop on a parked question ends the turn, keeping its transcript. Steers that were waiting for it are dropped
-            // and quoted (#114 V1, X1).
+            // Stop on a parked question ends the turn, keeping its transcript (#114 V1).
             if (parkedTurnId is null) return;
-            var waiting = queue.Where(item => item.Steer is not null).Select(item => item.Request).ToArray();
-            queue = new(queue.Where(item => item.Steer is null));
-            DropUnsent(waiting);
-            StopWaitingTurn(new SessionStatus.Stopped());
+            AbandonParkedTurn(new SessionStatus.Stopped());
             return;
         }
         stopping = true;
@@ -266,10 +294,21 @@ public sealed partial class AgentChatSession
         stopping = false;
         try
         {
-            if (await PreflightAsync(ct) is { } blocker) { DropUnsent(); SetStatus(blocker); return; }
+            // A Resume that can't start sends neither the answer nor the steers that waited behind the question; cancelled,
+            // it ends the parked turn (#114 X1, Y4, Y11).
+            if (await PreflightOrStoppedAsync(ct) is { } blocker)
+            {
+                if (blocker is SessionStatus.Stopped) AbandonParkedTurn(blocker);
+                else
+                {
+                    DropUnsent(TakeWaitingSteers());
+                    SetStatus(blocker);
+                }
+                return;
+            }
             if (Project.AgentThread is not { } thread || thread.Turns.LastOrDefault() is not { } current || current.Id != last.Id)
             {
-                DropUnsent();
+                DropUnsent(TakeWaitingSteers());
                 return;
             }
             suspended = null;
@@ -292,12 +331,12 @@ public sealed partial class AgentChatSession
                 if (Status is SessionStatus.Waiting)
                 {
                     if (!queue.Any(item => item.StartsNewTurn)) break;
-                    StopWaitingTurn();
+                    AbandonParkedTurn();
                 }
                 suspended = null;
                 stopping = false;
-                var blocker = await PreflightAsync(ct);
-                if (stopping)
+                var blocker = await PreflightOrStoppedAsync(ct);
+                if (blocker is SessionStatus.Stopped)
                 {
                     var head = queue.Dequeue();
                     DropUnsent(head.Steer is null ? null : [head.Request]);
@@ -316,7 +355,6 @@ public sealed partial class AgentChatSession
                     SetPreflightStatus(blocker);
                     break;
                 }
-                if (ct.IsCancellationRequested) break;
                 var next = queue.Dequeue();
                 var request = Outgoing(next.Request);
                 if (request.Aim is null) request = request with { Aim = AgentAim.Clip(OpenClipId) };
@@ -362,7 +400,10 @@ public sealed partial class AgentChatSession
                     Finish(run, blocker, resumable: true);
                     return;
                 }
+                // Stopped while that check waited: nothing more goes out, even when it said ready (#114 Y5).
+                if (stopping || ct.IsCancellationRequested) break;
                 Retarget(run);
+                preparing.AddRange(steering);
                 var steers = steering.Select(steer => Outgoing(steer.Request)).ToArray();
                 steering.Clear();
                 run.Steering.AddRange(steers);
@@ -383,6 +424,9 @@ public sealed partial class AgentChatSession
                         {
                             marked = RecheckMarks(run, marked);
                             var request = await MakeRequestAsync(run, ct);
+                            // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
+                            if (stopping || ct.IsCancellationRequested) throw new OperationCanceledException();
+                            preparing.Clear();
                             return marked.Count > 0 ? request with { Images = marked.Select(picture => picture.Image).ToArray() } : request;
                         }, ct);
                     }
@@ -479,8 +523,12 @@ public sealed partial class AgentChatSession
                 Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true),
                 InputIncludesCache: connector.Id == ConnectorId.Codex);
             // A stopped turn, or one whose preflight failed, sends none of its waiting steers on (#114 X1).
-            if (dropsUnsent || stopping || ct.IsCancellationRequested) DropUnsent();
-            else if (steering.Count > 0) queue = new(steering.Select(steer => (steer.Request, false, (Steer?)steer)).Concat(queue));
+            // Stopped is read from the outcome too: a connector can report its own cancellation without Stop or a cancelled
+            // token (#114 Y4).
+            if (dropsUnsent || stopping || ct.IsCancellationRequested || Status is SessionStatus.Stopped) DropUnsent();
+            else if (preparing.Count + steering.Count > 0)
+                queue = new(preparing.Concat(steering).Select(steer => (steer.Request, false, (Steer?)steer)).Concat(queue));
+            preparing.Clear();
             steering.Clear();
         }
     }
@@ -511,6 +559,9 @@ public sealed partial class AgentChatSession
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
             if (marked.Count > 0) request = request with { Images = marked.Select(picture => picture.Image).ToArray() };
+            // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
+            if (stopping || turnToken.IsCancellationRequested) throw new OperationCanceledException();
+            preparing.Clear();
             var answer = await SendWithThoughtsAsync(request, turnToken);
             if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
             return answer;
