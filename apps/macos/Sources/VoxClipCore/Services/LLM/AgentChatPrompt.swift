@@ -135,3 +135,18 @@ struct AgentChatReply {
         learn = fields["learn"].flatMap { $0 == .null ? nil : $0 }
     }
 }
+
+extension AgentChatPrompt {
+    /// The summary a turn that asks is saved with: what Claude said, then the question unless it already says it, within the
+    /// saved 600-character summary, so a reloaded transcript and the next request's history hold the real question
+    /// (#114 V1).
+    static func questionSummary(say: String, question: String) -> String {
+        let said = say.trimmingCharacters(in: .whitespacesAndNewlines)
+        let asked = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        if said.isEmpty || said.contains(asked) { return said.isEmpty ? asked : said }
+        let room = 600 - asked.unicodeScalars.count - 1
+        guard room > 0 else { return asked }
+        let lead = String(String.UnicodeScalarView(said.unicodeScalars.prefix(room)))
+        return "\(lead) \(asked)"
+    }
+}

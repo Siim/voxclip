@@ -1678,6 +1678,32 @@ public sealed class AgentChatSessionTests
         Assert.Equal(checks, calls.Count);
     }
 
+    /// <summary>#114 V10: a turn that ends with a question is finalized like a finished one. A check made before an edit on
+    /// the same clip is run again, so its card shows the final clip, and the summary keeps the question.</summary>
+    [Fact]
+    public async Task AQuestionRefreshesAStaleCheckBeforeItEndsTheTurn()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var clipId = project.Edits.Clips[0].Id;
+        var check = new JsonObject { ["tool"] = "check", ["args"] = new JsonObject { ["clipId"] = clipId, ["targets"] = new JsonArray("X") } };
+        var speed = TimelineCall(new() { ["clipId"] = clipId, ["reason"] = "Keep it brief.", ["speed"] = new JsonObject { ["rate"] = 1.25 } });
+        var asking = Reply("Ready.", false, check, speed);
+        asking["question"] = new JsonObject { ["text"] = "Keep it?", ["answers"] = new JsonArray("Yes", "No") };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([asking]), "fixture",
+            context: new(ClipId: clipId), check: (snapshot, id, targets) =>
+            {
+                var rate = ClipControlsProject.Controls(id, snapshot)?.Speed ?? 1;
+                var line = FormattableString.Invariant($"{rate}:{string.Join(',', targets)}");
+                return System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, lines = new[] { line } });
+            });
+        await session.SendAsync(new("Check the clip for X", []), Cancellation);
+
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal("1.25:X", Assert.Single(turn.Check!.Lines));
+        Assert.Contains("Keep it?", turn.Summary, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task DeliversRefusalsAndStopsAtTheStepBudget()
     {

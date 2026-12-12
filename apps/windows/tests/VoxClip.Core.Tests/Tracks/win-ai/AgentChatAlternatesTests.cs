@@ -348,7 +348,7 @@ public sealed class AgentChatAlternatesTests
         Assert.NotEqual(AgentTurnState.Running, asked.State);
         Assert.NotNull(asked.CompletedAt);
         Assert.Null(session.LiveTurnId);
-        Assert.Equal(new AgentChatSession.AskedQuestion(asked.Id, waiting.Question), session.OpenQuestion);
+        Assert.Equal(new AgentChatSession.AskedQuestion(AgentChatSession.TurnKey.Of(asked), waiting.Question), session.OpenQuestion);
 
         session.Stop();
         Assert.Equal(waiting, session.Status);
@@ -766,7 +766,7 @@ public sealed class AgentChatAlternatesTests
         var connector = new ScriptedConnector(gated.Script);
         var (session, _) = await AskAsync(section, connector, gated.Entered[0], gated.Release[0]);
         var asked = session.Project.AgentThread!.Turns[^1];
-        Assert.Equal(asked.Id, session.OpenQuestion?.TurnId);
+        Assert.Equal(asked.Id, session.OpenQuestion?.Turn.Id);
         var answering = session.SendAsync(new AgentRequest(section["answer"]!.GetValue<string>(), []), cancellation);
         await gated.Entered[1].Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         try { Assert.Null(session.OpenQuestion); }
@@ -1040,6 +1040,210 @@ public sealed class AgentChatAlternatesTests
         Assert.DoesNotContain(request, sent, StringComparison.Ordinal);
         Assert.Equal(next, session.Project.AgentThread!.Turns[^1].Request.Text);
         Assert.Single(notices);
+    }
+
+    private static JsonObject Done(string say) => new() { ["say"] = say, ["calls"] = new JsonArray(), ["done"] = true };
+
+    /// <summary>#114 V1: a turn that asks saves its question in the summary, even when what Claude said is about something
+    /// else, so a reloaded transcript and a typed answer's history hold the real question.</summary>
+    [Fact]
+    public async Task AQuestionTurnSavesTheQuestionItAsked()
+    {
+        var section = Section("parkedVersions");
+        var cancellation = TestContext.Current.CancellationToken;
+        var first = section["replies"]![0]!;
+        var say = first["say"]!.GetValue<string>();
+        var question = first["question"]!["text"]!.GetValue<string>();
+        Assert.DoesNotContain(question, say, StringComparison.Ordinal);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector([first.DeepClone()]), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+
+        var path = Path.Combine(Path.GetTempPath(), $"asked-{Guid.NewGuid():N}.voxclip");
+        try
+        {
+            await File.WriteAllTextAsync(path, ProjectSerialization.Serialize(session.Project), cancellation);
+            var loaded = (await new ProjectStore().LoadAsync(path, cancellation)).Project;
+            var asked = loaded.AgentThread!.Turns[^1];
+            Assert.Contains(question, asked.Summary, StringComparison.Ordinal);
+            Assert.Contains(say, asked.Summary, StringComparison.Ordinal);
+
+            var connector = new ScriptedConnector([Done("No music, then.")]);
+            var reopened = new AgentChatSession(loaded, FixtureLoader.SharedRoot, connector, "fixture");
+            await reopened.SendAsync(new AgentRequest("No", []), cancellation);
+            Assert.Contains(question, Assert.Single(connector.Requests).Instruction, StringComparison.Ordinal);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>#114 V3: a question is its turn instance, not its ordinal. Undo past it, then a request that reuses the
+    /// turn's ID: no question is open and the next message carries none.</summary>
+    [Fact]
+    public async Task AnUndoneQuestionNeverAttachesToAReusedTurnId()
+    {
+        var section = Section("answerAfterChange");
+        var cancellation = TestContext.Current.CancellationToken;
+        var basis = Basis();
+        var tick = 0;
+        var connector = new ScriptedConnector([section["question"]!.DeepClone(), Done("Added a warm bed."), Done("Shorter now.")]);
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, connector, "fixture",
+            now: () => DateTimeOffset.FromUnixTimeSeconds(1_800_000_000 + Interlocked.Increment(ref tick)));
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), cancellation);
+        var asked = session.Project.AgentThread!.Turns[^1];
+        Assert.NotNull(session.OpenQuestion);
+
+        session.UpdateProject(basis);
+        await session.SendAsync(new AgentRequest("Add a warm music bed.", []), cancellation);
+        Assert.Equal(asked.Id, session.Project.AgentThread!.Turns[^1].Id);
+        Assert.Null(session.OpenQuestion);
+        await session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.DoesNotContain(connector.Requests.Skip(1), request => request.Instruction.Contains("You asked:", StringComparison.Ordinal));
+    }
+
+    /// <summary>#114 XM2, V9: a question quotes back only the steers that didn't go out. Requests the creator queued stay
+    /// queued with their attachments and go out in order afterwards, without the question; a new-turn note keeps its aim.</summary>
+    [Fact]
+    public async Task AQuestionQuotesOnlySteersAndKeepsQueuedRequests()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = Gated([section["reviseQuestion"], Done("Added a warm bed."), Done("Noted.")], 0);
+        var connector = new ScriptedConnector(gated.Script);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new List<string>();
+        session.Notice = notices.Add;
+        var initial = section["initialRequest"]!.GetValue<string>();
+        var steer = section["steerRequest"]!.GetValue<string>();
+        var queued = section["musicRequest"]!.GetValue<string>();
+        const string note = "At 0:01 in the recording: say the client's name.";
+        var clip = new AgentContext(AgentContextKind.Clip, ClipId: session.Project.Edits.Clips[^1].Id);
+        var moment = AgentAim.Moment(session.Project.Edits.Clips[0].Id, 1);
+        var running = session.SendAsync(new AgentRequest(initial, []), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new AgentRequest(steer, []), cancellation);
+            await session.SendAsync(new AgentRequest(queued, [clip]), cancellation);
+            await session.SendAsync(new AgentRequest(note, [], Aim: moment), cancellation, startsNewTurn: true);
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+
+        Assert.Equal([AgentChatSession.NotSentNotice([steer])], notices);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("You asked:", StringComparison.Ordinal));
+        Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains(steer, StringComparison.Ordinal));
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal([initial, queued, note], turns.Select(turn => turn.Request.Text));
+        Assert.Equal([clip], turns[1].Request.Context);
+        Assert.Equal(moment, turns[^1].Request.Aim);
+    }
+
+    /// <summary>#114 V5, XW3: Stop while a promoted steer's check runs returns every steer still waiting, in order; an
+    /// unrelated send then goes out alone.</summary>
+    [Fact]
+    public async Task StopAtAPromotedSteersCheckReturnsEveryWaitingSteer()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = Gated([Done("Tightened the opening."), Done("Added a warm bed.")], 0);
+        var held = HeldCheck(gated.Script, call: 2);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, held.Connector, "fixture", stepBudget: 1);
+        var notices = new List<string>();
+        session.Notice = notices.Add;
+        var running = session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new AgentRequest("Use the first hook.", []), cancellation);
+            await session.SteerAsync(new AgentRequest("Keep the pause after it.", []), cancellation);
+            gated.Release.TrySetResult();
+            await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            session.Stop();
+        }
+        finally
+        {
+            gated.Release.TrySetResult();
+            held.Release.TrySetResult();
+        }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal([AgentChatSession.NotSentNotice(["Use the first hook.", "Keep the pause after it."])], notices);
+
+        await session.SendAsync(new AgentRequest("Add a warm music bed.", []), cancellation);
+        Assert.Equal(2, held.Connector.Requests.Count);
+        Assert.Contains("Add a warm music bed.", held.Connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(held.Connector.Requests, request => request.Instruction.Contains("Keep the pause after it.", StringComparison.Ordinal));
+    }
+
+    /// <summary>#114 XM4: only a request accepted after the question, with nothing else running or waiting, answers it. A
+    /// message queued while an answer was checked never carries the question, even after that answer is stopped.</summary>
+    [Fact]
+    public async Task ARequestQueuedBehindAnAnswerNeverCarriesTheQuestion()
+    {
+        var section = Section("answerAfterChange");
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = Gated(new[] { section["question"] }.Concat(section["answerReplies"]!.AsArray()).Append(Done("Shorter now.")), 0);
+        var held = HeldCheck(gated.Script, call: 2);
+        var (session, _) = await AskAsync(section, held.Connector, gated.Entered, gated.Release);
+        var answering = session.SendAsync(new AgentRequest(section["answer"]!.GetValue<string>(), []), cancellation);
+        await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
+            session.Stop();
+        }
+        finally { held.Release.TrySetResult(); }
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+
+        await session.SendAsync(new AgentRequest("Result", []), cancellation);
+        Assert.Equal(3, held.Connector.Requests.Count);
+        Assert.Contains("Make it shorter.", held.Connector.Requests[1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(held.Connector.Requests.Skip(1), request => request.Instruction.Contains("You asked:", StringComparison.Ordinal));
+    }
+
+    /// <summary>#114 V10: a refused revision that then asks a question says why on its turn, as a finished turn does.</summary>
+    [Fact]
+    public async Task ARefusedRevisionThatAsksSaysWhy()
+    {
+        var section = Section("reviseIntoPaidVersions");
+        var cancellation = TestContext.Current.CancellationToken;
+        var revise = section["reviseReplies"]![0]!.DeepClone().AsObject();
+        revise["done"] = false;
+        revise["question"] = new JsonObject { ["text"] = "Keep the cut instead?", ["answers"] = new JsonArray("Yes", "No") };
+        var replies = section["initialReplies"]!.AsArray().Select(item => item!.DeepClone()).Append(revise).ToArray();
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var original = Assert.Single(turn.Changes);
+        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, original.Id)),
+            cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        var refusal = section["expectedRefusal"]!.GetValue<string>();
+        Assert.Contains(session.Project.AgentThread!.Turns[^1].Check?.Lines ?? [], line =>
+            line.StartsWith("Couldn't make this change:", StringComparison.Ordinal) && line.Contains(refusal, StringComparison.Ordinal));
+    }
+
+    /// <summary>#114 V6: every question keeps its own card under its turn; only the latest turn's question is open.</summary>
+    [Fact]
+    public async Task EveryQuestionKeepsItsOwnCard()
+    {
+        var section = Section("answerAfterChange");
+        var cancellation = TestContext.Current.CancellationToken;
+        var again = new JsonObject
+        {
+            ["say"] = "Added it.", ["calls"] = new JsonArray(), ["done"] = false,
+            ["question"] = new JsonObject { ["text"] = "Louder?", ["answers"] = new JsonArray("Yes", "No") },
+        };
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector([section["question"]!.DeepClone(), again]), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), cancellation);
+        var first = session.Project.AgentThread!.Turns[^1];
+        var firstQuestion = session.OpenQuestion!.Question;
+        await session.SendAsync(new AgentRequest(section["answer"]!.GetValue<string>(), []), cancellation);
+        var second = session.Project.AgentThread!.Turns[^1];
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.Same(firstQuestion, session.Questions[AgentChatSession.TurnKey.Of(first)]);
+        Assert.Equal("Louder?", session.Questions[AgentChatSession.TurnKey.Of(second)].Text);
+        Assert.Equal(AgentChatSession.TurnKey.Of(second), session.OpenQuestion?.Turn);
     }
 
     private static JsonNode Section(string name) =>

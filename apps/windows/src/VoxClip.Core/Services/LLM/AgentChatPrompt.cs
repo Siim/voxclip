@@ -104,6 +104,17 @@ internal sealed class AgentChatPrompt
     internal static string? String(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
     internal static string Text(JsonNode? node) => node?.ToJsonString(LlmRuntime.CompactJson) ?? "null";
     internal static LlmException Invalid(string detail) => LlmErrors.Create(LlmErrorKind.InvalidOutput, "", feature: LlmFeature.AgentChat, detail: detail);
+
+    /// <summary>The summary a turn that ends with a question keeps: what it said, then the question unless it said it,
+    /// trimmed to the 600 characters a summary holds so the question stays whole (#114 V1).</summary>
+    internal static string QuestionSummary(string say, string question)
+    {
+        var said = say.Trim();
+        var asked = question.Trim();
+        if (said.Length == 0 || said.Contains(asked, StringComparison.Ordinal)) return said.Length == 0 ? asked : said;
+        var room = 600 - asked.EnumerateRunes().Count() - 1;
+        return room <= 0 ? asked : $"{string.Concat(said.EnumerateRunes().Take(room))} {asked}";
+    }
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

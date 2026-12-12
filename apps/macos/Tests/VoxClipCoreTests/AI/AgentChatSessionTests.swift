@@ -1419,6 +1419,30 @@ import VoxClipTestSupport
         #expect(turn.check?.lines == ["\(expected): X"])
     }
 
+    /// #114 V10: a turn that ends with a question is finalized like a finished one. A check made before an edit on the same
+    /// clip is run again, so its card shows the final clip.
+    @Test func aQuestionRefreshesAStaleCheckBeforeItEndsTheTurn() async throws {
+        let clipID = "clip-2f1c"
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let check: JSONValue = .object(["tool": .string("check"), "args": .object(["clipId": .string(clipID), "targets": .array([.string("X")])])])
+        let edit: JSONValue = .object(["tool": .string("propose_timeline"), "args": .object([
+            "clipId": .string(clipID), "title": .string("Final title"), "reason": .string("Name the cut.")
+        ])])
+        let asking: JSONValue = .object(["say": .string("Ready."), "calls": .array([check, edit]), "done": .bool(false),
+                                         "question": .object(["text": .string("Keep it?"), "answers": .array([.string("Yes"), .string("No")])])])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: ScriptedConnector(replies: [asking]),
+            model: "fixture", check: { project, clipID, targets in
+                let title = project.edits.clips.first { $0.id == clipID }?.title ?? "Missing"
+                return .object(["ok": .bool(true), "lines": .array([.string("\(title): \(targets.joined(separator: ","))")])])
+            })
+        await session.send(.init(text: "Check the cut for X"))
+        guard case .question = session.status else { Issue.record("Expected a question, got \(session.status)"); return }
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.map(\.ok) == [true, true])
+        #expect(turn.check?.lines == ["Final title: X"])
+        #expect(turn.summary.contains("Keep it?"))
+    }
+
     @Test(arguments: [false, true]) func finalCheckDoesNotCompleteStoppedTurn(cancelTask: Bool) async throws {
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let (entered, started) = AsyncStream<Void>.makeStream()
