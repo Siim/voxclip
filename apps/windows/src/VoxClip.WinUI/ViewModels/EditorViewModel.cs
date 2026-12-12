@@ -759,6 +759,11 @@ public sealed partial class EditorViewModel : ObservableObject
     private bool agentChatRunning;
     internal bool AgentChatRunning { get => agentChatRunning; set => SetProperty(ref agentChatRunning, value); }
 
+    /// <summary>The chat's live pinned rows (running or resuming turns). Every hand edit this editor logs into the chat
+    /// history passes them to retention, which never trims them (#112).</summary>
+    internal Func<IReadOnlySet<string>>? AgentChatPinnedTurnIds { get; set; }
+    private IReadOnlySet<string> AgentChatPinnedTurns => AgentChatPinnedTurnIds?.Invoke() ?? new HashSet<string>(StringComparer.Ordinal);
+
     // A running turn holds only its own proposals; other suggestions stay keepable (Rewrite and Export keep first).
     internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatRunning && AgentClipReference.IsPendingChatClip(project, clip.Id) ? AgentChatViewModel.RunningEditReason
         : IsReadOnly ? "This project can't be edited."
@@ -889,7 +894,7 @@ public sealed partial class EditorViewModel : ObservableObject
             !ReferenceEquals(from.Peek().Project.VoiceLab, project.VoiceLab))) return;
         var next = from.Peek();
         AgentThread? thread;
-        try { thread = RestoreReview(next, project.AgentThread); }
+        try { thread = RestoreReview(next, project.AgentThread, AgentChatPinnedTurns); }
         catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
         {
             Notice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
@@ -936,7 +941,7 @@ public sealed partial class EditorViewModel : ObservableObject
         else if (!keepRewrite) next.RewriteFinish?.Reapply(this);
     }
 
-    private static AgentThread? RestoreReview(History entry, AgentThread? live)
+    private static AgentThread? RestoreReview(History entry, AgentThread? live, IReadOnlySet<string> pinned)
     {
         if (entry.ReplacedThread is not { } expected || live is null || expected.Id != live.Id) return live;
         var target = entry.Project.AgentThread;
@@ -973,7 +978,7 @@ public sealed partial class EditorViewModel : ObservableObject
             if (remaining.ContainsKey(turn.Id) && !(turn.IsPending && replaced.TryGetValue(turn.Id, out var restored) && turn == restored))
                 turns.Add(turn);
         var retained = AgentTurns.RetainCheckpoints(live with { Mode = target.Mode != expected.Mode && live.Mode == expected.Mode ? target.Mode : live.Mode,
-            Turns = turns });
+            Turns = turns }, pinned);
         if (retained.Turns.Count != turns.Count) throw new AgentTurnException(AgentTurnError.ThreadFull);
         return retained;
     }

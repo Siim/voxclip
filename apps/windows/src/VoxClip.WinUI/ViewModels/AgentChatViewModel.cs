@@ -139,7 +139,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             if (field is not null) field.AskClaudeChanged -= WorkspaceAskClaudeChanged;
             field = value;
-            if (field is not null) field.AskClaudeChanged += WorkspaceAskClaudeChanged;
+            if (field is not null)
+            {
+                field.AskClaudeChanged += WorkspaceAskClaudeChanged;
+                field.AgentChatPinnedTurnIds = () => PinnedTurnIds;
+            }
             lastTrackingProgress = field?.EffectTrackingProgress;
             Refresh();
         }
@@ -626,7 +630,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var current = project();
         if (current.AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Queued) != true)
             return false;
-        var updated = AgentTurns.RemoveQueued(current, id);
+        var updated = AgentTurns.RemoveQueued(current, id, PinnedTurnIds);
         if (!replaceProject(updated, "Remove queued request")) return false;
         Refresh();
         return true;
@@ -823,7 +827,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
         session is { } active ? DispatchAsync(() => active.RespondAsync(approval, allow, ct)) : Task.CompletedTask;
 
-    internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
+    internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId, pinned: PinnedTurnIds));
 
     private static bool SameProjectIgnoringScope(Project a, Project b) =>
         ReferenceEquals(a, b) || (a with { Edits = a.Edits with { ActiveClipId = b.Edits.ActiveClipId } }) == b;
@@ -851,7 +855,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         catch (AgentTurnException error) { return UndoReason(error); }
     }
 
-    internal void KeepEffect(AgentEffectCard card) => Edit($"Keep {card.Title}", current => AgentTurns.KeepEffect(current, card));
+    internal void KeepEffect(AgentEffectCard card) => Edit($"Keep {card.Title}", current => AgentTurns.KeepEffect(current, card, pinned: PinnedTurnIds));
     internal void UndoEffect(AgentEffectCard card) => UndoEffects(card.TurnId, [card], $"Undo {card.Title}");
 
     internal void UndoAllEffects(string turnId)
@@ -868,7 +872,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (cards.Count == 0) return;
         if (effectAdjustment is { } adjusting && cards.Any(card => card.TurnId == adjusting.TurnId && card.Path == adjusting.Path))
             ClearEffectAdjustmentState();
-        Edit(name, current => AgentTurns.UndoEffects(current, cards),
+        Edit(name, current => AgentTurns.UndoEffects(current, cards, pinned: PinnedTurnIds),
             afterEdit: (before, after) => effectRedo = (turnId, after, before));
     }
 
@@ -883,13 +887,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Edit("Redo effects", _ => restored);
     }
 
-    internal void KeepAll() => Edit("Keep all turns", current => AgentTurns.KeepAll(current));
+    internal void KeepAll() => Edit("Keep all turns", current => AgentTurns.KeepAll(current, pinned: PinnedTurnIds));
     internal void Undo(string turnId, string? changeId = null, bool confirmed = false) => Edit("Undo turn change",
-        current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed));
-    internal void Redo(string turnId, string changeId) => Edit("Redo turn change", current => AgentTurns.Redo(current, turnId, changeId));
+        current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed, pinned: PinnedTurnIds));
+    internal void Redo(string turnId, string changeId) => Edit("Redo turn change", current => AgentTurns.Redo(current, turnId, changeId, pinned: PinnedTurnIds));
 
     internal void UndoHandEdit(string turnId, int eventIndex, AgentEvent item) => Edit($"Undo {item.UndoName}",
-        current => AgentTurns.UndoHandEdit(current, turnId, eventIndex, item));
+        current => AgentTurns.UndoHandEdit(current, turnId, eventIndex, item, PinnedTurnIds));
 
     internal string? HandUndoReason(string turnId, int eventIndex, AgentEvent item)
     {
@@ -904,7 +908,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             if (!turn.IsPending) continue;
             var live = current.AgentThread!.Turns.First(item => item.Id == turn.Id);
-            if (live.IsPending) current = AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turn.Id));
+            if (live.IsPending) current = AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turn.Id), pinned: PinnedTurnIds);
         }
         return current;
     });
@@ -956,8 +960,15 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
+    private static readonly IReadOnlySet<string> NoPinnedTurns = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Rows the live session is running or resuming. Every edit this chat saves passes them to history retention,
+    /// which never trims them (#112).</summary>
+    internal IReadOnlySet<string> PinnedTurnIds => session?.PinnedTurnIds ?? NoPinnedTurns;
+
     private static string UndoReason(AgentTurnException error) => error.Error switch
     {
+        AgentTurnError.ThreadFull => AgentChatSession.ChatFullReason,
         AgentTurnError.Unavailable => error.Message == error.Error.ToString() ? AgentTurns.PrunedReason : error.Message,
         AgentTurnError.ConfirmationRequired or AgentTurnError.Conflict =>
             string.IsNullOrEmpty(error.Message) || error.Message == error.Error.ToString()

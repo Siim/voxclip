@@ -32,7 +32,7 @@ public sealed partial class EditorViewModel
         if (PendingExportLine is not null)
         {
             if (VideoExportBlockers(targets, aspects, styles, primaryMissing).Count != 0) return false;
-            if (!ReplaceProject(AgentTurns.KeepAll(project), KeepAllForExportUndoName, allowsUntranscribed: true)) return false;
+            if (!ReplaceProject(AgentTurns.KeepAll(project, pinned: AgentChatPinnedTurns), KeepAllForExportUndoName, allowsUntranscribed: true)) return false;
         }
         await start();
         return true;
