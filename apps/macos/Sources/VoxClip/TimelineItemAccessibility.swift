@@ -28,11 +28,16 @@ extension TimelineCanvasView {
                     let start = item.ranges.first?.start ?? item.marker ?? 0
                     return (start, 0...max(0, self?.content.length ?? 0), item.item.reason ?? timelineItemTime(start))
                 }
-                element.adjust = { [weak self] up in self?.adjustAccessibleItem(id, up: up) }
-                element.setAccessibilityCustomActions(itemAccessibilityActions(item))
+                // In a collapsed lane VoiceOver's first step opens the lane, never an edit it cannot see (G5).
+                let collapsed = collapsedItemLanes.contains(lane)
+                element.adjust = { [weak self] up in
+                    guard let self else { return }
+                    if collapsed { self.selectAndRevealItem(item) } else { self.adjustAccessibleItem(id, up: up) }
+                }
+                element.setAccessibilityCustomActions(collapsed ? Array(itemAccessibilityActions(item).prefix(1)) : itemAccessibilityActions(item))
                 itemAXElements[id] = element
                 children.append(element)
-                if item.movable, !item.item.hidden, model.capabilities.edit {
+                if item.movable, !item.item.hidden, model.capabilities.edit, !collapsed {
                     children += accessibleItemEdges(item, fragments: fragments, parent: group)
                     children += accessibleKeyframes(item, fragments: fragments, parent: group)
                 } else {

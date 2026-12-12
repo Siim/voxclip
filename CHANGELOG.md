@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- The timeline reads at a glance: it shows Words, Parts and Voice until you tick All tracks, each join says what it does and where it leads (“J · 0.4 s → Part 2”) with a stepped voice edge or crossing ramps, joins never cover each other and shorten their text to fit a narrow timeline, closed cuts are crisp coral seams, removed take is hatched, and the playhead is an ink needle.
 - Find Clips with a local model on the Mac gets its long transcripts ready to send about twice as fast.
 - Keeping or undoing one change from its card counts as your decision when Claude offers a rule for a skill; Claude mode's own keeps don't.
 - Claude can offer a rule for one of your skills when you state a preference or keep undoing the same change; review, reword, approve or decline it in Settings → Learnings, and the skill editor marks each approved rule "← learned, approved <day>".
