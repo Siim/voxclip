@@ -7,6 +7,14 @@ extension EditorModel {
     /// Source while Show cuts is on, else Edited (notes.md §6).
     var timelineAxis: TimelineAxis { showsCuts ? .source : .edited }
 
+    /// All tracks (issue #136): every lane at full height. Off, the timeline shows the words, the parts and the voice
+    /// and collapses the rest to slivers that keep their items. Remembered per project in local settings, never in
+    /// the project file.
+    var timelineAllTracks: Bool {
+        get { app.bool("ui.timeline.allTracks.\(project.id)") }
+        set { app.set("ui.timeline.allTracks.\(project.id)", .bool(newValue)) }
+    }
+
     /// The playhead on `axis`: the scope's output time on Edited, take time on Source.
     func timelinePlayhead(on axis: TimelineAxis) -> Double { timelineTime(source: sourceTime, on: axis, edited: playhead) }
 

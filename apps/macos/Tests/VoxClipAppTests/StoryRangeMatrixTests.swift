@@ -587,7 +587,7 @@ private struct MatrixPart {
         canvas.renderContent()
         canvas.layout()
         let markers = try #require(canvas.accessibilityChildren()).compactMap { $0 as? NSButton }
-        let marker = try #require(markers.first { $0.accessibilityLabel() == "Join into part 2" })
+        let marker = try #require(markers.first { $0.accessibilityLabel() == "Cut into Part 2" })
         marker.performClick(nil)
         var join = try #require(model.selectedStoryJoin)
         let original = join

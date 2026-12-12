@@ -203,7 +203,7 @@ import VoxClipCore
             drag = .scrub
             model.seekTimeline(time(point).clamped(to: canvas.content.displayRange), on: model.timelineAxis, exact: true)
         } else if event.clickCount == 2, point.y >= canvas.rulerRow.maxY {
-            model.restoreCut(at: time(point), on: model.timelineAxis, tolerance: Double(TimelineMetrics.reach) / canvas.viewport.ptPerSecond)
+            model.restoreCut(at: time(point), on: model.timelineAxis, tolerance: Double(TimelineMetrics.seamReach) / canvas.viewport.ptPerSecond)
         } else if event.modifierFlags.contains(.shift), model.timelineActionRange != nil {
             // ⇧-click extends the range or the words to here on release: by frame with Snapping off (or ⌥), else by word.
             rememberDragSelection()

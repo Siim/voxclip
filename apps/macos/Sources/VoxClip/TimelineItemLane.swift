@@ -169,7 +169,8 @@ struct TimelineItemFragment: Equatable {
         context.clip(to: lane)
         defer { context.restoreGState() }
         let font = NSFont.systemFont(ofSize: 11)
-        if !state.hasItems {
+        // A collapsed lane (a 10 pt sliver until All tracks or in a compact chat) keeps its items but not its hint.
+        if !state.hasItems, bounds.height > 10 {
             Self.draw(kind.hint, font: font, color: DesignValues.nsColor("text.disabled"), x: headerWidth + 10,
                       baseline: bounds.midY + font.xHeight / 2)
         }
