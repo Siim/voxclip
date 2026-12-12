@@ -2519,6 +2519,25 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.providerReason(replacement) == nil)
     }
 
+    @Test func aLearningReceiptNeverLandsOnAQueuedRowSoRemovingItKeepsTheSpend() throws {
+        var kept = AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 0), request: .init(text: "Keep the first invented beat."),
+                             connector: "claude-code", model: "fixture", summary: "Kept it.", state: .kept)
+        kept.completedAt = kept.createdAt
+        let queued = AgentTurn(id: "t2", createdAt: Date(timeIntervalSince1970: 1), request: .init(text: "Tighten the open clip"),
+                               connector: "claude-code", model: "fixture", state: .queued)
+        let editor = try open(ScriptedConnector(replies: []), savedThread: .init(id: "reopened", turns: [kept, queued]))
+        let chat = editor.agentChat
+        let cap = Decimal(editor.app.settings.clipsAutopilot.capUSD)
+        // The learning's source turn aged out of the history; the last row is a queued request.
+        chat.recordLearningCharge(turnID: "aged-out", skill: "Tighten", usd: Decimal(string: "0.05")!)
+        #expect(chat.removeQueued(id: "t2"))
+        let project = editor.project
+        editor.close()
+        let reopened = EditorModel(document: VoxClipDocument(project: project, demo: true), app: editor.app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        #expect(reopened.videoSpendBudget.remaining == cap - Decimal(string: "0.05")!)
+    }
+
     @Test func declinedKeyKeepsTheReopenedSkillDraftDisabled() async throws {
         let model = "claude-sonnet-5-5"
         var finished = AgentTurn(id: "previous", createdAt: Date(timeIntervalSince1970: 0),

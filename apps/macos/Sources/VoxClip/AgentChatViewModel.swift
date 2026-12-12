@@ -663,10 +663,7 @@ import VoxClipMedia
     var spendCap: Decimal? { editor.videoSpendBudget.cap }
     var capLeft: Decimal? { editor.videoSpendBudget.remaining }
 
-    nonisolated static func purchaseAmount(_ event: AgentTurn.Event) -> Decimal? {
-        guard event.kind == .bought, let separator = event.undoName.lastIndex(of: "$") else { return nil }
-        return Decimal(string: String(event.undoName[event.undoName.index(after: separator)...]), locale: Locale(identifier: "en_US_POSIX"))
-    }
+    nonisolated static func purchaseAmount(_ event: AgentTurn.Event) -> Decimal? { AgentTurns.receiptAmount(event) }
 
     func setUp(_ connector: ConnectorID) {
         guard editor.app.selectOnboardingConnector(connector.rawValue) else { return }
@@ -1589,16 +1586,12 @@ import VoxClipMedia
         update(project, name: "Record chat purchase")
     }
 
-    /// A paid learning request, recorded when it is sent as a purchase on the turn that offered the rule (or the last turn),
-    /// so a reopened editor still counts it against this video's cap.
+    /// A paid learning request, recorded when it is sent as a purchase on the turn that offered the rule, else on the latest
+    /// history row, never on a queued request (#112), so a reopened editor still counts it against this video's cap.
     func recordLearningCharge(turnID: String, skill: String, usd: Decimal) {
-        guard var thread = editor.project.agentThread,
-              let index = thread.turns.lastIndex(where: { $0.id == turnID }) ?? thread.turns.indices.last else { return }
-        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue,
-                                                target: "Learning for \(skill)", at: Date()))
-        var project = editor.project
-        project.agentThread = thread
-        update(project, name: "Record chat purchase")
+        let receipt = AgentTurn.Event(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue,
+                                      target: "Learning for \(skill)", at: Date())
+        update(AgentTurns.recordCharge(receipt, sourceTurnId: turnID, in: editor.project, mode: mode), name: "Record chat purchase")
     }
 
     private func attachPurchase(offerID: String, assetID: String) {
