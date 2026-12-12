@@ -677,7 +677,7 @@ struct TimelineContent: Equatable {
             let x = viewport.x(text.join.pictureTime)
             return x >= 0 && x <= lane
         }
-        let controls = shown.map { TimelineJoinControl(centre: viewport.x($0.join.pictureTime), width: $0.fullWidth, short: $0.shortWidth) }
+        let controls = shown.map { TimelineJoinControl(centre: viewport.x($0.join.pictureTime), widths: [$0.fullWidth, $0.shortWidth]) }
         let slots = TimelineGraphics.joinRow(controls, laneWidth: lane)
         joinPlan = Array(zip(shown, slots))
         let highest: Int = slots.map(\.line).max() ?? 0
@@ -699,7 +699,7 @@ struct TimelineContent: Equatable {
         let target = CGFloat(TimelineGraphics.minimumHitTarget)
         for (item, button) in zip(plan, storyJoinButtons) {
             button.tag = item.text.join.position
-            let title = item.slot.short ? item.text.short : item.text.full
+            let title = item.slot.text > 0 ? item.text.short : item.text.full
             if button.title != title { button.title = title }
             if button.image !== item.text.image { button.image = item.text.image }
             if button.toolTip != item.text.spoken {

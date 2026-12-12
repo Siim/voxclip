@@ -13,6 +13,8 @@ public enum TimelineGraphics {
     /// Seams closer than this to the last one drawn are left out (design §5.2): a seam covers 4 points (its coral and
     /// an edge each side), so each keeps a point of lane beside it.
     public static let seamSpacing = 5.0
+    /// A seam's coral: this many points of `cut.stroke` ending at its cut, between 1-point rules.
+    public static let seamCoral = 2.0
     /// Join controls on one line of the join row keep this much lane between them.
     public static let joinGap = 2.0
 
@@ -51,17 +53,19 @@ public enum TimelineGraphics {
         return TimelineCutSeam(time: pieces.pieces[index].edited.lowerBound, removedSeconds: removed)
     }
 
-    /// The closed cuts a lane draws and hit-tests at a zoom (G18), in time order: those in view (lane x from 0 to
-    /// `width`), each at least `seamSpacing` after the last one drawn. A cut left out is counted on the seam before
+    /// The closed cuts a lane draws and hit-tests at a zoom (G18), in time order: those whose coral is wholly in view
+    /// (lane x from `seamCoral` to `width`, both included), each at least `seamSpacing` after the last one drawn. So a
+    /// cut whose coral lies off the lane never hides one that shows (K3). A cut left out is counted on the seam before
     /// it, which names and restores only its own cut. Only the pieces in view are read.
     public static func seamMarks(_ pieces: TimelinePieces, origin: Double, pointsPerSecond: Double, width: Double) -> [TimelineSeamMark] {
         guard pointsPerSecond > 0, width > 0 else { return [] }
         let lower = origin, upper = origin + width / pointsPerSecond
         var marks: [TimelineSeamMark] = []
-        for index in pieces.indices(overlapping: lower..<upper, on: .edited) {
+        // Up to and including the right edge: a cut there still shows its whole coral.
+        for index in pieces.indices(overlapping: lower..<upper.nextUp, on: .edited) {
             guard let cut = cut(pieces, at: index) else { continue }
             let x = (cut.time - origin) * pointsPerSecond
-            guard x >= 0, x <= width else { continue }
+            guard x >= seamCoral, x <= width else { continue }
             if let last = marks.last, x - last.x < seamSpacing {
                 marks[marks.count - 1] = last.hiding()
             } else {
@@ -104,30 +108,59 @@ public enum TimelineGraphics {
         }
     }
 
-    /// Where each join control sits in the join row (G3): centred on its edit, at least `minimumHitTarget` wide and
-    /// inside the lane, on the first line where it clears every control already there by `joinGap`. A control that
-    /// clears no line with its full text (`width`) tries its short text (`short`, without the incoming part) before
-    /// it takes a new line. Controls come in edit order; no two ever overlap.
+    /// A closed cut's seam on whole device pixels (H1, K6), in lane points: a 1-point rule, the `seamCoral` coral ending
+    /// at the cut, and a 1-point rule. `scale` is device pixels per point and `offset` the device x of lane x 0, so a
+    /// fractional scale or translation counts too. Each part is a whole number of device pixels, at least one, and the
+    /// coral ends on the pixel edge nearest the cut; halves round away from zero, as in C#'s `AwayFromZero`.
+    public static func seamStrokes(at x: Double, scale: Double, offset: Double)
+        -> (leftRule: Range<Double>, coral: Range<Double>, rightRule: Range<Double>) {
+        let scale: Double = scale > 0 ? scale : 1
+        func pixels(_ points: Double) -> Double { max(1, (points * scale).rounded()) }
+        func lane(_ device: Double) -> Double { (device - offset) / scale }
+        let anchor: Double = (x * scale + offset).rounded()
+        let coral: Double = pixels(seamCoral), rule: Double = pixels(1)
+        return (lane(anchor - coral - rule)..<lane(anchor - coral), lane(anchor - coral)..<lane(anchor), lane(anchor)..<lane(anchor + rule))
+    }
+
+    /// The zero line of a lane `height` points tall on whole device pixel rows (H1, K6): as many rows as points scale to
+    /// (at least one), on the rows nearest the middle. `offset` is the device y of the lane's top edge, so a fractional
+    /// translation counts. Returns its top and height in lane points.
+    public static func zeroLine(height: Double, scale: Double, offset: Double) -> (y: Double, height: Double) {
+        let scale: Double = scale > 0 ? scale : 1
+        let pixels: Double = max(1, scale.rounded())
+        let top: Double = (height / 2 * scale + offset - pixels / 2).rounded()
+        return ((top - offset) / scale, pixels / scale)
+    }
+
+    /// Where each join control sits in the join row (G3, K9): centred on its edit, at least `minimumHitTarget` wide and
+    /// inside the lane, on the first line where it clears every control already there by `joinGap`. It shows the longest
+    /// of its texts that fits the lane; one that clears no line with that text tries the next shorter text that fits
+    /// before it takes a new line (G9). When no text fits the lane, it shows its shortest, bounded by the lane. Controls
+    /// come in edit order; no two ever overlap, and none overflows a lane at least `minimumHitTarget` wide.
     public static func joinRow(_ controls: [TimelineJoinControl], laneWidth: Double) -> [TimelineJoinSlot] {
         var ends: [Double] = []
-        func span(_ control: TimelineJoinControl, _ extent: Double) -> ClosedRange<Double> {
-            let hit = hitSpan(centre: control.centre, extent: extent)
+        func span(_ centre: Double, _ extent: Double) -> ClosedRange<Double> {
+            let hit = hitSpan(centre: centre, extent: extent)
             let length = hit.upperBound - hit.lowerBound
             let left = min(max(0, hit.lowerBound), max(0, laneWidth - length))
             return left...(left + length)
         }
         func line(for span: ClosedRange<Double>) -> Int? { ends.firstIndex { $0 + joinGap <= span.lowerBound } }
         return controls.map { control in
-            let full = span(control, control.width)
-            let short = span(control, min(control.short, control.width))
-            let slot: TimelineJoinSlot
-            if let index = line(for: full) {
-                slot = TimelineJoinSlot(left: full.lowerBound, width: full.upperBound - full.lowerBound, line: index, short: false)
-            } else if control.short < control.width, let index = line(for: short) {
-                slot = TimelineJoinSlot(left: short.lowerBound, width: short.upperBound - short.lowerBound, line: index, short: true)
-            } else {
-                slot = TimelineJoinSlot(left: full.lowerBound, width: full.upperBound - full.lowerBound, line: ends.count, short: false)
+            let widths: [Double] = control.widths.isEmpty ? [0] : control.widths
+            let fitting: [Int] = widths.indices.filter { max(widths[$0], minimumHitTarget) <= laneWidth }
+            let texts: [Int] = fitting.isEmpty ? [widths.count - 1] : Array(fitting.prefix(2))
+            func place(_ text: Int, line: Int) -> TimelineJoinSlot {
+                let extent: Double = fitting.isEmpty ? min(widths[text], laneWidth) : widths[text]
+                let at = span(control.centre, extent)
+                return TimelineJoinSlot(left: at.lowerBound, width: at.upperBound - at.lowerBound, line: line, text: text)
             }
+            var fitted: TimelineJoinSlot?
+            for text in texts {
+                let candidate = place(text, line: 0)
+                if let index = line(for: candidate.left...(candidate.left + candidate.width)) { fitted = place(text, line: index); break }
+            }
+            let slot: TimelineJoinSlot = fitted ?? place(texts[0], line: ends.count)
             if slot.line == ends.count { ends.append(slot.left + slot.width) } else { ends[slot.line] = slot.left + slot.width }
             return slot
         }
@@ -182,30 +215,29 @@ public struct TimelineSeamMark: Equatable, Sendable {
     }
 }
 
-/// A join control to place in the join row: its edit's lane x and its width with and without the incoming part.
+/// A join control to place in the join row: its edit's lane x and its width with each of its texts, longest first:
+/// "J · 0.4 s → Part 2", "J · 0.4 s", "J".
 public struct TimelineJoinControl: Equatable, Sendable {
     public let centre: Double
-    public let width: Double
-    public let short: Double
-    public init(centre: Double, width: Double, short: Double) {
+    public let widths: [Double]
+    public init(centre: Double, widths: [Double]) {
         self.centre = centre
-        self.width = width
-        self.short = short
+        self.widths = widths
     }
 }
 
-/// Where a join control sits: its left edge and width in lane points, its line (0 at the top), and whether it shows
-/// its short text.
+/// Where a join control sits: its left edge and width in lane points, its line (0 at the top), and which of its texts
+/// it shows (an index into its control's `widths`).
 public struct TimelineJoinSlot: Equatable, Sendable {
     public let left: Double
     public let width: Double
     public let line: Int
-    public let short: Bool
-    public init(left: Double, width: Double, line: Int, short: Bool) {
+    public let text: Int
+    public init(left: Double, width: Double, line: Int, text: Int) {
         self.left = left
         self.width = width
         self.line = line
-        self.short = short
+        self.text = text
     }
 }
 
@@ -215,14 +247,14 @@ public struct TimelineJoinSlot: Equatable, Sendable {
 public struct TimelineSpeech: Sendable {
     public enum Key: String, CaseIterable, Sendable {
         case dissolve, dipBlack, dipWhite, push, whip
-        case rowCut, rowPicture, rowJ, rowL, rowBoth, rowInto
+        case rowCut, rowPicture, rowJ, rowL, rowJShort, rowLShort, rowBoth, rowInto
         case spokenCut, spokenPicture, spokenJ, spokenL, spokenPictureJ, spokenPictureL
         case seam, seamAndOne, seamAndMore
     }
 
     public static let englishTemplates: [Key: String] = [
         .dissolve: "Dissolve", .dipBlack: "Dip to black", .dipWhite: "Dip to white", .push: "Push", .whip: "Whip",
-        .rowCut: "Cut", .rowPicture: "{type} · {duration}", .rowJ: "J · {offset}", .rowL: "L · {offset}",
+        .rowCut: "Cut", .rowPicture: "{type} · {duration}", .rowJ: "J · {offset}", .rowL: "L · {offset}", .rowJShort: "J", .rowLShort: "L",
         .rowBoth: "{picture}, {audio}", .rowInto: "{label} → Part {part}",
         .spokenCut: "Cut into Part {part}", .spokenPicture: "{type}, {duration} into Part {part}",
         .spokenJ: "J-cut, voice leads by {offset} into Part {part}", .spokenL: "L-cut, voice trails by {offset} into Part {part}",
@@ -315,6 +347,14 @@ public struct TimelineJoinGraphic: Equatable, Sendable {
         }
     }
 
+    /// The join row's shortest text, for a lane too narrow for the others (K9): "J" or "L" for a voice offset, else the
+    /// picture transition ("Dissolve"), else "Cut". The control's glyph and spoken name still say the rest.
+    public var minimalLabel: String { minimalLabel(.english) }
+    public func minimalLabel(_ speech: TimelineSpeech) -> String {
+        if audioOffset != 0 { return speech.text(audioOffset < 0 ? .rowJShort : .rowLShort, [:]) }
+        return pictureKey.map { speech.text($0, [:]) } ?? speech.text(.rowCut, [:])
+    }
+
     /// The join row's text with the incoming part (G9): "J · 0.4 s → Part 2".
     public var rowLabel: String { rowLabel(.english) }
     public func rowLabel(_ speech: TimelineSpeech) -> String {
@@ -335,5 +375,48 @@ public struct TimelineJoinGraphic: Equatable, Sendable {
         default: .spokenCut
         }
         return speech.text(key, values)
+    }
+}
+
+/// A story's joins in edit order, and how far any join's marks reach from its edit (G16, K4). Built once per story and
+/// axis, so a redraw finds the joins near its view by binary search instead of reading the whole story.
+public struct TimelineJoinIndex: Equatable, Sendable {
+    public static let empty = TimelineJoinIndex([])
+    /// The joins by edit time; joins at the same time keep their order.
+    public let joins: [TimelineJoinGraphic]
+    /// The furthest any join's voice edge or ramp reaches from its edit, in seconds.
+    public let reach: Double
+
+    public init(_ joins: [TimelineJoinGraphic]) {
+        self.joins = joins.enumerated()
+            .sorted { ($0.element.pictureTime, $0.offset) < ($1.element.pictureTime, $1.offset) }
+            .map(\.element)
+        let reaches: [Double] = joins.map { max($0.pictureTime - $0.extent.lowerBound, $0.extent.upperBound - $0.pictureTime) }
+        reach = reaches.max() ?? 0
+    }
+
+    /// The positions in `joins` worth reading for `window`: the joins with an edit within `reach` of it.
+    public func near(_ window: ClosedRange<Double>) -> Range<Int> {
+        first { $0.pictureTime >= window.lowerBound - reach }..<first { $0.pictureTime > window.upperBound + reach }
+    }
+
+    /// The joins with an edit in `window`, in edit order.
+    public func edits(in window: ClosedRange<Double>) -> ArraySlice<TimelineJoinGraphic> {
+        joins[first { $0.pictureTime >= window.lowerBound }..<first { $0.pictureTime > window.upperBound }]
+    }
+
+    /// The joins whose marks reach `window`, in edit order.
+    public func marks(reaching window: ClosedRange<Double>) -> [TimelineJoinGraphic] {
+        joins[near(window)].filter { $0.extent.overlaps(window) }
+    }
+
+    /// The first position whose join (and every later one) is `after`, by binary search.
+    private func first(_ after: (TimelineJoinGraphic) -> Bool) -> Int {
+        var lower = 0, upper = joins.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if after(joins[middle]) { upper = middle } else { lower = middle + 1 }
+        }
+        return lower
     }
 }

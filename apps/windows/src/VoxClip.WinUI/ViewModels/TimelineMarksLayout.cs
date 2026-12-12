@@ -64,7 +64,7 @@ internal static class TimelineMarksLayout
             var full = join.Row(speech);
             var brief = join.Compact(speech);
             shown.Add((join, full, brief));
-            controls.Add(new(x, JoinButtonWidth(measure(full)), JoinButtonWidth(measure(brief))));
+            controls.Add(new(x, [JoinButtonWidth(measure(full)), JoinButtonWidth(measure(brief))]));
         }
         var slots = TimelineGraphics.JoinRow(controls, width);
         var places = new List<TimelineJoinPlace>(slots.Count);
@@ -72,7 +72,7 @@ internal static class TimelineMarksLayout
         for (var index = 0; index < slots.Count; index++)
         {
             var (join, full, brief) = shown[index];
-            places.Add(new(join, slots[index], slots[index].Short ? brief : full, join.Spoken(speech)));
+            places.Add(new(join, slots[index], slots[index].Text > 0 ? brief : full, join.Spoken(speech)));
             lines = Math.Max(lines, slots[index].Line + 1);
         }
         return (places, lines);

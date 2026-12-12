@@ -64,6 +64,7 @@ public sealed class TimelineGraphicsTests
             else Assert.Null(x.Ramp);
             Assert.Equal(label, join.Label);
             Assert.Equal(item["row"]!.GetValue<string>(), join.RowLabel);
+            Assert.Equal(item["minimal"]!.GetValue<string>(), join.MinimalLabel);
             Assert.Equal(item["spoken"]!.GetValue<string>(), join.AccessibilityLabel);
         }
     }
@@ -129,15 +130,21 @@ public sealed class TimelineGraphicsTests
 
     /// <summary>G3 and G9: join controls never overlap; a crowded one takes its short text or the next line.</summary>
     [Fact]
-    public void JoinControlsTakeTheFirstLineTheyClear()
+    public void JoinControlsTakeTheFirstLineTheyClear() => CheckJoinRow(Vectors()["joinRow"]!);
+
+    /// <summary>K9: a control takes the longest text that fits the lane, on a new line too, and is bounded by the lane when
+    /// none fits: nothing overflows.</summary>
+    [Fact]
+    public void ANarrowLaneTakesTheLongestTextThatFits() => CheckJoinRow(Vectors()["narrowJoinRow"]!);
+
+    private static void CheckJoinRow(JsonNode row)
     {
-        var row = Vectors()["joinRow"]!;
         var laneWidth = row["laneWidth"]!.GetValue<double>();
         var controls = row["controls"]!.AsArray().Select(control => new TimelineJoinControl(control!["centre"]!.GetValue<double>(),
-            control["width"]!.GetValue<double>(), control["short"]!.GetValue<double>())).ToArray();
+            control["widths"]!.AsArray().Select(width => width!.GetValue<double>()).ToArray())).ToArray();
         var slots = TimelineGraphics.JoinRow(controls, laneWidth);
         var expected = row["expected"]!.AsArray().Select(slot => new TimelineJoinSlot(slot!["left"]!.GetValue<double>(), slot["width"]!.GetValue<double>(),
-            slot["line"]!.GetValue<int>(), slot["short"]!.GetValue<bool>())).ToArray();
+            slot["line"]!.GetValue<int>(), slot["text"]!.GetValue<int>())).ToArray();
         Assert.Equal(expected, slots);
         for (var index = 0; index < slots.Count; index++)
         {
@@ -147,6 +154,76 @@ public sealed class TimelineGraphicsTests
                         || slots[index].Left + slots[index].Width <= slots[other].Left);
             Assert.True(slots[index].Left >= 0 && slots[index].Left + slots[index].Width <= laneWidth && slots[index].Width >= TimelineGraphics.MinimumHitTarget);
         }
+    }
+
+    /// <summary>K3: a cut is drawn only while its coral is wholly in view, so one just off the left edge never hides a drawn
+    /// one, and one exactly at the right edge is drawn.</summary>
+    [Fact]
+    public void SeamsAtTheEdgesFollowTheirCoral()
+    {
+        var edges = Vectors()["seamEdges"]!;
+        foreach (var item in edges["cases"]!.AsArray())
+        {
+            var name = item!["name"]!.GetValue<string>();
+            var kept = item["kept"]!.AsArray().Select(pair => new MediaInterval(pair![0]!.GetValue<long>(), pair[1]!.GetValue<long>())).ToArray();
+            var plan = new EditPlan(edges["sampleRate"]!.GetValue<double>(), 1000, [], kept, kept.Sum(interval => interval.EndSample - interval.StartSample), []);
+            var marks = TimelineGraphics.SeamMarks(new TimelinePieces(new RenderTimeline.Legacy(plan)), item["origin"]!.GetValue<double>(),
+                edges["pointsPerSecond"]!.GetValue<double>(), item["width"]!.GetValue<double>());
+            var expected = item["expected"]!.AsArray();
+            Assert.True(expected.Count == marks.Count, name);
+            for (var index = 0; index < marks.Count; index++)
+            {
+                Assert.True(Math.Abs(marks[index].Cut.Time - expected[index]!["time"]!.GetValue<double>()) < 1e-9, name);
+                Assert.True(Math.Abs(marks[index].X - expected[index]!["x"]!.GetValue<double>()) < 1e-9, name);
+                Assert.True(expected[index]!["hidden"]!.GetValue<int>() == marks[index].Hidden, name);
+            }
+        }
+    }
+
+    /// <summary>K6: a seam's rules and coral and the zero line sit on whole device pixels at any scale and device offset.</summary>
+    [Fact]
+    public void SeamsAndTheZeroLineSitOnWholeDevicePixels()
+    {
+        var pixels = Vectors()["devicePixels"]!;
+        foreach (var item in pixels["seams"]!.AsArray())
+        {
+            var seam = TimelineGraphics.SeamStrokes(item!["x"]!.GetValue<double>(), item["scale"]!.GetValue<double>(), item["offset"]!.GetValue<double>());
+            TimeRange[] drawn = [seam.LeftRule, seam.Coral, seam.RightRule];
+            var expected = item["expected"]!.AsArray();
+            for (var index = 0; index < 3; index++)
+                Assert.True(Math.Abs(drawn[index].Start - expected[index]![0]!.GetValue<double>()) < 1e-9
+                    && Math.Abs(drawn[index].End - expected[index]![1]!.GetValue<double>()) < 1e-9, item.ToJsonString());
+        }
+        foreach (var item in pixels["zeroLines"]!.AsArray())
+        {
+            var line = TimelineGraphics.ZeroLine(item!["height"]!.GetValue<double>(), item["scale"]!.GetValue<double>(), item["offset"]!.GetValue<double>());
+            Assert.True(Math.Abs(line.Y - item["expected"]![0]!.GetValue<double>()) < 1e-9 && Math.Abs(line.Height - item["expected"]![1]!.GetValue<double>()) < 1e-9,
+                item.ToJsonString());
+        }
+    }
+
+    /// <summary>K4: joins in edit order, found by how far any reaches, so a view reads only those near it.</summary>
+    [Fact]
+    public void AViewReadsOnlyTheJoinsNearIt()
+    {
+        var vectors = Vectors()["joinIndex"]!;
+        var joins = vectors["joins"]!.AsArray().Select(item => new TimelineJoinGraphic(new ClipPart($"p{item!["position"]}", "a", "b",
+            Transition: Transition(item["transition"]), TransitionSeconds: item["transitionSeconds"]?.GetValue<double>(),
+            AudioOffsetSeconds: item["audioOffsetSeconds"]?.GetValue<double>()), item["position"]!.GetValue<int>(), item["edit"]!.GetValue<double>())).ToArray();
+        var index = new TimelineJoinIndex(joins);
+        Assert.Equal(vectors["order"]!.AsArray().Select(value => value!.GetValue<int>()), index.Joins.Select(join => join.Position));
+        Assert.True(Math.Abs(index.Reach - vectors["reach"]!.GetValue<double>()) < 1e-9);
+        foreach (var window in vectors["windows"]!.AsArray())
+        {
+            var range = new TimeRange(window!["lower"]!.GetValue<double>(), window["upper"]!.GetValue<double>());
+            Assert.Equal(window["edits"]!.AsArray().Select(value => value!.GetValue<int>()), index.Edits(range).Select(join => join.Position));
+            Assert.Equal(window["marks"]!.AsArray().Select(value => value!.GetValue<int>()), index.Marks(range).Select(join => join.Position));
+        }
+        // A long story: a view on one join reads that join and its neighbours, not the story.
+        var part = new ClipPart("j", "a", "b", AudioOffsetSeconds: -.4);
+        var story = new TimelineJoinIndex(Enumerable.Range(0, 300).Select(n => new TimelineJoinGraphic(part, n + 1, n * 4.0)).ToArray());
+        Assert.True(story.Near(new(400, 402)).Count <= 3);
+        Assert.Equal([101], story.Marks(new(400, 402)).Select(join => join.Position));
     }
 
     /// <summary>G10: whole templates, so a translation can reorder a sentence, and seconds in the user's culture.</summary>

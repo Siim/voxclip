@@ -20,6 +20,9 @@ public static class TimelineGraphics
     /// an edge each side), so each keeps an epx of lane beside it.</summary>
     public const double SeamSpacing = 5;
 
+    /// <summary>A seam's coral: this many epx of the cut stroke ending at its cut, between 1 epx rules.</summary>
+    public const double SeamCoral = 2;
+
     /// <summary>Join controls on one line of the join row keep this much lane between them.</summary>
     public const double JoinGap = 2;
 
@@ -74,19 +77,21 @@ public static class TimelineGraphics
         return new(pieces.Pieces[index].Edited.Start, removed);
     }
 
-    /// <summary>The closed cuts a lane draws and hit-tests at a zoom (G18), in time order: those in view (lane x from 0 to
-    /// <paramref name="width"/>), each at least <see cref="SeamSpacing"/> after the last one drawn. A cut left out is
+    /// <summary>The closed cuts a lane draws and hit-tests at a zoom (G18), in time order: those whose coral is wholly in view
+    /// (lane x from <see cref="SeamCoral"/> to <paramref name="width"/>, both included), each at least <see cref="SeamSpacing"/>
+    /// after the last one drawn. So a cut whose coral lies off the lane never hides one that shows (K3). A cut left out is
     /// counted on the seam before it, which names and restores only its own cut. Only the pieces in view are read.</summary>
     public static IReadOnlyList<TimelineSeamMark> SeamMarks(TimelinePieces pieces, double origin, double pointsPerSecond, double width)
     {
         var marks = new List<TimelineSeamMark>();
         if (pointsPerSecond <= 0 || width <= 0) return marks;
-        var shown = pieces.Indices(new(origin, origin + width / pointsPerSecond), TimelineAxis.Edited);
+        // Up to and including the right edge: a cut there still shows its whole coral.
+        var shown = pieces.Indices(new(origin, Math.BitIncrement(origin + width / pointsPerSecond)), TimelineAxis.Edited);
         for (var index = shown.Start.Value; index < shown.End.Value; index++)
         {
             if (Cut(pieces, index) is not { } cut) continue;
             var x = (cut.Time - origin) * pointsPerSecond;
-            if (x < 0 || x > width) continue;
+            if (x < SeamCoral || x > width) continue;
             if (marks.Count > 0 && x - marks[^1].X < SeamSpacing) marks[^1] = marks[^1] with { Hidden = marks[^1].Hidden + 1 };
             else marks.Add(new(cut, x, 0));
         }
@@ -142,16 +147,18 @@ public static class TimelineGraphics
         return spans;
     }
 
-    /// <summary>Where each join control sits in the join row (G3): centred on its edit, at least
-    /// <see cref="MinimumHitTarget"/> wide and inside the lane, on the first line where it clears every control already
-    /// there by <see cref="JoinGap"/>. A control that clears no line with its full text tries its short text (without the
-    /// incoming part) before it takes a new line. Controls come in edit order; no two ever overlap.</summary>
+    /// <summary>Where each join control sits in the join row (G3, K9): centred on its edit, at least
+    /// <see cref="MinimumHitTarget"/> wide and inside the lane, on the first line where it clears every control already there
+    /// by <see cref="JoinGap"/>. It shows the longest of its texts that fits the lane; one that clears no line with that text
+    /// tries the next shorter text that fits before it takes a new line (G9). When no text fits the lane, it shows its
+    /// shortest, bounded by the lane. Controls come in edit order; no two ever overlap, and none overflows a lane at least
+    /// <see cref="MinimumHitTarget"/> wide.</summary>
     public static IReadOnlyList<TimelineJoinSlot> JoinRow(IReadOnlyList<TimelineJoinControl> controls, double laneWidth)
     {
         var ends = new List<double>();
-        TimeRange Span(TimelineJoinControl control, double extent)
+        TimeRange Span(double centre, double extent)
         {
-            var hit = HitSpan(control.Centre, extent);
+            var hit = HitSpan(centre, extent);
             var length = hit.End - hit.Start;
             var left = Math.Min(Math.Max(0, hit.Start), Math.Max(0, laneWidth - length));
             return new(left, left + length);
@@ -162,20 +169,58 @@ public static class TimelineGraphics
                 if (ends[line] + JoinGap <= span.Start) return line;
             return -1;
         }
-        var slots = new List<TimelineJoinSlot>();
+        var slots = new List<TimelineJoinSlot>(controls.Count);
         foreach (var control in controls)
         {
-            var full = Span(control, control.Width);
-            var shortSpan = Span(control, Math.Min(control.Short, control.Width));
-            TimelineJoinSlot slot;
-            if (Line(full) is var fullLine and >= 0) slot = new(full.Start, full.End - full.Start, fullLine, false);
-            else if (control.Short < control.Width && Line(shortSpan) is var shortLine and >= 0)
-                slot = new(shortSpan.Start, shortSpan.End - shortSpan.Start, shortLine, true);
-            else slot = new(full.Start, full.End - full.Start, ends.Count, false);
+            IReadOnlyList<double> widths = control.Widths is { Count: > 0 } given ? given : [0];
+            var fitting = new List<int>(2);
+            for (var text = 0; text < widths.Count && fitting.Count < 2; text++)
+                if (Math.Max(widths[text], MinimumHitTarget) <= laneWidth) fitting.Add(text);
+            var bounded = fitting.Count == 0;
+            if (bounded) fitting.Add(widths.Count - 1);
+            TimelineJoinSlot Place(int text, int line)
+            {
+                var at = Span(control.Centre, bounded ? Math.Min(widths[text], laneWidth) : widths[text]);
+                return new(at.Start, at.End - at.Start, line, text);
+            }
+            TimelineJoinSlot? fitted = null;
+            foreach (var text in fitting)
+            {
+                var candidate = Place(text, 0);
+                if (Line(new(candidate.Left, candidate.Left + candidate.Width)) is var line and >= 0) { fitted = Place(text, line); break; }
+            }
+            var slot = fitted ?? Place(fitting[0], ends.Count);
             if (slot.Line == ends.Count) ends.Add(slot.Left + slot.Width); else ends[slot.Line] = slot.Left + slot.Width;
             slots.Add(slot);
         }
         return slots;
+    }
+
+    /// <summary>A closed cut's seam on whole device pixels (H1, K6), in lane epx: a 1 epx rule, the <see cref="SeamCoral"/>
+    /// coral ending at the cut, and a 1 epx rule. <paramref name="scale"/> is device pixels per epx and
+    /// <paramref name="offset"/> the device x of lane x 0, so a fractional scale or translation counts too. Each part is a whole
+    /// number of device pixels, at least one, and the coral ends on the pixel edge nearest the cut; halves round away from
+    /// zero, as Swift's <c>rounded()</c> does.</summary>
+    public static (TimeRange LeftRule, TimeRange Coral, TimeRange RightRule) SeamStrokes(double x, double scale, double offset)
+    {
+        if (scale <= 0) scale = 1;
+        double Pixels(double points) => Math.Max(1, Math.Round(points * scale, MidpointRounding.AwayFromZero));
+        double Lane(double device) => (device - offset) / scale;
+        var anchor = Math.Round(x * scale + offset, MidpointRounding.AwayFromZero);
+        var coral = Pixels(SeamCoral);
+        var rule = Pixels(1);
+        return (new(Lane(anchor - coral - rule), Lane(anchor - coral)), new(Lane(anchor - coral), Lane(anchor)), new(Lane(anchor), Lane(anchor + rule)));
+    }
+
+    /// <summary>The zero line of a lane <paramref name="height"/> epx tall on whole device pixel rows (H1, K6): as many rows as
+    /// epx scale to (at least one), on the rows nearest the middle. <paramref name="offset"/> is the device y of the lane's top
+    /// edge, so a fractional translation counts. Returns its top and height in lane epx.</summary>
+    public static (double Y, double Height) ZeroLine(double height, double scale, double offset)
+    {
+        if (scale <= 0) scale = 1;
+        var pixels = Math.Max(1, Math.Round(scale, MidpointRounding.AwayFromZero));
+        var top = Math.Round(height / 2 * scale + offset - pixels / 2, MidpointRounding.AwayFromZero);
+        return ((top - offset) / scale, pixels / scale);
     }
 
     /// <summary>Seconds in tabular form: hundredths, with one decimal kept ("0.4 s", "0.25 s", "1.0 s").</summary>
@@ -215,13 +260,13 @@ public readonly record struct TimelineSeamMark(TimelineCutSeam Cut, double X, in
     }
 }
 
-/// <summary>A join control to place in the join row: its edit's lane x and its width with and without the incoming
-/// part.</summary>
-public readonly record struct TimelineJoinControl(double Centre, double Width, double Short);
+/// <summary>A join control to place in the join row: its edit's lane x and its width with each of its texts, longest first:
+/// "J · 0.4 s → Part 2", "J · 0.4 s", "J".</summary>
+public readonly record struct TimelineJoinControl(double Centre, IReadOnlyList<double> Widths);
 
-/// <summary>Where a join control sits: its left edge and width in lane epx, its line (0 at the top), and whether it shows
-/// its short text.</summary>
-public readonly record struct TimelineJoinSlot(double Left, double Width, int Line, bool Short);
+/// <summary>Where a join control sits: its left edge and width in lane epx, its line (0 at the top), and which of its texts
+/// it shows (an index into its control's <see cref="TimelineJoinControl.Widths"/>).</summary>
+public readonly record struct TimelineJoinSlot(double Left, double Width, int Line, int Text);
 
 /// <summary>The templates of the timeline's spoken and join-row text (G10).</summary>
 public enum TimelineSpeechKey
@@ -244,6 +289,10 @@ public enum TimelineSpeechKey
     RowJ,
     /// <summary>The join row's L offset: "L · {offset}".</summary>
     RowL,
+    /// <summary>A J-cut in the join row's shortest text: "J".</summary>
+    RowJShort,
+    /// <summary>An L-cut in the join row's shortest text: "L".</summary>
+    RowLShort,
     /// <summary>The join row's transition and offset: "{picture}, {audio}".</summary>
     RowBoth,
     /// <summary>The join row's text with the incoming part: "{label} → Part {part}".</summary>
@@ -279,7 +328,7 @@ public sealed record TimelineSpeech(IReadOnlyDictionary<TimelineSpeechKey, strin
         [TimelineSpeechKey.Dissolve] = "Dissolve", [TimelineSpeechKey.DipBlack] = "Dip to black", [TimelineSpeechKey.DipWhite] = "Dip to white",
         [TimelineSpeechKey.Push] = "Push", [TimelineSpeechKey.Whip] = "Whip",
         [TimelineSpeechKey.RowCut] = "Cut", [TimelineSpeechKey.RowPicture] = "{type} · {duration}", [TimelineSpeechKey.RowJ] = "J · {offset}",
-        [TimelineSpeechKey.RowL] = "L · {offset}", [TimelineSpeechKey.RowBoth] = "{picture}, {audio}", [TimelineSpeechKey.RowInto] = "{label} → Part {part}",
+        [TimelineSpeechKey.RowL] = "L · {offset}", [TimelineSpeechKey.RowJShort] = "J", [TimelineSpeechKey.RowLShort] = "L", [TimelineSpeechKey.RowBoth] = "{picture}, {audio}", [TimelineSpeechKey.RowInto] = "{label} → Part {part}",
         [TimelineSpeechKey.SpokenCut] = "Cut into Part {part}", [TimelineSpeechKey.SpokenPicture] = "{type}, {duration} into Part {part}",
         [TimelineSpeechKey.SpokenJ] = "J-cut, voice leads by {offset} into Part {part}",
         [TimelineSpeechKey.SpokenL] = "L-cut, voice trails by {offset} into Part {part}",
@@ -382,6 +431,15 @@ public sealed record TimelineJoinGraphic
         };
     }
 
+    /// <summary>The join row's shortest text, for a lane too narrow for the others (K9): "J" or "L" for a voice offset, else
+    /// the picture transition ("Dissolve"), else "Cut". The control's glyph and spoken name still say the rest.</summary>
+    public string MinimalLabel => Minimal(TimelineSpeech.English);
+
+    /// <summary>The join row's shortest text, in <paramref name="speech"/>'s words.</summary>
+    public string Minimal(TimelineSpeech speech) =>
+        AudioOffset != 0 ? speech.Text(AudioOffset < 0 ? TimelineSpeechKey.RowJShort : TimelineSpeechKey.RowLShort)
+        : PictureKey is { } key ? speech.Text(key) : speech.Text(TimelineSpeechKey.RowCut);
+
     /// <summary>The join row's text with the incoming part (G9): "J · 0.4 s → Part 2".</summary>
     public string RowLabel => Row(TimelineSpeech.English);
 
@@ -407,5 +465,59 @@ public sealed record TimelineJoinGraphic
         };
         return speech.Text(key, ("part", TimelineSpeech.Part(Position)), ("offset", speech.Seconds(AudioOffset)),
             ("duration", speech.Seconds(TransitionSeconds)), ("type", PictureKey is { } name ? speech.Text(name) : ""));
+    }
+}
+
+/// <summary>A story's joins in edit order, and how far any join's marks reach from its edit (G16, K4). Built once per story
+/// and axis, so a redraw finds the joins near its view by binary search instead of reading the whole story.</summary>
+public sealed class TimelineJoinIndex
+{
+    /// <summary>No joins.</summary>
+    public static TimelineJoinIndex Empty { get; } = new([]);
+
+    /// <summary>Sorts <paramref name="joins"/> by edit time, keeping the order of joins at the same time.</summary>
+    public TimelineJoinIndex(IReadOnlyList<TimelineJoinGraphic> joins)
+    {
+        sorted = [.. joins.OrderBy(join => join.PictureTime)];
+        foreach (var join in joins) Reach = Math.Max(Reach, Math.Max(join.PictureTime - join.Extent.Start, join.Extent.End - join.PictureTime));
+    }
+
+    /// <summary>The joins by edit time.</summary>
+    public IReadOnlyList<TimelineJoinGraphic> Joins => sorted;
+
+    private readonly TimelineJoinGraphic[] sorted;
+
+    /// <summary>The furthest any join's voice edge or ramp reaches from its edit, in seconds.</summary>
+    public double Reach { get; }
+
+    /// <summary>The joins worth reading for <paramref name="window"/>: those with an edit within <see cref="Reach"/> of it.</summary>
+    public ArraySegment<TimelineJoinGraphic> Near(TimeRange window) =>
+        Slice(First(join => join.PictureTime >= window.Start - Reach), First(join => join.PictureTime > window.End + Reach));
+
+    /// <summary>The joins with an edit in <paramref name="window"/>, in edit order.</summary>
+    public ArraySegment<TimelineJoinGraphic> Edits(TimeRange window) =>
+        Slice(First(join => join.PictureTime >= window.Start), First(join => join.PictureTime > window.End));
+
+    /// <summary>The joins whose marks reach <paramref name="window"/>, in edit order.</summary>
+    public List<TimelineJoinGraphic> Marks(TimeRange window)
+    {
+        var marks = new List<TimelineJoinGraphic>();
+        foreach (var join in Near(window))
+            if (join.Extent.End >= window.Start && join.Extent.Start <= window.End) marks.Add(join);
+        return marks;
+    }
+
+    private ArraySegment<TimelineJoinGraphic> Slice(int start, int end) => new(sorted, start, Math.Max(0, end - start));
+
+    /// <summary>The first position whose join (and every later one) is <paramref name="after"/>, by binary search.</summary>
+    private int First(Func<TimelineJoinGraphic, bool> after)
+    {
+        int lower = 0, upper = sorted.Length;
+        while (lower < upper)
+        {
+            var middle = (lower + upper) / 2;
+            if (after(sorted[middle])) upper = middle; else lower = middle + 1;
+        }
+        return lower;
     }
 }
