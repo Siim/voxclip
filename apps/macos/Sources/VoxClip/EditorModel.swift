@@ -1811,8 +1811,9 @@ struct EditorRenderSnapshot {
     func isSuggestion(_ id: String) -> Bool { suggestedClips.contains { $0.id == id } }
     func workspaceClipIsPending(_ id: String) -> Bool { isSuggestion(id) || project.isPendingAgentClip(id) }
     func workspaceClipKeepReason(_ id: String) -> String? {
-        // A running turn holds only its own proposals; other suggestions stay keepable (Rewrite and Export keep first).
-        if agentChat.isRunning, project.isPendingAgentClip(id) { return AgentChatViewModel.runningEditReason }
+        // A turn that can still publish holds only the chat's proposals; other suggestions stay keepable (Rewrite and Export
+        // keep first) (#114).
+        if project.isPendingAgentClip(id), let reason = agentChat.publishReason(to: "change this proposal") { return reason }
         guard capabilities.edit else { return "This project can't be edited." }
         return workspaceClipIsPending(id) ? nil : "This clip is already kept."
     }

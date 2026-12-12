@@ -245,7 +245,7 @@ import VoxClipCore
     private var turnActions: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .top) {
-                ChatAction(title: "Keep", reason: chat.decisionReason ?? (turn.isPending ? nil : "This turn isn't pending.")) {
+                ChatAction(title: "Keep", reason: chat.reviewEditReason ?? (turn.isPending ? nil : "This turn isn't pending.")) {
                     chat.keep(turn.id)
                 }
                 ChatAction(title: chat.undoTitle(turn.id), reason: chat.undoReason(turn.id)) { chat.undo(turn.id) }
@@ -253,7 +253,7 @@ import VoxClipCore
                     chat.play(turn.changes.first { $0.state == .applied }, in: shell)
                 }
             }
-            if chat.pendingCount > 1 { ChatAction(title: "Keep All", reason: chat.decisionReason) { chat.keepAll() } }
+            if chat.pendingCount > 1 { ChatAction(title: "Keep All", reason: chat.reviewEditReason) { chat.keepAll() } }
             if chat.exportTurn?.id == turn.id, let title = chat.editor.pendingExportTitle(AgentChatViewModel.proposalExportAspects) {
                 ChatAction(title: title, reason: chat.proposalExportReason) { chat.exportProposal() }
                 if let line = chat.editor.pendingExportLine { Text(line).font(.caption).foregroundStyle(.secondary) }

@@ -51,8 +51,9 @@ extension AgentChatViewModel {
         return ProposalBarState(title: label, index: proposalIndex(in: changes), changeCount: changes.count, turnCount: pendingCount)
     }
 
-    /// Keep (or Keep All) is never blocked by a running turn: the creator's decision wins at the turn's publish (#114).
-    var proposalKeepReason: String? { decisionReason }
+    var proposalKeepReason: String? {
+        publishReason(to: "keep these changes") ?? (editor.capabilities.edit ? nil : "This project can't be edited.")
+    }
 
     var proposalUndoReason: String? {
         guard editor.capabilities.edit else { return "This project can't be edited." }

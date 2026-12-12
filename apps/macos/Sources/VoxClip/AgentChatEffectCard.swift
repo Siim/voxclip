@@ -84,7 +84,7 @@ extension AgentChatViewModel {
 
     func effectAdjustmentReason(_ card: AgentEffectCard) -> String? {
         if let reason = card.actionReason { return reason }
-        if isRunning { return Self.runningEditReason }
+        if let reason = publishReason(to: "change this proposal") { return reason }
         return editor.capabilities.edit ? nil : "This project can't be edited."
     }
 
@@ -196,7 +196,7 @@ extension AgentChatViewModel {
                 HStack(alignment: .top, spacing: 8) { actions }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 6) { actions }
             }
-            if isAdjusting && !chat.isRunning && chat.editor.capabilities.edit { inlineControls }
+            if isAdjusting && !chat.turnCanPublish && chat.editor.capabilities.edit { inlineControls }
             else if card.motion != nil { motionLink }
             if canSaveToStyleKit {
                 Button("Save this to my style") {
@@ -216,8 +216,8 @@ extension AgentChatViewModel {
 
     @ViewBuilder private var actions: some View {
         let blocked = card.actionReason
-        let unavailable = chat.isRunning ? "Stop the running turn to edit effects."
-            : !chat.editor.capabilities.edit ? "This project can't be edited." : nil
+        let unavailable = chat.publishReason(to: "edit effects")
+            ?? (!chat.editor.capabilities.edit ? "This project can't be edited." : nil)
         let scope: ExportTarget = card.clipID.map(ExportTarget.clip) ?? .fullEdit
         let playReason = blocked ?? chat.editor.recordingRenderReason(for: scope) ?? chat.editor.playbackRecordingHold ??
             (!chat.editor.capabilities.media ? "Locate the recording to play this effect." : chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil)

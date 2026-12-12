@@ -77,10 +77,6 @@ extension AgentChatViewModel {
         editor.endChangePreview()
     }
 
-    /// The line a row's card shows while a running Revise is aimed at it. Nothing waits: the creator's Keep or Undo wins at
-    /// the revision's publish (#114).
-    static let revisingNote = "Claude is revising this. If you keep or undo it first, your choice wins."
-
     func selectChangeAlternate(_ row: ReviewRow, id alternateID: String) {
         guard let alternates = row.change.alternates, alternates.count > 1,
               let index = alternates.firstIndex(where: { $0.id == alternateID }) else { return }
@@ -140,7 +136,7 @@ extension AgentChatViewModel {
     }
 
     func keepCardReason(_ row: ReviewRow) -> String? {
-        if let reason = decisionReason { return reason }
+        if let reason = reviewEditReason { return reason }
         if row.state == .undone { return "This change is undone." }
         if row.change.hasAlternates {
             if let altID = activeAlternateID(for: row), altID != row.change.chosenAlternate,
@@ -221,8 +217,7 @@ extension AgentChatViewModel {
                     VStack(alignment: .leading, spacing: 5) {
                         headerView(alternates: alternates, activeID: activeID)
                         if row.displayState == .revising {
-                            Text(AgentChatViewModel.revisingNote).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("agent-change-revising")
+                            Text("Revising…").foregroundStyle(.secondary).accessibilityIdentifier("agent-change-revising")
                         }
                         if hasAlternates {
                             alternatesBody(alternates: alternates, activeID: activeID)

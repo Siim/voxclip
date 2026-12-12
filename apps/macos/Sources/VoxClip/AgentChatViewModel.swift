@@ -171,8 +171,18 @@ import VoxClipMedia
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
     var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
     var stopAvailable: Bool { isRunning }
-    /// The turn that can still publish a checkpoint (running, or parked on a question). Read with `status` so views
-    /// update when it finishes.
+    /// A turn can still publish: it is running, checking before it starts, or parked on a question that an answer resumes.
+    /// Every decision on the project (Keep, Undo, choosing a version, Redo, effects, offers, settings, export) waits for
+    /// it; the spinner and Working UI read `isRunning` instead (#114).
+    var turnCanPublish: Bool { isRunning || reviewQuestion != nil }
+
+    /// Why a decision waits for a turn that can still publish (#114): “Stop the running turn to …” while it runs or checks,
+    /// and “Answer or stop Claude's question to …” while it is parked on a question. Nil when no turn can publish.
+    func publishReason(to action: String) -> String? {
+        guard turnCanPublish else { return nil }
+        if isRunning { return "Stop the running turn to \(action)." }
+        return "Answer or stop \(turns.last?.displayAgent ?? "Claude")'s question to \(action)."
+    }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
@@ -474,7 +484,7 @@ import VoxClipMedia
         return SkillLibrary.load(shared: shared, data: editor.app.locations.root)
     }
     var optionReason: String? {
-        if isRunning { return "Stop the running turn to change this setting." }
+        if let reason = publishReason(to: "change this setting") { return reason }
         if status.isApprovalRequired { return "Answer the key approval first." }
         return nil
     }
@@ -997,30 +1007,30 @@ import VoxClipMedia
     }
 
     func keep(_ id: String) {
-        if change("Keep turn", resolvesProposal: true, decision: true, { try AgentTurns.keep($0, turnId: id) }) {
+        if change("Keep turn", resolvesProposal: true, { try AgentTurns.keep($0, turnId: id) }) {
             editor.announce("You kept 1 turn.")
         }
     }
     func keepAll() {
         let count = pendingCount
-        if change("Keep all turns", resolvesProposal: true, decision: true, { try AgentTurns.keepAll($0) }) {
+        if change("Keep all turns", resolvesProposal: true, { try AgentTurns.keepAll($0) }) {
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
 
     func keepSafeReviewRows() {
         let count = safeReviewRows.count
-        if change("Keep safe changes", decision: true, { try AgentTurns.keepSafe($0) }) { editor.announce("You kept \(count) changes.") }
+        if change("Keep safe changes", { try AgentTurns.keepSafe($0) }) { editor.announce("You kept \(count) changes.") }
     }
 
     func keepReviewRow(_ row: ReviewRow) {
-        if change("Keep chat change", decision: true, { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
+        if change("Keep chat change", { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
             editor.announce("You kept \(row.change.label).")
         }
     }
 
     func keepAlternateRow(_ row: ReviewRow, alternateID: String) {
-        if change("Keep version \(alternateID)", decision: true, { try AgentTurns.chooseAlternate($0, turnId: row.turnID, changeId: row.change.id, alternateId: alternateID) }) {
+        if change("Keep version \(alternateID)", { try AgentTurns.chooseAlternate($0, turnId: row.turnID, changeId: row.change.id, alternateId: alternateID) }) {
             editor.announce("You kept version \(alternateID) of \(row.change.label).")
         }
     }
@@ -1030,7 +1040,7 @@ import VoxClipMedia
     }
 
     func redoReason(_ id: String, change changeID: String) -> String? {
-        if isRunning { return Self.runningEditReason }
+        if let reason = publishReason(to: "change this proposal") { return reason }
         guard editor.capabilities.edit else { return "This project can't be edited." }
         do { _ = try AgentTurns.redo(editor.project, turnId: id, changeId: changeID); return nil }
         catch AgentTurns.Refusal.conflict { return "You changed this since undoing it. Redo would replace your change." }
@@ -1039,7 +1049,8 @@ import VoxClipMedia
     }
 
     func undoReason(_ id: String, change: String? = nil) -> String? {
-        if let reason = decisionReason { return reason }
+        if let reason = publishReason(to: "undo a change") { return reason }
+        if let reason = reviewEditReason { return reason }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }
         catch { return reason(for: error) }
     }
@@ -1052,7 +1063,7 @@ import VoxClipMedia
     }
 
     func undo(_ id: String, change changeID: String? = nil) {
-        guard decisionReason == nil else { return }
+        guard reviewEditReason == nil else { return }
         do {
             let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
             if plan.requiresConfirmation { undoConfirmation = plan }
@@ -1061,7 +1072,7 @@ import VoxClipMedia
     }
 
     func handEditUndoReason(_ id: String, at index: Int, event: AgentTurn.Event) -> String? {
-        if isRunning { return "Stop the running turn to undo a change." }
+        if let reason = publishReason(to: "undo a change") { return reason }
         guard editor.capabilities.edit else { return "This project can't be edited." }
         do { _ = try AgentTurns.undoHandEdit(editor.project, turnId: id, at: index, event: event); return nil }
         catch { return reason(for: error) }
@@ -1084,16 +1095,15 @@ import VoxClipMedia
         undoConfirmation = nil
         let turn = turns.first { $0.id == plan.turnId }
         let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"
-        if change("Undo chat change", resolvesProposal: plan.changeId == nil, decision: true, { try AgentTurns.undo($0, plan: plan, confirmed: true) }) {
+        if change("Undo chat change", resolvesProposal: plan.changeId == nil, { try AgentTurns.undo($0, plan: plan, confirmed: true) }) {
             editor.announce("You undid \(label).")
         }
     }
 
-    /// A `decision` (Keep, Undo or choosing a version, alone or in a batch) is never blocked by a running turn: the
-    /// creator's choice wins at the turn's publish (#114). Other proposal edits wait for the turn.
-    @discardableResult private func change(_ name: String, resolvesProposal: Bool = false, decision: Bool = false,
+    /// Every proposal edit, Keep, Undo and choosing a version included, waits while a turn can still publish (#114).
+    @discardableResult private func change(_ name: String, resolvesProposal: Bool = false,
                                            _ apply: (Project) throws -> Project) -> Bool {
-        guard decision || !isRunning, editor.capabilities.edit else { return false }
+        guard !turnCanPublish, editor.capabilities.edit else { return false }
         do {
             let project = try apply(editor.project)
             if resolvesProposal { editor.resetAgentPreviewMode() }
@@ -1133,7 +1143,9 @@ import VoxClipMedia
     }
 
     var proposalExportReason: String? {
+        // Export keeps every pending turn, so it waits like Keep All (#114).
         if isRunning { return "Wait for the turn to finish before exporting." }
+        if let reason = publishReason(to: "export") { return reason }
         if editor.exporting { return "An export is already running." }
         guard let target = proposalExportTarget else { return "The export needs one clip." }
         if let blocker = editor.exportBlockers([target], aspects: Self.proposalExportAspects).first { return blocker.reason }
@@ -1181,7 +1193,7 @@ import VoxClipMedia
     }
 
     func effectUndoReason(_ cards: [AgentEffectCard]) -> String? {
-        if isRunning { return Self.runningEditReason }
+        if let reason = publishReason(to: "change this proposal") { return reason }
         if !editor.capabilities.edit { return "This project can't be edited." }
         if cards.isEmpty { return "No effects from this turn can be undone." }
         if let blocked = cards.compactMap(\.actionReason).first { return blocked }
@@ -1224,7 +1236,7 @@ import VoxClipMedia
 
     var canRedoEffectUndo: Bool {
         _ = editor.projectRevision
-        guard !isRunning, editor.capabilities.edit, let redo = effectEditRedo else { return false }
+        guard !turnCanPublish, editor.capabilities.edit, let redo = effectEditRedo else { return false }
         return Self.sameProjectIgnoringScope(redo.from, editor.project)
     }
 
@@ -1328,7 +1340,7 @@ import VoxClipMedia
     func offerReason(_ offer: AgentTurn.Offer, ignoringCap: Bool = false) -> String? {
         if offer.state != .offered { return offer.state.rawValue.capitalized }
         if !editor.capabilities.edit { return "This project can't be edited." }
-        if isRunning { return "Stop the running turn to open this offer." }
+        if let reason = publishReason(to: "open this offer") { return reason }
         if !editor.project.edits.clips.contains(where: { $0.id == offer.target }) { return "The clip for this offer isn't here anymore." }
         if offer.kind == .generateMusic, hasMusicKey == false { return "Add an ElevenLabs key to make an original track." }
         if offer.kind == .generateMusic, editor.musicPanel.isBusy { return "Finish the current music task first." }

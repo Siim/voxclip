@@ -48,9 +48,10 @@ extension AgentChatViewModel {
     var visibleReviewRows: [ReviewRow] { waitingReviewRows + safeReviewRows + (reviewDoneOpen ? doneReviewRows : []) }
     var reviewQuestion: AgentChatSession.Question? { if case .question(let question) = status { question } else { nil } }
     var needsYouCount: Int { waitingReviewRows.count + (reviewQuestion == nil ? 0 : 1) }
-    /// Why the creator can't keep, undo or choose now. A running, parked or queued turn never blocks it: the creator's
-    /// decision wins at the turn's publish (#114).
-    var decisionReason: String? { editor.capabilities.edit ? nil : "This project can't be edited." }
+    /// Why the creator can't keep, undo or choose now: a turn that can still publish, or a project that can't be edited.
+    var reviewEditReason: String? {
+        publishReason(to: "change this proposal") ?? (editor.capabilities.edit ? nil : "This project can't be edited.")
+    }
 
     func openReviewRow(_ row: ReviewRow) {
         openChangeCard(row, from: .changes)
@@ -141,7 +142,7 @@ extension AgentChatViewModel {
                     heading("Safe · Applied", chat.safeReviewRows.count)
                     Spacer()
                     ChatAction(title: "Keep all \(chat.safeReviewRows.count)",
-                               reason: chat.decisionReason ?? (chat.safeReviewRows.isEmpty ? "No safe changes to keep." : nil)) {
+                               reason: chat.reviewEditReason ?? (chat.safeReviewRows.isEmpty ? "No safe changes to keep." : nil)) {
                         chat.keepSafeReviewRows()
                     }
                 }
@@ -245,6 +246,9 @@ extension AgentChatViewModel {
                     Task { await chat.send(answer) }
                 }
             }
+            // Stop ends the parked turn and keeps its transcript, so the changes waiting on it can be decided (#114 X3).
+            ChatAction(title: "Stop", reason: nil) { chat.stop() }
+                .accessibilityIdentifier(inbox ? "agent-question-stop-inbox" : "agent-question-stop")
         }
     }
 }

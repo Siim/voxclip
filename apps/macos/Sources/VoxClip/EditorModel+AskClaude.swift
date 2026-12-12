@@ -146,7 +146,7 @@ extension EditorModel {
     func adjustProjectEffect(_ current: ClipEffect, name: String? = nil, agentCard: AgentEffectCard? = nil, _ change: (inout ClipEffect) -> Void) {
         guard capabilities.edit, project.clipEffects.first(where: { $0.id == current.id }) == current else { return }
         if let agentCard {
-            guard !agentChat.isRunning, AgentEffectCard.actionable(agentCard, in: project)?.effect?.id == current.id else { return }
+            guard !agentChat.turnCanPublish, AgentEffectCard.actionable(agentCard, in: project)?.effect?.id == current.id else { return }
         }
         var effect = current
         change(&effect)
@@ -188,7 +188,7 @@ extension EditorModel {
         let target = rect ?? current.rect
         guard capabilities.edit, project.clipEffects.first(where: { $0.id == current.id }) == current, current.kind.isTracked else { return false }
         if let agentCard {
-            guard !agentChat.isRunning, AgentEffectCard.actionable(agentCard, in: project)?.effect?.id == current.id else { return false }
+            guard !agentChat.turnCanPublish, AgentEffectCard.actionable(agentCard, in: project)?.effect?.id == current.id else { return false }
         }
         cancelEffectRetrack()
         guard current.tracking != tracking || current.rect != target || (tracking != ClipEffect.Tracking.none && (current.track ?? []).isEmpty) else { return false }
