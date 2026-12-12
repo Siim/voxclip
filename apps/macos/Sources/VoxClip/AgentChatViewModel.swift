@@ -50,6 +50,17 @@ import VoxClipMedia
     static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
     static let picturesCappedNotice = "Only \(AgentChatSession.maxMarkPictures) pictures go at once, so Claude gets the other marks’ positions."
     private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
+    /// The start of a quote of what wasn't sent (#114 X1).
+    private static let unsentQuote = AgentChatSession.notSentNotice([])
+    /// The notice holds a quote of what wasn't sent: it stays until the creator sends again (#114 A4).
+    private var holdsUnsentQuote: Bool { notice?.hasPrefix(Self.unsentQuote) == true }
+
+    /// The lasting chat notice has one owner. A quote of what wasn't sent is never replaced: a later quote or notice, such
+    /// as a skill's fallback, is added below it, so no unsent text is lost before the creator sends again (#114 A4).
+    private func postNotice(_ text: String) {
+        guard let current = notice, holdsUnsentQuote else { notice = text; return }
+        if !current.components(separatedBy: "\n").contains(text) { notice = current + "\n" + text }
+    }
     var aim: AgentAim? {
         didSet {
             if aim != oldValue, aimNotice { notice = nil }
@@ -101,7 +112,7 @@ import VoxClipMedia
         // A mark whose frame was cut gets no picture; the session sends it as the clip aim and says so.
         guard let placed = shown?.aim ?? aim.resolvingMark(in: editor.project) else { return nil }
         if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
-        notice = Self.pictureUnavailableNotice
+        postNotice(Self.pictureUnavailableNotice)
         return nil
     }
     var draftSelection: NSRange?
@@ -545,8 +556,15 @@ import VoxClipMedia
             if Task.isCancelled || closed { return }
             let result = await app.connectorStatus(provider)
             guard !closed else { return }
-            if result == .ready, provider.id == self.provider?.id, case .unavailable = status { status = .idle }
+            applyConnectorStatus(result, for: provider)
         }
+    }
+
+    /// A fresh connector check: the selected connector found ready clears an unavailable status, which can make the latest
+    /// question answerable, so the observer looks again (#114 A2).
+    func applyConnectorStatus(_ result: ConnectorStatus?, for provider: ProviderChoice) {
+        if result == .ready, provider.id == self.provider?.id, case .unavailable = status { status = .idle }
+        announceAnswerableQuestion()
     }
 
     var disabledReason: String? {
@@ -661,7 +679,7 @@ import VoxClipMedia
             if let run = shapeIdeas?.ideas.first(where: { $0.id == chip.id })?.runs {
                 let binding = loadSkills().binding(for: run)
                 await send(chip.prompt, skill: binding?.skill)
-                notice = binding?.notice
+                if let fallback = binding?.notice { postNotice(fallback) }
                 return
             }
             let request = chip.request(using: loadSkills())
@@ -727,7 +745,7 @@ import VoxClipMedia
         guard let aim, aim.kind == .words else { return }
         if let available = editor.chatWordAim(aim.wordIds ?? []), available.recordingKey == aim.recordingKey { return }
         self.aim = nil
-        notice = Self.missingWordsNotice
+        postNotice(Self.missingWordsNotice)
     }
 
     /// A mark follows its source frame on the clip clock; a trim or delete that cuts the frame drops it (ADR-R48).
@@ -738,7 +756,7 @@ import VoxClipMedia
             return
         }
         self.aim = nil
-        notice = Self.markCutNotice
+        postNotice(Self.markCutNotice)
     }
 
     func resetOnReload() {
@@ -975,6 +993,7 @@ import VoxClipMedia
         selectedProviderID = provider.id
         detachSession()
         status = .idle
+        announceAnswerableQuestion()
     }
 
     /// The old connector's session is detached so it can't publish later, as on Windows (#114 X12). The question stays:
@@ -1007,10 +1026,10 @@ import VoxClipMedia
             session.adopt(questions)
             session.learnings = editor.app.learnings.store
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
-            session.onMarkCut = { [weak self] in self?.notice = Self.markCutNotice }
-            session.onPicturesCapped = { [weak self] in self?.notice = Self.picturesCappedNotice }
+            session.onMarkCut = { [weak self] in self?.postNotice(Self.markCutNotice) }
+            session.onPicturesCapped = { [weak self] in self?.postNotice(Self.picturesCappedNotice) }
             session.onNotice = { [weak self] notSent in
-                self?.notice = notSent
+                self?.postNotice(notSent)
                 self?.editor.announce(notSent)
             }
             session.saveProposal = { [weak self, weak session] project in
@@ -1028,6 +1047,7 @@ import VoxClipMedia
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")
                 if case .running = session.status {} else { self.refreshLearnings() }
+                defer { self.announceAnswerableQuestion() }
                 if let turn = self.turns.last {
                     self.announceProgress(turn, from: previousStatus)
                     for offer in turn.offers where offer.state == .offered && !knownOffers.contains(offer.id) {
@@ -1042,7 +1062,7 @@ import VoxClipMedia
             refreshActivity()
             sessionKey = key
             return session
-        } catch { notice = error.localizedDescription; return nil }
+        } catch { postNotice(error.localizedDescription); return nil }
     }
 
     @discardableResult private func update(_ project: Project, name: String) -> Project? {
@@ -1067,9 +1087,10 @@ import VoxClipMedia
         }
     }
 
-    /// Says the latest question once, when its card first can answer: after the request that asked it, and anything queued
-    /// behind it, settle. A question a later request superseded at once is never said, and a session taking the cards over
-    /// says nothing new (#114 V8, W4).
+    /// The one observer of the answerable question. It runs after everything that can change whether the latest card
+    /// answers: a send or approval settling, a project sync, a session update, a connector check and a provider choice. It
+    /// says the question once, the first time its card can answer; one a later request superseded at once is never said, and
+    /// a session taking the cards over says nothing new (#114 V8, W4, A2).
     private func announceAnswerableQuestion() {
         guard let last = turns.last, let question = reviewQuestion, announcedQuestions.insert(.init(last)).inserted else { return }
         editor.announce("\(last.displayAgent) asks: \(question.text)")
@@ -1137,7 +1158,7 @@ import VoxClipMedia
             let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
             if plan.requiresConfirmation { undoConfirmation = plan }
             else { applyUndo(plan) }
-        } catch { notice = reason(for: error) }
+        } catch { postNotice(reason(for: error)) }
     }
 
     func handEditUndoReason(_ id: String, at index: Int, event: AgentTurn.Event) -> String? {
@@ -1176,12 +1197,12 @@ import VoxClipMedia
         do {
             let project = try apply(editor.project)
             if resolvesProposal { editor.resetAgentPreviewMode() }
-            notice = nil
+            if !holdsUnsentQuote { notice = nil }
             guard project != editor.project else { return false }
             update(project, name: name)
             return true
         }
-        catch { notice = reason(for: error); return false }
+        catch { postNotice(reason(for: error)); return false }
     }
 
     private func reason(for error: Error) -> String {

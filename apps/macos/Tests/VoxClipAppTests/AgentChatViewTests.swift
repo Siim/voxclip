@@ -3227,6 +3227,135 @@ private struct ChatTestKeys: ProviderKeyStore {
     }
     #endif
 
+    /// #114 A1: a question turn's card stays answerable through row review. Undo one of its two rows, Undo restores it, then
+    /// undo both: the card answers each time, and the answer carries the question.
+    @Test func aQuestionTurnKeepsItsCardThroughRowUndo() async throws {
+        let asking: JSONValue = .object([
+            "say": .string("Two cuts are on the card."), "done": .bool(false),
+            "calls": .array([proposal("First cut", word: 14), proposal("Second cut", word: 20)]),
+            "question": .object(["text": .string("Add captions?"), "answers": .array([.string("Yes"), .string("No")])])])
+        let connector = ScriptedConnector(replies: [asking, Self.doneReply])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        await chat.send("Make two cuts.")
+        guard case .question = chat.status else { Issue.record("Expected a question, got \(chat.status)"); return }
+        let asked = try #require(chat.turns.last)
+        #expect(asked.changes.count == 2)
+        let first = try #require(asked.changes.first?.id)
+        let second = try #require(asked.changes.last?.id)
+
+        undo.beginUndoGrouping()
+        chat.undo(asked.id, change: first)
+        undo.endUndoGrouping()
+        let partly = try #require(chat.turns.last)
+        #expect(partly.state == .partial)
+        #expect(chat.question(for: partly)?.text == "Add captions?")
+        #expect(chat.questionReason(for: partly) == nil)
+        undo.undo()
+        #expect(chat.question(for: try #require(chat.turns.last)) != nil)
+        for change in [first, second] {
+            undo.beginUndoGrouping()
+            chat.undo(asked.id, change: change)
+            undo.endUndoGrouping()
+        }
+        let undone = try #require(chat.turns.last)
+        #expect(undone.state == .undone)
+        #expect(chat.reviewQuestion?.text == "Add captions?")
+
+        await chat.answer("Yes")
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("You asked: “Add captions?” My answer: Yes") == true)
+    }
+
+    #if DEBUG
+    /// The latest question disabled by an unavailable connector: a message queued behind it failed its own check.
+    private func questionBehindAnUnavailableCheck() async throws -> EditorModel {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+        }
+        let checks = Count()
+        let editor = try open(ScriptedConnector(script: [held(Self.openingQuestion, entered: started, released: released),
+                                                         { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }],
+                                                availability: { checks.next() == 2 ? .unavailable(reason: "Claude Code is signed out.") : .ready }))
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Make it shorter.")
+        release.yield()
+        release.finish()
+        await running.value
+        #expect(chat.reviewQuestion == nil)
+        #expect(editor.announcements.contains { $0.hasSuffix(" asks: Open on the result?") } == false)
+        return editor
+    }
+
+    /// #114 A2: a question its connector kept from answering is said once when a connector check finds it ready again.
+    @Test func aQuestionIsAnnouncedWhenItsConnectorIsReadyAgain() async throws {
+        let editor = try await questionBehindAnUnavailableCheck()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let provider = try #require(chat.provider)
+        chat.applyConnectorStatus(.ready, for: provider)
+        #expect(chat.reviewQuestion?.text == "Open on the result?")
+        chat.applyConnectorStatus(.ready, for: provider)
+        #expect(editor.announcements.filter { $0.hasSuffix(" asks: Open on the result?") }.count == 1)
+    }
+
+    /// #114 A2: a question its connector kept from answering is said once when the creator picks a ready AI.
+    @Test func aQuestionIsAnnouncedWhenAReadyAIIsPicked() async throws {
+        let editor = try await questionBehindAnUnavailableCheck()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let original = chat.provider?.id
+        let others = chat.providers.filter { $0.id != original && AgentChatViewModel.supports($0) }
+        let replacement = try #require(others.first { chat.providerReason($0) == nil })
+        editor.app.connectorOverride = { _ in ScriptedConnector(replies: [Self.doneReply]) }
+        chat.selectProvider(replacement)
+        #expect(chat.reviewQuestion?.text == "Open on the result?")
+        #expect(editor.announcements.filter { $0.hasSuffix(" asks: Open on the result?") }.count == 1)
+    }
+    #endif
+
+    /// #114 A4: the quote of a message queued behind a stopped chip outlasts the chip's own send.
+    @Test func aQuoteOutlastsTheStoppedChipSend() async throws {
+        let (checking, checkStarted) = AsyncStream<Void>.makeStream()
+        let (checked, finishCheck) = AsyncStream<Void>.makeStream()
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+        }
+        let checks = Count()
+        let editor = try open(ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }],
+                                                availability: {
+            guard checks.next() == 1 else { return .ready }
+            checkStarted.yield(())
+            for await _ in checked { break }
+            return .ready
+        }))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let chip = try #require(chat.chips.first { $0.id == "shape-showreel" })
+        let using = Task { await chat.useChip(chip) }
+        for await _ in checking { break }
+        await chat.send("Make it shorter.")
+        chat.stop()
+        finishCheck.yield(())
+        finishCheck.finish()
+        await using.value
+        #expect(chat.notice == AgentChatSession.notSentNotice(["Make it shorter."]))
+        #expect(chat.turns.isEmpty)
+    }
+
     /// #114 T5, round 8: a typed answer with a picture mark, a word selection and a second clip meets the key approval.
     /// The composer clears as for any send, the request waits in the queue as it was sent, and after Allow it goes out
     /// carrying all three and the question.
