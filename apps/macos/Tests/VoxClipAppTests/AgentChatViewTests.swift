@@ -128,8 +128,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         release.yield(())
         await sending.value
         #expect(await connector.requests.count == 3)
-        let said = AgentChatViewModel.queuedMarkCutNotice(.clip(clipID))
-        #expect(said == "A queued message’s marked frame was cut, so it went out with its clip.")
+        let said = AgentChatViewModel.markCutRequestNotice(.clip(clipID))
+        #expect(said == "A message’s marked frame was cut, so it went out with its clip.")
         #expect(chat.notice == said)
         chat.clearAim()
         #expect(chat.notice == said)
@@ -412,8 +412,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         release.yield(())
         await sending.value
         #expect(await connector.requests.last?.images.count == AgentChatSession.maxMarkPictures)
-        #expect(chat.notice == AgentChatViewModel.picturesCappedNotice(1))
-        #expect(chat.notice == "Only 3 pictures went with those messages, so Claude gets the other mark’s position.")
+        #expect(chat.notice == AgentChatViewModel.picturesCappedNotice(pictures: 3, positions: 1))
+        #expect(chat.notice == "3 pictures went with those messages, so Claude gets the other mark’s position.")
     }
     #endif
 
@@ -1590,6 +1590,68 @@ private struct ChatTestKeys: ProviderKeyStore {
         let reopened = try ProjectJSON.decode(encoded)
         #expect(reopened.agentThread?.turns.last?.request.aim == aim)
         #expect(editor.agentChat.currentAim == aim)
+    }
+
+    /// #114 QM1: the running turn's own mark, cut between its steps, goes out with its clip on the next step, and the line
+    /// says a message went with its clip without calling it queued.
+    @Test func aTurnsOwnMarkCutBetweenStepsSaysAMessageWentWithItsClip() async throws {
+        let readStep = reply([call("read_clips", [:])], done: false)
+        let doneStep = reply([])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: doneStep, model: model, stop: .complete) }
+        ])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let clipID = try #require(editor.renderedActiveClipID)
+        let mark = try #require(AgentAim.mark(clipID, seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
+        let sending = Task { await chat.send("Blur this.", aim: mark) }
+        for await _ in entered { break }
+        var project = editor.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == clipID })
+        let source = try #require(mark.sourceSeconds)
+        project.edits.clips[index].startWordId = try #require(editor.words.first { $0.start > source + 0.5 }).id
+        editor.replace(project, name: "Trim the opening")
+        chat.syncProject()
+        release.yield(())
+        await sending.value
+        #expect(await connector.requests.count == 2)
+        #expect(chat.notice == "A message’s marked frame was cut, so it went out with its clip.")
+    }
+
+    enum ChatDecision: Sendable, CaseIterable { case clipKeep, keepAll, turnKeep }
+
+    /// #114 I5: every successful chat decision retires the request notice posted before it: a clip card's Keep, Keep All and
+    /// a turn's Keep. Keep All and Export is in ExportJobTests.
+    @Test(arguments: ChatDecision.allCases)
+    func everyDecisionRetiresTheRequestNoticeBeforeIt(_ decision: ChatDecision) async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make two clips")
+        let turn = try #require(chat.turns.last)
+        let card = try #require(chat.clipCards(for: turn).first)
+        if decision == .clipKeep { #expect(editor.apply([.setClipSelected(id: card.id, selected: false)], name: "Set up a pending clip")) }
+        #expect(chat.pendingCount == 1)
+        // A message with a position-only mark went out before the decision.
+        chat.pictureUnavailable(.clip(editor.renderedActiveClipID))
+        #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+        switch decision {
+        case .clipKeep:
+            chat.keepClip(try #require(chat.clipCards(for: turn).first))
+            #expect(chat.clipCards(for: turn).first?.meta.hasSuffix("Kept") == true)
+        case .keepAll: chat.keepAll()
+        case .turnKeep: chat.keep(turn.id)
+        }
+        if decision != .clipKeep { #expect(chat.pendingCount == 0) }
+        #expect(chat.notice == nil)
     }
 
     @Test func clipCardsFollowProposedClipsInThreadOrder() async throws {

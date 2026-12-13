@@ -61,14 +61,16 @@ import VoxClipMedia
     }
     static let markCutNotice = "The marked frame was cut. Mark it again."
     static let pictureUnavailableNotice = "Picture not available for that message, so Claude gets the mark’s position."
-    /// A queued message's marked frame was cut, so it went out with `fallback`: its clip, or the full take (#114 H1).
-    static func queuedMarkCutNotice(_ fallback: AgentAim) -> String {
-        "A queued message’s marked frame was cut, so it went out with " + (fallback.clipId == nil ? "the full take." : "its clip.")
+    /// A message's marked frame was cut, so it went out with `fallback`: its clip, or the full take. The message may be a
+    /// queued one, a steer or the turn's own on a later step or a retry (#114 H1, QM1).
+    static func markCutRequestNotice(_ fallback: AgentAim) -> String {
+        "A message’s marked frame was cut, so it went out with " + (fallback.clipId == nil ? "the full take." : "its clip.")
     }
-    /// More marks went out than one request has pictures for; `past` of them went as positions only (#114 H1).
-    static func picturesCappedNotice(_ past: Int) -> String {
-        "Only \(AgentChatSession.maxMarkPictures) pictures went with those messages, so Claude gets the other "
-            + (past == 1 ? "mark’s position." : "\(past) marks’ positions.")
+    /// What a request with more marks than pictures carried: `pictures` pictures went and `positions` marks went as positions
+    /// only (#114 I1).
+    static func picturesCappedNotice(pictures: Int, positions: Int) -> String {
+        (pictures == 0 ? "No pictures" : pictures == 1 ? "1 picture" : "\(pictures) pictures") + " went with those messages, so Claude gets the "
+            + (pictures == 0 ? "" : "other ") + (positions == 1 ? "mark’s position." : "\(positions) marks’ positions.")
     }
     /// The composer's effective aim: the project, the scope it resolves to (a clip, or nil for Full Take) and the aim. A mark
     /// is the same mark wherever its source frame is placed now (#114 D3, YM1, H2).
@@ -137,6 +139,21 @@ import VoxClipMedia
         lineGeneration = nil
     }
 
+    /// A request went out with a mark whose picture couldn't be taken, so Claude gets its position (ADR-R48, #114 I4).
+    func pictureUnavailable(_ mark: AgentAim) {
+        postNotice(Self.pictureUnavailableNotice)
+    }
+
+    /// A decision made outside the turn's own Keep and Undo, such as a clip card's Keep or Keep All and Export: the passing
+    /// line from before it goes when it succeeds, and a reset its own edit posts stays. The quote stays (#114 I5, YW1).
+    @discardableResult func decide(_ decision: () -> Bool) -> Bool {
+        let before = (line, lineGeneration)
+        clearNotice()
+        if decision() { return true }
+        if line == nil { (line, lineGeneration) = before }
+        return false
+    }
+
     /// Quotes what a session didn't send, each request once under its own key, and says so (#114 X1, C5).
     private func quoteUnsent(_ items: [AgentChatSession.UnsentRequest], session serial: Int) {
         for item in items where !unsent.contains(where: { $0.session == serial && $0.order == item.order }) {
@@ -194,9 +211,8 @@ import VoxClipMedia
         let recapture = shown.flatMap { editor.nativePreview?.stillCapture(at: $0.rendered) }
         // A mark whose frame was cut gets no picture; the session sends it as the clip aim and says so.
         guard let placed = shown?.aim ?? aim.resolvingMark(in: editor.project) else { return nil }
-        if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
-        postNotice(Self.pictureUnavailableNotice)
-        return nil
+        // The session says when a picture couldn't be taken, once the request goes out (#114 I4).
+        return await frameMarks.image(for: placed, recapture: recapture)
     }
     var draftSelection: NSRange?
     private(set) var timeInsertionRevision = 0
@@ -1115,8 +1131,11 @@ import VoxClipMedia
             session.adopt(questions)
             session.learnings = editor.app.learnings.store
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
-            session.onMarkCut = { [weak self] fallback in self?.postNotice(Self.queuedMarkCutNotice(fallback)) }
-            session.onPicturesCapped = { [weak self] past in self?.postNotice(Self.picturesCappedNotice(past)) }
+            session.onMarkCut = { [weak self] fallback in self?.postNotice(Self.markCutRequestNotice(fallback)) }
+            session.onPicturesCapped = { [weak self] pictures, positions in
+                self?.postNotice(Self.picturesCappedNotice(pictures: pictures, positions: positions))
+            }
+            session.onPictureUnavailable = { [weak self] mark in self?.pictureUnavailable(mark) }
             sessionSerial += 1
             let serial = sessionSerial
             session.onUnsent = { [weak self] items in self?.quoteUnsent(items, session: serial) }

@@ -382,8 +382,9 @@ extension EditorModel {
         if pendingExportLine != nil {
             guard exportBlockers(targets, aspects: shapes).isEmpty else { return }
             do {
-                replace(try AgentTurns.keepAll(project), name: "Keep All")
-                guard pendingExportLine == nil else { return }
+                // Keeping the turns is a chat decision: the chat's passing line from before it goes (#114 I5).
+                let kept = try AgentTurns.keepAll(project)
+                guard agentChat.decide({ replace(kept, name: "Keep All"); return pendingExportLine == nil }) else { return }
             } catch {
                 exportError = "Couldn’t keep the pending turns. Your edits are all here."
                 return

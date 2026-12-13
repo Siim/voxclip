@@ -7,6 +7,23 @@ import Testing
 
 @Suite("Export job", .serialized, .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR"), .offlineFixtures)
 @MainActor struct ExportJobTests {
+    /// #114 I5: Keep All and Export keeps the pending turns, a chat decision, so the chat's request notice from before it goes.
+    @Test func keepAllAndExportRetiresTheChatsRequestNotice() async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: 1)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        editor.agentChat.pictureUnavailable(.clip(nil))
+        #expect(editor.agentChat.notice == AgentChatViewModel.pictureUnavailableNotice)
+        editor.presentExport(clipIDs: [], folder: folder)
+        editor.activateExportEntry()
+        await editor.exportTask?.value
+        #expect(editor.pendingExportLine == nil)
+        #expect(editor.agentChat.notice == nil)
+    }
+
     @Test(arguments: [0, 2])
     func toolbarExportsBothShapesOnlyForPendingTurns(count: Int) async throws {
         let exporter = RegressionExporter()

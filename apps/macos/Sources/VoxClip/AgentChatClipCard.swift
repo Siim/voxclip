@@ -51,7 +51,11 @@ extension AgentChatViewModel {
 
     func keepClip(_ card: AgentChatClipCard) {
         guard card.keepReason == nil else { return }
-        editor.keep(card.id)
+        decide {
+            let before = editor.project
+            editor.keep(card.id)
+            return editor.project != before
+        }
     }
 
     func undoClip(_ card: AgentChatClipCard) {
