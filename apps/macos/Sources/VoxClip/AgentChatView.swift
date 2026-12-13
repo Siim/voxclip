@@ -333,12 +333,12 @@ import VoxClipCore
                 // The draft's own binding asks first, here on its row (#112); Save as skill then shows the price. The click
                 // grants exactly the binding shown here.
                 Button("Allow \(chat.pricedLabel(for: turn.connector, model: turn.model)) for This Thread") {
-                    chat.allowPriced(offer)
+                    chat.allowPriced(offer, row: turn.id)
                 }
                 .controlSize(.small)
                 .accessibilityIdentifier("voxclip.chat.allow-skill-draft")
             }
-            if let refused = chat.allowRefusalReason(for: turn.connector, model: turn.model) {
+            if let refused = chat.allowRefusalReason(row: turn.id, for: turn.connector, model: turn.model) {
                 Text(refused).font(.caption).foregroundStyle(.secondary)
             }
             ChatAction(title: "Save as skill", reason: chat.skillDraftReason(for: turn)) { chat.prepareSkillDraft(turn) }

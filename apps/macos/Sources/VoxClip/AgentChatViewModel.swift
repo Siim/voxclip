@@ -205,24 +205,29 @@ import VoxClipMedia
         switch connector {
         case .ollama, .lmstudio, .appleFoundation: return .ready(binding)
         case .claudeCode, .codex:
-            guard let usesKey = cliUsesKey(connector, binding: binding) else {
+            guard let signIn = cliSignIn(of: binding) else {
                 return .unavailable("Select \(provider.choiceName) · \(shown) in the chat to check how it’s signed in.")
             }
-            if !usesKey { return .ready(binding) }
+            if signIn != .apiKey { return .ready(binding) }
         default: break
         }
         return keyApproved(binding) ? .ready(binding) : .needsApproval(binding)
     }
 
-    /// Whether a CLI binding bills to a key (#112): a priced prepare that found this exact binding needs approval wins until a
-    /// newer probe of its connector and CLI path or a newer check of it; otherwise the app's probe.
-    private func cliUsesKey(_ connector: ConnectorID, binding: AgentChatBinding) -> Bool? {
-        let probed = editor.app.cliProbeRecency[connector.rawValue + ":" + binding.cliPath] ?? 0
-        if let found = session?.needsApprovalRecency(binding.key), found > probed,
-           !(session?.checkedBilling.map { $0.key == binding.key && $0.sequence > found } ?? false) {
-            return true
+    /// How a CLI binding is signed in (#112): the newest, on `BillingRecency`, of what the app's probe of its own connector
+    /// and CLI path found, what the chat's latest check of that connector and path found, and a priced prepare that found
+    /// this exact binding billed to a key. The agent label, a priced row's Allow and a learning's Approve all read this one
+    /// answer. Nil when the newest of them couldn't tell, or nothing has looked yet.
+    func cliSignIn(of binding: AgentChatBinding) -> CLISignIn? {
+        let path = binding.connectorID.rawValue + ":" + binding.cliPath
+        var newest = (sequence: editor.app.cliProbeRecency[path] ?? 0,
+                      signIn: editor.app.knownCLIAuthMethods[path].flatMap(CLISignIn.init(rawValue:)))
+        if let check = session?.checkedBilling, check.connector == binding.connectorID, check.cliPath == binding.cliPath,
+           check.sequence > newest.sequence {
+            newest = (check.sequence, check.signIn)
         }
-        return editor.app.cliSignIn(connector).map { $0 == .apiKey }
+        if let found = session?.needsApprovalRecency(binding.key), found > newest.sequence { newest = (found, .apiKey) }
+        return newest.signIn
     }
 
     /// A priced row's Allow as the row showed it (#112): the exact binding, and the session it was shown for.
@@ -281,21 +286,36 @@ import VoxClipMedia
     /// what it needs now. When the banner held the thread for the same binding and the agent changed since, the hold ends as
     /// Not Now ends it and the reason shows on the row.
     @discardableResult
-    func allowPriced(_ offer: PricedOffer) -> Bool {
+    func allowPriced(_ offer: PricedOffer, row: String) -> Bool {
         defer { pricedRevision &+= 1 }
         guard let session, ObjectIdentifier(session) == offer.session,
               case .needsApproval(let now) = pricedBinding(for: offer.id, model: offer.model), now.key == offer.binding.key else { return false }
         let refusal = session.allow(offer.binding)
-        allowRefusal = refusal.map { (key: offer.binding.key, reason: $0) }
+        allowRefusals[row] = refusal.map { AllowRefusal(key: offer.binding.key, hold: approvalBanner, reason: $0) }
         return true
     }
 
-    /// The reason a row's Allow ended the banner's hold instead of releasing it (#112), for the row with that binding.
-    private(set) var allowRefusal: (key: String, reason: String)?
+    /// Why a row's Allow ended the banner's hold instead of releasing it (#112): the binding it granted and the hold as the
+    /// refusal left it.
+    struct AllowRefusal: Equatable {
+        let key: String
+        let hold: AgentChatApproval?
+        let reason: String
+    }
 
-    /// Why the Allow on the row for `id` and `model` ended the banner's hold instead of releasing it, or nil (#112).
-    func allowRefusalReason(for id: String, model: String) -> String? {
-        guard let refused = allowRefusal else { return nil }
+    /// Each refused Allow, by the row that was clicked (#112): a turn's skill draft row by turn ID, a learning line by its ID.
+    private(set) var allowRefusals: [String: AllowRefusal] = [:]
+
+    /// The row's next priced step starts, so its refused Allow's reason has been read (#112).
+    func clearAllowRefusal(row: String) {
+        guard allowRefusals.removeValue(forKey: row) != nil else { return }
+        pricedRevision &+= 1
+    }
+
+    /// Why the Allow on `row`, for `id` and `model`, ended the banner's hold instead of releasing it, or nil (#112). Only the
+    /// clicked row shows it, and only while the hold and that row's binding are as the refusal left them.
+    func allowRefusalReason(row: String, for id: String, model: String) -> String? {
+        guard let refused = allowRefusals[row], refused.hold == approvalBanner else { return nil }
         switch pricedBinding(for: id, model: model) {
         case .ready(let binding), .needsApproval(let binding): return binding.key == refused.key ? refused.reason : nil
         case .unavailable: return nil
@@ -438,10 +458,9 @@ import VoxClipMedia
             if let check = session?.checkedBilling, check.key == pinned.key { return check.label }
             return pinned.billing
         }
-        let path = editor.app.string("llm.cliPath.\(shown.id)")
-        let probed = editor.app.cliProbeRecency[shown.id + ":" + path] ?? 0
-        if let check = session?.checkedBilling, check.connector.rawValue == shown.id, check.cliPath == path, check.sequence > probed {
-            return check.label
+        if let binding = gateBinding, binding.connectorID.rawValue == shown.id,
+           binding.connectorID == .claudeCode || binding.connectorID == .codex {
+            return AgentChatBinding.billingLabel(binding.connectorID, signIn: cliSignIn(of: binding))
         }
         return billing(shown)
     }
@@ -582,6 +601,7 @@ import VoxClipMedia
     @discardableResult
     func prepareSkillDraft(_ turn: AgentTurn) -> Task<Void, Never>? {
         guard !closed, skillDraftReason(for: turn) == nil, let shared = editor.app.shared else { return nil }
+        clearAllowRefusal(row: turn.id)
         skillDraftTurn = turn.id
         skillDraftError = nil
         skillDraftBusy = true

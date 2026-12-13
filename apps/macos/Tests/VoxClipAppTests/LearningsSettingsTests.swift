@@ -577,7 +577,7 @@ import VoxClipTestSupport
         }
         #expect(binding.model == "default")
         #expect(chat.prepareSkillDraft(onX) == nil)
-        #expect(chat.allowPriced(try #require(chat.skillDraftOffer(for: onX))))
+        #expect(chat.allowPriced(try #require(chat.skillDraftOffer(for: onX)), row: onX.id))
         #expect(chat.pricedBinding(for: onX.connector, model: onX.model) == .ready(binding))
         #expect(chat.skillDraftReason(for: onX) == nil)
         await chat.prepareSkillDraft(onX)?.value
@@ -586,6 +586,52 @@ import VoxClipTestSupport
         chat.confirmSkillDraft()
         try #require(await TestDeadline.until(timeout: .seconds(30)) { await models.sent.count == 2 && !chat.skillDraftBusy })
         #expect(await models.sent == ["model-y", "default"])
+    }
+
+    @Test func aCheckThatFoundTheKeyLetsTheLearningsAllowLeadToItsPrice() async throws {
+        let connector = ScriptedConnector(authMethod: CLISignIn.apiKey.rawValue, replies: [])
+        let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue, connector: connector, model: "default")
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.app.set("llm.connector", .string(connector.id.rawValue))
+        // The app's probe couldn't tell how the CLI is signed in.
+        fixture.app.knownCLIAuthMethods["claude-code:"] = nil
+        let chat = fixture.chat
+        let model = fixture.app.learnings
+        #expect(model.neededApproval(fixture.learning) == nil && model.approveReason(fixture.learning) != nil)
+
+        // The chat's check finds the key; Not Now. The line's Allow and Approve read that same answer (#112): Allow, then the
+        // price.
+        await chat.send("Tighten the open clip")
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: false)
+        let needed = try #require(model.neededApproval(fixture.learning))
+        #expect(model.approveReason(fixture.learning) == AgentSkillDraft.keyApprovalReason)
+        await model.allow(fixture.learning, offer: needed.offer)
+        #expect(model.neededApproval(fixture.learning) == nil && model.approveReason(fixture.learning) == nil)
+        await model.approve(fixture.learning)?.value
+        #expect(model.quote?.id == fixture.learning.id)
+        #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func aLearningsAllowGrantsTheOfferItsButtonShowed() async throws {
+        let connector = ScriptedConnector(authMethod: CLISignIn.apiKey.rawValue, replies: [])
+        let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue, connector: connector, model: "default")
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.app.set("llm.connector", .string(connector.id.rawValue))
+        let chat = fixture.chat
+        let model = fixture.app.learnings
+        let shown = try #require(model.neededApproval(fixture.learning))
+
+        // The idle chat changes mode, and the pane refreshes: the line's label is the same, its binding isn't (#112). The button
+        // grants only the offer it showed, so nothing is granted and the line shows what it needs now.
+        chat.setMode(chat.mode == .claude ? .propose : .claude)
+        let refreshed = try #require(model.neededApproval(fixture.learning))
+        #expect(refreshed.label == shown.label && refreshed.offer.binding.key != shown.offer.binding.key)
+        await model.allow(fixture.learning, offer: shown.offer)
+        #expect(!chat.keyApproved(shown.offer.binding) && !chat.keyApproved(refreshed.offer.binding))
+        let now = try #require(model.neededApproval(fixture.learning))
+        await model.allow(fixture.learning, offer: now.offer)
+        #expect(chat.keyApproved(now.offer.binding) && model.neededApproval(fixture.learning) == nil)
     }
 
     @Test func aPricedLearningFromAnotherModelsTurnAllowsThatModelOnItsLineThenPricesAndSendsOnce() async throws {
@@ -615,8 +661,8 @@ import VoxClipTestSupport
         let declined = try #require(model.learnings.first { $0.id == fixture.learning.id })
         #expect(declined.state == .declined && model.neededApproval(declined) == nil)
         model.undoDecline(fixture.learning.id)
-        #expect(model.neededApproval(fixture.learning) != nil)
-        await model.allow(fixture.learning)
+        let needed = try #require(model.neededApproval(fixture.learning))
+        await model.allow(fixture.learning, offer: needed.offer)
         #expect(model.neededApproval(fixture.learning) == nil && model.approveReason(fixture.learning) == nil)
         await model.approve(fixture.learning)?.value
         #expect(model.quote?.id == fixture.learning.id && model.quote?.prepared.binding?.model == "default")

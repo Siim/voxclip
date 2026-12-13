@@ -3192,11 +3192,11 @@ private struct ChatTestKeys: ProviderKeyStore {
         // Settings point OpenAI elsewhere while the chat works, before the click (#112): the click grants nothing, and the row
         // now offers the binding it would really send to.
         editor.app.set("llm.baseUrl.openai", .string("https://proxy.example/v1"))
-        #expect(!chat.allowPriced(shown))
+        #expect(!chat.allowPriced(shown, row: finished.id))
         #expect(!chat.keyApproved(shown.binding))
         let now = try #require(chat.skillDraftOffer(for: finished))
         #expect(now.binding.key != shown.binding.key && !chat.keyApproved(now.binding))
-        #expect(chat.allowPriced(now))
+        #expect(chat.allowPriced(now, row: finished.id))
         #expect(chat.keyApproved(now.binding) && chat.skillDraftOffer(for: finished) == nil)
         gate.open()
         _ = await sending.value
@@ -3222,9 +3222,86 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.skillDraftQuote == nil)
         let offer = try #require(chat.skillDraftOffer(for: turn))
         #expect(chat.skillDraftReason(for: turn) == AgentSkillDraft.keyApprovalReason)
-        #expect(chat.allowPriced(offer))
+        #expect(chat.allowPriced(offer, row: turn.id))
         #expect(chat.skillDraftOffer(for: turn) == nil)
         #expect(await a.requests.count == 1)
+    }
+
+    @Test func aNewerCheckThatFindsTheKeyKeepsTheRowsAllow() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.prepareSkillDraft(turn)?.value
+        #expect(chat.skillDraftOffer(for: turn) != nil)
+
+        // A chat request on that same binding is checked too, finds the key and asks; Not Now (#112). The newer check agrees
+        // with the prepare, so the row still offers Allow and the label says the same.
+        await chat.send("Trim the pause")
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: false)
+        #expect(chat.skillDraftOffer(for: turn) != nil)
+        #expect(chat.agentLabel.hasSuffix("billed to your key"))
+        #expect(await a.requests.count == 1)
+    }
+
+    @Test func aNewerPlanCheckWithdrawsAStaleKeyProbesAllow() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        // The app's probe is stale: it saw a key, but the CLI is on the plan now. The send's check finds the plan (#112), so
+        // no row asks to allow a key and the label agrees.
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.apiKey.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        #expect(chat.approvalBanner == nil)
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        #expect(chat.skillDraftOffer(for: turn) == nil)
+        #expect(chat.agentLabel.hasSuffix("on your plan"))
+    }
+
+    @Test func aRefusedAllowsReasonShowsOnlyOnTheClickedRowAndClears() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, done, done])
+        let seat = ScriptedConnector(id: .codex, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? seat : a }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        await chat.send("Trim the pause")
+        await chat.waitUntilIdle()
+        let turns = try #require(editor.project.agentThread?.turns)
+        try #require(turns.count == 2)
+        let (first, second) = (turns[0], turns[1])
+
+        // The CLI now bills to a key: the next send holds the thread. Settings change the agent while the banner holds, so
+        // both earlier rows offer Allow for the held binding (#112).
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.send("Cut the intro")
+        try #require(chat.approvalBanner != nil)
+        editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        let offer = try #require(chat.skillDraftOffer(for: first))
+        #expect(chat.skillDraftOffer(for: second)?.binding.key == offer.binding.key)
+
+        // The first row's Allow ends the hold as Not Now does: only that row says why.
+        #expect(chat.allowPriced(offer, row: first.id))
+        #expect(chat.allowRefusalReason(row: first.id, for: first.connector, model: first.model) == AgentChatSession.agentChangedReason)
+        #expect(chat.allowRefusalReason(row: second.id, for: second.connector, model: second.model) == nil)
+
+        // Save as skill on that row moves on to the price, and the reason has been read.
+        await chat.prepareSkillDraft(first)?.value
+        #expect(chat.allowRefusalReason(row: first.id, for: first.connector, model: first.model) == nil)
     }
 
     @Test func anUnavailableCheckThatChangedTheBillingStillGatesTheComposer() async throws {

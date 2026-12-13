@@ -130,13 +130,17 @@ import VoxClipCore
         guard let connector = ConnectorID(rawValue: learning.connector) else { return "The connector that offered this rule is unavailable." }
         switch connector {
         case .ollama, .lmstudio, .appleFoundation: return nil
-        case .claudeCode, .codex:
-            guard let signIn = app.cliSignIn(connector) else { return "Select this agent in the chat to check how it’s signed in." }
-            if signIn != .apiKey { return nil }
         default: break
         }
-        // A priced rule is drafted only on a binding its own project's chat can name and allow (#112).
-        guard let chat = app.openChat(project: learning.projectId) else { return Self.openProjectReason }
+        // A priced rule is drafted only on a binding its own project's chat can name and allow (#112). That chat's one
+        // classification of the binding decides here as it does for the line's Allow; with the project closed, the app's probe.
+        guard let chat = app.openChat(project: learning.projectId) else {
+            if connector == .claudeCode || connector == .codex {
+                guard let signIn = app.cliSignIn(connector) else { return "Select this agent in the chat to check how it’s signed in." }
+                if signIn != .apiKey { return nil }
+            }
+            return Self.openProjectReason
+        }
         switch chat.pricedBinding(for: learning.connector, model: learning.model) {
         case .ready: return nil
         case .needsApproval: return AgentSkillDraft.keyApprovalReason
@@ -146,25 +150,26 @@ import VoxClipCore
 
     static let openProjectReason = "Open the project this rule came from to draft this skill."
 
-    /// The Allow each line last showed, so a click grants exactly what the creator saw (#112).
-    @ObservationIgnored private var shownOffers: [String: AgentChatViewModel.PricedOffer] = [:]
+    /// A line's Allow as it renders (#112): the label and the exact offer its button grants.
+    struct NeededApproval {
+        let label: String
+        let offer: AgentChatViewModel.PricedOffer
+    }
 
     /// The binding a priced rule still needs this thread to allow, or nil (#112): its line then shows Allow inline. Only
     /// where Approve could follow: never on an approved, declined or still-checking rule.
-    func neededApproval(_ learning: Learning) -> String? {
-        shownOffers[learning.id] = nil
+    func neededApproval(_ learning: Learning) -> NeededApproval? {
         guard learning.state != .approved, learning.state != .declined, checkingReason(learning) == nil, quote == nil, busy == nil,
               let chat = app?.openChat(project: learning.projectId),
               let offer = chat.pricedOffer(for: learning.connector, model: learning.model) else { return nil }
-        shownOffers[learning.id] = offer
-        return chat.pricedLabel(for: learning.connector, model: learning.model)
+        return NeededApproval(label: chat.pricedLabel(for: learning.connector, model: learning.model), offer: offer)
     }
 
-    /// The learning line's own Allow (#112): its project's chat allows exactly the binding the line showed; Approve then
+    /// The learning line's own Allow (#112): its project's chat allows exactly the offer the button showed; Approve then
     /// prices it. When anything changed since, nothing is granted and the line shows what it needs now.
-    func allow(_ learning: Learning) async {
-        if let offer = shownOffers[learning.id], let chat = app?.openChat(project: learning.projectId), chat.allowPriced(offer),
-           let refused = chat.allowRefusalReason(for: learning.connector, model: learning.model) {
+    func allow(_ learning: Learning, offer: AgentChatViewModel.PricedOffer) async {
+        if let chat = app?.openChat(project: learning.projectId), chat.allowPriced(offer, row: learning.id),
+           let refused = chat.allowRefusalReason(row: learning.id, for: learning.connector, model: learning.model) {
             rowErrors[learning.id] = refused
         }
         reload()
@@ -516,9 +521,10 @@ import VoxClipCore
                     Button("Not now") { model.cancelQuote() }.controlSize(.small)
                 }
             } else {
-                if let label = model.neededApproval(learning) {
-                    // The rule's own binding asks first, here on its line (#112); Approve then shows the price.
-                    Button("Allow \(label) for This Thread") { Task { await model.allow(learning) } }
+                if let needed = model.neededApproval(learning) {
+                    // The rule's own binding asks first, here on its line (#112); Approve then shows the price. The button
+                    // grants the offer it rendered.
+                    Button("Allow \(needed.label) for This Thread") { Task { await model.allow(learning, offer: needed.offer) } }
                         .controlSize(.small)
                         .accessibilityIdentifier("voxclip.learning.allow")
                 }
