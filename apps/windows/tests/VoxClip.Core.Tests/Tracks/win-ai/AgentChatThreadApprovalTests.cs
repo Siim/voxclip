@@ -96,7 +96,8 @@ public sealed class AgentChatThreadApprovalTests
                     var answer = new AgentRequest(op["text"]!.GetValue<string>(), []);
                     var answering = session.AnswerAsync(question.TurnId, answer, Cancellation);
                     await Bounded(at, answering);
-                    if (answering.Result is { } refusal) handedBack.Add(new(answer, refusal, AgentChatSession.AnswerKey(question.TurnId), 0));
+                    if (answering.Result is { } refusal)
+                        handedBack.Add(new(answer, refusal, AgentChatSession.AnswerKey(question.TurnId), 0, question.TurnId, question.Question.Text));
                     break;
                 case "allow":
                     var needed = session.NeededApproval ?? throw new Xunit.Sdk.XunitException($"{at}: nothing needs approval");
@@ -167,16 +168,29 @@ public sealed class AgentChatThreadApprovalTests
             Assert.True(questions.Select(item => item!.GetValue<string>()).SequenceEqual(session.OpenQuestions.Select(item => item.Question.Text)), $"{at}: questions");
         if (op["handedBack"] is JsonObject back)
         {
-            // An answer that isn't sent comes back on the composer line with its reason (#112).
+            // An answer that isn't sent comes back with its reason (#112), keyed by its question and carrying it; one the
+            // session records keeps the asking turn's aim.
             var reason = back["reason"]!.GetValue<string>() switch
             {
                 "answerAfterApproval" => AgentChatSession.AnswerAfterApprovalReason,
                 "checkFailed" => AgentChatSession.CheckFailedReason,
                 var other => other,
             };
-            var taken = returned.Concat(session.TakeRefusedRequests()).ToArray();
+            var recorded = session.TakeRefusedRequests();
+            var taken = returned.Concat(recorded).ToArray();
             Assert.True(taken.Select(item => item.Request.Text).SequenceEqual([back["text"]!.GetValue<string>()]), $"{at}: handed back");
             Assert.True(taken.Select(item => item.Reason).SequenceEqual([reason]), $"{at}: its reason");
+            foreach (var item in taken)
+            {
+                Assert.True(item.QuestionTurnId is { } asked && item.Key == AgentChatSession.AnswerKey(asked), $"{at}: keyed by its question");
+                if (op["questions"] is JsonArray asking)
+                    Assert.True(asking.Select(text => text!.GetValue<string>()).Contains(item.Question), $"{at}: carries its question");
+            }
+            foreach (var item in recorded)
+            {
+                var asker = session.Project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == item.QuestionTurnId);
+                Assert.True(asker is not null && item.Request.Aim == asker.Request.Aim, $"{at}: the asking turn's aim");
+            }
             Assert.True(!session.IsRunning && session.RunningTurns.Count == 0, $"{at}: nothing is left running");
         }
         if (op["calls"] is { } calls) Assert.True(connector.Requests.Count == calls.GetValue<int>(), $"{at}: connector calls {connector.Requests.Count}");
