@@ -21,7 +21,11 @@ import VoxClipMedia
 
     unowned let editor: EditorModel
     private(set) var status: AgentChatSession.Status = .idle
-    private(set) var activity = AgentChatActivity.idle()
+    private(set) var activity = AgentChatActivity.idle() {
+        didSet { if oldValue.approvalBanner != activity.approvalBanner { approvalHoldRevision &+= 1 } }
+    }
+    /// Bumped each time the approval banner changes (#112): a refused Allow's reason lasts until the next change.
+    @ObservationIgnored private var approvalHoldRevision = 0
     private(set) var stepAnnouncement: (text: String, priority: NSAccessibilityPriorityLevel)?
     @ObservationIgnored private var workerActivity: [AgentChatActivity.Worker] = []
     @ObservationIgnored private(set) var workerActivityTurnID: String?
@@ -222,7 +226,7 @@ import VoxClipMedia
         let path = binding.connectorID.rawValue + ":" + binding.cliPath
         var newest = (sequence: editor.app.cliProbeRecency[path] ?? 0,
                       signIn: editor.app.knownCLIAuthMethods[path].flatMap(CLISignIn.init(rawValue:)))
-        if let check = session?.checkedBilling, check.connector == binding.connectorID, check.cliPath == binding.cliPath,
+        if let check = session?.checkedBilling(connector: binding.connectorID, cliPath: binding.cliPath),
            check.sequence > newest.sequence {
             newest = (check.sequence, check.signIn)
         }
@@ -291,15 +295,17 @@ import VoxClipMedia
         guard let session, ObjectIdentifier(session) == offer.session,
               case .needsApproval(let now) = pricedBinding(for: offer.id, model: offer.model), now.key == offer.binding.key else { return false }
         let refusal = session.allow(offer.binding)
-        allowRefusals[row] = refusal.map { AllowRefusal(key: offer.binding.key, hold: approvalBanner, reason: $0) }
+        // The banner as the Allow left it, so the next change of it is counted from here.
+        refreshActivity()
+        allowRefusals[row] = refusal.map { AllowRefusal(key: offer.binding.key, holdRevision: approvalHoldRevision, reason: $0) }
         return true
     }
 
-    /// Why a row's Allow ended the banner's hold instead of releasing it (#112): the binding it granted and the hold as the
-    /// refusal left it.
+    /// Why a row's Allow ended the banner's hold instead of releasing it (#112): the binding it granted and the banner's
+    /// revision as the refusal left it.
     struct AllowRefusal: Equatable {
         let key: String
-        let hold: AgentChatApproval?
+        let holdRevision: Int
         let reason: String
     }
 
@@ -313,9 +319,10 @@ import VoxClipMedia
     }
 
     /// Why the Allow on `row`, for `id` and `model`, ended the banner's hold instead of releasing it, or nil (#112). Only the
-    /// clicked row shows it, and only while the hold and that row's binding are as the refusal left them.
+    /// clicked row shows it, and only until the banner next changes (then for good) and while that row's binding is as the
+    /// refusal left it.
     func allowRefusalReason(row: String, for id: String, model: String) -> String? {
-        guard let refused = allowRefusals[row], refused.hold == approvalBanner else { return nil }
+        guard let refused = allowRefusals[row], refused.holdRevision == approvalHoldRevision else { return nil }
         switch pricedBinding(for: id, model: model) {
         case .ready(let binding), .needsApproval(let binding): return binding.key == refused.key ? refused.reason : nil
         case .unavailable: return nil
@@ -450,17 +457,20 @@ import VoxClipMedia
         return "\(shown.choiceName) · \(shownBilling(shown))"
     }
 
-    /// The billing the agent label shows (#112). While busy: the pinned binding's, as its latest check found it. While idle:
-    /// the newest of the app's probe of this connector and CLI path and the chat's latest check of them, by
-    /// `BillingRecency`. Billing never changes what the gates compare.
+    /// The billing the agent label shows (#112): the binding the chat shows (the pinned one while busy) as `cliSignIn(of:)`
+    /// classifies it, the same answer its priced rows and learnings read; the pinned binding's own check counts by recency
+    /// like any other. Billing never changes what the gates compare.
     private func shownBilling(_ shown: ProviderChoice) -> String {
-        if busy, let pinned = session?.binding ?? pinnedBinding {
-            if let check = session?.checkedBilling, check.key == pinned.key { return check.label }
+        let pinned = busy ? session?.binding ?? pinnedBinding : nil
+        if let binding = pinned ?? gateBinding, binding.connectorID.rawValue == shown.id {
+            if binding.connectorID == .claudeCode || binding.connectorID == .codex {
+                return AgentChatBinding.billingLabel(binding.connectorID, signIn: cliSignIn(of: binding))
+            }
+            if let pinned {
+                return session?.checkedBilling(connector: pinned.connectorID, cliPath: pinned.cliPath)?.label ?? pinned.billing
+            }
+        } else if let pinned {
             return pinned.billing
-        }
-        if let binding = gateBinding, binding.connectorID.rawValue == shown.id,
-           binding.connectorID == .claudeCode || binding.connectorID == .codex {
-            return AgentChatBinding.billingLabel(binding.connectorID, signIn: cliSignIn(of: binding))
         }
         return billing(shown)
     }
@@ -987,6 +997,7 @@ import VoxClipMedia
     func resetOnReload() {
         // The reloaded file's saved queue replaces the one in memory, matched by ID (#112).
         session?.reloadProject(editor.project)
+        allowRefusals.removeAll()
         // The file wins: a saved row it brings back as held replaces the quoted refusal of that same row, matched by the
         // row's ID and never by text, so the request is not both quoted and runnable.
         let held = Set((editor.project.agentThread?.turns ?? []).filter { $0.state == .queued }.map(\.id))

@@ -3374,6 +3374,97 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.agentLabel.hasSuffix("on your plan"))
     }
 
+    /// N3 (#112): a check of another agent never replaces what the newest check of this CLI found.
+    @Test func aCheckOfAnotherAgentKeepsThisCLIsCheck() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done])
+        let keyed = ScriptedConnector(id: .anthropic, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.anthropic.rawValue ? keyed : a }
+        let chat = editor.agentChat
+        // The app's probe is stale (a key); the send's check finds the plan, so the finished turn's row asks nothing.
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.apiKey.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        #expect(chat.skillDraftOffer(for: turn) == nil)
+
+        // Another agent is checked next; Not Now. Claude Code's row still reads its own newest check.
+        editor.app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        await chat.send("Trim the pause")
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: false)
+        #expect(chat.skillDraftOffer(for: turn) == nil)
+        #expect(await keyed.requests.isEmpty)
+    }
+
+    /// N4 (#112): while a question pins the agent, a new probe of the same CLI path that finds a key is one answer for the
+    /// label and the row.
+    @Test(.timeLimit(.minutes(1))) func aNewProbeWhileAQuestionPinsTheAgentIsOneAnswerForLabelAndRow() async throws {
+        let done = reply([])
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, asking])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        await chat.send("Ask me first")
+        try #require(chat.openQuestions.count == 1 && chat.busy)
+        #expect(chat.agentLabel.hasSuffix("on your plan") && chat.skillDraftOffer(for: turn) == nil)
+
+        // Detect runs again for that same path and finds a key: the label and the row say the same.
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.apiKey.rawValue
+        #expect(chat.agentLabel.hasSuffix("billed to your key"))
+        #expect(chat.skillDraftOffer(for: turn) != nil)
+    }
+
+    enum RefusedAllowEnd: CaseIterable { case bannerComesAndGoes, revert }
+
+    /// UM1 (#112): a refused Allow's reason goes for good at the banner's next change, even when a later hold ends and the
+    /// banner is gone again, and a revert drops it.
+    @Test(.timeLimit(.minutes(1)), arguments: RefusedAllowEnd.allCases)
+    func aRefusedAllowsReasonGoesForGood(_ end: RefusedAllowEnd) async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, done])
+        let seat = ScriptedConnector(id: .codex, authMethod: CLISignIn.apiKey.rawValue, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? seat : a }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        let first = try #require(editor.project.agentThread?.turns.last)
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.send("Cut the intro")
+        try #require(chat.approvalBanner != nil)
+        editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        #expect(chat.allowPriced(try #require(chat.skillDraftOffer(for: first)), row: first.id))
+        try #require(chat.allowRefusalReason(row: first.id, for: first.connector, model: first.model) == AgentChatSession.agentChangedReason)
+
+        switch end {
+        case .bannerComesAndGoes:
+            // Run on Codex: its check finds a key and asks; Not Now. The banner came and went, so the old reason stays gone.
+            chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+            try #require(await TestDeadline.until { chat.approvalBanner != nil })
+            await chat.respond(try #require(chat.approvalBanner), allow: false)
+            #expect(chat.approvalBanner == nil)
+        case .revert:
+            let saved = editor.project
+            editor.document.replaceProject(saved)
+            editor.reloadFromDocument(previousProjectID: saved.id)
+        }
+        #expect(chat.allowRefusalReason(row: first.id, for: first.connector, model: first.model) == nil)
+    }
+
     @Test func aRefusedAllowsReasonShowsOnlyOnTheClickedRowAndClears() async throws {
         let done = reply([])
         let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, done, done])
