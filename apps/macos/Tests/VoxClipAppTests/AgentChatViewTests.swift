@@ -2731,7 +2731,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.quote.map(\.request.text) == ["Keep the music low", "Crisp"])
         #expect(chat.quote.first?.request.context == [captions])
         let answer = try #require(chat.quote.last)
-        #expect(answer.key == AgentChatSession.answerKey(question.turnID) && answer.question == "Pick a tone")
+        #expect(answer.key == question.answerKey && answer.question == "Pick a tone")
         #expect(chat.draft.isEmpty)
 
         // The question ended with the Stop: Edit brings the answer back as a request that carries the question, as #114 sends
@@ -2740,6 +2740,48 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.draft == AgentChatViewModel.answerMessage(question: "Pick a tone", answer: "Crisp"))
         #expect(chat.quote.count == 1 && chat.quoteEditReason == AgentChatViewModel.editBlockedReason)
         #expect(await a.requests.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anAnswerReturnedWhileApprovalIsNeededIsQuotedAsTheAnswer() async throws {
+        let gate = ParallelGate()
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, script: [
+            { _, model in RawCompletion(object: asking, model: model, stop: .complete) },
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1"))
+        let question = try #require(chat.openQuestions.first)
+        let running = Task { await chat.send("Trim Clip 3", aim: .clip("fq-clip-3")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await a.requests.count == 2 })
+        // The CLI now bills to a key: another clip's request asks for approval while Clip 3 still runs.
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.send("Trim Clip 2", aim: .clip("fq-clip-2"))
+        try #require(await TestDeadline.until { chat.approvalBanner != nil })
+
+        // The creator points at a moment on Clip 1 and sends from the composer (#112): the chat takes it as the question's
+        // answer and returns it at once. The chip points elsewhere than the asking turn, so it is quoted as the answer.
+        chat.aim = .moment("fq-clip-1", seconds: 1)
+        chat.draft = "Crisp"
+        await chat.submitDraft()
+        let entry = try #require(chat.quote.first)
+        #expect(chat.quote.count == 1 && entry.key == question.answerKey && entry.questionTurnID == question.turnID)
+        #expect(entry.request.aim == .clip("fq-clip-1") && entry.reason == AgentChatSession.answerAfterApprovalReason)
+        #expect(chat.draft.isEmpty)
+
+        // Once the question has ended, Edit brings it back carrying the question.
+        chat.stopQuestion(turnID: question.turnID, scopeLabel: chat.scopeLabel(question.scope))
+        #expect(chat.editQuoted(key: entry.key))
+        #expect(chat.draft == AgentChatViewModel.answerMessage(question: "Pick a tone", answer: "Crisp"))
+        gate.open()
+        _ = await running.value
     }
 
     @Test(.timeLimit(.minutes(1))) func suggestedAnswersWhoseCheckFailsShareOneEntryUnderTheirQuestionAnnouncedEachTime() async throws {
@@ -2770,7 +2812,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         }
         let entry = try #require(chat.quote.first)
         #expect(chat.quote.count == 1)
-        #expect(entry.key == AgentChatSession.answerKey(question.turnID) && entry.request.text == "Warm")
+        #expect(entry.key == question.answerKey && entry.request.text == "Warm")
         #expect(entry.reason == AgentChatSession.checkFailedReason && entry.question == "Pick a tone")
         #if DEBUG
         let crisp = AgentChatViewModel.QuoteEntry(key: entry.key, request: .init(text: "Crisp"), reason: entry.reason, sequence: 0)
@@ -2979,7 +3021,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         // The send became the open question's answer and its check failed after the chat took it (#112): it is quoted under
         // the question, attachment and all, and the composer stays empty.
         let entry = try #require(chat.quote.first)
-        #expect(chat.quote.count == 1 && entry.key == AgentChatSession.answerKey(question.turnID))
+        #expect(chat.quote.count == 1 && entry.key == question.answerKey)
         #expect(entry.request.text == "Crisp, and keep it short" && entry.request.context == [captions])
         #expect(chat.draft.isEmpty)
 

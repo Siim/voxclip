@@ -983,17 +983,18 @@ import VoxClipMedia
         sending += 1
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
-        let refusal: String?
-        if steer { refusal = await session.steer(request) }
+        // The whole refusal: a request the chat took as an answer comes back as that answer (#112).
+        let refusal: AgentChatSession.Refusal?
+        if steer { refusal = await session.submitSteer(request) }
         else {
-            refusal = await session.send(request, startsNewTurn: startsNewTurn) {
+            refusal = await session.submit(request, startsNewTurn: startsNewTurn) {
                 onAccepted()
                 syncProject()
             }
         }
         // Refused before the chat accepted it: back into the composer or into the quote, so the request is never lost.
         if let refusal {
-            showRefusal(request, reason: refusal)
+            showRefusal(request, reason: refusal.reason, answer: refusal.answer)
             return false
         }
         return true
@@ -1034,7 +1035,7 @@ import VoxClipMedia
     private(set) var quote: [QuoteEntry] = []
     @ObservationIgnored private var announcedQuote: Set<String> = []
     /// The questions this chat showed, by turn, so an answer refused after its question closed still carries it.
-    @ObservationIgnored private var askedQuestions: [String: String] = [:]
+    @ObservationIgnored private var askedQuestions: [String: AgentChatActivity.PausedQuestion] = [:]
 
     static let editBlockedReason = "Send or clear the composer first."
 
@@ -1073,8 +1074,8 @@ import VoxClipMedia
     /// An answer whose question has ended comes back as a request that carries the question, as #114 sends it; an answer to
     /// a question still open, and anything else, comes back as it was.
     private func editedRequest(_ entry: QuoteEntry) -> AgentTurn.Request {
-        guard let turnID = entry.questionTurnID, let question = entry.question,
-              session?.openQuestions.contains(where: { $0.turnID == turnID }) != true else { return entry.request }
+        guard entry.questionTurnID != nil, let question = entry.question,
+              session?.openQuestions.contains(where: { $0.answerKey == entry.key }) != true else { return entry.request }
         var request = entry.request
         request.text = Self.answerMessage(question: question, answer: request.text)
         return request
@@ -1114,15 +1115,16 @@ import VoxClipMedia
 
     /// A refusal the chat returned rather than recorded (#112): the request goes back into the composer when it holds
     /// nothing but, at most, the request's own aim, and into the quote otherwise; either way its reason shows on the line
-    /// and is announced every time. An answer is keyed by its question and keeps the asking turn's aim.
-    private func showRefusal(_ request: AgentTurn.Request, reason: String, questionTurnID: String? = nil) {
+    /// and is announced every time. An answer is keyed by its question and keeps the asking turn's aim, so a composer chip
+    /// pointing elsewhere quotes it rather than taking it back as a fresh message.
+    private func showRefusal(_ request: AgentTurn.Request, reason: String, answer identity: AgentChatSession.AnswerIdentity? = nil) {
         let sequence = request.acceptance ?? session?.nextSequence() ?? UInt64(quote.count + 1)
         let entry: QuoteEntry
-        if let turnID = questionTurnID {
+        if let identity {
             var answer = request
-            answer.aim = askingAim(turnID) ?? request.aim
-            entry = QuoteEntry(key: AgentChatSession.answerKey(turnID), request: answer, reason: reason, sequence: sequence,
-                               questionTurnID: turnID, question: askedQuestions[turnID])
+            answer.aim = identity.aim ?? request.aim
+            entry = QuoteEntry(key: identity.key, request: answer, reason: reason, sequence: sequence,
+                               questionTurnID: identity.turnID, question: identity.question.isEmpty ? nil : identity.question)
         } else {
             entry = QuoteEntry(key: "refused-\(sequence)", request: request, reason: reason, sequence: sequence)
         }
@@ -1380,8 +1382,13 @@ import VoxClipMedia
         defer { sending -= 1 }
         // Refused at once (its question closed meanwhile, or the thread needs approval): back into the composer or the
         // quote under its question (#112). Answering from the card never touches the question's quote entry.
-        if let refusal = await session.answer(turnID: turnID, answer: request) {
-            showRefusal(request, reason: refusal, questionTurnID: turnID)
+        if let refusal = await session.submitAnswer(turnID: turnID, answer: request) {
+            // A question that closed meanwhile is named from what this chat showed.
+            let shown = askedQuestions[turnID]
+            let identity = refusal.answer ?? shown.map {
+                AgentChatSession.AnswerIdentity(turnID: turnID, key: $0.answerKey, question: $0.question.text, aim: askingAim(turnID))
+            }
+            showRefusal(request, reason: refusal.reason, answer: identity)
         }
     }
 
@@ -1448,7 +1455,7 @@ import VoxClipMedia
                 self.status = session.status
                 self.refreshActivity()
                 self.next = session.next
-                for paused in session.openQuestions { self.askedQuestions[paused.turnID] = paused.question.text }
+                for paused in session.openQuestions { self.askedQuestions[paused.turnID] = paused }
                 self.addToQuote(session.takeRefusedRequests())
                 let projectChanged = session.projectRevision != self.syncedSessionProjectRevision
                 if projectChanged {
