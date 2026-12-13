@@ -186,6 +186,17 @@ import Foundation
     /// checks pass the pinned binding; the app passes the binding it shows for a learning or a skill draft.
     public func isApproved(_ binding: AgentChatBinding) -> Bool { keyApprovedBindings.contains(approvalKey(binding.key)) }
 
+    /// Allow for this thread, for one exact binding (#112): a priced action's own inline Allow, through the same owner as
+    /// the banner's. When the banner asks for this same binding, it is the banner's Allow, so held work goes on too.
+    public func allow(_ binding: AgentChatBinding) async {
+        if let held = approvalNeeded, held.bindingKey == binding.key {
+            _ = await respond(to: held, allow: true)
+            return
+        }
+        keyApprovedBindings.insert(approvalKey(binding.key))
+        refreshStatusAndNotify()
+    }
+
     /// The busy period's own binding is what its requests run on.
     private var keyApproved: Bool { binding.map(isApproved) ?? false }
 
