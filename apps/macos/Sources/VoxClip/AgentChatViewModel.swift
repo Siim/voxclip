@@ -234,11 +234,17 @@ import VoxClipMedia
         }
     }
 
-    /// The inline Allow on a priced action's own row (#112): this thread allows that exact binding, and nothing else.
+    /// The inline Allow on a priced action's own row (#112): this thread allows that exact binding, and nothing else. When
+    /// the banner held the thread for the same binding and the agent changed since, the hold ends as Not Now ends it and the
+    /// reason shows on the row.
     func allowPriced(id: String, model: String) async {
         guard case .needsApproval(let binding) = pricedBinding(for: id, model: model), let session else { return }
-        await session.allow(binding)
+        let refusal = session.allow(binding)
+        allowRefusal = refusal.map { (key: binding.key, reason: $0) }
     }
+
+    /// The reason a row's Allow ended the banner's hold instead of releasing it (#112), for the row with that binding.
+    private(set) var allowRefusal: (key: String, reason: String)?
 
     /// The model an approval banner names: the one its binding runs (#112), whatever the picker says now.
     func modelName(of approval: AgentChatApproval) -> String {
