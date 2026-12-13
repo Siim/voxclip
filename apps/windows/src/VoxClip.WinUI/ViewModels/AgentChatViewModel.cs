@@ -339,7 +339,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                 syncedSessionProjectRevision = current.ProjectRevision;
             }
         }
-        foreach (var paused in current.OpenQuestions) askedQuestions[paused.TurnId] = paused.Question.Text;
+        foreach (var paused in current.OpenQuestions) askedQuestions[paused.TurnId] = paused;
         var handedBack = current.TakeRefusedRequests();
         var refusalNotice = handedBack.Count > 0
             ? AddToQuote(handedBack.Select(item => new QuoteEntry(item.Key, item.Request, item.Reason, item.Sequence, item.QuestionTurnId, item.Question)))
@@ -382,7 +382,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private readonly List<QuoteEntry> quote = [];
     private readonly HashSet<string> announcedQuote = new(StringComparer.Ordinal);
     // The questions this chat showed, by turn, so an answer refused after its question closed still carries it.
-    private readonly Dictionary<string, string> askedQuestions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AgentChatActivity.PausedQuestion> askedQuestions = new(StringComparer.Ordinal);
     private string? shownEditReason;
 
     /// <summary>What wasn't sent, one row per request, apart from the transient notice: Keep, Discard, edit results and
@@ -439,7 +439,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     // An answer whose question has ended comes back as a request that carries the question, as #114 sends it; an answer to a
     // question still open, and anything else, comes back as it was.
     private AgentRequest EditedRequest(QuoteEntry entry) =>
-        entry is { QuestionTurnId: { } turnId, Question: { } question } && session?.OpenQuestions.Any(paused => paused.TurnId == turnId) != true
+        entry is { QuestionTurnId: not null, Question: { } question } && session?.OpenQuestions.Any(paused => paused.AnswerKey == entry.Key) != true
             ? entry.Request with { Text = AnswerMessage(question, entry.Request.Text) }
             : entry.Request;
 
@@ -695,7 +695,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (SendReason is not null || string.IsNullOrWhiteSpace(request.Text) || session is not { } current) return Task.CompletedTask;
         request = request with { Text = request.Text.Trim() };
-        Task<string?> SendRequest() => current.SendAsync(request, ct, startsNewTurn, onAccepted is null ? null : () =>
+        // The whole refusal: a request the chat took as an answer comes back as that answer (#112).
+        Task<AgentChatSession.Refusal?> SendRequest() => current.SubmitAsync(request, ct, startsNewTurn, onAccepted is null ? null : () =>
         {
             onAccepted();
             current.UpdateProject(project());
@@ -705,11 +706,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             Refresh();
             var refusalsBefore = refusalsRestored;
-            var queued = steer ? current.SteerAsync(request, ct) : SendRequest();
+            var queued = steer ? current.SubmitSteerAsync(request, ct) : SendRequest();
             // A refused send or steer returns at once with its reason, so it never reads as queued.
             if (queued.IsCompletedSuccessfully && queued.Result is { } refusal)
             {
-                ShowRefusal(request, refusal);
+                ShowRefusal(request, refusal.Reason, refusal.Answer);
                 return Task.CompletedTask;
             }
             // Its preflight may already have refused it into the quote while the send ran.
@@ -719,20 +720,30 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return DispatchAsync(() => ShowRefusalAsync(request, SendRequest()));
     }
 
-    private async Task ShowRefusalAsync(AgentRequest request, Task<string?> sending, string? questionTurnId = null)
+    private async Task ShowRefusalAsync(AgentRequest request, Task<AgentChatSession.Refusal?> sending)
     {
-        if (await sending is { } refusal) ShowRefusal(request, refusal, questionTurnId);
+        if (await sending is { } refusal) ShowRefusal(request, refusal.Reason, refusal.Answer);
     }
+
+    // An answer to turnId's question with the whole refusal (#112); a question that closed meanwhile is named from what this
+    // chat showed.
+    private async Task<AgentChatSession.Refusal?> SubmitAnswerAsync(AgentChatSession current, string turnId, AgentRequest request,
+        CancellationToken ct) =>
+        await current.SubmitAnswerAsync(turnId, request, ct) is { } refusal ? refusal with { Answer = refusal.Answer ?? ShownAnswer(turnId) } : null;
+
+    private AgentChatSession.AnswerIdentity? ShownAnswer(string turnId) =>
+        askedQuestions.TryGetValue(turnId, out var shown) ? new(turnId, shown.AnswerKey, shown.Question.Text, AskingAim(turnId)) : null;
 
     // A refusal the chat returned rather than recorded (#112): the request goes back into the composer when it holds nothing
     // but, at most, the request's own aim, and into the quote otherwise; either way its reason shows on the line and is
-    // announced every time. An answer is keyed by its question and keeps the asking turn's aim.
-    private void ShowRefusal(AgentRequest request, string refusal, string? questionTurnId = null)
+    // announced every time. An answer is keyed by its question and keeps the asking turn's aim, so a composer chip pointing
+    // elsewhere quotes it rather than taking it back as a fresh message.
+    private void ShowRefusal(AgentRequest request, string refusal, AgentChatSession.AnswerIdentity? answer = null)
     {
         var sequence = request.Acceptance ?? session?.NextSequence() ?? quote.Count + 1;
-        var entry = questionTurnId is { } turnId
-            ? new QuoteEntry(AgentChatSession.AnswerKey(turnId), request with { Aim = AskingAim(turnId) ?? request.Aim }, refusal, sequence,
-                turnId, askedQuestions.GetValueOrDefault(turnId))
+        var entry = answer is { } identity
+            ? new QuoteEntry(identity.Key, request with { Aim = identity.Aim ?? request.Aim }, refusal, sequence, identity.TurnId,
+                identity.Question.Length == 0 ? null : identity.Question)
             : new QuoteEntry("refused-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), request, refusal, sequence);
         string said;
         if (ComposerTakes(entry.Request))
@@ -891,21 +902,21 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         // Answering from the card never touches the question's quote entry.
         if (!current.OpenQuestions.Any(paused => paused.TurnId == turnId))
         {
-            ShowRefusal(request, AgentChatSession.QuestionClosedReason, turnId);
+            ShowRefusal(request, AgentChatSession.QuestionClosedReason, ShownAnswer(turnId));
             return;
         }
         // An answer skips the lease only while this chat holds it, not because another request is starting or running.
         if (HoldsChatLease)
         {
             ClearLocalNotice();
-            if (dispatching || current.IsRunning) await ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), turnId);
-            else await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), turnId));
+            if (dispatching || current.IsRunning) await ShowRefusalAsync(request, SubmitAnswerAsync(current, turnId, request, ct));
+            else await DispatchAsync(() => ShowRefusalAsync(request, SubmitAnswerAsync(current, turnId, request, ct)));
             return;
         }
         if (WorkspaceEditor?.LlmRuns is not { } runs)
         {
             ClearLocalNotice();
-            await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), turnId));
+            await DispatchAsync(() => ShowRefusalAsync(request, SubmitAnswerAsync(current, turnId, request, ct)));
             return;
         }
         if (!waitingLeaseAnswers.Add(turnId)) return;
@@ -931,7 +942,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             onLeaseAcquired?.Invoke();
             try
             {
-                await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), turnId));
+                await DispatchAsync(() => ShowRefusalAsync(request, SubmitAnswerAsync(current, turnId, request, ct)));
             }
             finally
             {
@@ -975,7 +986,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     // Try Again resends the request whose run failed (#112), not the last one seen running.
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && active.FailedRequest is { } request
-        ? DispatchAsync(() => ShowRefusalAsync(request, active.SendAsync(request, ct))) : Task.CompletedTask;
+        ? DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct))) : Task.CompletedTask;
     internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
         ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
     // An approval click goes straight to the session, as on Mac: it applies to the thread, so another clip's check or a

@@ -1748,7 +1748,7 @@ public sealed class AgentChatTests
             Assert.Equal(["Keep the music low", "Crisp"], QuoteTexts(chat));
             Assert.Equal([captions], chat.QuoteRows[0].Entry.Request.Context);
             var answer = chat.QuoteRows[1].Entry;
-            Assert.Equal((AgentChatSession.AnswerKey(turnId), "Pick a tone"), (answer.Key, answer.Question));
+            Assert.Equal((AgentChatSession.AnswerKey(turnId, 1), "Pick a tone"), (answer.Key, answer.Question));
             Assert.Equal("", chat.Draft);
 
             // The question ended with the Stop: Edit brings the answer back as a request that carries the question, as #114
@@ -1789,7 +1789,7 @@ public sealed class AgentChatTests
             await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         }
         var entry = Assert.Single(chat.QuoteRows).Entry;
-        Assert.Equal((AgentChatSession.AnswerKey(turnId), "Warm", AgentChatSession.CheckFailedReason, "Pick a tone"),
+        Assert.Equal((AgentChatSession.AnswerKey(turnId, 1), "Warm", AgentChatSession.CheckFailedReason, "Pick a tone"),
             (entry.Key, entry.Request.Text, entry.Reason, entry.Question));
         Assert.Single(announced, text => text == AgentChatViewModel.QuoteAnnouncement(entry with { Request = entry.Request with { Text = "Crisp" } }));
         Assert.Single(announced, text => text == AgentChatViewModel.QuoteAnnouncement(entry));
@@ -1998,6 +1998,60 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task AnAnswerReturnedWhileApprovalIsNeededIsQuotedAsTheAnswer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        static RawCompletion Completion(string json, string model) => new(null, JsonNode.Parse(json), model, new StopKind.Complete(), null, null);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""", model)),
+            async (_, model, _) => { await release.Task; return Completion("""{"say":"Ready","calls":[],"done":true}""", model); },
+        });
+        var project = FiveQuestions();
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        Task? running = null, approving = null;
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            await chat.SendAsync("Tighten Clip 1", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var question = Assert.Single(chat.OpenQuestions);
+            chat.SetAim(AgentAim.Clip("fq-clip-3"));
+            running = chat.SendAsync("Trim Clip 3", ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 2, ct);
+            // The CLI now bills to a key: another clip's request asks for approval while Clip 3 still runs.
+            connector.AuthMethod = "api_key";
+            chat.SetAim(AgentAim.Clip("fq-clip-2"));
+            approving = chat.SendAsync("Trim Clip 2", ct);
+            await WaitUntilAsync(() => chat.Approval is not null, ct);
+
+            // The creator points at a moment on Clip 1 and sends from the composer (#112): the chat takes it as the question's
+            // answer and returns it at once. The chip points elsewhere than the asking turn, so it is quoted as the answer.
+            chat.SetAim(AgentAim.Moment("fq-clip-1", 1));
+            chat.Draft = "Crisp";
+            await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var entry = Assert.Single(chat.QuoteRows).Entry;
+            Assert.Equal((question.AnswerKey, question.TurnId, AgentChatSession.AnswerAfterApprovalReason), (entry.Key, entry.QuestionTurnId, entry.Reason));
+            Assert.Equal(AgentAim.Clip("fq-clip-1"), entry.Request.Aim);
+            Assert.Equal("", chat.Draft);
+
+            // Once the question has ended, Edit brings it back carrying the question.
+            chat.StopQuestion(question.TurnId, "Clip 1");
+            Assert.True(chat.EditQuoted(entry.Key));
+            Assert.Equal(AgentChatViewModel.AnswerMessage("Pick a tone", "Crisp"), chat.Draft);
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (chat.Approval is { } approval) await chat.RespondAsync(approval, allow: false, ct);
+            if (running is not null) await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            if (approving is not null) await approving.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+    }
+
+    [Fact]
     public async Task AnAnswerSentFromTheComposerWhoseCheckFailsIsQuotedWithItsAttachment()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -2021,7 +2075,7 @@ public sealed class AgentChatTests
         // The send became the open question's answer and its check failed after the chat took it (#112): it is quoted under
         // the question, attachment and all, and the composer stays empty.
         var entry = Assert.Single(chat.QuoteRows).Entry;
-        Assert.Equal((AgentChatSession.AnswerKey(turnId), "Crisp, and keep it short"), (entry.Key, entry.Request.Text));
+        Assert.Equal((AgentChatSession.AnswerKey(turnId, 1), "Crisp, and keep it short"), (entry.Key, entry.Request.Text));
         Assert.Equal([captions], entry.Request.Context);
         Assert.Equal("", chat.Draft);
 
