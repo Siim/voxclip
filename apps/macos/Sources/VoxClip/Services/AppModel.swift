@@ -181,7 +181,17 @@ extension ProviderChoice {
     func connectorSendSucceeded() { connectorSendRevision &+= 1 }
     func settingsClosed() { settingsClosedRevision &+= 1 }
     var providerStatus: [String: String] = [:]
-    var knownCLIAuthMethods: [String: String] = [:]
+    var knownCLIAuthMethods: [String: String] = [:] {
+        didSet {
+            // A changed sign-in is a newer probe of that connector and CLI path (#112).
+            for key in Set(oldValue.keys).union(knownCLIAuthMethods.keys) where oldValue[key] != knownCLIAuthMethods[key] {
+                cliProbeRecency[key] = BillingRecency.next()
+            }
+        }
+    }
+    /// When each connector and CLI path's sign-in was last probed, on the recency counter chat checks also use (#112). Every
+    /// completed probe takes a new number, the same answer included.
+    private(set) var cliProbeRecency: [String: UInt64] = [:]
     var detectedConnectorStatus: [String: ConnectorStatus] = [:]
     var codexDraftModel: String?
     private(set) var codexLiveModels: [LLMModel]?
@@ -207,6 +217,7 @@ extension ProviderChoice {
             let method = await connector.knownCLIAuthMethod()
             guard !Task.isCancelled, path == string("llm.cliPath.\(provider.id)") else { return nil }
             knownCLIAuthMethods[provider.id + ":" + path] = result == .ready ? provider.detectedBillingMethod(method) : nil
+            cliProbeRecency[provider.id + ":" + path] = BillingRecency.next()
             if result == .ready && knownCLIAuthMethods[provider.id + ":" + path] == nil { result = .cliSignedOut }
         }
         detectedConnectorStatus[provider.id] = result

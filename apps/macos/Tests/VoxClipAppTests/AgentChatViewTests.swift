@@ -3117,9 +3117,72 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.agentLabel.hasSuffix("billing unknown"))
         #expect(await a.requests.count == 1)
 
-        // Idle, the picker's own probe wins once it changes: a newer probe isn't hidden by the older check (#112).
+        // Idle, the newer of the app's probe and the chat's check wins (#112): a key probe, then a plan probe, shows the plan,
+        // never the older check's "billing unknown".
         editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.apiKey.rawValue
         #expect(chat.agentLabel.hasSuffix("billed to your key"))
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        #expect(chat.agentLabel.hasSuffix("on your plan"))
+    }
+
+    @Test func aRowsAllowAfterSettingsMovedItsBindingGrantsNothingAndTheRowOffersTheNewOne() async throws {
+        let gate = ParallelGate()
+        let done = reply([])
+        let a = ScriptedConnector(script: [{ _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) }])
+        let editor = try open(a)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        let at = Date(timeIntervalSince1970: 1_795_790_000)
+        var finished = AgentTurn(id: "turn-openai", createdAt: at, request: .init(text: "Tighten on OpenAI"), connector: "openai",
+                                 model: "gpt-x", state: .pending)
+        finished.completedAt = at
+        var running = finished
+        running.id = "turn-openai-running"
+        running.state = .running
+        running.completedAt = nil
+        let sending = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
+
+        // A running turn can't be drafted yet, so its row offers no Allow (#112).
+        #expect(chat.skillDraftOffer(for: running) == nil)
+        let shown = try #require(chat.skillDraftOffer(for: finished))
+
+        // Settings point OpenAI elsewhere while the chat works, before the click (#112): the click grants nothing, and the row
+        // now offers the binding it would really send to.
+        editor.app.set("llm.baseUrl.openai", .string("https://proxy.example/v1"))
+        #expect(!chat.allowPriced(shown))
+        #expect(!chat.keyApproved(shown.binding))
+        let now = try #require(chat.skillDraftOffer(for: finished))
+        #expect(now.binding.key != shown.binding.key && !chat.keyApproved(now.binding))
+        #expect(chat.allowPriced(now))
+        #expect(chat.keyApproved(now.binding) && chat.skillDraftOffer(for: finished) == nil)
+        gate.open()
+        _ = await sending.value
+    }
+
+    @Test func aPricedPrepareAfterAStalePlanProbeOffersAllowOnTheRow() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        // The app's probe: the plan.
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        #expect(chat.skillDraftOffer(for: turn) == nil)
+
+        // The CLI now bills to a key, which the probe hasn't seen; the draft's own check finds it (#112): nothing is priced or
+        // sent, and the row offers Allow for that exact binding.
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.prepareSkillDraft(turn)?.value
+        #expect(chat.skillDraftQuote == nil)
+        let offer = try #require(chat.skillDraftOffer(for: turn))
+        #expect(chat.skillDraftReason(for: turn) == AgentSkillDraft.keyApprovalReason)
+        #expect(chat.allowPriced(offer))
+        #expect(chat.skillDraftOffer(for: turn) == nil)
+        #expect(await a.requests.count == 1)
     }
 
     @Test func anUnavailableCheckThatChangedTheBillingStillGatesTheComposer() async throws {

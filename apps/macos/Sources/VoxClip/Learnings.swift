@@ -146,17 +146,27 @@ import VoxClipCore
 
     static let openProjectReason = "Open the project this rule came from to draft this skill."
 
-    /// The binding a priced rule still needs this thread to allow, or nil (#112): its line then shows Allow inline.
+    /// The Allow each line last showed, so a click grants exactly what the creator saw (#112).
+    @ObservationIgnored private var shownOffers: [String: AgentChatViewModel.PricedOffer] = [:]
+
+    /// The binding a priced rule still needs this thread to allow, or nil (#112): its line then shows Allow inline. Only
+    /// where Approve could follow: never on an approved, declined or still-checking rule.
     func neededApproval(_ learning: Learning) -> String? {
-        guard learning.state != .approved, quote == nil, busy == nil,
+        shownOffers[learning.id] = nil
+        guard learning.state != .approved, learning.state != .declined, checkingReason(learning) == nil, quote == nil, busy == nil,
               let chat = app?.openChat(project: learning.projectId),
-              case .needsApproval = chat.pricedBinding(for: learning.connector, model: learning.model) else { return nil }
+              let offer = chat.pricedOffer(for: learning.connector, model: learning.model) else { return nil }
+        shownOffers[learning.id] = offer
         return chat.pricedLabel(for: learning.connector, model: learning.model)
     }
 
-    /// The learning line's own Allow (#112): its project's chat allows that exact binding; Approve then prices it.
+    /// The learning line's own Allow (#112): its project's chat allows exactly the binding the line showed; Approve then
+    /// prices it. When anything changed since, nothing is granted and the line shows what it needs now.
     func allow(_ learning: Learning) async {
-        await app?.openChat(project: learning.projectId)?.allowPriced(id: learning.connector, model: learning.model)
+        if let offer = shownOffers[learning.id], let chat = app?.openChat(project: learning.projectId), chat.allowPriced(offer),
+           let refused = chat.allowRefusalReason(for: learning.connector, model: learning.model) {
+            rowErrors[learning.id] = refused
+        }
         reload()
     }
 
@@ -220,6 +230,8 @@ import VoxClipCore
                 if prepared.maximumUSD != nil {
                     // A priced quote is kept only for a binding this thread allowed; otherwise the line says what to do.
                     guard prepared.binding != nil, chat?.keyApproved(prepared) == true else {
+                        // The real check found a key: the line offers Allow for that binding from now on (#112).
+                        chat?.noteNeedsApproval(prepared.binding)
                         rowErrors[learning.id] = chat == nil ? Self.openProjectReason : AgentSkillDraft.keyApprovalReason
                         return
                     }

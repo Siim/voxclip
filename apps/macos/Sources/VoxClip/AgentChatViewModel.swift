@@ -193,6 +193,7 @@ import VoxClipMedia
     /// The one lookup for a learning or a skill draft from a turn on `id` and `model` (#112). The binding is that turn's own:
     /// the chat's agent with that model when it is the same connector, or that connector's own settings otherwise.
     func pricedBinding(for id: String, model: String) -> PricedBinding {
+        _ = pricedRevision
         guard let connector = ConnectorID(rawValue: id), let provider = editor.app.providers.first(where: { $0.id == id }) else {
             return .unavailable("\(Self.connectorName(id)) · \(model) isn’t available now.")
         }
@@ -204,13 +205,56 @@ import VoxClipMedia
         switch connector {
         case .ollama, .lmstudio, .appleFoundation: return .ready(binding)
         case .claudeCode, .codex:
-            guard let signIn = editor.app.cliSignIn(connector) else {
+            guard let usesKey = cliUsesKey(connector, binding: binding) else {
                 return .unavailable("Select \(provider.choiceName) · \(shown) in the chat to check how it’s signed in.")
             }
-            if signIn != .apiKey { return .ready(binding) }
+            if !usesKey { return .ready(binding) }
         default: break
         }
         return keyApproved(binding) ? .ready(binding) : .needsApproval(binding)
+    }
+
+    /// Whether a CLI binding bills to a key (#112): a priced prepare that found this exact binding needs approval wins until a
+    /// newer probe of its connector and CLI path or a newer check of it; otherwise the app's probe.
+    private func cliUsesKey(_ connector: ConnectorID, binding: AgentChatBinding) -> Bool? {
+        let probed = editor.app.cliProbeRecency[connector.rawValue + ":" + binding.cliPath] ?? 0
+        if let found = session?.needsApprovalRecency(binding.key), found > probed,
+           !(session?.checkedBilling.map { $0.key == binding.key && $0.sequence > found } ?? false) {
+            return true
+        }
+        return editor.app.cliSignIn(connector).map { $0 == .apiKey }
+    }
+
+    /// A priced row's Allow as the row showed it (#112): the exact binding, and the session it was shown for.
+    struct PricedOffer: Equatable {
+        let id: String
+        let model: String
+        let binding: AgentChatBinding
+        let session: ObjectIdentifier?
+    }
+
+    /// The Allow a priced row shows now, or nil when its binding needs none.
+    func pricedOffer(for id: String, model: String) -> PricedOffer? {
+        guard case .needsApproval(let binding) = pricedBinding(for: id, model: model) else { return nil }
+        return PricedOffer(id: id, model: model, binding: binding, session: session.map(ObjectIdentifier.init))
+    }
+
+    /// A skill draft's Allow (#112): only where the draft could follow, a finished turn on a known connector with the skill
+    /// library there.
+    func skillDraftOffer(for turn: AgentTurn) -> PricedOffer? {
+        guard AgentSkillDraft.canDraft(turn), ConnectorID(rawValue: turn.connector) != nil, editor.app.shared != nil else { return nil }
+        return pricedOffer(for: turn.connector, model: turn.model)
+    }
+
+    /// Bumped whenever a priced row must look again (#112).
+    private(set) var pricedRevision = 0
+
+    /// A priced prepare found `binding` billed to a key this thread hasn't allowed (#112): its row then offers Allow for it,
+    /// whatever an older probe said.
+    func noteNeedsApproval(_ binding: AgentChatBinding?) {
+        guard let binding, let session else { return }
+        session.noteNeedsApproval(binding)
+        pricedRevision &+= 1
     }
 
     /// The name a binding's Allow and reasons use: its connector and model.
@@ -232,17 +276,31 @@ import VoxClipMedia
         }
     }
 
-    /// The inline Allow on a priced action's own row (#112): this thread allows that exact binding, and nothing else. When
-    /// the banner held the thread for the same binding and the agent changed since, the hold ends as Not Now ends it and the
-    /// reason shows on the row.
-    func allowPriced(id: String, model: String) async {
-        guard case .needsApproval(let binding) = pricedBinding(for: id, model: model), let session else { return }
-        let refusal = session.allow(binding)
-        allowRefusal = refusal.map { (key: binding.key, reason: $0) }
+    /// The inline Allow on a priced action's own row (#112): it grants exactly the binding the row showed. At the click it
+    /// looks again only to compare: when the session or the binding's key changed since, it grants nothing and the row shows
+    /// what it needs now. When the banner held the thread for the same binding and the agent changed since, the hold ends as
+    /// Not Now ends it and the reason shows on the row.
+    @discardableResult
+    func allowPriced(_ offer: PricedOffer) -> Bool {
+        defer { pricedRevision &+= 1 }
+        guard let session, ObjectIdentifier(session) == offer.session,
+              case .needsApproval(let now) = pricedBinding(for: offer.id, model: offer.model), now.key == offer.binding.key else { return false }
+        let refusal = session.allow(offer.binding)
+        allowRefusal = refusal.map { (key: offer.binding.key, reason: $0) }
+        return true
     }
 
     /// The reason a row's Allow ended the banner's hold instead of releasing it (#112), for the row with that binding.
     private(set) var allowRefusal: (key: String, reason: String)?
+
+    /// Why the Allow on the row for `id` and `model` ended the banner's hold instead of releasing it, or nil (#112).
+    func allowRefusalReason(for id: String, model: String) -> String? {
+        guard let refused = allowRefusal else { return nil }
+        switch pricedBinding(for: id, model: model) {
+        case .ready(let binding), .needsApproval(let binding): return binding.key == refused.key ? refused.reason : nil
+        case .unavailable: return nil
+        }
+    }
 
     /// The model an approval banner names: the one its binding runs (#112), whatever the picker says now.
     func modelName(of approval: AgentChatApproval) -> String {
@@ -330,7 +388,6 @@ import VoxClipMedia
         if busy != nowBusy { busy = nowBusy }
         let pinned = nowBusy ? session?.binding : nil
         if pinnedBinding != pinned { pinnedBinding = pinned }
-        noteBillingCheck()
         guard let turnID = snapshot.turnID, let step = snapshot.activeStep, let label = currentStepLabel else { return }
         let key = "\(turnID):\(step.ordinal)"
         guard announcedActivityStep != key else { return }
@@ -374,28 +431,19 @@ import VoxClipMedia
     }
 
     /// The billing the agent label shows (#112). While busy: the pinned binding's, as its latest check found it. While idle:
-    /// the picker's own probe label, unless a check of this same binding ran since that probe last changed; a newer probe
-    /// always wins, and billing never changes what the gates compare.
+    /// the newest of the app's probe of this connector and CLI path and the chat's latest check of them, by
+    /// `BillingRecency`. Billing never changes what the gates compare.
     private func shownBilling(_ shown: ProviderChoice) -> String {
         if busy, let pinned = session?.binding ?? pinnedBinding {
             if let check = session?.checkedBilling, check.key == pinned.key { return check.label }
             return pinned.billing
         }
-        let probe = billing(shown)
-        noteBillingCheck()
-        if let seen = billingCheck, let binding = gateBinding, seen.check.key == binding.key, seen.probe == probe {
-            return seen.check.label
+        let path = editor.app.string("llm.cliPath.\(shown.id)")
+        let probed = editor.app.cliProbeRecency[shown.id + ":" + path] ?? 0
+        if let check = session?.checkedBilling, check.connector.rawValue == shown.id, check.cliPath == path, check.sequence > probed {
+            return check.label
         }
-        return probe
-    }
-
-    /// The latest billing check this chat saw, and what the picker's probe said when it saw it.
-    @ObservationIgnored private var billingCheck: (check: AgentChatSession.CheckedBilling, probe: String)?
-
-    private func noteBillingCheck() {
-        guard let check = session?.checkedBilling, check != billingCheck?.check else { return }
-        let probe = editor.app.providers.first { $0.id == check.connector.rawValue }
-        billingCheck = (check, probe.map(billing) ?? "")
+        return billing(shown)
     }
 
     /// Why the agent can't change now (#112): the picker and the fix actions that change the agent wait while the chat is
@@ -548,6 +596,8 @@ import VoxClipMedia
                 try Task.checkCancellation()
                 if prepared.maximumUSD != nil {
                     guard keyApproved(prepared) else {
+                        // The real check found a key: the row offers Allow for that binding from now on (#112).
+                        noteNeedsApproval(prepared.binding)
                         skillDraftError = AgentSkillDraft.keyApprovalReason
                         return
                     }

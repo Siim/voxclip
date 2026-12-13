@@ -577,7 +577,7 @@ import VoxClipTestSupport
         }
         #expect(binding.model == "default")
         #expect(chat.prepareSkillDraft(onX) == nil)
-        await chat.allowPriced(id: onX.connector, model: onX.model)
+        #expect(chat.allowPriced(try #require(chat.skillDraftOffer(for: onX))))
         #expect(chat.pricedBinding(for: onX.connector, model: onX.model) == .ready(binding))
         #expect(chat.skillDraftReason(for: onX) == nil)
         await chat.prepareSkillDraft(onX)?.value
@@ -609,6 +609,12 @@ import VoxClipTestSupport
         // The rule's line asks for X itself (#112); after Allow, Approve shows the price, then sends once to X.
         let model = fixture.app.learnings
         #expect(model.approveReason(fixture.learning) == AgentSkillDraft.keyApprovalReason)
+        #expect(model.neededApproval(fixture.learning) != nil)
+        // Declined, the rule can't be approved from here, so its line offers no Allow; Undo brings it back (#112).
+        model.decline(fixture.learning.id)
+        let declined = try #require(model.learnings.first { $0.id == fixture.learning.id })
+        #expect(declined.state == .declined && model.neededApproval(declined) == nil)
+        model.undoDecline(fixture.learning.id)
         #expect(model.neededApproval(fixture.learning) != nil)
         await model.allow(fixture.learning)
         #expect(model.neededApproval(fixture.learning) == nil && model.approveReason(fixture.learning) == nil)
