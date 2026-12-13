@@ -1634,6 +1634,131 @@ public sealed class AgentChatAlternatesTests
         Assert.DoesNotContain("Tighten the opening.", sent.Instruction, StringComparison.Ordinal);
     }
 
+    public enum Operation { Allow, Decline, Resume }
+
+    public enum Reentry { Send, Resume, Steer, Throw }
+
+    /// <summary>#114 H4, decision 3: an observer that sends, continues, steers or throws inside the first notification of an
+    /// Allow, a decline or a Continue. Connector replies complete at once, so the nested work finishes before the
+    /// notification returns. Every request is sent, quoted or left waiting exactly as listed: none is lost or quoted twice,
+    /// nothing is continued without the creator, and no extra request reaches the connector.</summary>
+    [Theory]
+    [InlineData(Operation.Allow, Reentry.Send, 2, "", false)]
+    [InlineData(Operation.Allow, Reentry.Resume, 0, "Tighten the opening.", false)]
+    [InlineData(Operation.Allow, Reentry.Steer, 2, "", false)]
+    [InlineData(Operation.Allow, Reentry.Throw, 0, "Tighten the opening.", false)]
+    [InlineData(Operation.Decline, Reentry.Send, 0, "", true)]
+    [InlineData(Operation.Decline, Reentry.Resume, 0, "", false)]
+    [InlineData(Operation.Decline, Reentry.Steer, 0, "", true)]
+    [InlineData(Operation.Decline, Reentry.Throw, 0, "", false)]
+    [InlineData(Operation.Resume, Reentry.Send, 3, "", false)]
+    [InlineData(Operation.Resume, Reentry.Resume, 2, "", false)]
+    [InlineData(Operation.Resume, Reentry.Steer, 2, "", false)]
+    [InlineData(Operation.Resume, Reentry.Throw, 1, "", false)]
+    public async Task AReentrantNotificationLosesRepeatsAndContinuesNothing(Operation operation, Reentry reentry, int requests, string quoted, bool waiting)
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var working = JsonNode.Parse("""{"say":"Working.","calls":[],"done":false}""")!;
+        var connector = new ScriptedConnector(Replies(working, working, working, working))
+        {
+            AuthMethod = operation == Operation.Resume ? "plan" : "api_key",
+        };
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        var notices = new List<string>();
+        session.Unsent = items => notices.AddRange(items.Select(item => item.Request.Text));
+        await session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
+        var approval = (session.Status as AgentChatSession.SessionStatus.ApprovalRequired)?.Approval;
+        Assert.Equal(operation == Operation.Resume, approval is null);
+        Task? nested = null;
+        session.OnChange = () =>
+        {
+            if (operation != Operation.Resume && session.Status is not AgentChatSession.SessionStatus.Idle) return;
+            session.OnChange = null;
+            nested = reentry switch
+            {
+                Reentry.Send => session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation),
+                Reentry.Resume => session.ResumeAsync(cancellation),
+                Reentry.Steer => session.SteerAsync(new AgentRequest("Keep the joke.", []), cancellation),
+                _ => throw new InvalidOperationException("The notification failed."),
+            };
+        };
+        Task Operate() => operation switch
+        {
+            Operation.Allow => session.RespondAsync(approval!, allow: true, cancellation),
+            Operation.Decline => session.RespondAsync(approval!, allow: false, cancellation),
+            _ => session.ResumeAsync(cancellation),
+        };
+        if (reentry == Reentry.Throw) await Assert.ThrowsAsync<InvalidOperationException>(Operate);
+        else await Operate();
+        if (nested is not null) await nested.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(requests, connector.Requests.Count);
+        string[] expected = quoted.Length == 0 ? [] : [quoted];
+        Assert.Equal(expected, notices);
+        Assert.Equal(waiting, session.HasWaitingRequests);
+        // Whatever the observer started is sent, quoted or waiting, and never sent twice.
+        var started = reentry switch { Reentry.Send => "Make it shorter.", Reentry.Steer => "Keep the joke.", _ => null };
+        if (started is not null)
+        {
+            var sent = connector.Requests.Count(request => request.Instruction.Contains(started, StringComparison.Ordinal));
+            Assert.True(sent == 1 || waiting, $"“{started}” went out {sent} times.");
+        }
+    }
+
+    /// <summary>#114 H4: an Allow whose Idle notification sends another request, which completes at once and ends at its step
+    /// budget, leaves that new suspension alone. Nothing is continued until the creator says so.</summary>
+    [Fact]
+    public async Task AnAllowLeavesASuspensionItsNotificationMadeForTheCreator()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var working = JsonNode.Parse("""{"say":"Working.","calls":[],"done":false}""")!;
+        var connector = new ScriptedConnector(Replies(Done("Tightened."), working, working)) { AuthMethod = "api_key" };
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        await session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
+        Task? started = null;
+        session.OnChange = () =>
+        {
+            session.OnChange = null;
+            started = session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
+        };
+        await session.RespondAsync(approval, allow: true, cancellation);
+        await started!.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
+        await session.ResumeAsync(cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+    }
+
+    /// <summary>#114 H4: an Allow for a paused turn whose Idle notification continues that turn, which pauses again, and then
+    /// throws keeps the new pause, so Continue still works.</summary>
+    [Fact]
+    public async Task AnAllowWhoseNotificationContinuesAndThrowsKeepsTheNewPause()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var working = JsonNode.Parse("""{"say":"Working.","calls":[],"done":false}""")!;
+        var connector = new ScriptedConnector(Replies(working, working, working));
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        await session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
+        connector.AuthMethod = "api_key";
+        await session.ResumeAsync(cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
+        Task? continued = null;
+        session.OnChange = () =>
+        {
+            if (session.Status is not AgentChatSession.SessionStatus.Idle) return;
+            session.OnChange = null;
+            continued = session.ResumeAsync(cancellation);
+            throw new InvalidOperationException("The notification failed.");
+        };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.RespondAsync(approval, allow: true, cancellation));
+        await continued!.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
+        await session.ResumeAsync(cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+    }
+
     /// <summary>A key connector whose second status check waits for the gate.</summary>
     private static (ScriptedConnector Connector, TaskCompletionSource Entered, TaskCompletionSource Gate) GatedOnSecondCheck(params JsonNode[] replies)
     {

@@ -650,8 +650,8 @@ public sealed class AgentChatSessionTests
             }) { SupportsImages = true };
             var session = SyntheticSession(connector);
             session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(new(Label(aim), "image/jpeg", [255, 216, 255, 217], 320, 180));
-            var capped = 0;
-            session.PicturesCapped = () => capped++;
+            var capped = new List<int>();
+            session.PicturesCapped = capped.Add;
             var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(steers[0].Aim!.ClipId)), Cancellation);
             try
             {
@@ -667,7 +667,8 @@ public sealed class AgentChatSessionTests
             Assert.Equal(steers.Take(vector["pictures"]!.GetValue<int>()).Select(steer => Label(steer.Aim)), connector.Requests[2].Images.Select(image => image.Label));
             Assert.Equal(vector["againPictures"]!.AsArray().Select(index => Label(steers[index!.GetValue<int>()].Aim)),
                 connector.Requests[3].Images.Select(image => image.Label));
-            Assert.Equal(vector["capped"]!.GetValue<bool>() ? 1 : 0, capped);
+            Assert.Equal(vector["capped"]!.GetValue<bool>() ? 1 : 0, capped.Count);
+            Assert.All(capped, past => Assert.True(past > 0));
         }
     }
 
@@ -693,8 +694,8 @@ public sealed class AgentChatSessionTests
         }) { SupportsImages = true };
         var session = SyntheticSession(connector);
         session.MarkedFrame = (_, _) => throw new InvalidOperationException("A cut mark should not read a frame");
-        var cuts = 0;
-        session.MarkCut = () => cuts++;
+        var cuts = new List<AgentAim>();
+        session.MarkCut = cuts.Add;
         var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         try
@@ -714,7 +715,7 @@ public sealed class AgentChatSessionTests
         Assert.Contains("Blur this.", steer);
         Assert.DoesNotContain("\"shape\"", steer);
         Assert.DoesNotContain("\"sourceSeconds\"", steer);
-        Assert.Equal(1, cuts);
+        Assert.Equal([AgentAim.Clip(clipId)], cuts);
     }
 
     [Fact]
@@ -740,15 +741,15 @@ public sealed class AgentChatSessionTests
         session = SyntheticSession(connector, Cut);
         var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
         session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(image);
-        var cuts = 0;
-        session.MarkCut = () => cuts++;
+        var cuts = new List<AgentAim>();
+        session.MarkCut = cuts.Add;
         await session.SendAsync(request, Cancellation);
         Assert.Equal(2, connector.Requests.Count);
         Assert.Same(image, Assert.Single(connector.Requests[0].Images));
         Assert.Empty(connector.Requests[1].Images);
         Assert.DoesNotContain("\"kind\":\"mark\"", connector.Requests[1].Instruction);
         Assert.DoesNotContain("\"sourceSeconds\"", connector.Requests[1].Instruction);
-        Assert.Equal(1, cuts);
+        Assert.Equal([AgentAim.Clip(clipId)], cuts);
     }
 
     [Fact]

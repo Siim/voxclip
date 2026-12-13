@@ -878,6 +878,105 @@ import VoxClipTestSupport
         #expect(notices().isEmpty)
     }
 
+    /// #114 H4, decision 3: an observer that sends, continues or steers inside the first notification of an Allow, a decline
+    /// or a Continue. Task.immediate starts the nested work inline, so it runs until its first wait before the notification
+    /// returns. Every request is sent, quoted or left waiting exactly as listed: none is lost or quoted twice, nothing is
+    /// continued without the creator, and no extra request reaches the connector. Mac's `onChange` can't throw, so no row
+    /// throws.
+    @Test(arguments: ReentryCase.all)
+    func aReentrantNotificationLosesRepeatsAndContinuesNothing(_ row: ReentryCase) async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let connector = ScriptedConnector(authMethod: row.operation == .resume ? "plan" : "api_key", replies: [working, working, working, working])
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture", stepBudget: 1)
+        var quoted: [String] = []
+        session.onUnsent = { quoted += $0.map(\.request.text) }
+        await session.send(.init(text: "Tighten the opening."))
+        var approval: AgentChatApproval?
+        if case .approvalRequired(let pending) = session.status { approval = pending }
+        #expect((row.operation == .resume) == (approval == nil))
+        var nested: Task<Void, Never>?
+        session.onChange = {
+            if row.operation != .resume, session.status != .idle { return }
+            session.onChange = nil
+            nested = Task.immediate { @MainActor in
+                switch row.reentry {
+                case .send: _ = await session.send(.init(text: "Make it shorter."))
+                case .resume: await session.resume()
+                case .steer: await session.steer(.init(text: "Keep the joke."))
+                }
+            }
+        }
+        switch row.operation {
+        case .allow: await session.respond(to: try #require(approval), allow: true)
+        case .decline: await session.respond(to: try #require(approval), allow: false)
+        case .resume: await session.resume()
+        }
+        await nested?.value
+        let requests = await connector.requests
+        #expect(requests.count == row.requests)
+        #expect(quoted == row.quoted)
+        #expect(session.hasWaitingRequests == row.waiting)
+        // Whatever the observer started is sent, quoted or waiting, and never sent twice.
+        let started: String? = switch row.reentry { case .send: "Make it shorter."; case .steer: "Keep the joke."; case .resume: nil }
+        if let started {
+            let sent = requests.filter { $0.instruction.contains(started) }.count
+            #expect(sent == 1 || row.waiting, "“\(started)” went out \(sent) times.")
+        }
+    }
+
+    /// #114 H3: a decline whose Idle notification sends at once, inline up to its first wait, takes only the batch it
+    /// declined. The waiting steer is quoted once, and the new request is kept and sent once, with no crash.
+    @Test func aDeclineWhoseNotificationSendsAtOnceKeepsThatRequest() async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let gated = gatedScript([working, done("Shorter now.")], gate: 0)
+        let checks = Checks()
+        let (checking, checkEntered) = AsyncStream<Void>.makeStream()
+        let (checkReleased, checkRelease) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: gated.script, availability: {
+            // The third check is the new request's: it waits until the decline is over.
+            if checks.next() == 3 {
+                checkEntered.yield(())
+                for await _ in checkReleased { break }
+            }
+            return .ready
+        })
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture", stepBudget: 1)
+        var quoted: [String] = []
+        session.onUnsent = { quoted += $0.map(\.request.text) }
+        let running = Task { await session.send(.init(text: "Tighten the opening.")) }
+        for await _ in gated.entered { break }
+        // The steer misses the turn's only step, so it waits in the queue and needs the key approval.
+        await session.steer(.init(text: "Keep the joke."))
+        await connector.setSignIn("api_key")
+        gated.release.yield(())
+        await running.value
+        guard case .approvalRequired(let approval) = session.status else { Issue.record("Expected approval, got \(session.status)"); return }
+        #expect(session.hasWaitingRequests)
+        await connector.setSignIn("plan")
+        var nested: Task<Void, Never>?
+        session.onChange = {
+            guard session.status == .idle else { return }
+            session.onChange = nil
+            nested = Task.immediate { @MainActor in _ = await session.send(.init(text: "Make it shorter.")) }
+        }
+        await session.respond(to: approval, allow: false)
+        #expect(quoted == ["Keep the joke."])
+        for await _ in checking { break }
+        #expect(session.hasWaitingRequests)
+        checkRelease.yield(())
+        await nested?.value
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("Make it shorter.") == true)
+        #expect(requests.last?.instruction.contains("Keep the joke.") == false)
+        #expect(quoted == ["Keep the joke."])
+        #expect(!session.hasWaitingRequests)
+    }
+
     /// #114 R8: while an answer's check runs, the working aim is the answer's, so Revising follows it.
     @Test func theWorkingAimFollowsTheAnswerBeingChecked() async throws {
         let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
@@ -1520,4 +1619,30 @@ import VoxClipTestSupport
         #expect(!session.hasWaitingRequests)
         #expect(await connector.requests.count == 1)
     }
+}
+
+/// One row of the reentrant-notification table (#114 H4): the operation whose first notification reenters, what the
+/// observer starts there, and what must follow.
+struct ReentryCase: Sendable, CustomTestStringConvertible {
+    enum Operation: Sendable { case allow, decline, resume }
+    enum Reentry: Sendable { case send, resume, steer }
+    let operation: Operation
+    let reentry: Reentry
+    let requests: Int
+    let quoted: [String]
+    let waiting: Bool
+
+    var testDescription: String { "\(operation) × \(reentry)" }
+
+    static let all: [ReentryCase] = [
+        .init(operation: .allow, reentry: .send, requests: 2, quoted: [], waiting: false),
+        .init(operation: .allow, reentry: .resume, requests: 0, quoted: ["Tighten the opening."], waiting: false),
+        .init(operation: .allow, reentry: .steer, requests: 2, quoted: [], waiting: false),
+        .init(operation: .decline, reentry: .send, requests: 0, quoted: [], waiting: true),
+        .init(operation: .decline, reentry: .resume, requests: 0, quoted: [], waiting: false),
+        .init(operation: .decline, reentry: .steer, requests: 0, quoted: [], waiting: true),
+        .init(operation: .resume, reentry: .send, requests: 3, quoted: [], waiting: false),
+        .init(operation: .resume, reentry: .resume, requests: 2, quoted: [], waiting: false),
+        .init(operation: .resume, reentry: .steer, requests: 2, quoted: [], waiting: false),
+    ]
 }

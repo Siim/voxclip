@@ -418,8 +418,8 @@ import VoxClipTestSupport
             await connector.setImageSupport(true)
             let session = try syntheticSession(connector)
             session.markedFrame = { aim in LLMImage(label: label(aim), mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180) }
-            var capped = 0
-            session.onPicturesCapped = { capped += 1 }
+            var capped: [Int] = []
+            session.onPicturesCapped = { capped.append($0) }
             let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.steers[0].aim?.clipId))) }
             var waits = entered.makeAsyncIterator()
             _ = await waits.next()
@@ -433,7 +433,8 @@ import VoxClipTestSupport
             #expect(requests.count == 4, "Chat stopped at \(session.status)")
             #expect(requests.dropFirst(2).first?.images.map(\.label) == replay.steers.prefix(vector.pictures).map { label($0.aim) })
             #expect(requests.last?.images.map(\.label) == vector.againPictures.map { label(replay.steers[$0].aim) })
-            #expect((capped == 1) == vector.capped && capped <= 1)
+            #expect((capped.count == 1) == vector.capped && capped.count <= 1)
+            #expect(capped.allSatisfy { $0 > 0 })
         }
     }
 
@@ -458,8 +459,8 @@ import VoxClipTestSupport
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector)
         session.markedFrame = { _ in Issue.record("A cut mark should not read a frame"); return nil }
-        var cuts = 0
-        session.onMarkCut = { cuts += 1 }
+        var cuts: [AgentAim] = []
+        session.onMarkCut = { cuts.append($0) }
         let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.cut.clipId))) }
         for await _ in entered { break }
         await session.steer(replay.request)
@@ -478,7 +479,7 @@ import VoxClipTestSupport
         #expect(steer.contains("Blur this."))
         #expect(!steer.contains("\"shape\""))
         #expect(!steer.contains("\"sourceSeconds\""))
-        #expect(cuts == 1)
+        #expect(cuts == [.clip(replay.cut.clipId)])
     }
 
     @Test func markCutDuringANetworkRetryIsDroppedFromTheRetry() async throws {
@@ -499,8 +500,8 @@ import VoxClipTestSupport
         }
         let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
         session.markedFrame = { _ in image }
-        var cuts = 0
-        session.onMarkCut = { cuts += 1 }
+        var cuts: [AgentAim] = []
+        session.onMarkCut = { cuts.append($0) }
         let sending = Task { await session.send(replay.request) }
         // The first request fails on the network; the marked frame is cut while chat waits to try again.
         for await _ in waiting { break }
@@ -516,7 +517,7 @@ import VoxClipTestSupport
         #expect(requests.last?.images.isEmpty == true)
         #expect(requests.last?.instruction.contains("\"kind\":\"mark\"") == false)
         #expect(requests.last?.instruction.contains("\"sourceSeconds\"") == false)
-        #expect(cuts == 1)
+        #expect(cuts == [.clip(replay.cut.clipId)])
     }
 
     @Test func markWhoseFrameWasCutIsDroppedAndNoImageGoesOut() async throws {

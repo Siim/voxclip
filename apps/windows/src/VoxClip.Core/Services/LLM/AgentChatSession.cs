@@ -80,12 +80,13 @@ public sealed partial class AgentChatSession
     private readonly string? cache;
     private readonly Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames;
     public Func<AgentAim, CancellationToken, Task<LlmImage?>>? MarkedFrame { get; set; }
-    /// <summary>Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile; the
-    /// composer then asks the creator to mark it again.</summary>
-    public Action? MarkCut { get; set; }
-    /// <summary>Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
-    /// positions, and the composer says so.</summary>
-    public Action? PicturesCapped { get; set; }
+    /// <summary>Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile,
+    /// with the aim it went out with instead: the mark's clip, or the full take. It is about that message, never the
+    /// composer's aim (#114 H1).</summary>
+    public Action<AgentAim>? MarkCut { get; set; }
+    /// <summary>Called when more marked messages go out in one request than it can carry pictures for, with how many marks went
+    /// as their positions only (#114 H1).</summary>
+    public Action<int>? PicturesCapped { get; set; }
     /// <summary>A request the session accepted and never sent, with the number it was accepted under. The app quotes it
     /// under that number, never by its text, so two requests with the same words are both quoted (#114 C5).</summary>
     public sealed record UnsentRequest(int Order, AgentRequest Request);
@@ -114,8 +115,19 @@ public sealed partial class AgentChatSession
     private bool active;
     private bool stopping;
     /// <summary>The retry snapshot of a turn that ran out of steps, was blocked or failed. A question ends its turn, so
-    /// nothing is kept for one (#114 round 8).</summary>
-    private Run? suspended;
+    /// nothing is kept for one (#114 round 8). Each write is numbered, so a run suspended again after a resume, which keeps
+    /// its run object, is a new suspension (#114 H4).</summary>
+    private Run? Suspended
+    {
+        get => suspendedRun;
+        set
+        {
+            suspendedRun = value;
+            suspensions++;
+        }
+    }
+    private Run? suspendedRun;
+    private int suspensions;
     /// <summary>A steer that waited in the queue and now opens its own turn. Like any steer, it counts as sent only when that
     /// turn's request goes out (#114 Z7).</summary>
     private Steer? promoted;
@@ -352,28 +364,36 @@ public sealed partial class AgentChatSession
             // request can't have that work taken by this decline (#114 D2, F2).
             (int Order, AgentRequest Request)[] declined = [.. TakeWaitingSteers(), .. TakeSteering()];
             queue.Clear();
-            suspended = null;
+            Suspended = null;
             try { SetStatus(new SessionStatus.Idle()); }
             finally { Quote(declined); }
             return;
         }
         keyApprovedThreads.Add(approval.ThreadId);
-        var generation = accepted;
+        // Allow goes on only with what it allowed: the queue as it was and the suspension it was asked about. A notification
+        // that sends, steers or continues owns them after it, and a newer suspension, or one a resume left, is not this
+        // Allow's (#114 D2, F2, H4).
+        var owned = (accepted, suspensions);
         try { SetStatus(new SessionStatus.Idle()); }
         catch
         {
-            // Allow never reached the queue, so it settles what it held, unless the notification started a drain that owns
-            // the queue now (#114 D2, F2).
-            if (!active && accepted == generation)
+            // Allow never reached the queue, so it settles what it held, unless the notification took it over.
+            if (StillOwns(owned))
             {
-                suspended = null;
+                Suspended = null;
                 Settle();
             }
             throw;
         }
-        if (suspended is not null) await ResumeAsync(ct);
+        if (!StillOwns(owned)) return;
+        if (Suspended is not null) await ResumeAsync(ct);
         else await DrainAsync(ct);
     }
+
+    /// <summary>Whether nothing has taken over since <paramref name="owned"/> was read: no drain or resume holds the session,
+    /// nothing new was accepted and the suspension is the same one (#114 H4).</summary>
+    private bool StillOwns((int Accepted, int Suspensions) owned) =>
+        !active && accepted == owned.Accepted && suspensions == owned.Suspensions;
 
     /// <summary>Continues a turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the thread
     /// (#114 Z13). Unless it goes on into the queue, it ends in <see cref="Settle"/>: nothing is sent, and the steers
@@ -381,10 +401,10 @@ public sealed partial class AgentChatSession
     public async Task ResumeAsync(CancellationToken ct = default)
     {
         if (active) return;
-        if (suspended is not { } run || Project.AgentThread?.Turns.Any(turn => turn.Id == run.Turn.Id) != true)
+        if (Suspended is not { } run || Project.AgentThread?.Turns.Any(turn => turn.Id == run.Turn.Id) != true)
         {
             // The turn is gone, for example after Allow on a turn Undo removed: there is nothing to continue.
-            suspended = null;
+            Suspended = null;
             Settle();
             return;
         }
@@ -392,25 +412,26 @@ public sealed partial class AgentChatSession
         stopping = false;
         WorkingAim = run.Turn.Request.Aim;
         var continues = false;
+        SessionStatus? outcome = null;
         try
         {
             // Inside the try, so a failing notification still settles and frees the session (#114 C4).
             OnChange?.Invoke();
             if (await PreflightOrStoppedAsync(ct) is { } blocker)
             {
-                if (blocker is SessionStatus.Stopped) suspended = null;
-                SetStatus(blocker);
+                if (blocker is SessionStatus.Stopped) Suspended = null;
+                outcome = blocker;
                 return;
             }
             // The live thread after the preflight: nothing read before it is written back (#114 X2).
             var index = Project.AgentThread?.Turns.ToList().FindIndex(turn => turn.Id == run.Turn.Id) ?? -1;
             if (Project.AgentThread is not { } thread || index < 0)
             {
-                suspended = null;
-                SetStatus(new SessionStatus.Idle());
+                Suspended = null;
+                outcome = new SessionStatus.Idle();
                 return;
             }
-            suspended = null;
+            Suspended = null;
             run.Turn = thread.Turns[index] with { State = AgentTurnState.Running };
             Project = Project with { AgentThread = thread with { Turns = [.. thread.Turns.Select((turn, at) => at == index ? run.Turn : turn)] } };
             await ExecuteAsync(run, ct);
@@ -418,9 +439,12 @@ public sealed partial class AgentChatSession
         }
         finally
         {
-            active = false;
-            WorkingAim = null;
-            if (!continues) Settle();
+            if (continues)
+            {
+                active = false;
+                WorkingAim = null;
+            }
+            else End(outcome);
         }
         await DrainAsync(ct);
     }
@@ -428,23 +452,27 @@ public sealed partial class AgentChatSession
     /// <summary>A new turn for a request. A steer that waited keeps the row it took when it was accepted (#114 V3).</summary>
     private Run NewRun(AgentRequest next, Steer? steer)
     {
-        var request = Outgoing(next);
+        var (request, cut) = Outgoing(next);
         if (request.Aim is null) request = request with { Aim = AgentAim.Clip(OpenClipId) };
         var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
         var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
             AgentTurnState.Running, [], [], []);
-        return new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)) { AimedChange = steer is { } waiting ? waiting.Row : AimedChange(request.Aim, Project) };
+        var run = new Run(turn, AgentAimBounds.ResolveRange(request.Aim, Project)) { AimedChange = steer is { } waiting ? waiting.Row : AimedChange(request.Aim, Project) };
+        // Said once the run is built, so nothing it is built from changes after (#114 H4).
+        if (cut is not null) MarkCut?.Invoke(cut);
+        return run;
     }
 
     private async Task DrainAsync(CancellationToken ct)
     {
         if (active) return;
         active = true;
+        SessionStatus? outcome = null;
         try
         {
             while (queue.Count > 0 && Status is not SessionStatus.ApprovalRequired && !ct.IsCancellationRequested)
             {
-                suspended = null;
+                Suspended = null;
                 stopping = false;
                 WorkingAim = queue.Peek().Request.Aim;
                 OnChange?.Invoke();
@@ -452,14 +480,14 @@ public sealed partial class AgentChatSession
                 if (blocker is SessionStatus.Stopped)
                 {
                     DropCheckedRequest();
-                    SetPreflightStatus(new SessionStatus.Stopped());
+                    outcome = blocker;
                     break;
                 }
                 if (blocker is not null)
                 {
                     // A turn that can't start sends none of the steers accepted for it (#114 X1); an approval keeps the queue.
                     if (blocker is not SessionStatus.ApprovalRequired) DropCheckedRequest();
-                    SetPreflightStatus(blocker);
+                    outcome = blocker;
                     break;
                 }
                 // A queue a reentrant settle emptied during the check has nothing left to send (#114 F2).
@@ -478,10 +506,8 @@ public sealed partial class AgentChatSession
         finally
         {
             // Every way out, a Stop, a blocker, cancellation (also before the first check), an error or the end of the queue,
-            // settles (#114 A3, A6).
-            active = false;
-            WorkingAim = null;
-            Settle();
+            // ends here (#114 A3, A6).
+            End(outcome, preflight: true);
         }
     }
 
@@ -495,7 +521,28 @@ public sealed partial class AgentChatSession
     /// <summary>The only way out of a drain or a resume, so an idle session never holds a queue. Everything still queued,
     /// steers and the creator's requests, is quoted back once in the order it was accepted, with the steers being prepared
     /// or steering. A key approval keeps its queue for after Allow (#114 X1, W2, A3, A6).</summary>
-    private void Settle() => DropUnsent(Status is SessionStatus.ApprovalRequired ? null : TakeQueue());
+    private void Settle() => Quote(Settlement(Status is SessionStatus.ApprovalRequired));
+
+    /// <summary>Ends a drain or a resume with <paramref name="outcome"/>, or with the status it has. The session is freed and
+    /// everything that won't go out is taken before anything hears of the ending, and only that batch is quoted after: a
+    /// notification that sends, steers or continues starts work this ending can't take (#114 H3, H4).</summary>
+    private void End(SessionStatus? outcome, bool preflight = false)
+    {
+        active = false;
+        WorkingAim = null;
+        var batch = Settlement((outcome ?? Status) is SessionStatus.ApprovalRequired);
+        try
+        {
+            if (outcome is not null && preflight) SetPreflightStatus(outcome);
+            else if (outcome is not null) SetStatus(outcome);
+        }
+        finally { Quote(batch); }
+    }
+
+    /// <summary>What a settling session takes back: the steers, and everything still queued unless a key approval keeps it
+    /// for Allow.</summary>
+    private (int Order, AgentRequest Request)[] Settlement(bool keepsQueue) =>
+        keepsQueue ? TakeSteering() : [.. TakeQueue(), .. TakeSteering()];
 
     private async Task ExecuteAsync(Run run, CancellationToken ct)
     {
@@ -535,11 +582,15 @@ public sealed partial class AgentChatSession
                 if (stopping || ct.IsCancellationRequested) break;
                 Retarget(run, publish: promoted is null);
                 WorkingAim = run.Turn.Request.Aim;
-                preparing.AddRange(steering);
-                var steers = steering.Select(steer => Outgoing(steer.Request)).ToArray();
+                // The steers are taken before any of them is said to have lost its mark, so one accepted meanwhile waits for the
+                // next request (#114 H4).
+                Steer[] taken = [.. steering];
                 steering.Clear();
-                run.Steering.AddRange(steers);
-                run.OutgoingMarks.AddRange(steers.Select(addition => addition.Aim).OfType<AgentAim>().Where(aim => aim.Kind == AgentAimKind.Mark));
+                preparing.AddRange(taken);
+                var steers = taken.Select(steer => Outgoing(steer.Request)).ToArray();
+                run.Steering.AddRange(steers.Select(checkedSteer => checkedSteer.Request));
+                run.OutgoingMarks.AddRange(steers.Select(checkedSteer => checkedSteer.Request.Aim).OfType<AgentAim>().Where(aim => aim.Kind == AgentAimKind.Mark));
+                if (steers.Select(checkedSteer => checkedSteer.Cut).OfType<AgentAim>().FirstOrDefault() is { } steerCut) MarkCut?.Invoke(steerCut);
                 SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
                 var expectedProposalInputs = Project;
                 if (stopping || ct.IsCancellationRequested) break;
@@ -659,9 +710,8 @@ public sealed partial class AgentChatSession
             else if (Status is SessionStatus.Waiting || dropsUnsent || stopped) DropUnsent([.. promotedUnsent, .. TakeWaitingSteers()]);
             else
             {
-                if (unsentPromoted is not null) Unsent?.Invoke([new(unsentPromoted.Order, unsentPromoted.Request)]);
                 // Steers left over wait behind the steers already waiting, which were accepted before them, and ahead of the
-                // creator's queued requests (#114 Z7, W3).
+                // creator's queued requests (#114 Z7, W3). The queue is set before the promoted steer is quoted (#114 H4).
                 if (preparing.Count + steering.Count > 0)
                 {
                     var front = queue.TakeWhile(item => item.Steer is not null).ToArray();
@@ -670,6 +720,7 @@ public sealed partial class AgentChatSession
                 }
                 preparing.Clear();
                 steering.Clear();
+                Quote(promotedUnsent);
             }
         }
     }
@@ -901,7 +952,7 @@ public sealed partial class AgentChatSession
         };
         run.Turn = run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished or SessionStatus.Waiting ? now() : null };
         Save(run.Turn);
-        if (resumable) suspended = run;
+        if (resumable) Suspended = run;
         // Recorded with the status, so whoever it tells sees the card (#114 round 8, V6).
         if (outcome is SessionStatus.Waiting question) questions[TurnKey.Of(run.Turn)] = question.Question;
         SetStatus(outcome);
@@ -992,13 +1043,12 @@ public sealed partial class AgentChatSession
         aim.Kind != AgentAimKind.Mark ? aim : aim.ResolvingMark(Project) ?? AgentAim.Clip(aim.ClipId);
 
     /// <summary>A queued message or steer re-checks its mark when it goes out, not when it was queued: a mark whose frame was cut
-    /// meanwhile goes as the clip aim, with no image or coordinates, and the composer says so.</summary>
-    private AgentRequest Outgoing(AgentRequest request)
+    /// meanwhile goes as the clip aim, with no image or coordinates, returned as <c>Cut</c> so the caller says so.</summary>
+    private (AgentRequest Request, AgentAim? Cut) Outgoing(AgentRequest request)
     {
-        if (request.Aim is not { Kind: AgentAimKind.Mark } aim) return request;
+        if (request.Aim is not { Kind: AgentAimKind.Mark } aim) return (request, null);
         var sendable = Sendable(aim);
-        if (sendable.Kind != AgentAimKind.Mark) MarkCut?.Invoke();
-        return request with { Aim = sendable };
+        return (request with { Aim = sendable }, sendable.Kind == AgentAimKind.Mark ? null : sendable);
     }
 
     private JsonNode AimContext(Run run) =>
@@ -1012,12 +1062,12 @@ public sealed partial class AgentChatSession
     /// says so (ADR-R48).</summary>
     private IReadOnlyList<(AgentAim Aim, LlmImage Image)> RecheckMarks(Run run, IReadOnlyList<(AgentAim Aim, LlmImage Image)> pictures)
     {
-        var cut = false;
+        AgentAim? cut = null;
         AgentAim? Recheck(AgentAim? aim)
         {
             if (aim is not { Kind: AgentAimKind.Mark } mark) return aim;
             var sendable = Sendable(mark);
-            cut |= sendable.Kind != AgentAimKind.Mark;
+            if (sendable.Kind != AgentAimKind.Mark) cut ??= sendable;
             return sendable;
         }
         if (Recheck(run.Turn.Request.Aim) is var own && own != run.Turn.Request.Aim)
@@ -1025,8 +1075,8 @@ public sealed partial class AgentChatSession
         for (var index = 0; index < run.Steering.Count; index++)
             if (Recheck(run.Steering[index].Aim) is var aim && aim != run.Steering[index].Aim) run.Steering[index] = run.Steering[index] with { Aim = aim };
         var kept = pictures.Where(picture => Sendable(picture.Aim).Kind == AgentAimKind.Mark).ToArray();
-        cut |= kept.Length != pictures.Count;
-        if (cut) MarkCut?.Invoke();
+        cut ??= pictures.Select(picture => Sendable(picture.Aim)).FirstOrDefault(aim => aim.Kind != AgentAimKind.Mark);
+        if (cut is not null) MarkCut?.Invoke(cut);
         return kept;
     }
 
@@ -1047,7 +1097,7 @@ public sealed partial class AgentChatSession
             if (Sendable(aim).Kind == AgentAimKind.Mark && await MarkImageAsync(aim, ct) is { } image) images.Add((aim, image));
         // Only a mark whose picture goes out counts as sent: one past the cap sends its picture when it is steered again.
         run.SentMarks.AddRange(images.Select(picture => picture.Aim));
-        if (marks.Count > MaxMarkPictures) PicturesCapped?.Invoke();
+        if (marks.Count > MaxMarkPictures) PicturesCapped?.Invoke(marks.Count - MaxMarkPictures);
         return images;
     }
 

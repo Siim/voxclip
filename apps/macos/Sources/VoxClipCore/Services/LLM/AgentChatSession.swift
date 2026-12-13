@@ -75,12 +75,13 @@ import Foundation
     let shared: SharedResources
     let connector: any LLMConnector
     public var markedFrame: (@MainActor (AgentAim) async -> LLMImage?)?
-    /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile; the
-    /// composer then asks the creator to mark it again.
-    public var onMarkCut: (@MainActor () -> Void)?
-    /// Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
-    /// positions, and the composer says so.
-    public var onPicturesCapped: (@MainActor () -> Void)?
+    /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile, with the
+    /// aim it went out with instead: the mark's clip, or the full take. It is about that message, never the composer's aim
+    /// (#114 H1).
+    public var onMarkCut: (@MainActor (AgentAim) -> Void)?
+    /// Called when more marked messages go out in one request than it can carry pictures for, with how many marks went as
+    /// their positions only (#114 H1).
+    public var onPicturesCapped: (@MainActor (Int) -> Void)?
     /// A request the session accepted and never sent, with the number it was accepted under. The app quotes it under that
     /// number, never by its text, so two requests with the same words are both quoted (#114 C5).
     public struct UnsentRequest: Sendable, Equatable {
@@ -115,8 +116,10 @@ import Foundation
     /// The steers taken for the request being prepared. They count as sent only when that request goes out (#114 Y5).
     private var preparing: [Steer] = []
     /// The retry snapshot of a turn that ran out of steps, was blocked or failed. A question ends its turn, so nothing is
-    /// kept for one (#114 round 8).
-    private var suspended: Run?
+    /// kept for one (#114 round 8). Each write is numbered, so a run suspended again after a resume is a new suspension
+    /// (#114 H4).
+    private var suspended: Run? { didSet { suspensions += 1 } }
+    private var suspensions = 0
     /// A steer that waited in the queue and now opens its own turn. Like any steer, it counts as sent only when that turn's
     /// request goes out (#114 Z7).
     private var promoted: Steer?
@@ -320,10 +323,20 @@ import Foundation
     /// whatever else `waiting` returns, and quotes them once in the order they were accepted. They never go out with a later
     /// turn (#114 X1, W2, W3).
     private func dropUnsent(_ waiting: [Unsent] = []) {
-        let unsent: [Unsent] = waiting + (preparing + steering).map { ($0.order, $0.request) }
-        let sorted = unsent.sorted { $0.order < $1.order }.map { UnsentRequest(order: $0.order, request: $0.request) }
+        quote(waiting + takeSteering())
+    }
+
+    /// The steers being prepared or steering, taken out in the order they were accepted.
+    private func takeSteering() -> [Unsent] {
+        let taken: [Unsent] = (preparing + steering).map { ($0.order, $0.request) }
         preparing.removeAll()
         steering.removeAll()
+        return taken
+    }
+
+    /// Hands back one batch of unsent requests, sorted by when they were accepted; nothing when it is empty.
+    private func quote(_ batch: [Unsent]) {
+        let sorted = batch.sorted { $0.order < $1.order }.map { UnsentRequest(order: $0.order, request: $0.request) }
         guard !sorted.isEmpty else { return }
         onUnsent?(sorted)
     }
@@ -347,15 +360,23 @@ import Foundation
 
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
         guard !active, status == .approvalRequired(approval), approval.threadID == threadID else { return }
-        setStatus(.idle)
         guard allow else {
-            let waiting = takeWaitingSteers()
+            // The declined batch is taken and everything it held cleared before anything hears of the decline, and only that
+            // batch is quoted after: a notification that starts or steers a new request can't have that work taken by this
+            // decline (#114 D2, F2, H3).
+            let declined = takeWaitingSteers() + takeSteering()
             queue.removeAll()
-            dropUnsent(waiting)
             suspended = nil
+            setStatus(.idle)
+            quote(declined)
             return
         }
         keyApprovedThreads.insert(approval.threadID)
+        // Allow goes on only with what it allowed: the queue as it was and the suspension it was asked about. A notification
+        // that sends, steers or continues owns them after it, and a newer suspension is left alone (#114 F2, H4).
+        let owned = (accepted: accepted, suspension: suspensions)
+        setStatus(.idle)
+        guard !active, accepted == owned.accepted, suspensions == owned.suspension else { return }
         if suspended != nil { await resume() } else { await drain() }
     }
 
@@ -376,23 +397,17 @@ import Foundation
         let blocker = await preflight()
         if stopping || Task.isCancelled {
             suspended = nil
-            setStatus(.stopped)
-            active = false; workingAim = nil
-            settle()
+            end(.stopped)
             return
         }
         if let blocker {
-            setStatus(blocker)
-            active = false; workingAim = nil
-            settle()
+            end(blocker)
             return
         }
         // The live thread after the preflight: nothing read before it is written back (#114 X2).
         guard var thread = project.agentThread, let index = thread.turns.firstIndex(where: { $0.id == paused.turn.id }) else {
             suspended = nil
-            setStatus(.idle)
-            active = false; workingAim = nil
-            settle()
+            end(.idle)
             return
         }
         var run = paused
@@ -408,22 +423,26 @@ import Foundation
 
     /// A new turn for a request. A steer that waited keeps the row it took when it was accepted (#114 V3).
     private func newRun(_ next: AgentTurn.Request, steer: Steer?) -> Run {
-        var request = outgoing(next)
+        let checked = outgoing(next)
+        var request = checked.request
         if request.aim == nil { request.aim = .clip(openClipID) }
         let turns = project.agentThread?.turns ?? []
         let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
         let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
         var run = Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project))
         run.aimedChange = steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
+        // Said once the run is built, so nothing it is built from changes after (#114 H4).
+        if let cut = checked.cut { onMarkCut?(cut) }
         return run
     }
 
     private func drain() async {
         guard !active else { return }
         active = true
-        // Every way out, a Stop, a blocker, cancellation (also before the first check) or the end of the queue, settles
+        // Every way out, a Stop, a blocker, cancellation (also before the first check) or the end of the queue, ends here
         // (#114 A3, A6).
-        defer { active = false; workingAim = nil; settle() }
+        var outcome: Status?
+        defer { end(outcome, preflight: true) }
         while !queue.isEmpty, !Task.isCancelled {
             if case .approvalRequired = status { break }
             suspended = nil; stopping = false
@@ -432,15 +451,17 @@ import Foundation
             let blocker = await preflight()
             if stopping || Task.isCancelled {
                 dropCheckedRequest()
-                setPreflightStatus(.stopped)
+                outcome = .stopped
                 break
             }
             if let blocker {
                 // A turn that can't start sends none of the steers accepted for it (#114 X1); an approval keeps the queue.
                 if case .approvalRequired = blocker {} else { dropCheckedRequest() }
-                setPreflightStatus(blocker)
+                outcome = blocker
                 break
             }
+            // Nothing else takes from the queue while this drain holds the session; an empty one has nothing to send.
+            guard !queue.isEmpty else { break }
             let next = queue.removeFirst()
             // A steer that waited here opens its own turn; it counts as sent only when that turn's request goes out (#114 Z7).
             promoted = next.steer
@@ -462,7 +483,28 @@ import Foundation
     /// the creator's requests, is quoted back once in the order it was accepted, with the steers being prepared or steering.
     /// A key approval keeps its queue for after Allow (#114 X1, W2, A3, A6).
     private func settle() {
-        if case .approvalRequired = status { dropUnsent() } else { dropUnsent(takeQueue()) }
+        quote(settlement(keepsQueue: isAwaitingApproval(status)))
+    }
+
+    /// Ends a drain or a resume with `outcome`, or with the status it has. The session is freed and everything that won't
+    /// go out is taken before anything hears of the ending, and only that batch is quoted after: a notification that sends,
+    /// steers or continues starts work this ending can't take (#114 H3, H4).
+    private func end(_ outcome: Status? = nil, preflight: Bool = false) {
+        active = false; workingAim = nil
+        let batch = settlement(keepsQueue: isAwaitingApproval(outcome ?? status))
+        if let outcome {
+            if preflight { setPreflightStatus(outcome) } else { setStatus(outcome) }
+        }
+        quote(batch)
+    }
+
+    /// What a settling session takes back: the steers, and everything still queued unless a key approval keeps it for Allow.
+    private func settlement(keepsQueue: Bool) -> [Unsent] {
+        (keepsQueue ? [] : takeQueue()) + takeSteering()
+    }
+
+    private func isAwaitingApproval(_ status: Status) -> Bool {
+        if case .approvalRequired = status { true } else { false }
     }
 
     private func execute(_ initial: Run) async {
@@ -505,9 +547,8 @@ import Foundation
             } else if asked || dropsUnsent || stopped {
                 dropUnsent(promotedUnsent + takeWaitingSteers())
             } else {
-                if let unsentPromoted { onUnsent?([.init(order: unsentPromoted.order, request: unsentPromoted.request)]) }
                 // Steers left over wait behind the steers already waiting, which were accepted before them, and ahead of the
-                // creator's queued requests (#114 Z7, W3).
+                // creator's queued requests (#114 Z7, W3). The queue is set before the promoted steer is quoted (#114 H4).
                 if !(preparing + steering).isEmpty {
                     let front = queue.prefix { $0.steer != nil }.count
                     queue.insert(contentsOf: (preparing + steering).map { Queued(request: $0.request, startsNewTurn: false, steer: $0, order: $0.order) },
@@ -515,6 +556,7 @@ import Foundation
                 }
                 preparing.removeAll()
                 steering.removeAll()
+                quote(promotedUnsent)
             }
         }
         var run = initial
@@ -544,11 +586,15 @@ import Foundation
                 if stopping || Task.isCancelled { break }
                 try retarget(&run, publish: promoted == nil)
                 workingAim = run.turn.request.aim
-                preparing += steering
-                let steers = steering.map { outgoing($0.request) }
+                // The steers are taken before any of them is said to have lost its mark, so one accepted meanwhile waits for the
+                // next request (#114 H4).
+                let taken = steering
                 steering.removeAll()
-                run.steering += steers
-                run.outgoingMarks += steers.compactMap(\.aim).filter { $0.kind == .mark }
+                preparing += taken
+                let steers = taken.map { outgoing($0.request) }
+                run.steering += steers.map(\.request)
+                run.outgoingMarks += steers.compactMap(\.request.aim).filter { $0.kind == .mark }
+                if let cut = steers.lazy.compactMap(\.cut).first { onMarkCut?(cut) }
                 let activeStep = index + 1
                 setStatus(.running(run.turn.summary, step: activeStep))
                 var expectedProposalInputs = project
@@ -939,13 +985,13 @@ import Foundation
     }
 
     /// A queued message or steer re-checks its mark when it goes out, not when it was queued: a mark whose frame was cut
-    /// meanwhile goes as the clip aim, with no image or coordinates, and the composer says so.
-    private func outgoing(_ request: AgentTurn.Request) -> AgentTurn.Request {
-        guard let aim = request.aim, aim.kind == .mark else { return request }
+    /// meanwhile goes as the clip aim, with no image or coordinates, returned as `cut` so the caller says so.
+    private func outgoing(_ request: AgentTurn.Request) -> (request: AgentTurn.Request, cut: AgentAim?) {
+        guard let aim = request.aim, aim.kind == .mark else { return (request, nil) }
         var request = request
-        request.aim = sendable(aim)
-        if request.aim?.kind != .mark { onMarkCut?() }
-        return request
+        let sent = sendable(aim)
+        request.aim = sent
+        return (request, sent.kind == .mark ? nil : sent)
     }
 
     private func aimContext(_ run: Run) -> JSONValue {
@@ -956,17 +1002,18 @@ import Foundation
     /// picture's. A mark whose frame was cut since goes as its clip aim, with no picture or coordinates, and the composer
     /// says so (ADR-R48).
     private func recheckMarks(_ run: inout Run, pictures: inout [(aim: AgentAim, image: LLMImage)]) {
-        var cut = false
+        var cut: AgentAim?
         func recheck(_ aim: inout AgentAim?) {
             guard let mark = aim, mark.kind == .mark else { return }
-            aim = sendable(mark)
-            if aim?.kind != .mark { cut = true }
+            let sent = sendable(mark)
+            aim = sent
+            if sent.kind != .mark, cut == nil { cut = sent }
         }
         recheck(&run.turn.request.aim)
         for index in run.steering.indices { recheck(&run.steering[index].aim) }
-        let kept = pictures.filter { sendable($0.aim).kind == .mark }
-        if kept.count != pictures.count { cut = true; pictures = kept }
-        if cut { onMarkCut?() }
+        let dropped = pictures.map { sendable($0.aim) }.filter { $0.kind != .mark }
+        if !dropped.isEmpty { pictures = pictures.filter { sendable($0.aim).kind == .mark } }
+        if let cut = cut ?? dropped.first { onMarkCut?(cut) }
     }
 
     public var reviewLevel: AgentReviewLevel = .balanced
@@ -987,7 +1034,7 @@ import Foundation
         }
         // Only a mark whose picture goes out counts as sent: one past the cap sends its picture when it is steered again.
         run.sentMarks += images.map(\.aim)
-        if marks.count > Self.maxMarkPictures { onPicturesCapped?() }
+        if marks.count > Self.maxMarkPictures { onPicturesCapped?(marks.count - Self.maxMarkPictures) }
         return images
     }
 
