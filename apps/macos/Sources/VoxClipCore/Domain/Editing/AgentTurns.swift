@@ -83,8 +83,10 @@ public enum AgentTurns {
         return try finish(project, thread, pinned: pinned)
     }
 
-    /// Records a turn checkpoint. Retention never evicts, prunes or trims a `pinned` row, as a turn that is resuming.
-    public static func record(_ turn: AgentTurn, in project: Project, threadId: String, pinned: Set<String> = []) throws -> Project {
+    /// Records a turn checkpoint. Retention never evicts, prunes or trims a `pinned` row, as a turn that is resuming. A new
+    /// queued row goes before the queued row `queuedBefore` when that one is saved, so the file keeps the queue's order (#112).
+    public static func record(_ turn: AgentTurn, in project: Project, threadId: String, pinned: Set<String> = [],
+                              queuedBefore: String? = nil) throws -> Project {
         var thread = project.agentThread ?? AgentThread(id: threadId)
         guard thread.id == threadId else { throw Refusal.wrongProject }
         var turn = turn
@@ -103,7 +105,11 @@ public enum AgentTurns {
                 thread.turns[index] = turn
             }
         } else if turn.state == .queued {
-            thread.turns.append(turn)
+            if let queuedBefore, let at = thread.turns.firstIndex(where: { $0.id == queuedBefore && $0.state == .queued }) {
+                thread.turns.insert(turn, at: at)
+            } else {
+                thread.turns.append(turn)
+            }
         } else {
             let insertAt = thread.turns.firstIndex(where: { $0.state == .queued }) ?? thread.turns.endIndex
             thread.turns.insert(turn, at: insertAt)

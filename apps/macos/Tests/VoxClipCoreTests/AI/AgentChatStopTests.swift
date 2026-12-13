@@ -256,18 +256,19 @@ import VoxClipTestSupport
         let (session, clips) = try session(a)
         let sending = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
         try await waitForChecks(checks, 1)
+        #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) == nil)
         session.stop()
         await checking.open()
         _ = await sending.value
         await session.waitUntilIdle()
 
-        // Stop holds the queue and never loses input (#112): one held row, or the request handed back, never nothing.
-        let held = session.queuedRequests.map(\.request.text)
-        let handedBack = session.takeRefusedRequests().map(\.request.text)
-        #expect(held + handedBack == ["Tighten clip one"])
-        #expect(held.isEmpty || (session.needsResume
-            && session.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == held))
-        #expect(await a.requests.isEmpty && !session.isBusy)
+        // Stop holds the queue and never loses input (#112): the request it caught and its follower stay saved behind
+        // Run on, and the file keeps the order they were sent in.
+        #expect(session.takeRefusedRequests().isEmpty)
+        #expect(session.needsResume && !session.isBusy)
+        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip one", "Then trim clip one"])
+        #expect(session.project.agentThread?.turns.map(\.request.text) == ["Tighten clip one", "Then trim clip one"])
+        #expect(await a.requests.isEmpty)
     }
 
     enum TerminalOutcome: String, CaseIterable, Sendable { case done, question, failed, unavailable }

@@ -560,7 +560,10 @@ import Foundation
         let turnID = allocateTurnID()
         let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: pending.request,
                                    connector: connector.id.rawValue, model: model, state: .queued)
-        guard (try? save(queuedTurn)) != nil else { return false }
+        // The file keeps the queue's order (#112): the row goes before the saved row of the next request queued after it.
+        let later = scheduler.queued.drop { $0.id != requestID }.dropFirst()
+        let before = later.lazy.compactMap { self.pendingRequests[$0.id]?.turnID }.first
+        guard (try? save(queuedTurn, queuedBefore: before)) != nil else { return false }
         pendingRequests[requestID] = (pending.request, turnID)
         return true
     }
@@ -1790,7 +1793,8 @@ import Foundation
     }
 
     @discardableResult
-    func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false) throws -> Project? {
+    func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false,
+              queuedBefore: String? = nil) throws -> Project? {
         var basis = candidate ?? project
         let thread = basis.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
         var checkpoint = turn
@@ -1801,7 +1805,8 @@ import Foundation
         }
         basis.agentThread = thread
         let previous = project
-        let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id, pinned: pinnedTurnIDs)
+        let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id, pinned: pinnedTurnIDs,
+                                         queuedBefore: queuedBefore)
         project = next
         projectRevision &+= 1
         let saved: Project?
