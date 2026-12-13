@@ -189,6 +189,7 @@ struct EditorRenderSnapshot {
     }
     var agentPreviewChoice = AgentPreviewMode.proposed
     var changePreviewCursor: ProposalCursor?
+    var changePreviewAlternateID: String?
     var agentPreviewNote: String?
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
     /// The viewer shows the After state: After is chosen and no Before composition is still installed.
@@ -1367,6 +1368,8 @@ struct EditorRenderSnapshot {
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
         newProject.title = project.title
+        // A restored snapshot never brings back a live turn: one it holds running is stopped unless the chat still runs it.
+        if restoringSnapshot { newProject = AgentTurns.recoveringAfterRelaunch(newProject, keeping: agentChat.liveTurnID) }
         // Undo and Redo never switch tabs (impl-plan §3.3): a restored snapshot keeps the
         // current scope while it still has that clip, else Full Take.
         if restoringSnapshot, !restoresRecordingScope { newProject.edits.activeClipId = scopeKept(in: newProject) }
@@ -1764,18 +1767,49 @@ struct EditorRenderSnapshot {
         let position = sortedClips.firstIndex { $0.id == activeClip?.id } ?? (direction > 0 ? -1 : sortedClips.count)
         activate(sortedClips[min(sortedClips.count - 1, max(0, position + direction))])
     }
-    func removeClip(_ id: String) {
-        guard !asksBeforeRemoving(id, suggestion: false, then: { [weak self] in self?.removeClip(id) }) else { return }
-        rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Remove clip", announcing: clipNumber(id).map { "Clip \($0) removed." } ?? "Clip removed.")
+    func removeClip(_ id: String, fromChatCard: Bool = false) {
+        guard !refusesChatDecision(id, fromChatCard: fromChatCard) else { return }
+        guard !asksBeforeRemoving(id, suggestion: false, fromChatCard: fromChatCard, then: { [weak self] in self?.removeClip(id, fromChatCard: fromChatCard) })
+        else { return }
+        decidingChatClip(id, fromChatCard: fromChatCard) {
+            rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Remove clip", announcing: clipNumber(id).map { "Clip \($0) removed." } ?? "Clip removed.")
+        }
+    }
+    /// Why a decision on this clip has to wait, or nil. A clip action is the chat's decision when it comes from a chat clip
+    /// card, whatever its clip, or acts on a clip the chat still proposes, wherever it is made (the sidebar, the Clip menu or
+    /// the clip bar). The chat's decisions wait while a turn can publish (#114 K5). Hand edits and ordinary Find Clips rows
+    /// never wait.
+    func chatDecisionReason(_ id: String, fromChatCard: Bool = false) -> String? {
+        guard fromChatCard || project.isPendingAgentClip(id) else { return nil }
+        return agentChat.publishReason(to: "change this proposal")
+    }
+    /// True when the chat's decision on this clip has to wait, and the editor says why, so a refused menu command, key or
+    /// confirmation is never silent (#114 NM2).
+    func refusesChatDecision(_ id: String, fromChatCard: Bool) -> Bool {
+        guard let reason = chatDecisionReason(id, fromChatCard: fromChatCard) else { return false }
+        announce(reason)
+        return true
+    }
+    /// The chat's decision on a clip, the one place it is made: it waits while a turn can publish, and when it succeeds the
+    /// chat's line from before it goes while a reset its own edit posts stays (#114 I5, J4, K4, K5, OM1). Other clip actions
+    /// decide as they always did. A row action keeps only a suggestion first, never a chat clip, which is already a kept row.
+    @discardableResult private func decidingChatClip(_ id: String, fromChatCard: Bool, _ decision: () -> Bool) -> Bool {
+        guard fromChatCard || project.isPendingAgentClip(id) else { return decision() }
+        guard chatDecisionReason(id, fromChatCard: fromChatCard) == nil else { return false }
+        return agentChat.decide(decision)
     }
     /// Remove or Dismiss on the open Rewrite's own clip (its tab, or the clip it rewrites) while it holds unused or running
     /// paid work: asks first, inline in that Rewrite on its tab ("Remove this clip and discard 3 paid takes (≈ $0.12)?",
     /// Keep Working the default), and true. Discard and Remove (Dismiss) discards the Rewrite and runs `then`, the removal
     /// again. Without the question the clip's Rewrite would close with it, on no tab where it could still ask.
-    private func asksBeforeRemoving(_ id: String, suggestion: Bool, then: @escaping @MainActor () -> Void) -> Bool {
+    private func asksBeforeRemoving(_ id: String, suggestion: Bool, fromChatCard: Bool, then: @escaping @MainActor () -> Void) -> Bool {
         guard capabilities.edit, let session = openRewrite, session.asksBeforeClosing,
               session.project.edits.activeClipId == id || session.rewriteScope == .clip(id) else { return false }
-        session.confirmDiscardPaidWork(.removeClip(suggestion: suggestion)) { [weak self, weak session] in
+        // Confirming checks the decision again before anything is discarded: a turn that started while the question stood
+        // keeps the question, the draft and the takes (#114 L2, NM1).
+        session.confirmDiscardPaidWork(.removeClip(suggestion: suggestion), waitsFor: { [weak self] in
+            self?.chatDecisionReason(id, fromChatCard: fromChatCard)
+        }) { [weak self, weak session] in
             guard let self, let session, openRewrite === session else { return }
             discardRewrite(returnFocus: false)
             then()
@@ -1810,8 +1844,9 @@ struct EditorRenderSnapshot {
     func isSuggestion(_ id: String) -> Bool { suggestedClips.contains { $0.id == id } }
     func workspaceClipIsPending(_ id: String) -> Bool { isSuggestion(id) || project.isPendingAgentClip(id) }
     func workspaceClipKeepReason(_ id: String) -> String? {
-        // A running turn holds only its own proposals; other suggestions stay keepable (Rewrite and Export keep first).
-        if agentChat.isRunning, project.isPendingAgentClip(id) { return AgentChatViewModel.runningEditReason }
+        // A turn that can still publish holds only the chat's proposals; other suggestions stay keepable (Rewrite and Export
+        // keep first) (#114).
+        if let reason = chatDecisionReason(id) { return reason }
         guard capabilities.edit else { return "This project can't be edited." }
         return workspaceClipIsPending(id) ? nil : "This clip is already kept."
     }
@@ -1828,20 +1863,24 @@ struct EditorRenderSnapshot {
         project.edits.activeClipId == id ? [.setActiveClip(clipId: clipAfter(id))] : []
     }
     /// A row action as one undo step; the playhead follows when the selection moved.
-    private func rowAction(_ commands: [EditCommand], name: String, announcing message: String) {
+    @discardableResult private func rowAction(_ commands: [EditCommand], name: String, announcing message: String) -> Bool {
         let active = project.edits.activeClipId
-        guard apply(commands, name: name) else { return }
+        guard apply(commands, name: name) else { return false }
         announce(message)
         if project.edits.activeClipId != active { seekToActiveClip() }
+        return true
     }
-    func keep(_ id: String) {
-        guard workspaceClipKeepReason(id) == nil else { return }
+    func keep(_ id: String, fromChatCard: Bool = false) {
+        guard !refusesChatDecision(id, fromChatCard: fromChatCard), workspaceClipKeepReason(id) == nil else { return }
         if let next = project.keepingPendingAgentClip(id) {
             let message = keptAnnouncement(id)
-            if replace(next, name: "Keep clip", fromAgentChat: true) != nil { announce(message) }
+            if decidingChatClip(id, fromChatCard: fromChatCard, { replace(next, name: "Keep clip", fromAgentChat: true) != nil }) { announce(message) }
             return
         }
-        rowAction([.setClipSelected(id: id, selected: true)] + focusNext(after: id), name: "Keep clip", announcing: keptAnnouncement(id))
+        let message = keptAnnouncement(id)
+        decidingChatClip(id, fromChatCard: fromChatCard) {
+            rowAction([.setClipSelected(id: id, selected: true)] + focusNext(after: id), name: "Keep clip", announcing: message)
+        }
     }
     /// A suggestion row's Rewrite or Export (design §3.4): keeps the suggestion as one "Keep clip" undo step, with no
     /// prompt, and leaves the selection on it so the action that follows opens on that clip. False when it is not a
@@ -1864,9 +1903,13 @@ struct EditorRenderSnapshot {
         guard !ids.isEmpty, apply(ids.map { .setClipSelected(id: $0, selected: true) }, name: "Keep all suggestions") else { return }
         announce(ids.count == 1 ? "Clip \(keptClips.count) kept." : "\(ids.count) clips kept.")
     }
-    func dismiss(_ id: String) {
-        guard !asksBeforeRemoving(id, suggestion: true, then: { [weak self] in self?.dismiss(id) }) else { return }
-        rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Dismiss suggestion", announcing: "Suggestion dismissed.")
+    func dismiss(_ id: String, fromChatCard: Bool = false) {
+        guard !refusesChatDecision(id, fromChatCard: fromChatCard) else { return }
+        guard !asksBeforeRemoving(id, suggestion: true, fromChatCard: fromChatCard, then: { [weak self] in self?.dismiss(id, fromChatCard: fromChatCard) })
+        else { return }
+        decidingChatClip(id, fromChatCard: fromChatCard) {
+            rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Dismiss suggestion", announcing: "Suggestion dismissed.")
+        }
     }
     /// Return on the focused suggestion keeps it, ⌫ dismisses it, and focus moves to the
     /// next suggestion (design §6.2). False when no suggestion has focus.
@@ -2015,23 +2058,26 @@ struct EditorRenderSnapshot {
         }
     }
 
-    func playChangePreview(_ cursor: ProposalCursor, change: AgentChange) {
-        let before = changePreviewCursor != cursor || agentPreviewChoice != .before
+    func playChangePreview(_ cursor: ProposalCursor, change: AgentChange, alternateID: String? = nil, forceAfter: Bool = false) {
+        let before = forceAfter ? false : (changePreviewCursor != cursor || changePreviewAlternateID != alternateID || agentPreviewChoice != .before)
         preview.pause()
         isPlaying = false
         previewStop = nil
         changePreviewCursor = cursor
+        changePreviewAlternateID = alternateID
         agentPreviewChoice = before ? .before : .proposed
         schedulePreviewUpdate(mediaChanged: false)
         seekIntent &+= 1
         let intent = seekIntent
         let update = updateTask
+        let useAlternateTimeline = !before && alternateID != nil && alternateID != change.chosenAlternate
         Task { [weak self] in
             await update?.value
             guard let self, isCurrentSeek(intent), changePreviewCursor == cursor,
+                  changePreviewAlternateID == alternateID,
                   agentPreviewChoice == (before ? .before : .proposed),
-                  let timeline = before ? beforePreviewTimeline : renderTimeline else { return }
-            let span = changePreviewSpan(cursor, change: change, before: before, on: timeline)
+                  let timeline = (before || useAlternateTimeline) ? beforePreviewTimeline : renderTimeline else { return }
+            let span = changePreviewSpan(cursor, change: change, before: before, alternateID: alternateID, on: timeline)
             let start = span.lowerBound, end = span.upperBound
             guard end > start else { return }
             seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
@@ -2040,9 +2086,19 @@ struct EditorRenderSnapshot {
 
     /// Core's Before/After span, given the version that plays and the project before the change (its checkpoint), so a deleted
     /// item plays where it was.
-    func changePreviewSpan(_ cursor: ProposalCursor, change: AgentChange, before: Bool, on timeline: RenderTimeline) -> ClosedRange<Double> {
+    func changePreviewSpan(_ cursor: ProposalCursor, change: AgentChange, before: Bool, alternateID: String? = nil,
+                           on timeline: RenderTimeline) -> ClosedRange<Double> {
         let checkpoint = try? AgentTurns.undo(project, plan: AgentTurns.planUndo(project, turnId: cursor.turnID, changeId: change.id))
-        return AgentChangeContext.previewSpan(change, in: before ? checkpoint ?? project : project, before: checkpoint, on: timeline,
+        var effectiveChange = change
+        var afterProject = project
+        if let alternateID, let alt = change.alternates?.first(where: { $0.id == alternateID }) {
+            effectiveChange.patch = alt.patch
+            if !before, alternateID != change.chosenAlternate,
+               let previewed = try? AgentTurns.previewAlternate(project, turnId: cursor.turnID, changeId: cursor.changeID, alternateId: alternateID) {
+                afterProject = previewed
+            }
+        }
+        return AgentChangeContext.previewSpan(effectiveChange, in: before ? checkpoint ?? project : afterProject, before: checkpoint, on: timeline,
                                               clipID: project.edits.activeClipId)
     }
 
@@ -2374,28 +2430,39 @@ struct EditorRenderSnapshot {
         pendingPreviewRecordings = []
         defer { if revision == previewRevision { pendingPreviewRecordings = [] } }
         let baseline = project
+        let alternatePreview: (cursor: ProposalCursor, id: String)? = {
+            guard agentPreviewMode == .proposed, let cursor = changePreviewCursor, let altID = changePreviewAlternateID,
+                  let change = baseline.agentThread?.turns.first(where: { $0.id == cursor.turnID })?.changes.first(where: { $0.id == cursor.changeID }),
+                  change.chosenAlternate != altID else { return nil }
+            return (cursor, altID)
+        }()
         let snapshot: EditorRenderSnapshot
+        let usingTemporaryPreview: Bool
         if agentPreviewMode == .before {
-            do { snapshot = try agentBeforeSnapshot() }
-            catch { noteAgentPreviewUnavailable(); snapshot = renderSnapshot() }
-        } else { snapshot = renderSnapshot() }
+            do { snapshot = try agentBeforeSnapshot(); usingTemporaryPreview = true }
+            catch { noteAgentPreviewUnavailable(); snapshot = renderSnapshot(); usingTemporaryPreview = false }
+        } else if let alternatePreview {
+            do { snapshot = try agentAlternateSnapshot(cursor: alternatePreview.cursor, alternateID: alternatePreview.id); usingTemporaryPreview = true }
+            catch { noteAgentPreviewUnavailable(); snapshot = renderSnapshot(); usingTemporaryPreview = false }
+        } else { snapshot = renderSnapshot(); usingTemporaryPreview = false }
         let mode = agentPreviewMode
+        let expectedAlt = changePreviewAlternateID
         func isCurrent() -> Bool {
-            revision == previewRevision && baseline == project && mode == agentPreviewMode && !isLeaving && !Task.isCancelled
+            revision == previewRevision && baseline == project && mode == agentPreviewMode && expectedAlt == changePreviewAlternateID && !isLeaving && !Task.isCancelled
         }
         var preparedRequest: RenderRequest?
         while true {
             do {
                 if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot, previewBaseline: baseline) }
                 guard let request = preparedRequest, isCurrent() else { return }
-                if mode == .proposed { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
+                if mode == .proposed && !usingTemporaryPreview { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
                 pendingPreviewRecordings = request.recordings
-                if mode == .before { beforePreviewTimeline = request.timeline }
+                if usingTemporaryPreview { beforePreviewTimeline = request.timeline }
                 if load { try await preview.load(request) } else { try await preview.update(request) }
                 guard isCurrent() else { return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
-                viewerInstall = mode == .proposed ? nativePreview.map { (snapshot.project, $0.installs) } : nil
-                if mode == .proposed {
+                viewerInstall = mode == .proposed && !usingTemporaryPreview ? nativePreview.map { (snapshot.project, $0.installs) } : nil
+                if mode == .proposed && !usingTemporaryPreview {
                     beforePreviewTimeline = nil
                     beforePlaybackPosition = nil
                     stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in

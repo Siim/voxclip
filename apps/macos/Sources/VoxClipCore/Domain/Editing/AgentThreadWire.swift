@@ -11,8 +11,8 @@ enum AgentThreadWire {
         return try encoder.encode(thread).count
     }
 
-    /// `agentFields`: a v10 project (ADR-R60, ADR-R61), whose change rows may name their clip and previous label and
-    /// carry the creator's `decidedAt` stamp (#113), and whose aims may name a picture mark.
+    /// `agentFields`: a v10 project (ADR-R60, ADR-R61), whose change rows may name their clip and previous label, carry
+    /// versions (#114) and the creator's `decidedAt` stamp (#113), and whose aims may name a picture mark.
     static func validate(_ raw: JSONValue?, agentFields: Bool) throws {
         func fields(_ value: JSONValue?, _ required: String, _ optional: String = "") throws -> [String: JSONValue] {
             try ProjectValidation.object(value, required: required, optional: optional, at: "agentThread")
@@ -49,8 +49,15 @@ enum AgentThreadWire {
                 for link in try ProjectValidation.array(links) { _ = try fields(link, "panel label", "target") }
             }
             for item in try ProjectValidation.array(turn["changes"]) {
-                let change = try fields(item, "id label undoName state patch", "check review version" + (agentFields ? " previousLabel clipId decidedAt" : ""))
+                let change = try fields(item, "id label undoName state patch",
+                                        "check review version" + (agentFields ? " previousLabel clipId alternates chosenAlternate decidedAt" : ""))
                 try patch(change["patch"])
+                if let alternates = change["alternates"] {
+                    for alt in try ProjectValidation.array(alternates, at: "agentThread/alternates") {
+                        let entry = try fields(alt, "id label patch", "check")
+                        try patch(entry["patch"])
+                    }
+                }
             }
             for offer in try ProjectValidation.array(turn["offers"]) { _ = try fields(offer, "id kind label quoteUSD state", "assetId target brief words") }
             if let check = turn["check"], check != .null { _ = try fields(check, "ok lines") }
@@ -76,6 +83,23 @@ enum AgentThreadWire {
             try require(ids(turn.changes.map(\.id)) && ids(turn.offers.map(\.id)), "Invalid change or offer id")
             try require(turn.changes.allSatisfy { $0.reviewVersion > 0 && $0.check.map(AgentChange.isValidCheck) != false },
                         "Invalid change review metadata")
+            for change in turn.changes {
+                guard let alternates = change.alternates else {
+                    try require(change.chosenAlternate == nil, "Invalid change alternates")
+                    continue
+                }
+                let expectedIDs = alternates.count == 2 ? ["A", "B"] : ["A", "B", "C"]
+                try require((2...3).contains(alternates.count) &&
+                            alternates.map(\.id) == expectedIDs &&
+                            change.chosenAlternate.map(expectedIDs.contains) == true &&
+                            alternates.allSatisfy { !$0.label.isEmpty && $0.check.map(AgentChange.isValidCheck) != false },
+                            "Invalid change alternates")
+                for alt in alternates {
+                    // Every version changes the project (#114 V2): an empty one would preview and keep as nothing.
+                    try require(!alt.patch.isEmpty && Set(alt.patch.map(\.path)).count == alt.patch.count &&
+                                alt.patch.allSatisfy(AgentPatchPath.isValid), "Invalid alternate checkpoint patch")
+                }
+            }
             try require(turn.request.context.allSatisfy { context in
                 (context.part ?? 1) > 0 && (context.line ?? 1) > 0 &&
                 context.itemId.map { !$0.isEmpty } != false &&

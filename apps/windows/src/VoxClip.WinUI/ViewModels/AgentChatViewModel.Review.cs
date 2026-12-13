@@ -48,8 +48,22 @@ internal sealed partial class AgentChatViewModel
 
     internal bool IsOpenReviewRow(ReviewRow row) => cursor == (row.Entry.Turn.Id, row.Change.Id);
     internal void OpenReviewRow(ReviewRow row) => OpenChangeCard(row.Entry, ChangeCardSource.Changes);
-    internal void KeepSafeReviewRows() => Edit("Keep safe changes", current => AgentTurns.KeepSafe(current));
-    internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
+    internal void KeepSafeReviewRows()
+    {
+        Edit("Keep safe changes", current => AgentTurns.KeepSafe(current));
+    }
+
+    internal void KeepReviewRow(ReviewRow row)
+    {
+        Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
+    }
+
+    internal void KeepAlternateRow(ReviewRow row, string alternateId)
+    {
+        Edit($"Keep version {alternateId}",
+            current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId),
+            afterEdit: (_, _) => Announced?.Invoke(this, new($"You kept version {alternateId} of {row.Change.Label}.", "chat.change.keep")));
+    }
 
     internal (string Time, string Marker) ReviewRowDetails(ReviewRow row)
     {
@@ -72,9 +86,12 @@ internal sealed partial class AgentChatViewModel
         var cut = row.Entry.CutSeconds(state);
         var marker = row.DisplayState switch
         {
+            AgentReviewState.Kept when row.Change.OtherVersionCount > 0 =>
+                row.Change.OtherVersionCount == 1 ? "1 other version" : $"{row.Change.OtherVersionCount} other versions",
             AgentReviewState.Kept => row.KeptLabel,
             AgentReviewState.Undone => "Undone",
             AgentReviewState.Revising => "Revising…",
+            _ when row.Change.HasAlternates => $"{row.Change.Alternates!.Count} versions",
             _ when row.Change.ReviewVersion > 1 => $"v{row.Change.ReviewVersion}",
             _ when row.Change.Patch.Any(patch => patch.Path.StartsWith("/motionCues", StringComparison.Ordinal)) => "Zoom",
             _ when row.Change.Patch.Any(patch => patch.Path.StartsWith("/music", StringComparison.Ordinal)) => "Music",
@@ -90,6 +107,8 @@ internal sealed partial class AgentChatViewModel
     private readonly Dictionary<string, string?> originalScopes = [];
     private Project? beforeSource;
     private Project? beforeProject;
+    private (bool Before, (string Turn, string Change)? Change, string? Alternate)? previewKey;
+    private (bool Before, (string Turn, string Change)? Change, string? Alternate) CurrentPreviewKey() => (ComparingBefore, changePreview, changePreviewAlternateId);
     internal bool ComparingBefore { get; private set; }
     internal bool Compact { get; private set; }
     internal AgentProposalChange[] ReviewChanges { get; private set; } = [];
@@ -106,14 +125,15 @@ internal sealed partial class AgentChatViewModel
         foreach (var id in pending) originalScopes.TryAdd(id, presentedProject is null ? next.Edits.ActiveClipId : presentedProject.Edits.ActiveClipId);
         ReviewChanges = AgentProposalChange.Pending(next).ToArray();
         beforeSource = beforeProject = null;
-        if (pending.Count == 0 && changeCard is null) { ComparingBefore = false; cursor = null; }
+        previewKey = null;
+        if (pending.Count == 0 && changeCard is null) { ComparingBefore = false; changePreviewAlternateId = null; cursor = null; }
     }
 
     private bool chatVisible = true;
 
     internal bool SetLayout(bool visible, bool compact, bool viewerVisible)
     {
-        var restorePreview = !viewerVisible && ComparingBefore;
+        var restorePreview = !viewerVisible && UsesTemporaryPreview;
         if (chatVisible == visible && Compact == (visible && compact) && !restorePreview) return false;
         chatVisible = visible;
         Compact = visible && compact;
@@ -148,20 +168,36 @@ internal sealed partial class AgentChatViewModel
         else if (Turns.LastOrDefault(row => row.Turn.IsPending) is { } row) Keep(row.Turn.Id);
     }
 
-    internal void UndoReviewed(AgentTurns.UndoPlan plan) => Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true));
+    internal void UndoReviewed(AgentTurns.UndoPlan plan)
+    {
+        Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true));
+    }
 
-    internal bool IsSelectedPreview(Project? loaded) => loaded is not null && (ComparingBefore
-        ? ReferenceEquals(loaded, beforeProject) && ReferenceEquals(project(), beforeSource)
+    internal bool IsSelectedPreview(Project? loaded) => loaded is not null && (UsesTemporaryPreview
+        ? ReferenceEquals(loaded, beforeProject) && ReferenceEquals(project(), beforeSource) && previewKey == CurrentPreviewKey()
         : ReferenceEquals(loaded, project()));
 
-    /// <summary>The viewer shows the After state: Before isn't chosen and the loaded project isn't a Before render still installed.</summary>
-    internal bool ShowsAfter(Project? loaded) => !ComparingBefore && loaded is not null && !ReferenceEquals(loaded, beforeProject);
+    /// <summary>The viewer shows the After state: no Before or alternate preview is chosen or still installed.</summary>
+    internal bool ShowsAfter(Project? loaded) => !UsesTemporaryPreview && loaded is not null && !ReferenceEquals(loaded, beforeProject);
 
     internal Project PreviewProject()
     {
         var current = project();
-        if (!ComparingBefore) return current;
-        if (ReferenceEquals(current, beforeSource) && beforeProject is not null) return beforeProject;
+        if (!UsesTemporaryPreview) return current;
+        var key = CurrentPreviewKey();
+        if (ReferenceEquals(current, beforeSource) && beforeProject is not null && previewKey == key) return beforeProject;
+        if (!ComparingBefore && changePreview is { } altChange && changePreviewAlternateId is { } altId)
+        {
+            var preview = AgentTurns.PreviewAlternate(current, altChange.Turn, altChange.Change, altId);
+            var altScope = preview.Edits.Clips.Any(clip => clip.Id == current.Edits.ActiveClipId)
+                ? current.Edits.ActiveClipId : preview.Edits.ActiveClipId;
+            preview = preview with { Edits = preview.Edits with { ActiveClipId = altScope } };
+            if (RenderCallerInputs.PlacementPlan(preview, altScope).Duration <= 0)
+                throw new InvalidOperationException("That version preview is empty.");
+            beforeSource = current;
+            previewKey = key;
+            return beforeProject = preview;
+        }
         var earlier = current;
         var pending = (current.AgentThread?.Turns ?? []).Where(turn => turn.IsPending).ToArray();
         if (changePreview is { } selected)
@@ -176,6 +212,7 @@ internal sealed partial class AgentChatViewModel
         earlier = earlier with { Edits = earlier.Edits with { ActiveClipId = scope } };
         if (RenderCallerInputs.PlacementPlan(earlier, scope).Duration <= 0) throw new InvalidOperationException("The earlier preview is empty.");
         beforeSource = current;
+        previewKey = key;
         return beforeProject = earlier;
     }
 

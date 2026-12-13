@@ -83,6 +83,11 @@ v10["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="mark", clipId="clip-main", seconds=0.3, shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25),
     recordingKey=v10_key, sourceSeconds=0.3)
 v10["agentThread"]["turns"][0]["changes"][0]["clipId"] = "clip-main"
+v10["agentThread"]["turns"][0]["changes"][0]["alternates"] = [
+    dict(id="A", label="Vox Bold", patch=deepcopy(v10["agentThread"]["turns"][0]["changes"][0]["patch"])),
+    dict(id="B", label="Vox Clean", patch=[dict(path="/captions/styleId", before="vox-highlight", after="vox-clean")]),
+]
+v10["agentThread"]["turns"][0]["changes"][0]["chosenAlternate"] = "A"
 v10["agentThread"]["turns"][0]["changes"][0]["decidedAt"] = "2026-10-25T09:16:00Z"
 v10["notes"] = [dict(id="note-mark", recordingKey=v10_key, seconds=0.3, text="Try the marked corner closer.", spoken=False,
                      createdAt="2026-10-25T09:14:00Z")]
@@ -92,12 +97,16 @@ del noncanonical["notes"]
 del noncanonical["media"]["footage"][0]["region"]
 del noncanonical["motionCues"][0]["region"]
 del noncanonical["agentThread"]["turns"][0]["changes"][0]["clipId"]
+del noncanonical["agentThread"]["turns"][0]["changes"][0]["alternates"]
+del noncanonical["agentThread"]["turns"][0]["changes"][0]["chosenAlternate"]
 del noncanonical["agentThread"]["turns"][0]["changes"][0]["decidedAt"]
 noncanonical["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="clip", clipId="clip-main", shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25), sourceSeconds=0.3)
 write(ROOT / "agent-chat/v10-noncanonical.json", noncanonical)
 v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/media/footage/0/region",
                   motionCueRegion="/motionCues/0/region", changeClip="/agentThread/turns/0/changes/0/clipId",
+                  changeAlternates="/agentThread/turns/0/changes/0/alternates",
+                  changeChosenAlternate="/agentThread/turns/0/changes/0/chosenAlternate",
                   changeDecided="/agentThread/turns/0/changes/0/decidedAt", notes="/notes")
 write(ROOT / "agent-chat/v10-cases.json", dict(
     project="agent-chat/v10-project.voxclip", version=10, previous=9, fields=v10_fields,
@@ -109,6 +118,7 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         ("a marked B-roll region", ["footageRegion"]),
         ("a marked zoom region", ["motionCueRegion"]),
         ("a change row's clip", ["changeClip"]),
+        ("a change row's alternates", ["changeAlternates", "changeChosenAlternate"]),
         ("a change row's decidedAt only", ["changeDecided"]),
         ("no v10 field", []),
     ]],
@@ -120,6 +130,19 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
                                   shape="/agentThread/turns/0/request/aim/shape"),
                       cases=[dict(name="a clip aim with a leftover source time", keep=["sourceSeconds"], writes=10),
                              dict(name="a clip aim with a leftover shape", keep=["shape"], writes=10)]),
+    # Malformed version sets at v10 (#114 S7): the schema and both readers refuse each one.
+    malformed=dict(project="agent-chat/v10-project.voxclip", cases=[
+        dict(name="versions without a chosen one", remove=["/agentThread/turns/0/changes/0/chosenAlternate"], set={}),
+        dict(name="a chosen version without versions", remove=["/agentThread/turns/0/changes/0/alternates"], set={}),
+        dict(name="a chosen version that is not in the set", remove=[],
+             set={"/agentThread/turns/0/changes/0/chosenAlternate": "C"}),
+        dict(name="versions out of order", remove=[],
+             set={"/agentThread/turns/0/changes/0/alternates/0/id": "B", "/agentThread/turns/0/changes/0/alternates/1/id": "A"}),
+        dict(name="a skipped version letter", remove=[], set={"/agentThread/turns/0/changes/0/alternates/1/id": "C"}),
+        # Every stored version changes the project (#114 V2): an empty one would preview and keep as nothing.
+        dict(name="an empty version", remove=[], set={"/agentThread/turns/0/changes/0/alternates/1/patch": []}),
+        dict(name="an empty chosen version", remove=[], set={"/agentThread/turns/0/changes/0/alternates/0/patch": []}),
+    ]),
 ))
 
 write(ROOT / "agent-chat/review-wire-cases.json", [
@@ -635,4 +658,344 @@ write(ROOT / "agent-chat/change-clip-versions.json", dict(
         dict(name="v8 refuses a previous label", schemaVersion=8, clipId=False, previousLabel=True, opens=False),
         dict(name="v11 is from a newer VoxClip", schemaVersion=11, clipId=True, previousLabel=True, opens=False, tooNew=True),
     ],
+))
+
+# Issue #114 ("Hear it both ways"): shared alternates validation vectors and agent-chat replays.
+alt_example = speech[0]["words"][0]
+alt_word_specs = [
+    # 0..5: Hook A (0.0..3.0)
+    ("We", 0.0, 0.4), ("got", 0.4, 0.8), ("two", 0.8, 1.2), ("clients", 1.2, 1.8), ("every", 1.8, 2.3), ("week.", 2.3, 3.0),
+    # 6..11: Body with two 1.5s pauses inside it (after word 7 and after word 9)
+    ("Every", 3.5, 4.0), ("um", 4.0, 4.5), ("call", 6.0, 6.5), ("started", 6.5, 7.0), ("with", 8.5, 9.0), ("questions.", 9.0, 9.6),
+    # 12..17: Hook B (10.5..13.5)
+    ("Nobody", 10.5, 11.0), ("tells", 11.0, 11.4), ("you", 11.4, 11.8), ("the", 11.8, 12.1), ("partner", 12.1, 12.7), ("sells.", 12.7, 13.5),
+    # 18..23: Hook C / Ending B (14.5..17.5)
+    ("Start", 14.5, 15.0), ("small", 15.0, 15.5), ("and", 15.5, 16.0), ("keep", 16.0, 16.5), ("it", 16.5, 17.0), ("simple.", 17.0, 17.5),
+]
+alt_words = [dict(alt_example, id=f"w{idx}", text=text, start=start, end=end)
+             for idx, (text, start, end) in enumerate(alt_word_specs, 1)]
+alt_project = project_from([dict(key="0014", duration=18, words=alt_words)])
+alt_project["schemaVersion"] = 6
+alt_project["edits"].update(
+    activeClipId="clip-main",
+    clips=[
+        dict(id="clip-main", kind="story", startWordId="w1", endWordId="w12", title="Client story",
+             origin="manual", aiResultId=None, aiClipIndex=None, selected=True,
+             parts=[dict(id="p1", startWordId="w1", endWordId="w3"), dict(id="p2", startWordId="w7", endWordId="w12")]),
+        dict(id="clip-other", startWordId="w13", endWordId="w18", title="Other clip",
+             origin="manual", aiResultId=None, aiClipIndex=None, selected=True),
+        dict(id="clip-loud", startWordId="w19", endWordId="w24", title="Third clip",
+             origin="manual", aiResultId=None, aiClipIndex=None, selected=True),
+    ],
+)
+alt_project_id = alt_project["id"]
+alt_project["music"] = [
+    dict(track, id="track-warm", clipId=None, title="Warm acoustic", gainDb=-20, ducking=True,
+         asset=dict(track["asset"], file=f"{alt_project_id}/music-warm.mp3")),
+    dict(track, id="track-pulse", clipId="clip-other", title="Upbeat pulse", gainDb=-20, ducking=True,
+         asset=dict(track["asset"], file=f"{alt_project_id}/music-pulse.mp3")),
+    dict(track, id="track-loud", clipId="clip-loud", title="Loud synth", gainDb=-4, ducking=True,
+         asset=dict(track["asset"], file=f"{alt_project_id}/music-loud.mp3")),
+]
+# A title on the third clip: an item edit that is not music (S1 mixed-track vector).
+alt_project["clipEffects"] = [dict(id="title-loud", clipId="clip-loud", kind="title", start=14.8, end=16.3,
+                                   text="Keep it simple", position="bottom")]
+alt_project = canonical_times(alt_project)
+
+hook_a = dict(clipId="clip-main", label="Hook", reason="Open with the client result.",
+              parts=[dict(startWord=0, endWord=5), dict(startWord=6, endWord=11)])
+hook_b = dict(clipId="clip-main", reason="Open with the partner twist.",
+              parts=[dict(startWord=12, endWord=17), dict(startWord=6, endWord=11)])
+# The clip's own parts: a version with nothing to play.
+hook_same = dict(clipId="clip-main", reason="Keep the opening.", parts=[dict(startWord=0, endWord=2), dict(startWord=6, endWord=11)])
+no_op = "Every alternate version must change the project."
+hook_c = dict(clipId="clip-main", reason="Open with the simple takeaway.",
+              parts=[dict(startWord=18, endWord=23), dict(startWord=6, endWord=11)])
+
+ending_a = dict(clipId="clip-main", label="Ending", reason="Close on the question beat.",
+                parts=[dict(startWord=0, endWord=2), dict(startWord=6, endWord=10)])
+ending_b = dict(clipId="clip-main", reason="Close on the simple takeaway.",
+                parts=[dict(startWord=0, endWord=2), dict(startWord=18, endWord=23)])
+
+pause_a = dict(clipId="clip-main", label="Pause", reason="Tighten the pause.",
+               pauseCuts=[dict(afterWord=7, reason="Shorten the pause after um.")])
+pause_b = dict(clipId="clip-main", label="Tighter pause without filler", reason="Drop um and the pause.",
+               pauseCuts=[dict(afterWord=7, reason="Shorten the pause after um.")],
+               cuts=[dict(startWord=7, endWord=7, kind="filler", reason="Remove hesitation.")])
+
+# A Revise turn's stale check (#114 T4): what the model is told when its aimed row was decided while the turn ran.
+stale_revision = "stale: the aimed change was kept or undone while this turn ran. Nothing changed."
+hook_versions_replies = [step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)]
+takeaway_revision_replies = [step("Opened on the simple takeaway.",
+                                  call("propose_timeline", clipId="clip-main", label="Hook", reason="Open on the takeaway.",
+                                       parts=[dict(startWord=18, endWord=23), dict(startWord=6, endWord=11)]), done=True)]
+
+music_a = dict(clipId="clip-main", label="Music", reason="Warm acoustic bed.",
+               music=dict(trackId="track-warm", duckDb=-12))
+music_b = dict(clipId="clip-main", reason="Upbeat pulse bed.",
+               music=dict(trackId="track-pulse", duckDb=-12))
+
+join_a = dict(clipId="clip-main", label="Join", reason="Smooth dissolve between moments.",
+              parts=[dict(startWord=0, endWord=2), dict(startWord=6, endWord=11, transition="dissolve", transitionSeconds=0.4)])
+join_b = dict(clipId="clip-main", reason="Lead audio with a J-cut.",
+              parts=[dict(startWord=0, endWord=2), dict(startWord=6, endWord=11, audioOffsetSeconds=-0.2)])
+
+free_only = "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version."
+# Paid versions are #129: a version that needs a purchase (a voice rewrite, or a bed that must be made) is refused.
+voice_a = dict(clipId="clip-main", label="Hook voice", reason="Punchier spoken hook.",
+               rewrites=[dict(startWord=0, endWord=2, text="Two clients weekly", reason="Shorter phrasing.")])
+voice_b = dict(clipId="clip-main", reason="Direct spoken hook.",
+               rewrites=[dict(startWord=0, endWord=2, text="One call changed everything", reason="Direct hook.")])
+bed_b = dict(clipId="clip-main", reason="New soft piano bed.", music=dict(brief="Soft piano bed", duckDb=-12))
+
+write(ROOT / "agent-chat/alternates-cases.json", dict(
+    project=alt_project,
+    cases=[
+        dict(name="two hook versions", valid=True, count=2, labels=["We got two clients every week.", "Nobody tells you the partner sells."],
+             args=dict(hook_a, alternates=[hook_b])),
+        dict(name="three hook versions", valid=True, count=3,
+             labels=["We got two clients every week.", "Nobody tells you the partner sells.", "Start small and keep it simple."],
+             args=dict(hook_a, alternates=[hook_b, hook_c])),
+        dict(name="two ending versions", valid=True, count=2,
+             labels=["Every um call started with", "Start small and keep it simple."],
+             args=dict(ending_a, alternates=[ending_b])),
+        dict(name="two pause lengths", valid=True, count=2,
+             labels=["Tighten the pause.", "Tighter pause without filler"],
+             args=dict(pause_a, alternates=[pause_b])),
+        dict(name="two music beds", valid=True, count=2,
+             labels=["Warm acoustic", "Upbeat pulse"],
+             args=dict(music_a, alternates=[music_b])),
+        dict(name="two joins", valid=True, count=2,
+             labels=["Dissolve 0.4 s", "J-cut −0.2 s"],
+             args=dict(join_a, alternates=[join_b])),
+        dict(name="paid voice versions", valid=False, refusal=free_only,
+             args=dict(voice_a, alternates=[voice_b])),
+        dict(name="a generated bed version", valid=False, refusal=free_only,
+             args=dict(clipId="clip-main", label="Music", reason="Loud synth bed.", music=dict(trackId="track-loud", duckDb=-12),
+                       alternates=[bed_b])),
+        dict(name="empty alternates", valid=False,
+             args=dict(hook_a, alternates=[])),
+        # A version that keeps the clip as it is changes nothing, whichever slot holds it (#114 V4).
+        dict(name="a version that changes nothing as B", valid=False, refusal=no_op,
+             args=dict(hook_a, alternates=[hook_same])),
+        dict(name="a version that changes nothing as A", valid=False, refusal=no_op,
+             args=dict(hook_same, label="Hook", alternates=[hook_b])),
+        dict(name="a version that changes nothing as C", valid=False, refusal=no_op,
+             args=dict(hook_a, alternates=[hook_b, hook_same])),
+        dict(name="more than three versions", valid=False,
+             args=dict(hook_a, alternates=[hook_b, hook_c,
+                  dict(clipId="clip-main", reason="Fourth hook.", parts=[dict(startWord=0, endWord=4), dict(startWord=6, endWord=11)])])),
+        dict(name="duplicate hook versions", valid=False,
+             args=dict(hook_a, alternates=[dict(clipId="clip-main", reason="Same opening.", parts=[dict(startWord=0, endWord=5), dict(startWord=6, endWord=11)])])),
+        dict(name="duplicate music beds", valid=False,
+             args=dict(music_a, alternates=[dict(clipId="clip-main", reason="Same track.", music=dict(trackId="track-warm", duckDb=-12))])),
+        dict(name="mixed slots hook and ending", valid=False,
+             args=dict(hook_a, alternates=[ending_b])),
+        dict(name="mixed slots two pauses", valid=False,
+             args=dict(pause_a, alternates=[dict(clipId="clip-main", reason="Different pause.", pauseCuts=[dict(afterWord=9, reason="Later pause.")])])),
+        dict(name="mixed kinds hook and music", valid=False,
+             args=dict(hook_a, alternates=[music_b])),
+        dict(name="two music levels on one track", valid=True, count=2,
+             labels=["Loud synth", "Duck the synth deeper."],
+             args=dict(clipId="clip-loud", label="Music", reason="Lower the synth.",
+                       edits=[dict(op="setTrackGain", track="track-loud", db=-12)],
+                       alternates=[dict(clipId="clip-loud", label="Duck the synth deeper.", reason="Duck the synth deeper.",
+                                        edits=[dict(op="setDuck", track="track-loud", db=-18)])])),
+        dict(name="mixed music tracks", valid=False,
+             args=dict(clipId="clip-loud", label="Music", reason="Lower the synth.",
+                       edits=[dict(op="setTrackGain", track="track-loud", db=-12)],
+                       alternates=[dict(clipId="clip-loud", reason="Fade the title in.",
+                                        edits=[dict(op="fade", item="effect:title-loud", edge="in", seconds=0.5)])])),
+        dict(name="music version touching another track", valid=False,
+             args=dict(clipId="clip-loud", label="Music", reason="Lower the synth.",
+                       edits=[dict(op="setTrackGain", track="track-loud", db=-12)],
+                       alternates=[dict(clipId="clip-loud", reason="Lower the synth and fade the title.",
+                                        edits=[dict(op="setTrackGain", track="track-loud", db=-10),
+                                               dict(op="fade", item="effect:title-loud", edge="in", seconds=0.5)])])),
+        dict(name="mixed targets", valid=False,
+             args=dict(music_a, alternates=[dict(clipId="clip-other", reason="Music on other clip.", music=dict(trackId="track-pulse", duckDb=-12))])),
+        dict(name="mechanical fix caption style", valid=False,
+             args=dict(clipId="clip-main", label="Captions", reason="Bold captions.", captionStyle="vox-bold",
+                       alternates=[dict(clipId="clip-main", reason="Clean captions.", captionStyle="vox-clean")])),
+        dict(name="invalid alternate word index", valid=False,
+             args=dict(hook_a, alternates=[dict(clipId="clip-main", reason="Bad range.", parts=[dict(startWord=0, endWord=99), dict(startWord=6, endWord=11)])])),
+        dict(name="nested alternates", valid=False,
+             args=dict(hook_a, alternates=[dict(hook_b, alternates=[hook_c])])),
+    ],
+))
+
+write(replays / "alternates.json", dict(
+    project=alt_project,
+    proposeHooks=dict(
+        request="Give me two ways to open this clip.",
+        replies=[step("I put two hooks on the card so you can hear them both ways.",
+                      call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)],
+        expectedLabels=["We got two clients every week.", "Nobody tells you the partner sells."],
+        hookBStartWordId="w13",
+        hookBEndWordId="w18",
+        originalStartWordId="w1",
+        originalEndWordId="w3",
+    ),
+    claudePicksFirst=dict(
+        request="Open on the strongest hook.",
+        replies=[step("I opened on the client result and kept two other hooks under Done.",
+                      call("propose_timeline", **dict(hook_a, alternates=[hook_b, hook_c])), done=True)],
+        chosen="A",
+        otherCount=2,
+        switchTo="B",
+        switchedStartWordId="w13",
+    ),
+    claudeSkipsFlaggedMusic=dict(
+        request="Add background music.",
+        replies=[step("I added the acoustic bed that sits cleanly under your voice.",
+                      call("propose_timeline",
+                           clipId="clip-main", label="Music", reason="Loud synth bed.",
+                           music=dict(trackId="track-loud", duckDb=-12),
+                           alternates=[dict(clipId="clip-main", reason="Warm acoustic bed.",
+                                            music=dict(trackId="track-warm", duckDb=-12))]), done=True)],
+        chosen="B",
+        expectedTrackId="track-warm",
+    ),
+    # A bed that must be made is one priced change (never a version), quoted on the story clip's rendered parts
+    # (7.67 s of w1-w3 and w7-w12, so 8 s of music), not on its whole word span.
+    musicBedQuote=dict(
+        request="Make a new soft piano bed for this clip.",
+        replies=[step("A new bed is quoted on the card.", call("propose_timeline", **dict(bed_b, label="Music")), done=True)],
+        expectedQuoteUSD="0.02",
+    ),
+    claudeSkipsCheckedHook=dict(
+        request="Pick the opening hook.",
+        replies=[step("I went with the clean partner hook.",
+                      call("propose_timeline",
+                           clipId="clip-main", label="Hook", reason="Open with the client result.",
+                           parts=[dict(startWord=0, endWord=5, check="Check whether the opening feels abrupt."), dict(startWord=6, endWord=11)],
+                           alternates=[hook_b]), done=True)],
+        chosen="B",
+        expectedStartWordId="w13",
+    ),
+    reviseReplacesSet=dict(
+        initialRequest="Give me two hooks.",
+        initialReplies=[step("Two hooks ready.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)],
+        reviseRequest="Use the simple takeaway instead.",
+        reviseReplies=[step("Updated the hook to the simple takeaway.",
+                            call("propose_timeline", clipId="clip-main", label="Simple hook", reason="Open on the takeaway.",
+                                 parts=[dict(startWord=18, endWord=23), dict(startWord=6, endWord=11)]), done=True)],
+        expectedStartWordId="w19",
+        expectedVersion=2,
+        expectedPreviousLabel="Hook",
+    ),
+    # A revision made only of offers is refused, and the applied cut row stays as it was (#129 has paid versions).
+    reviseIntoPaidVersions=dict(
+        initialRequest="Drop the filler.",
+        initialReplies=[step("Cut the um.", call("propose_timeline", clipId="clip-main", label="Filler", reason="Drop um.",
+                                                 cuts=[dict(startWord=7, endWord=7, kind="filler", reason="Drop um.")]), done=True)],
+        reviseRequest="Try two spoken rewrites instead.",
+        reviseReplies=[step("Two voice options for the opening line.",
+                            call("propose_timeline", **dict(voice_a, alternates=[voice_b])), done=True)],
+        expectedCutWordIds=["w8"],
+        expectedRefusal=free_only,
+    ),
+    # S8: a purchase that settles after its offer was declined keeps its receipt, matched by the offer's ID.
+    lateReceiptOnDeclinedOffer=dict(
+        request="Rewrite the opening line.",
+        replies=[step("A voice option is quoted on the card.", call("propose_timeline", **voice_b), done=True)],
+        receipt=dict(assetId="take-b", usd="0.04"),
+        expectedSpentUSD="0.04",
+    ),
+    # T4: a Revise turn's aimed row must still be as it was when the turn took aim. The apps block Keep while the turn can
+    # still publish, so only a race gets here: the revision is refused as stale and the kept row stays.
+    reviseAfterKeep=dict(
+        initialRequest="Give me two ways to open this clip.",
+        initialReplies=hook_versions_replies,
+        reviseRequest="Open on the simple takeaway instead.",
+        reviseReplies=takeaway_revision_replies,
+        keep="A",
+        expectedStartWordId="w1",
+        expectedRefusal=stale_revision,
+        # V1, #114 round 8: the revision ends on a question; its turn is finished, keeping its transcript.
+        reviseQuestion=dict(step("Should it open on the takeaway or the result?", done=False),
+                            question=dict(text="Open on the takeaway or the result?", answers=["Takeaway", "Result"])),
+    ),
+    # V3: a steer's row is recorded when the steer is accepted. If the row is kept before the steer goes out (the apps block
+    # Keep while the turn can still publish, so only a race gets here), the steered revision is refused as stale and the kept
+    # row stays.
+    steerAfterKeep=dict(
+        initialRequest="Give me two ways to open this clip.",
+        initialReplies=[step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)],
+        musicRequest="Add a warm music bed.",
+        musicReplies=[step("Added a warm music bed.", call("propose_timeline", **music_a), done=True)],
+        reviseRequest="Open on the simple takeaway instead.",
+        reviseReplies=[step("Looking at the opening.", done=False),
+                       step("Switched to the upbeat bed.", call("propose_timeline", **dict(music_b, label="Music")), done=True)],
+        steerRequest="Use the upbeat bed instead.",
+        expectedRefusal=stale_revision,
+    ),
+    # X1: a turn whose preflight fails, or that is stopped, drops its accepted steers that never went out and quotes them.
+    # They never reach a later turn.
+    steerNotSent=dict(
+        initialRequest="Give me two ways to open this clip.",
+        initialReplies=hook_versions_replies,
+        musicRequest="Add a warm music bed.",
+        musicReplies=[step("Added a warm music bed.", call("propose_timeline", **music_a), done=True)],
+        reviseRequest="Open on the simple takeaway instead.",
+        reviseQuestion=dict(step("Should it open on the takeaway or the result?", done=False),
+                            question=dict(text="Open on the takeaway or the result?", answers=["Takeaway", "Result"])),
+        steerRequest="Use the upbeat bed instead.",
+        expectedNotice="Not sent: “Use the upbeat bed instead.”",
+        nextRequest="Tighten the ending.",
+        nextReplies=[step("The ending is already tight.", done=True)],
+    ),
+    # An answer is always a new request (#114 round 8). A question ends its turn, and a steer typed while it ran goes back to
+    # the composer, quoted. The answer goes out as an ordinary request built from the project as it is then (here after a
+    # cut), carrying the question; nothing restarts and nothing else is dropped.
+    answerAfterChange=dict(
+        request="Give me two ways to open this clip.",
+        question=dict(step("Should it open on the takeaway or the result?", done=False),
+                      question=dict(text="Open on the takeaway or the result?", answers=["Takeaway", "Result"])),
+        steerRequest="Use the upbeat bed instead.",
+        answer="Takeaway",
+        cutWordId="w3",
+        answerReplies=[step("Opening on the takeaway.", done=True)],
+        expectedNotice="Not sent: “Use the upbeat bed instead.”",
+        answerMessage="You asked: “Open on the takeaway or the result?” My answer: Takeaway",
+    ),
+    # A turn proposes two versions, then ends on a question (#114). Its rows wait for review as usual; the answer is a new
+    # request (round 8). Auditioning stays free.
+    parkedVersions=dict(
+        request="Give me two ways to open this clip.",
+        replies=[dict(step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=False),
+                      question=dict(text="Add music under the clip?", answers=["Yes", "No"])),
+                 step("No music, then. Both hooks are on the card.", done=True)],
+        answer="No",
+        hookBStartWordId="w13",
+    ),
+    # S5: a Claude-mode revision keeps only the revised row; the flagged row still needs the creator.
+    claudeReviseKeepsOneRow=dict(
+        initialRequest="Open on the result and drop the filler.",
+        initialReplies=[step("Opened on the client result and cut the filler for you to hear.",
+                             call("propose_timeline", clipId="clip-main", reason="Open with the client result.",
+                                  parts=[dict(startWord=0, endWord=5), dict(startWord=6, endWord=11)],
+                                  cuts=[dict(startWord=7, endWord=7, kind="filler", reason="Drop um.",
+                                             check="Listen to the join after Every.")]), done=True)],
+        reviseRequest="Give me two hooks for this.",
+        reviseReplies=[step("I kept the client result and left the partner twist under Done.",
+                            call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)],
+        expectedVersions=2,
+    ),
+    # S2: every stored version of a revision passes the revision item rule (original items plus the exact inverse).
+    reviseVersionsStayOnChange=dict(
+        initialRequest="Trim the first two words of the other clip.",
+        initialReplies=[step("Trimmed the first two words.",
+                             call("propose_timeline", clipId="clip-other", label="Trim", reason="Drop the first two words.",
+                                  cuts=[dict(startWord=12, endWord=13, kind="falseStart", reason="Start on you.")]), done=True)],
+        reviseRequest="Give me two ways to trim it.",
+        reviseReplies=[step("Two trims are on the card.",
+                            call("propose_timeline", clipId="clip-other", label="Trim", reason="Drop the first word.",
+                                 cuts=[dict(startWord=12, endWord=12, kind="falseStart", reason="Start on tells.")],
+                                 alternates=[dict(clipId="clip-other", reason="Drop the first four words.",
+                                                  cuts=[dict(startWord=12, endWord=15, kind="falseStart", reason="Start on partner.")])]),
+                            done=True)],
+        expectedCutWordIds=["w13", "w14"],
+        expectedRefusal="Outside what the creator pointed at (this change). Change only inside it, or ask.",
+    ),
 ))

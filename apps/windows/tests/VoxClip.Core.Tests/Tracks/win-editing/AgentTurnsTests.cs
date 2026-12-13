@@ -152,6 +152,19 @@ public sealed class AgentTurnsTests
         Assert.Contains(undone.AgentThread!.Turns[0].Events, item => item.Kind == AgentEventKind.Hand && item.UndoName == "Hand style");
     }
 
+    /// <summary>#114 round 7: a restored snapshot or a loaded file never brings back a live turn. A running turn is stopped
+    /// unless a session still runs it.</summary>
+    [Fact]
+    public void ARestoredSnapshotKeepsOnlyTheLiveTurnRunning()
+    {
+        var project = Record("t2", [], Record("t1", [], Basis()));
+        var thread = project.AgentThread!;
+        var running = project with { AgentThread = thread with { Turns = [.. thread.Turns.Select(turn => turn with { State = AgentTurnState.Running })] } };
+        Assert.Equal([AgentTurnState.Stopped, AgentTurnState.Running],
+            AgentTurns.RecoveringAfterRelaunch(running, "t2").AgentThread!.Turns.Select(turn => turn.State));
+        Assert.All(AgentTurns.RecoveringAfterRelaunch(running).AgentThread!.Turns, turn => Assert.Equal(AgentTurnState.Stopped, turn.State));
+    }
+
     private static AgentTurn Turn(string id, IReadOnlyList<AgentChange> changes) => new(id, AgentTurnKind.Agent, At,
         new("Edit this", []), "claude-code", "default", "Changed the edit", [], AgentTurnState.Pending, changes, [], []);
 

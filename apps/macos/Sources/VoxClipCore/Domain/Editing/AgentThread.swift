@@ -151,6 +151,16 @@ public struct AgentTurn: Codable, Sendable, Equatable {
 public struct AgentChange: Codable, Sendable, Equatable {
     public enum State: String, Codable, Sendable { case applied, undone }
     public enum Review: String, Codable, Sendable { case needsYou, applied, kept, undone, revising }
+    public struct Alternate: Codable, Sendable, Equatable {
+        public var id: String
+        public var label: String
+        public var patch: [AgentPatch]
+        public var check: String?
+
+        public init(id: String, label: String, patch: [AgentPatch], check: String? = nil) {
+            self.id = id; self.label = label; self.patch = patch; self.check = check
+        }
+    }
     public var id: String
     public var label: String
     public var undoName: String
@@ -161,17 +171,22 @@ public struct AgentChange: Codable, Sendable, Equatable {
     public var version: Int?
     public var previousLabel: String?
     public var clipId: String? = nil
+    public var alternates: [Alternate]? = nil
+    public var chosenAlternate: String? = nil
     /// When the creator last kept or undid this change. Claude mode's automatic keeps leave it empty: they aren't the
     /// creator's decisions (#113).
     public var decidedAt: Date?
     public var reviewVersion: Int { version ?? 1 }
+    public var hasAlternates: Bool { (alternates?.count ?? 0) > 1 }
+    public var otherVersionCount: Int { max(0, (alternates?.count ?? 0) - 1) }
 
     public init(id: String, label: String, undoName: String, state: State = .applied, patch: [AgentPatch],
                 check: String? = nil, review: Review? = nil, version: Int? = nil, previousLabel: String? = nil,
-                decidedAt: Date? = nil) {
+                alternates: [Alternate]? = nil, chosenAlternate: String? = nil, decidedAt: Date? = nil) {
         self.id = id; self.label = label; self.undoName = undoName; self.state = state; self.patch = patch
         self.check = check; self.review = review; self.version = version
-        self.previousLabel = previousLabel; self.decidedAt = decidedAt
+        self.previousLabel = previousLabel; self.alternates = alternates; self.chosenAlternate = chosenAlternate
+        self.decidedAt = decidedAt
     }
 
     static func isValidCheck(_ reason: String) -> Bool {

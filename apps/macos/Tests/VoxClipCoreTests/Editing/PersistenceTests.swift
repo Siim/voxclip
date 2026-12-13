@@ -294,6 +294,36 @@ private actor SettingsDebounceClock {
         #expect(throws: VoxClipError.projectTooNew) { try ProjectMigrations.checkVersion(raw, maximumSupportedVersion: vectors.previous) }
     }
 
+    /// Malformed v10 version sets (#114 S7): both readers refuse each one, as the project schema does.
+    @Test func malformedV10VersionSetsAreRefused() throws {
+        func editing(_ value: Any, _ keys: ArraySlice<String>, _ newValue: Any?) -> Any {
+            guard let key = keys.first else { return newValue ?? value }
+            if var array = value as? [Any], let index = Int(key) {
+                if keys.count == 1, newValue == nil { array.remove(at: index) } else { array[index] = editing(array[index], keys.dropFirst(), newValue) }
+                return array
+            }
+            guard var object = value as? [String: Any] else { return value }
+            if keys.count == 1 { object[key] = newValue } else if let child = object[key] { object[key] = editing(child, keys.dropFirst(), newValue) }
+            return object
+        }
+        let vectors = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/agent-chat/v10-cases.json")) as? [String: Any])
+        let malformed = try #require(vectors["malformed"] as? [String: Any])
+        let golden = try FixtureLoader.data("fixtures/\(try #require(malformed["project"] as? String))")
+        let cases = try #require(malformed["cases"] as? [[String: Any]])
+        #expect(!cases.isEmpty)
+        for vector in cases {
+            var document: Any = try #require(JSONSerialization.jsonObject(with: golden) as? [String: Any])
+            for pointer in vector["remove"] as? [String] ?? [] {
+                document = editing(document, pointer.split(separator: "/").map(String.init)[...], nil)
+            }
+            for (pointer, value) in vector["set"] as? [String: Any] ?? [:] {
+                document = editing(document, pointer.split(separator: "/").map(String.init)[...], value)
+            }
+            let data = try JSONSerialization.data(withJSONObject: document)
+            #expect(throws: (any Error).self, "\(vector["name"] ?? "")") { try ProjectJSON.decode(data) }
+        }
+    }
+
     struct WriterVersionCase: Decodable, Sendable {
         let runtime: String?
         let writer: String

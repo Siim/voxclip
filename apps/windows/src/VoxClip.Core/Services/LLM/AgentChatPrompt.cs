@@ -23,7 +23,7 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 11 || String(prompt["system"]) is not { } system || String(prompt["mark"]) is not { } mark ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 12 || String(prompt["system"]) is not { } system || String(prompt["mark"]) is not { } mark ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
@@ -89,8 +89,9 @@ internal sealed class AgentChatPrompt
         }
         try { kit?.Validate(); }
         catch (Exception error) when (error is StyleKitException or VoxClipException) { kit = null; }
-        // The skill recipe travels here as data, like the style kit, never as prompt prose (ADR-R57).
-        return JsonSerializer.SerializeToNode(message with { Aim = null, StyleKit = kit }, AgentChatJsonContext.Default.AgentRequest)!;
+        // The skill recipe travels here as data, like the style kit, never as prompt prose (ADR-R57). The aim is in its own
+        // section; a message carries one only when a steer moved the run's aim off the message's own mark (#114 J3).
+        return JsonSerializer.SerializeToNode(message with { StyleKit = kit }, AgentChatJsonContext.Default.AgentRequest)!;
     }
 
     private void AppendReviewGuidance(List<string> blocks, AgentReviewLevel reviewLevel, bool claude)
@@ -104,6 +105,17 @@ internal sealed class AgentChatPrompt
     internal static string? String(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
     internal static string Text(JsonNode? node) => node?.ToJsonString(LlmRuntime.CompactJson) ?? "null";
     internal static LlmException Invalid(string detail) => LlmErrors.Create(LlmErrorKind.InvalidOutput, "", feature: LlmFeature.AgentChat, detail: detail);
+
+    /// <summary>The summary a turn that ends with a question keeps: what it said, then the question unless it said it,
+    /// trimmed to the 600 characters a summary holds so the question stays whole (#114 V1).</summary>
+    internal static string QuestionSummary(string say, string question)
+    {
+        var said = say.Trim();
+        var asked = question.Trim();
+        if (said.Length == 0 || said.Contains(asked, StringComparison.Ordinal)) return said.Length == 0 ? asked : said;
+        var room = 600 - asked.EnumerateRunes().Count() - 1;
+        return room <= 0 ? asked : $"{string.Concat(said.EnumerateRunes().Take(room))} {asked}";
+    }
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

@@ -4,9 +4,161 @@ import SwiftUI
 import Testing
 @testable import VoxClipCore
 @testable import VoxClip
+import VoxClipTestSupport
 
 @Suite("Export job", .serialized, .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR"), .offlineFixtures)
 @MainActor struct ExportJobTests {
+    /// #114 I5: Keep All and Export keeps the pending turns, a chat decision, so the chat's request notice from before it goes.
+    @Test func keepAllAndExportRetiresTheChatsRequestNotice() async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: 1)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        editor.agentChat.pictureUnavailable(.clip(nil))
+        #expect(editor.agentChat.notice == AgentChatViewModel.pictureUnavailableNotice)
+        editor.presentExport(clipIDs: [], folder: folder)
+        editor.activateExportEntry()
+        await editor.exportTask?.value
+        #expect(editor.pendingExportLine == nil)
+        #expect(editor.agentChat.notice == nil)
+    }
+
+    /// #114 L1: keeping the pending turns is the chat's decision, so File › Keep All and Export waits while a turn can
+    /// publish. During the next request's check and while it runs, it keeps nothing, renders nothing and says why; once the
+    /// turn ends it works.
+    @Test func keepAllAndExportWaitsForTheChatTurn() async throws {
+        let (checking, checkStarted) = AsyncStream<Void>.makeStream()
+        let (checked, finishCheck) = AsyncStream<Void>.makeStream()
+        let (running, runStarted) = AsyncStream<Void>.makeStream()
+        let (ran, finishRun) = AsyncStream<Void>.makeStream()
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+        }
+        let checks = Count()
+        let done: JSONValue = .object(["say": .string("Read it."), "done": .bool(true), "calls": .array([])])
+        let connector = ScriptedConnector(script: [{ _, model in
+            runStarted.yield(())
+            for await _ in ran { break }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }], availability: {
+            guard checks.next() == 1 else { return .ready }
+            checkStarted.yield(())
+            for await _ in checked { break }
+            return .ready
+        })
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: 1, connector: connector)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func waits() async {
+            #expect(editor.exportEntryBlockers.first?.reason == "Stop the running turn to export.")
+            editor.presentExport(clipIDs: [], folder: folder)
+            editor.activateExportEntry()
+            await editor.exportTask?.value
+            #expect(editor.pendingExportLine != nil)
+            #expect(await exporter.jobs.isEmpty)
+        }
+        let sending = Task { await editor.agentChat.send("Read the clips") }
+        for await _ in checking { break }
+        await waits()
+        finishCheck.yield(())
+        finishCheck.finish()
+        for await _ in running { break }
+        await waits()
+        finishRun.yield(())
+        finishRun.finish()
+        await sending.value
+        #expect(editor.exportEntryBlockers.isEmpty)
+        editor.activateExportEntry()
+        await editor.exportTask?.value
+        #expect(editor.pendingExportLine == nil)
+        #expect(await !exporter.jobs.isEmpty)
+    }
+
+    /// #114 RM1: Make it postable's Export would keep the pending turn, so while a chat turn runs it is disabled with the
+    /// reason, and a click copies nothing and renders nothing. Once the turn ends it exports, then copies the post text.
+    @Test func makeItPostableExportWaitsForTheChatTurn() async throws {
+        let (connector, running, finishRun) = heldTurn()
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: 1, connector: connector)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var fixture = editor.project
+        fixture.export.folder = folder.path
+        editor.replace(fixture, name: "Fixture export settings")
+        let run = MakeItRun(clipID: "five-1", cap: 2)
+        run.phase = .ready
+        run.postText = "Post for clip one"
+        editor.makeIt.insert(run)
+        editor.makeIt.style = MakeItStyle(shapes: [.portrait])
+        var copied: [String] = []
+        editor.pasteboardOverride = { copied.append($0) }
+        #expect(editor.canMakeItExport(run))
+        let sending = Task { await editor.agentChat.send("Read the clips") }
+        for await _ in running { break }
+        #expect(!editor.canMakeItExport(run))
+        #expect(editor.makeItExportUnavailable(run) == "Stop the running turn to export.")
+        editor.makeItExport(run)
+        await editor.exportTask?.value
+        #expect(copied.isEmpty, "nothing is copied for an export that didn't start")
+        #expect(editor.pendingExportLine != nil)
+        #expect(await exporter.jobs.isEmpty)
+        finishRun.yield(())
+        finishRun.finish()
+        await sending.value
+        #expect(editor.canMakeItExport(run) && editor.makeItExportUnavailable(run) == nil)
+        editor.makeItExport(run)
+        #expect(copied.count == 1)
+        await editor.exportTask?.value
+        #expect(editor.pendingExportLine == nil)
+        #expect(await !exporter.jobs.isEmpty)
+    }
+
+    /// #114 RM4: the export review's Centre captions and re-export would keep the pending turn, so while a chat turn runs
+    /// it isn't offered, and one shown before does nothing: the captions never move without their export. Captions in the
+    /// band are what it fixes, so that blocker alone doesn't hold it back.
+    @Test func centreCaptionsWaitsForTheChatTurn() async throws {
+        let (connector, running, finishRun) = heldTurn()
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: 1, connector: connector)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        editor.app.styles = try CaptionStyleLibrary(shared: SharedResources.locate()).styles
+        let low = CaptionPosition(x: 0.5, y: 0.98)
+        var fixture = editor.project
+        fixture.captions = .init(styleId: "vox-highlight", positionByAspect: ["9:16": low])
+        editor.replace(fixture, name: "Fixture captions")
+        let review = ClipExportReview(url: folder.appendingPathComponent("five-1.mp4"), aspect: .portrait, report: nil, captionPosition: low)
+        #expect(editor.exportBlockers([.clip("five-1")], aspects: [.portrait]).map(\.rule) == ["caption_band"])
+        let shownBefore = try #require(editor.exportCaptionFix(review, clipID: "five-1"))
+        let sending = Task { await editor.agentChat.send("Read the clips") }
+        for await _ in running { break }
+        #expect(editor.exportCaptionFix(review, clipID: "five-1") == nil)
+        shownBefore()
+        #expect(editor.project.captions.positionByAspect["9:16"] == low, "the captions stay without their export")
+        #expect(!editor.exporting)
+        #expect(await exporter.jobs.isEmpty)
+        finishRun.yield(())
+        finishRun.finish()
+        await sending.value
+        let fix = try #require(editor.exportCaptionFix(review, clipID: "five-1"))
+        fix()
+        #expect(editor.project.captions.positionByAspect["9:16"] == CaptionPosition(x: 0.5, y: 0.5))
+        await editor.exportTask?.value
+        #expect(editor.pendingExportLine == nil)
+        #expect(await !exporter.jobs.isEmpty)
+    }
+
     @Test(arguments: [0, 2])
     func toolbarExportsBothShapesOnlyForPendingTurns(count: Int) async throws {
         let exporter = RegressionExporter()
@@ -452,9 +604,27 @@ import Testing
         let end = try #require(model.range(of: "func apply(", range: relink.upperBound..<model.endIndex))
         #expect(!model[relink.lowerBound..<end.lowerBound].contains("NSAlert"))
     }
-    private func shell(exporter: RegressionExporter, pending: Int = 0) async throws -> WorkspaceShell {
+    /// A connector whose one chat request runs until the test finishes it.
+    private func heldTurn() -> (ScriptedConnector, AsyncStream<Void>, AsyncStream<Void>.Continuation) {
+        let (running, runStarted) = AsyncStream<Void>.makeStream()
+        let (ran, finishRun) = AsyncStream<Void>.makeStream()
+        let done: JSONValue = .object(["say": .string("Read it."), "done": .bool(true), "calls": .array([])])
+        let connector = ScriptedConnector(script: [{ _, model in
+            runStarted.yield(())
+            for await _ in ran { break }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }])
+        return (connector, running, finishRun)
+    }
+    private func shell(exporter: RegressionExporter, pending: Int = 0, connector: ScriptedConnector? = nil) async throws -> WorkspaceShell {
         _ = NSApplication.shared
-        let shell = WorkspaceShell(app: AppModel(settingsStore: RegressionSettingsStore()))
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        if let connector {
+            app.providerKeyStoreOverride = ChatTestKeys()
+            app.connectorOverride = { _ in connector }
+            app.set("llm.connector", .string(connector.id.rawValue))
+        }
+        let shell = WorkspaceShell(app: app)
         var fixture = try project()
         if pending > 0 {
             fixture.export.aspect = .landscape

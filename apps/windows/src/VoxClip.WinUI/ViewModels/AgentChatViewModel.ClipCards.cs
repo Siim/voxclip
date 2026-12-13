@@ -55,22 +55,25 @@ internal sealed partial class AgentChatViewModel
             var meta = $"{EditorViewModel.Duration(duration)} · {aspect} · {parts} · {state}";
             var spoken = $"Clip {number}, {clipTitle}, {EditorViewModel.Duration(duration)}, {aspect}, {parts}, {state}, {verdict}";
             return new AgentChatClipCard(clip.Id, title, meta, verdict, outline, spoken, null,
-                editor is null ? edit : editor.WorkspaceClipKeepReason(clip), edit, editor?.RecordingRenderReason(clip.Id) ?? PlaybackReason());
+                editor is null ? edit : editor.ChatDecisionReason(clip.Id, fromChatCard: true) ?? editor.WorkspaceClipKeepReason(clip), edit,
+                editor?.RecordingRenderReason(clip.Id) ?? PlaybackReason());
         }).ToArray();
     }
 
     private AgentChatClipCard? LiveClipCard(string id) => Turns.SelectMany(row => row.ClipCards).FirstOrDefault(card => card.Id == id);
 
+    /// <summary>Keep and Undo on any clip card are the chat's decisions, made through the editor's one decision (#114 J4, K4,
+    /// OM1).</summary>
     internal void KeepClip(string id)
     {
         if (LiveClipCard(id) is not { KeepReason: null } || WorkspaceEditor is not { } editor) return;
-        if (editor.Keep(id)) UpdateProject();
+        if (editor.Keep(id, fromChatCard: true)) UpdateProject();
     }
 
     internal void UndoClip(string id)
     {
         if (LiveClipCard(id) is not { UndoReason: null } || WorkspaceEditor is not { } editor) return;
-        if (editor.SuggestedClips.Any(clip => clip.Id == id)) editor.Dismiss(id); else editor.Remove(id);
+        if (editor.SuggestedClips.Any(clip => clip.Id == id)) editor.Dismiss(id, fromChatCard: true); else editor.Remove(id, fromChatCard: true);
     }
 
     internal void PlayClip(string id)

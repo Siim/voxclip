@@ -75,21 +75,13 @@ public static class UiError
         or VoiceLabException { Kind: VoiceLabErrorKind.Cancelled }
         or LlmException { Error.Kind: LlmErrorKind.Cancelled };
 
-    internal static string FailureKind(Exception exception) => "type=" + exception.GetType().Name + (exception switch
+    /// <summary>The Core's failure kind, plus the case of the media errors the Core can't name.</summary>
+    internal static string FailureKind(Exception exception) => exception switch
     {
-        VoxClipException known => " case=" + known.WireCode,
-        LlmException llm => " case=" + llm.Error.Kind,
-        VoiceLabProjectException project => " case=" + project.Code,
-        VoiceLabGeometryException geometry => " case=" + geometry.Code,
-        VoiceLabWordDiffException diff => " case=" + diff.Code,
-        VoiceLabLengthBudgetException budget => " case=" + budget.Code,
-        VoiceLabAudioMathException audio => " case=" + audio.Code,
-        VoiceLabSourceAudioException source => " case=" + source.Code,
-        VoiceLabException voiceLab => " case=" + voiceLab.Kind,
-        VoiceConsentException consent => " case=" + consent.Kind,
-        VoiceLabAssetException asset => " case=" + asset.Code,
-        _ => $" hresult=0x{exception.HResult:X8}"
-    });
+        VoiceLabSourceAudioException source => $"type={source.GetType().Name} case={source.Code}",
+        VoiceLabAssetException asset => $"type={asset.GetType().Name} case={asset.Code}",
+        _ => Log.FailureKind(exception)
+    };
 
     internal static string Describe(Exception exception, string action)
     {

@@ -149,7 +149,7 @@ import VoxClipCore
                         .help(model.makeItRecordingReason(run.clipID) ?? "")
                         .columnLayoutEvidence("makeIt.tryAgain", text: "Try Again")
                 } else if !run.proposalUndone {
-                    let reason = run.seriesColourPending ? EditorModel.seriesColourPendingReason : model.recordingRenderReason(for: .clip(run.clipID))
+                    let reason = model.makeItExportUnavailable(run)
                     Button { model.makeItExport(run) } label: { Text(exportTitle).frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).disabled(!model.canMakeItExport(run))
                         .help(reason ?? "").accessibilityHint(reason ?? "")

@@ -10,6 +10,7 @@ public sealed class TimelineEditRequest
 {
     internal const int Maximum = 30;
     private readonly JsonElement wire;
+    internal JsonElement Wire => wire;
     internal string Op => Text("op");
 
     internal TimelineEditRequest(JsonElement wire)

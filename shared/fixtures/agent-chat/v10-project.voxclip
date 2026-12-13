@@ -338,6 +338,31 @@
               }
             ],
             "clipId": "clip-main",
+            "alternates": [
+              {
+                "id": "A",
+                "label": "Vox Bold",
+                "patch": [
+                  {
+                    "path": "/captions/styleId",
+                    "before": "vox-highlight",
+                    "after": "vox-bold"
+                  }
+                ]
+              },
+              {
+                "id": "B",
+                "label": "Vox Clean",
+                "patch": [
+                  {
+                    "path": "/captions/styleId",
+                    "before": "vox-highlight",
+                    "after": "vox-clean"
+                  }
+                ]
+              }
+            ],
+            "chosenAlternate": "A",
             "decidedAt": "2026-10-25T09:16:00Z"
           }
         ],

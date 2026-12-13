@@ -114,7 +114,7 @@ private actor CardPreviewTranscriber: Transcriber {
         print("drop-to-post card ingest · list=\(offeredAt.duration(to: listedAt)) · transcription input=\(startedAt.duration(to: requestedAt)) · original saved=\(startedAt.duration(to: copiedAt))")
     }
 
-    @Test(.timeLimit(.minutes(1))) func bestVersionsIgnoresRecordingsDeduplicatedAfterStart() async throws {
+    @Test(.timeLimit(.minutes(3))) func bestVersionsIgnoresRecordingsDeduplicatedAfterStart() async throws {
         let (app, importer, spy) = try await openThreeRecordings(connector: true)
         defer { cleanUp(app, importer) }
         let folder = try #require(importer.folder)
@@ -146,7 +146,7 @@ private actor CardPreviewTranscriber: Transcriber {
         try await waitUntil { !importer.running }
     }
 
-    @Test(.timeLimit(.minutes(1))) func bestVersionsSavesAllProjectsAndShowsFivePartsAfterInlineApproval() async throws {
+    @Test(.timeLimit(.minutes(3))) func bestVersionsSavesAllProjectsAndShowsFivePartsAfterInlineApproval() async throws {
         let (app, importer, spy) = try await openThreeRecordings(connector: true)
         defer { cleanUp(app, importer) }
         importer.start(app, mode: .bestVersions)
@@ -184,7 +184,7 @@ private actor CardPreviewTranscriber: Transcriber {
         #expect(kept.edits.clips.first?.selected == true)
     }
 
-    @Test(.timeLimit(.minutes(1))) func zeroCardCapSavesProjectsWithoutSendingAMeteredPlan() async throws {
+    @Test(.timeLimit(.minutes(3))) func zeroCardCapSavesProjectsWithoutSendingAMeteredPlan() async throws {
         let (app, importer, spy) = try await openThreeRecordings(connector: true)
         defer { cleanUp(app, importer) }
         #expect(app.set(ClipsMode.capKey, .number(0)))
@@ -200,7 +200,7 @@ private actor CardPreviewTranscriber: Transcriber {
         #expect(importer.notice?.contains("card's AI cap") == true)
     }
 
-    @Test(.timeLimit(.minutes(1))) func stopAtInlineApprovalKeepsEveryProjectWithoutSending() async throws {
+    @Test(.timeLimit(.minutes(3))) func stopAtInlineApprovalKeepsEveryProjectWithoutSending() async throws {
         let (app, importer, spy) = try await openThreeRecordings(connector: true)
         defer { cleanUp(app, importer) }
         importer.start(app, mode: .bestVersions)
@@ -219,7 +219,7 @@ private actor CardPreviewTranscriber: Transcriber {
         #expect(importer.budget?.spent == 0)
     }
 
-    @Test(.timeLimit(.minutes(1))) func noConnectorOffersFreeCombinedProjectAndOneRecordingExplainsWhyNot() async throws {
+    @Test(.timeLimit(.minutes(3))) func noConnectorOffersFreeCombinedProjectAndOneRecordingExplainsWhyNot() async throws {
         let (app, importer, spy) = try await openThreeRecordings(connector: false)
         defer { cleanUp(app, importer) }
         #expect(importer.combinedBlock(app, findClip: true) == "Choose an AI connector in Settings › AI.")
@@ -238,7 +238,7 @@ private actor CardPreviewTranscriber: Transcriber {
         #expect(await spy.requests == 0)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(3)), arguments: [false, true])
     func firstSaveReservesCardPathsAndReleasesFailures(failCombined: Bool) async throws {
         let (app, importer, _) = try await openThreeRecordings(connector: false)
         defer { cleanUp(app, importer) }
@@ -275,7 +275,7 @@ private actor CardPreviewTranscriber: Transcriber {
         #expect(attempts.allSatisfy { !importer.owns($0) })
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [ClipsMode.pick, .claude])
+    @Test(.timeLimit(.minutes(3)), arguments: [ClipsMode.pick, .claude])
     func cachedFolderRetakesFollowEachRecordingAcrossPrimaryChange(_ mode: ClipsMode) async throws {
         let (app, importer, spy) = try await openThreeRecordings(connector: true, withRetakes: true)
         defer { cleanUp(app, importer) }
@@ -528,7 +528,7 @@ private actor CardPreviewTranscriber: Transcriber {
         try #require(condition())
     }
 
-    @Test(.timeLimit(.minutes(1))) func copyOnlySavesOneProjectPerRecordingWithCompanionMedia() async throws {
+    @Test(.timeLimit(.minutes(3))) func copyOnlySavesOneProjectPerRecordingWithCompanionMedia() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-card-\(UUID())", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

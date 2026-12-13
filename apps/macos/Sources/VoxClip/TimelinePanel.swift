@@ -22,7 +22,7 @@ import VoxClipCore
                 else {
                     if model.timelineItemSelection.isEmpty, !compactEdits { TimelineEditBar(model: model) }
                     AgentProposalBar(chat: model.agentChat, compact: shell.compactChat)
-                    if let row = model.agentChat.openChange { AgentEditCard(chat: model.agentChat, row: row) }
+                    if let row = model.agentChat.openChange { ChangeCardHost(card: AgentEditCard(chat: model.agentChat, row: row)) }
                     TimelineCanvas(model: model, shell: shell, zoom: zoom)
                     if let part = model.selectedStoryJoin {
                         StoryJoinInlineRow(model: model, part: part).id(part.id)

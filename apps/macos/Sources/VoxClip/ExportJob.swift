@@ -382,8 +382,9 @@ extension EditorModel {
         if pendingExportLine != nil {
             guard exportBlockers(targets, aspects: shapes).isEmpty else { return }
             do {
-                replace(try AgentTurns.keepAll(project), name: "Keep All")
-                guard pendingExportLine == nil else { return }
+                // Keeping the turns is a chat decision: the chat's passing line from before it goes (#114 I5).
+                let kept = try AgentTurns.keepAll(project)
+                guard agentChat.decide({ replace(kept, name: "Keep All"); return pendingExportLine == nil }) else { return }
             } catch {
                 exportError = "Couldn’t keep the pending turns. Your edits are all here."
                 return
@@ -571,14 +572,22 @@ extension EditorModel {
         let centre = CaptionPosition(x: 0.5, y: 0.5)
         guard canExport, mediaExportable, capabilities.edit, !exporting,
               project.edits.clips.contains(where: { $0.id == clipID }),
-              review.captionPosition != centre, review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect) else { return nil }
+              review.captionPosition != centre, review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect),
+              captionFixHeldBack(clipID, aspect: review.aspect) == nil else { return nil }
         return { [weak self] in
-            guard let self, !exporting, review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect) else { return }
+            guard let self, !exporting, review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect),
+                  captionFixHeldBack(clipID, aspect: review.aspect) == nil else { return }
             var revised = project
             CaptionFineTuning.position(&revised.captions, aspect: review.aspect, point: centre)
             replace(revised, name: "Centre captions")
             beginExport(targets: [.clip(clipID)], folder: review.url.deletingLastPathComponent(), aspects: [review.aspect])
         }
+    }
+
+    /// What would stop the fix's re-export, such as a running chat turn when it would keep the pending turns, so the captions
+    /// never move without their export (#114 RM4). Captions reaching into a band are what the fix moves, so they don't count.
+    private func captionFixHeldBack(_ clipID: String, aspect: AspectRatio) -> ExportBlocker? {
+        exportBlockers([.clip(clipID)], aspects: [aspect]).first { $0.rule != "caption_band" }
     }
     nonisolated static func isExportCancellation(_ error: any Error) -> Bool {
         FailureDiagnostic.isCancellation(error)
@@ -648,6 +657,9 @@ extension EditorModel {
 
     func exportBlockers(_ targets: [ExportTarget], aspects: [AspectRatio]? = nil) -> [ExportBlocker] {
         guard pendingExportLine != nil else { return [] }
+        // Keeping the pending turns is the chat's decision, so it waits while a turn can publish, from File › Keep All and
+        // Export and the Export panel as from the chat (#114 L1). An export with nothing to keep never waits.
+        if let reason = agentChat.publishReason(to: "export") { return [.init(reason: reason, fix: nil, rule: "chat_running")] }
         if project.agentThread?.turns.contains(where: { turn in
             turn.isPending && turn.changes.contains { change in
                 change.state == .applied &&

@@ -134,14 +134,22 @@ struct PanelFooter: Equatable {
 /// A question the task asks inline before it drops the user's work (impl-plan §13.1: not an
 /// alert): "Discard these 6 changes?" with the safe answer as the primary ("Keep Working"), which Return and Esc choose,
 /// and the other as the link ("Discard Changes"; "Discard Takes and Continue" when a waiting thread version asks).
-struct PanelConfirm: Equatable {
+struct PanelConfirm {
     let question: String
     let cancel: PanelAction
     let confirm: PanelAction
     /// Who asked, when the asker shows its own waiting state (a Rewrite thread version waiting for the paid takes'
     /// discard, design.md §6.3 "Talk back to Claude"): it waits while this question stands, and not after.
     var owner: UUID? = nil
-    var detail: String? = nil
+    /// The line under the question, read each time it shows, so a reason to wait goes when the wait ends (#114 RM3).
+    var liveDetail: (@MainActor () -> String?)? = nil
+    @MainActor var detail: String? { liveDetail?() }
+}
+extension PanelConfirm: Equatable {
+    static func == (lhs: PanelConfirm, rhs: PanelConfirm) -> Bool {
+        lhs.question == rhs.question && lhs.cancel == rhs.cancel && lhs.confirm == rhs.confirm && lhs.owner == rhs.owner &&
+            (lhs.liveDetail == nil) == (rhs.liveDetail == nil)
+    }
 }
 
 /// One step of a task's work log: Rewrite's own steps (R1), or one tool call in Phase 1.

@@ -495,7 +495,7 @@ internal static class ProjectValidation
     }
 
     /// <summary>Below v10 (ADR-R60, ADR-R61) a turn's aim names no picture mark (no mark kind, shape or source frame) and its
-    /// change rows name no clip, previous label or decision stamp (#113).</summary>
+    /// change rows name no clip, previous label, versions (#114) or decision stamp (#113).</summary>
     private static void RejectAgentFields(JsonElement thread)
     {
         if (!thread.TryGetProperty("turns", out var turns) || turns.ValueKind != JsonValueKind.Array) return;
@@ -509,7 +509,7 @@ internal static class ProjectValidation
                 throw Problem("agentThread", "picture marks need schema version 10");
             if (!turn.TryGetProperty("changes", out var changes) || changes.ValueKind != JsonValueKind.Array) continue;
             foreach (var (change, c) in changes.EnumerateArray().Select((change, c) => (change, c)))
-                foreach (var field in (string[])["clipId", "previousLabel", "decidedAt"])
+                foreach (var field in (string[])["clipId", "previousLabel", "alternates", "chosenAlternate", "decidedAt"])
                     if (change.ValueKind == JsonValueKind.Object && change.TryGetProperty(field, out _))
                         throw Problem($"agentThread/turns/{t}/changes/{c}", "unknown field");
         }

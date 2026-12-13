@@ -273,9 +273,28 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
                        styleKit: StyleKit? = nil, ids: (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? = nil,
                        checkpoint: ((ClipAutopilotOperation, Project) -> Void)? = nil) throws
         -> (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation]) {
+        try reviewCore(project, shared: shared, at: index, recordingTranscript: recordingTranscript, preview: preview,
+                       preparedMusic: preparedMusic, styleKit: styleKit, ids: ids, checkpoint: checkpoint, clipIDOverride: nil)
+    }
+
+    func reviewForClip(_ project: Project, shared: SharedResources, clipIDOverride: String, at index: Int = 0,
+                       recordingTranscript: Transcript? = nil, preview: Bool = false, preparedMusic: [ProjectMusic] = [],
+                       styleKit: StyleKit? = nil, ids: (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? = nil,
+                       checkpoint: ((ClipAutopilotOperation, Project) -> Void)? = nil) throws
+        -> (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation]) {
+        try reviewCore(project, shared: shared, at: index, recordingTranscript: recordingTranscript, preview: preview,
+                       preparedMusic: preparedMusic, styleKit: styleKit, ids: ids, checkpoint: checkpoint, clipIDOverride: clipIDOverride)
+    }
+
+    private func reviewCore(_ project: Project, shared: SharedResources, at index: Int, recordingTranscript: Transcript?,
+                            preview: Bool, preparedMusic: [ProjectMusic], styleKit: StyleKit?,
+                            ids: (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])?,
+                            checkpoint: ((ClipAutopilotOperation, Project) -> Void)?, clipIDOverride: String?) throws
+        -> (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation]) {
         try validateRevision(of: project)
         guard let key = timelines[index].recordingKey else {
-            return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, ids: ids, checkpoint: checkpoint)
+            return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, ids: ids,
+                               checkpoint: checkpoint, clipIDOverride: clipIDOverride)
         }
         let source = try HarnessRecording.source(key, in: project)
         if let expected = timelines[index].recordingRevision,
@@ -284,21 +303,23 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         }
         if let recordingTranscript {
             let candidate = try HarnessRecording.add(key, transcript: recordingTranscript, to: project)
-            return try mapping(candidate, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, ids: ids, checkpoint: checkpoint)
+            return try mapping(candidate, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, ids: ids,
+                               checkpoint: checkpoint, clipIDOverride: clipIDOverride)
         }
         guard preview else { throw HarnessRecording.refusal(source) }
         if timelines[index].proposal.parts?.contains(where: { $0.endWord >= ProjectClock.build(project).words.count }) == true {
             throw HarnessRecording.refusal(source)
         }
-        return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, ids: ids, checkpoint: checkpoint)
+        return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, ids: ids,
+                           checkpoint: checkpoint, clipIDOverride: clipIDOverride)
     }
 
     package func mapping(_ project: Project, shared: SharedResources, at index: Int, preparedMusic: [ProjectMusic] = [],
                          styleKit: StyleKit? = nil, ids: (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? = nil,
-                         checkpoint: ((ClipAutopilotOperation, Project) -> Void)? = nil) throws
+                         checkpoint: ((ClipAutopilotOperation, Project) -> Void)? = nil, clipIDOverride: String? = nil) throws
         -> (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation]) {
         let proposal = timelines[index].proposal
-        let clipID = try clipID(at: index)
+        let clipID = try clipIDOverride ?? clipID(at: index)
         if let style = proposal.captionStyle, try style != "off" && CaptionStyleLibrary(shared: shared).style(id: style) == nil {
             throw HarnessError.invalid("Choose a bundled caption style or off.")
         }

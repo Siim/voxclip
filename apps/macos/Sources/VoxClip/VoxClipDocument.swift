@@ -89,7 +89,7 @@ extension UTType {
     }
     init(data: Data) throws {
         demo = false
-        let (project, warnings) = try JSONProjectStore.decodeReportingWarnings(data)
+        let (project, warnings) = try Self.decodeForOpening(data)
         state = Mutex(State(project: project, openedDigest: SHA256.hash(data: data), warnings: warnings))
         super.init()
     }
@@ -160,8 +160,14 @@ extension UTType {
         objectWillChange.send()
         state.withLock { $0.project = project; $0.revision += 1; $0.openedDigest = nil }
     }
-    override public func read(from data: Data, ofType typeName: String) throws {
+    /// The project as an open shows it. A turn saved running has no live session after an open, so it loads stopped, as
+    /// the project store's load does (#114 T8).
+    nonisolated private static func decodeForOpening(_ data: Data) throws -> (Project, [String]) {
         let (project, warnings) = try JSONProjectStore.decodeReportingWarnings(data)
+        return (AgentTurns.recoveringAfterRelaunch(project), warnings)
+    }
+    override public func read(from data: Data, ofType typeName: String) throws {
+        let (project, warnings) = try Self.decodeForOpening(data)
         let digest = SHA256.hash(data: data)
         let previousID = state.withLock { current -> String in
             let oldID = current.project.id
