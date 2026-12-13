@@ -340,8 +340,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                 syncedSessionProjectRevision = current.ProjectRevision;
             }
         }
+        foreach (var paused in current.OpenQuestions) askedQuestions[paused.TurnId] = paused.Question.Text;
         var handedBack = current.TakeRefusedRequests();
-        var refusalNotice = handedBack.Count > 0 ? HandBack(handedBack) : null;
+        var refusalNotice = handedBack.Count > 0
+            ? AddToQuote(handedBack.Select(item => new QuoteEntry(item.Key, item.Request, item.Reason, item.Sequence, item.QuestionTurnId, item.Question)))
+            : null;
         // A turn that finishes while another clip's turn still runs saves the project: its learning shows then.
         if (current.Status is not Status.Running || projectChanged) RefreshLearnings();
         Refresh();
@@ -353,43 +356,39 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal const string LeaseBusyReason = "Another AI request on this project is still running. Try again when it finishes.";
 
-    /// <summary>Takes the chat's lease for a page send, or hands the request back with the reason when another AI job holds
-    /// it (#112), so a lease refusal never consumes the draft.</summary>
+    /// <summary>Takes the chat's lease for a page send, or refuses the request with the reason when another AI job holds it
+    /// (#112), so a lease refusal never consumes the draft.</summary>
     internal bool TryBeginSend(AgentRequest request)
     {
         if (BeginChatLeaseUse()) return true;
-        var entry = HandBackEntry(request);
-        takenHandBack = null;
-        ShowRefusal(request, LeaseBusyReason, entry?.Key);
+        ShowRefusal(request, LeaseBusyReason);
         return false;
     }
 
-    // The hand-back owner (#112). Invariant: every request the session hands back (a refused request, a stopped steer, an
-    // unsent answer) has exactly one entry here, keyed by its request, in the order the chat accepted it. An entry leaves only
-    // when (a) a send that carries its key and generation is accepted, or (b) the creator presses Dismiss.
+    // The quote (#112, #114's Unsent with the whole request, its reason, and its own Edit and Dismiss). Invariant: every
+    // request the chat didn't send and the composer didn't take back has exactly one entry, in the order the chat accepted
+    // it. An entry leaves only through its own Edit, which moves the request whole into the composer, or its own Dismiss.
+    // Memory only: nothing here is saved, and it takes none of the thread's capacity.
     //
-    // A new hand-back under a key replaces that entry with a new generation, and a send retires only the generation it took,
-    // at acceptance. The earliest of a batch comes back whole (text, attachments, aim, skill or kit) only into a composer that
-    // holds nothing else; the rest are quoted, two drafts are never mixed, and each entry is announced once for what it says.
-    private sealed record NotSent(string Key, long Generation, AgentRequest Request, string Reason, long Sequence);
+    // An answer's entry is keyed by its question: a newer refused answer to the same question replaces it and is announced
+    // each time. Any other entry is keyed by its acceptance and announced once.
+    internal sealed record QuoteEntry(string Key, AgentRequest Request, string Reason, long Sequence, string? QuestionTurnId = null,
+        string? Question = null);
 
-    /// <summary>A handed-back entry as one send took it: its key and the generation it had then (#112).</summary>
-    internal sealed record NotSentEntry(string Key, long Generation);
+    /// <summary>One quote row as shown: the entry and why its Edit is unavailable now, or null.</summary>
+    internal sealed record AgentQuoteRow(QuoteEntry Entry, string? EditReason);
 
-    internal const string DismissAction = "Dismiss";
+    internal const string EditBlockedReason = "Send or clear the composer first.";
     private int refusalsRestored;
-    private readonly List<NotSent> notSent = [];
-    private long notSentGenerations;
-    // What each entry was last announced as, by key, so a replacement that says the same isn't announced again.
-    private readonly Dictionary<string, string> announcedNotSent = new(StringComparer.Ordinal);
-    // The entry the composer took back. Editing the draft keeps it; only clearing the composer completely drops it.
-    private NotSentEntry? taken;
-    // The request the composer's last TakeDraft gave, and the entry it was.
-    private (AgentRequest Request, NotSentEntry Entry)? takenHandBack;
+    private readonly List<QuoteEntry> quote = [];
+    private readonly HashSet<string> announcedQuote = new(StringComparer.Ordinal);
+    // The questions this chat showed, by turn, so an answer refused after its question closed still carries it.
+    private readonly Dictionary<string, string> askedQuestions = new(StringComparer.Ordinal);
+    private string? shownEditReason;
 
-    /// <summary>What wasn't sent, in its own row with Dismiss, apart from the transient notice: Keep, Discard, edit results
-    /// and errors never hide or clear it (#112).</summary>
-    internal AgentChatNotice? NotSentNotice { get; private set; }
+    /// <summary>What wasn't sent, one row per request, apart from the transient notice: Keep, Discard, edit results and
+    /// errors never hide or clear it (#112).</summary>
+    internal IReadOnlyList<AgentQuoteRow> QuoteRows { get; private set; } = [];
 
     // True when the composer holds nothing: no text, attachments, aim chip, skill or style kit.
     internal bool ComposerIsEmpty => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 && Aim is null &&
@@ -399,52 +398,55 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private bool ComposerTakes(AgentRequest request) => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 &&
         (Aim is null || Aim == request.Aim) && ChosenSkill is null && ChosenStyleKit is null;
 
-    // The handed-back entry a request the composer just gave was, or null for any other request.
-    private NotSentEntry? HandBackEntry(AgentRequest request) =>
-        takenHandBack is { } given && ReferenceEquals(given.Request, request) ? given.Entry : null;
+    /// <summary>Why a quote entry's Edit can't run now, or null (#112): the composer must hold no text, attachments, skill or
+    /// kit. An aim chip alone doesn't block it; Edit replaces it with the entry's aim.</summary>
+    internal string? QuoteEditReason => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 && ChosenSkill is null &&
+        ChosenStyleKit is null ? null : EditBlockedReason;
 
-    // Clearing the composer completely lets go of the entry it took; editing it doesn't. The aim chip alone isn't a draft.
-    private void ReleaseTakenIfCleared()
+    // A composer change that enables or disables Edit refreshes the quote rows.
+    private void RefreshEditIfChanged()
     {
-        if (taken is not null && string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 && ChosenSkill is null && ChosenStyleKit is null)
-            taken = null;
+        if (quote.Count > 0 && QuoteEditReason != shownEditReason) Refresh();
     }
 
-    // Whether the row showing what wasn't sent is up, with its Dismiss.
-    internal bool ShowsNotSent => NotSentNotice is not null;
-
-    // A send, Run on or answer clears the line's transient notices; what wasn't sent has its own row and stays (#112).
+    // A send, Run on or answer clears the line's transient notices; the quote has its own rows and stays (#112).
     private void ClearLocalNotice()
     {
         localNotice = null;
         aimResetNotice = null;
     }
 
-    // Returns the text to announce, or null when nothing new was handed back.
-    private string? HandBack(IReadOnlyList<AgentChatSession.RefusedRequest> items)
+    internal static string QuoteAnnouncement(QuoteEntry entry) => $"Not sent: “{entry.Request.Text}”. {entry.Reason}";
+
+    /// <summary>#114's message for an answer whose question has ended, sent as a request of its own.</summary>
+    internal static string AnswerMessage(string question, string answer) => $"You asked: “{question}” My answer: {answer}";
+
+    // Adds entries to the quote in acceptance order and returns what to announce, or null when nothing new arrived.
+    private string? AddToQuote(IEnumerable<QuoteEntry> entries)
     {
-        if (items.Count == 0) return null;
-        foreach (var item in items)
+        List<string> said = [];
+        foreach (var entry in entries)
         {
             refusalsRestored++;
-            var entry = new NotSent(item.Key, ++notSentGenerations, item.Request, item.Reason, item.Sequence);
-            var index = notSent.FindIndex(existing => existing.Key == item.Key);
-            if (index >= 0) notSent[index] = entry;
-            else notSent.Add(entry);
-            // The composer still holding this request now holds its newest generation.
-            if (taken?.Key == item.Key) taken = new(item.Key, entry.Generation);
+            var index = quote.FindIndex(existing => existing.Key == entry.Key);
+            if (index >= 0) quote[index] = entry;
+            else quote.Add(entry);
+            if (announcedQuote.Add(entry.Key) || entry.QuestionTurnId is not null) said.Add(QuoteAnnouncement(entry));
         }
-        notSent.Sort((left, right) => left.Sequence != right.Sequence ? left.Sequence.CompareTo(right.Sequence) : string.CompareOrdinal(left.Key, right.Key));
-        if (taken is null && items.MinBy(item => item.Sequence) is { } earliest && notSent.FirstOrDefault(item => item.Key == earliest.Key) is { } restore)
-            Restore(restore);
-        return ShowNotSent();
+        quote.Sort((left, right) => left.Sequence != right.Sequence ? left.Sequence.CompareTo(right.Sequence) : string.CompareOrdinal(left.Key, right.Key));
+        return said.Count == 0 ? null : string.Join(" ", said);
     }
 
-    // Puts an entry back into a composer that holds nothing else, whole, and marks it taken.
-    private void Restore(NotSent entry)
+    // An answer whose question has ended comes back as a request that carries the question, as #114 sends it; an answer to a
+    // question still open, and anything else, comes back as it was.
+    private AgentRequest EditedRequest(QuoteEntry entry) =>
+        entry is { QuestionTurnId: { } turnId, Question: { } question } && session?.OpenQuestions.Any(paused => paused.TurnId == turnId) != true
+            ? entry.Request with { Text = AnswerMessage(question, entry.Request.Text) }
+            : entry.Request;
+
+    // Puts a request back into the composer whole: text, attachments, aim, skill or kit.
+    private void PutInComposer(AgentRequest request)
     {
-        if (!ComposerTakes(entry.Request)) return;
-        var request = entry.Request;
         var generated = request.Skill is { } skill ? $"/{skill.Name}"
             : request.StyleKit is { } kit ? $"Apply @{kit.MentionName()}." : null;
         Draft = request.Text == generated ? "" : request.Text;
@@ -453,67 +455,28 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Aim = request.Aim;
         ChosenSkill = request.Skill;
         ChosenStyleKit = request.StyleKit;
-        taken = new(entry.Key, entry.Generation);
     }
 
-    // The send that took entry was accepted: that generation leaves the notice, and a newer one that arrived meanwhile stays
-    // with its composer text. When the composer is then empty, the earliest remaining entry comes back whole, so each can
-    // leave through its own send. forgetAnnouncement is false only for an answer retried from its question, so the same
-    // refusal isn't announced again.
-    private void RetireNotSent(NotSentEntry entry, bool forgetAnnouncement = true)
+    /// <summary>Moves an entry's request whole into the composer and removes the entry (#112). It does nothing while
+    /// <see cref="QuoteEditReason"/> is set.</summary>
+    internal bool EditQuoted(string key)
     {
-        var index = notSent.FindIndex(item => item.Key == entry.Key && item.Generation == entry.Generation);
-        if (index < 0) return;
-        notSent.RemoveAt(index);
-        if (forgetAnnouncement) announcedNotSent.Remove(entry.Key);
-        if (taken == entry)
-        {
-            // Sent another way (its question) while the composer still held it: the composer lets it go.
-            Draft = "";
-            attachments.Clear();
-            Aim = null;
-            ChosenSkill = null;
-            ChosenStyleKit = null;
-            taken = null;
-        }
-        if (taken is null && notSent.Count > 0) Restore(notSent[0]);
-        if (ShowNotSent() is { } notice) Announced?.Invoke(this, new(notice, "chat.message"));
+        if (QuoteEditReason is not null || quote.FindIndex(item => item.Key == key) is var index && index < 0) return false;
+        var entry = quote[index];
+        quote.RemoveAt(index);
+        announcedQuote.Remove(entry.Key);
+        PutInComposer(EditedRequest(entry));
         Refresh();
+        return true;
     }
 
-    // The creator dismissed what wasn't sent: every entry leaves, and the composer keeps whatever it holds as a draft.
-    internal void DismissNotSent()
+    /// <summary>Removes one entry from the quote; the others and the composer stay as they are (#112).</summary>
+    internal bool DismissQuoted(string key)
     {
-        notSent.Clear();
-        announcedNotSent.Clear();
-        taken = null;
-        ShowNotSent();
+        if (quote.RemoveAll(item => item.Key == key) == 0) return false;
+        announcedQuote.Remove(key);
         Refresh();
-    }
-
-    // Returns the text to announce when an entry is new or now says something else, or null.
-    private string? ShowNotSent()
-    {
-        if (notSent.Count == 0)
-        {
-            NotSentNotice = null;
-            return null;
-        }
-        var holding = taken?.Key;
-        var reasons = string.Join(" ", notSent.Select(item => item.Reason).Distinct());
-        var quoted = notSent.Where(item => item.Key != holding).Select(item => $"“{item.Request.Text}”").ToArray();
-        var notice = quoted.Length switch
-        {
-            0 => reasons,
-            1 => $"{reasons} Your request: {quoted[0]}",
-            _ => $"{reasons} Your requests: {string.Join(" · ", quoted)}",
-        };
-        NotSentNotice = new(notice, DismissAction);
-        // Announced per entry, never by comparing the row's text.
-        var fresh = notSent.Where(item => !announcedNotSent.TryGetValue(item.Key, out var said) || said != item.Reason + "\n" + item.Request.Text).ToArray();
-        if (fresh.Length == 0) return null;
-        foreach (var item in fresh) announcedNotSent[item.Key] = item.Reason + "\n" + item.Request.Text;
-        return notice;
+        return true;
     }
 
     internal void Refresh()
@@ -564,6 +527,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             _ => null,
         };
         Notice = localNotice ?? sessionNotice ?? (aimResetNotice is { } reset ? new(reset) : null);
+        shownEditReason = QuoteEditReason;
+        QuoteRows = quote.Select(entry => new AgentQuoteRow(entry, shownEditReason)).ToArray();
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -730,17 +695,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null)
     {
         if (SendReason is not null || string.IsNullOrWhiteSpace(request.Text) || session is not { } current) return Task.CompletedTask;
-        // The request the composer took back: it leaves the notice the moment the chat accepts it, never after the send
-        // returns, and a refusal replaces its own entry (#112).
-        var handBack = HandBackEntry(request);
-        var handBackKey = handBack?.Key;
-        takenHandBack = null;
         request = request with { Text = request.Text.Trim() };
-        void Accept() { if (handBack is not null) RetireNotSent(handBack); }
-        Task<string?> SendRequest() => current.SendAsync(request, ct, startsNewTurn, () =>
+        Task<string?> SendRequest() => current.SendAsync(request, ct, startsNewTurn, onAccepted is null ? null : () =>
         {
-            Accept();
-            if (onAccepted is null) return;
             onAccepted();
             current.UpdateProject(project());
         });
@@ -749,35 +706,57 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             Refresh();
             var refusalsBefore = refusalsRestored;
-            var queued = steer ? current.SteerAsync(request, ct, Accept) : SendRequest();
+            var queued = steer ? current.SteerAsync(request, ct) : SendRequest();
             // A refused send or steer returns at once with its reason, so it never reads as queued.
             if (queued.IsCompletedSuccessfully && queued.Result is { } refusal)
             {
-                ShowRefusal(request, refusal, handBackKey);
+                ShowRefusal(request, refusal);
                 return Task.CompletedTask;
             }
-            // Its preflight may already have refused it on its own line while the send ran.
+            // Its preflight may already have refused it into the quote while the send ran.
             if (refusalsRestored == refusalsBefore) Announced?.Invoke(this, new("Message queued.", "chat.message"));
-            return ShowRefusalAsync(request, queued, handBackKey);
+            return ShowRefusalAsync(request, queued);
         }
-        return DispatchAsync(() => ShowRefusalAsync(request, SendRequest(), handBackKey));
+        return DispatchAsync(() => ShowRefusalAsync(request, SendRequest()));
     }
 
-    // A refusal replaces key's entry; an accepted send already retired the entry it took, at acceptance.
-    private async Task ShowRefusalAsync(AgentRequest request, Task<string?> sending, string? key = null)
+    private async Task ShowRefusalAsync(AgentRequest request, Task<string?> sending, string? questionTurnId = null)
     {
-        if (await sending is { } refusal) ShowRefusal(request, refusal, key);
+        if (await sending is { } refusal) ShowRefusal(request, refusal, questionTurnId);
     }
 
-    // Refused before the chat accepted it: it joins the notice in the order it was refused, or replaces key's entry, so the
-    // request is never lost.
-    private void ShowRefusal(AgentRequest request, string refusal, string? key = null)
+    // A refusal the chat returned rather than recorded (#112): the request goes back into the composer when it holds nothing
+    // but, at most, the request's own aim, and into the quote otherwise; either way its reason shows on the line and is
+    // announced every time. An answer is keyed by its question and keeps the asking turn's aim.
+    private void ShowRefusal(AgentRequest request, string refusal, string? questionTurnId = null)
     {
-        var sequence = session?.NextSequence() ?? notSent.Count + 1;
-        var notice = HandBack([new(request, refusal, key ?? "refused-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), sequence)]);
+        var sequence = request.Acceptance ?? session?.NextSequence() ?? quote.Count + 1;
+        var entry = questionTurnId is { } turnId
+            ? new QuoteEntry(AgentChatSession.AnswerKey(turnId), request with { Aim = AskingAim(turnId) ?? request.Aim }, refusal, sequence,
+                turnId, askedQuestions.GetValueOrDefault(turnId))
+            : new QuoteEntry("refused-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), request, refusal, sequence);
+        string said;
+        if (ComposerTakes(entry.Request))
+        {
+            refusalsRestored++;
+            PutInComposer(EditedRequest(entry));
+            said = refusal;
+        }
+        else
+        {
+            AddToQuote([entry]);
+            said = QuoteAnnouncement(entry);
+        }
+        localNotice = new(refusal);
+        aimResetNotice = null;
         Refresh();
-        if (notice is not null) Announced?.Invoke(this, new(notice, "chat.message"));
+        Announced?.Invoke(this, new(said, "chat.message"));
     }
+
+    // The aim of the turn that asked turnId's question: its request's own, else the clip it ran on.
+    private AgentAim? AskingAim(string turnId) =>
+        project().AgentThread?.Turns.FirstOrDefault(turn => turn.Id == turnId)?.Request.Aim
+        ?? (session?.OpenQuestions.FirstOrDefault(paused => paused.TurnId == turnId)?.Scope.TargetClipId is { } clip ? AgentAim.Clip(clip) : null);
 
     internal bool NeedsResumeQueued => session?.NeedsResume ??
         (project().AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) == true);
@@ -909,30 +888,25 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (SendReason is not null || string.IsNullOrWhiteSpace(answer) || session is not { } current) return;
         var request = new AgentRequest(answer.Trim(), [], CurrentAim);
-        // An unsent answer is shown under its question (#112): this one replaces it, so it leaves the notice as it goes out
-        // and comes back under the same key if it is refused, at once or when its check fails, never twice.
-        var key = AgentChatSession.AnswerKey(turnId);
-        // Retired as the answer is taken, keeping its announcement: the same refusal again isn't announced twice.
-        var held = notSent.FirstOrDefault(item => item.Key == key) is { } shown ? new NotSentEntry(shown.Key, shown.Generation) : null;
-        void Accept() { if (held is not null) RetireNotSent(held, forgetAnnouncement: false); }
-        // Refused at once when its question closed meanwhile: the answer comes back on the composer line (#112).
+        // Refused at once when its question closed meanwhile: the answer goes back to the composer or the quote (#112).
+        // Answering from the card never touches the question's quote entry.
         if (!current.OpenQuestions.Any(paused => paused.TurnId == turnId))
         {
-            ShowRefusal(request, AgentChatSession.QuestionClosedReason, key);
+            ShowRefusal(request, AgentChatSession.QuestionClosedReason, turnId);
             return;
         }
         // An answer skips the lease only while this chat holds it, not because another request is starting or running.
         if (HoldsChatLease)
         {
             ClearLocalNotice();
-            if (dispatching || current.IsRunning) await ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct, Accept), key);
-            else await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct, Accept), key));
+            if (dispatching || current.IsRunning) await ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), turnId);
+            else await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), turnId));
             return;
         }
         if (WorkspaceEditor?.LlmRuns is not { } runs)
         {
             ClearLocalNotice();
-            await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct, Accept), key));
+            await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), turnId));
             return;
         }
         if (!waitingLeaseAnswers.Add(turnId)) return;
@@ -958,7 +932,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             onLeaseAcquired?.Invoke();
             try
             {
-                await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct, Accept), key));
+                await DispatchAsync(() => ShowRefusalAsync(request, current.AnswerAsync(turnId, request, ct), turnId));
             }
             finally
             {

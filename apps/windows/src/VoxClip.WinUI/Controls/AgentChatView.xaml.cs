@@ -70,7 +70,7 @@ public sealed partial class AgentChatView : UserControl
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
         HideStepsItem.IsChecked = model.Steps == AgentChatSteps.Hide;
         List<object> next = [.. model.Turns];
-        if (next.Count == 0 && model.Notice is null && model.NotSentNotice is null && model.QueuedBubbles.Count == 0)
+        if (next.Count == 0 && model.Notice is null && model.QuoteRows.Count == 0 && model.QueuedBubbles.Count == 0)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
         foreach (var queued in model.QueuedBubbles) next.Add(queued);
         if (model.OpenQuestions.Count > 0)
@@ -78,8 +78,8 @@ public sealed partial class AgentChatView : UserControl
             foreach (var paused in model.OpenQuestions) next.Add(paused);
         }
         else if (model.Question is { } question) next.Add(question);
-        // What wasn't sent has its own row, apart from the transient notice, so neither hides the other (#112).
-        if (model.NotSentNotice is { } notSent) next.Add(notSent);
+        // What wasn't sent has a row per request, apart from the transient notice, so neither hides the other (#112).
+        foreach (var quoted in model.QuoteRows) next.Add(quoted);
         if (model.Notice is { } notice) next.Add(notice);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
@@ -240,6 +240,9 @@ public sealed partial class AgentChatView : UserControl
             case AgentChatSession.Question question:
                 RenderReviewQuestion(panel, question, false);
                 break;
+            case AgentChatViewModel.AgentQuoteRow quoted:
+                RenderQuoteRow(panel, quoted);
+                break;
             case AgentChatNotice notice:
                 var noticeLine = Line(notice.Text);
                 // A refused request's notice can quote its text; the creator can select and copy it.
@@ -276,6 +279,24 @@ public sealed partial class AgentChatView : UserControl
                 if (Find(VisualTreeHelper.GetChild(element, index)) is { } child) return child;
             return null;
         }
+    }
+
+    // One request the chat didn't send (#112): its text, which the creator can select and copy, its reason, and its own Edit
+    // and Dismiss. Edit stays visible, disabled with its reason, while the composer holds a draft.
+    private void RenderQuoteRow(StackPanel panel, AgentChatViewModel.AgentQuoteRow row)
+    {
+        var entry = row.Entry;
+        var text = Line($"Not sent: “{entry.Request.Text}”");
+        text.IsTextSelectionEnabled = true;
+        panel.Children.Add(text);
+        panel.Children.Add(DetailLine(entry.Reason));
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        buttons.Children.Add(ActionButton("Edit", row.EditReason, () => model.EditQuoted(entry.Key),
+            $"Edit: {entry.Request.Text}", $"Chat.Quote.{entry.Key}.edit"));
+        buttons.Children.Add(ActionButton("Dismiss", null, () => model.DismissQuoted(entry.Key),
+            $"Dismiss: {entry.Request.Text}", $"Chat.Quote.{entry.Key}.dismiss"));
+        panel.Children.Add(buttons);
+        if (row.EditReason is { } reason) panel.Children.Add(Line(reason, small: true));
     }
 
     private void RenderQueuedBubble(StackPanel panel, AgentQueuedBubble item)
