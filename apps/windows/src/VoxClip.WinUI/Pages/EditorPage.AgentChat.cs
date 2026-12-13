@@ -26,7 +26,6 @@ public sealed partial class EditorPage
     private string? chatProbeKey;
     private int chatProbeRevision;
     private bool probingChat;
-    private bool sendingChat;
 
     private void InitializeAgentChat()
     {
@@ -286,14 +285,13 @@ public sealed partial class EditorPage
     private Task SendChatAsync(AgentRequest request, bool steer, bool startsNewTurn = false, Action? onAccepted = null)
     {
         if (disposed || agentChat is not { } chat || chat.SendReason is not null) return Task.CompletedTask;
-        if (sendingChat) return chat.SendAsync(request, steer, lifetime.Token, startsNewTurn, onAccepted);
-        return RunChatAsync((current, ct) => current.SendAsync(request, steer, ct, startsNewTurn, onAccepted), current => current.TryBeginSend(request));
+        return GuardChatStepAsync(chat, chat.SendStepAsync(request, steer, lifetime.Token, startsNewTurn, onAccepted, ChatStepSettled));
     }
 
     private async Task AnswerChatQuestionAsync(string turnId, string answer)
     {
         if (disposed || agentChat is not { } chat) return;
-        if (sendingChat)
+        if (chat.StepRunning)
         {
             await chat.AnswerQuestionAsync(turnId, answer, lifetime.Token);
             return;
@@ -301,10 +299,10 @@ public sealed partial class EditorPage
         try
         {
             await chat.AnswerQuestionWithLeaseAsync(turnId, answer,
-                onLeaseAcquired: () => sendingChat = true,
+                onLeaseAcquired: () => chat.StepRunning = true,
                 onLeaseReleased: () =>
                 {
-                    sendingChat = false;
+                    chat.StepRunning = false;
                     if (!disposed) { chat.Refresh(); _ = RefreshChatAgentsAsync(); }
                 },
                 lifetime.Token);
@@ -354,31 +352,30 @@ public sealed partial class EditorPage
         return RunChatAsync((chat, ct) => action == "Continue" ? chat.ContinueAsync(ct) : chat.RetryAsync(ct));
     }
 
-    /// <summary>Run on (#112): the saved queue's one action, carrying the binding its header showed.</summary>
-    private Task RunQueueAsync(string? binding) => RunChatAsync((chat, ct) => chat.ResumeQueuedAsync(binding, ct));
+    /// <summary>Run on (#112): the saved queue's one action, carrying the binding its header showed. While stopped work still
+    /// unwinds, the release joins the step that holds the lease.</summary>
+    private Task RunQueueAsync(string? binding) =>
+        disposed || agentChat is not { } chat ? Task.CompletedTask : GuardChatStepAsync(chat, chat.RunQueueStepAsync(binding, lifetime.Token, ChatStepSettled));
 
-    private async Task RunChatAsync(Func<AgentChatViewModel, CancellationToken, Task> action, Func<AgentChatViewModel, bool>? begin = null)
+    private Task RunChatAsync(Func<AgentChatViewModel, CancellationToken, Task> action) =>
+        disposed || agentChat is not { } chat ? Task.CompletedTask : GuardChatStepAsync(chat, chat.RunStepAsync(action, lifetime.Token, ChatStepSettled));
+
+    // A chat step gave the lease back.
+    private void ChatStepSettled()
     {
-        if (disposed || sendingChat || agentChat is not { } chat) return;
-        // A send takes the lease through the chat, which hands the request back when another AI job holds it (#112).
-        if (begin is not null ? !begin(chat) : !chat.BeginChatLeaseUse())
-        {
-            if (begin is null) chat.SetNotice(AgentChatViewModel.LeaseBusyReason);
-            return;
-        }
-        sendingChat = true;
+        if (disposed || agentChat is not { } chat) return;
+        chat.Refresh();
+        _ = RefreshChatAgentsAsync();
+    }
+
+    private async Task GuardChatStepAsync(AgentChatViewModel chat, Task step)
+    {
         try
         {
-            await action(chat, lifetime.Token);
+            await step;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception) { if (!disposed) chat.SetNotice("Couldn't finish the chat step. Your project and paid output are intact."); }
-        finally
-        {
-            sendingChat = false;
-            chat.EndChatLeaseUse();
-            if (!disposed) { chat.Refresh(); _ = RefreshChatAgentsAsync(); }
-        }
     }
 
     private async Task SelectChatAgentAsync(ConnectorId id, bool setup = false)

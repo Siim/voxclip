@@ -789,6 +789,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (SendReason is not null || session is not { } active || !active.NeedsResume) return Task.CompletedTask;
         ClearLocalNotice();
+        // Stopped work may still be unwinding in the current dispatch: the release reaches the session now, as a parallel send
+        // does, and that dispatch waits for what it starts.
+        if (dispatching)
+        {
+            if (active.ResumeQueued(binding) is { } refused) localNotice = new(refused);
+            Refresh();
+            return Task.CompletedTask;
+        }
         return DispatchAsync(async () =>
         {
             if (active.ResumeQueued(binding) is { } refusal)

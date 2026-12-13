@@ -1555,6 +1555,50 @@ public sealed class AgentChatTests
         Assert.All(project.AgentThread!.Turns, turn => Assert.Equal(AgentTurnState.Kept, turn.State));
     }
 
+    /// <summary>M1 (#112): Run on, through the page's step path, while the composer's Stop is still unwinding a request it
+    /// caught in its check. The first click reaches the chat: the caught request starts again once, the one queued behind it
+    /// runs once, and nothing waits for a second click.</summary>
+    [Fact]
+    public async Task RunOnWhileAStoppedCheckUnwindsReachesTheChatOnTheFirstClick()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        var connector = new ScriptedConnector([done, done])
+        {
+            StatusProbe = async (_, _) =>
+            {
+                if (Interlocked.Increment(ref checks) == 1) await checking.Task;
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var project = FiveQuestions();
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            var sending = chat.SendStepAsync(new AgentRequest("Tighten clip one", [], chat.CurrentAim), steer: false, ct);
+            await WaitUntilAsync(() => Volatile.Read(ref checks) >= 1, ct);
+            await chat.SendStepAsync(new AgentRequest("Then trim clip one", [], chat.CurrentAim), steer: false, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.StopFromComposer();
+            var runOn = Assert.IsType<AgentQueueRunOn>(chat.QueueRunOn);
+            Assert.True(chat.StepRunning);
+
+            await chat.RunQueueStepAsync(runOn.Binding, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            checking.SetResult();
+            await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 2, ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Null(chat.QueueRunOn);
+            Assert.Equal(2, connector.Requests.Count);
+            Assert.Empty(chat.QuoteRows);
+            Assert.False(chat.StepRunning);
+        }
+        finally { checking.TrySetResult(); }
+    }
+
     [Fact]
     public async Task ASettingsChangeBeforeAllowRefusesTheOldAgentsAllow()
     {
