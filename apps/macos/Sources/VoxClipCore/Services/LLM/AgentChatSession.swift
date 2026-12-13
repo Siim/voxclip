@@ -329,7 +329,7 @@ import Foundation
         var task: Task<Void, Never>?
         var pendingQuestion: Question?
         /// The answer going out as the turn resumes, and the question it answers (#112). A check that fails or needs spending
-        /// approval reopens the question; Stop ends it. Either way the answer comes back on the composer line.
+        /// approval reopens the question; Stop ends it. Either way the answer comes back in the quote.
         var pendingAnswer: AgentTurn.Request?
         var answeredQuestion: Question?
         /// The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands them
@@ -503,8 +503,8 @@ import Foundation
         return blocker
     }
 
-    /// The answer's check failed or found the thread needs approval: the question opens again and the answer comes back on
-    /// the composer line with `reason` (#112), never kept where nothing shows it.
+    /// The answer's check failed or found the thread needs approval: the question opens again and the answer comes back in
+    /// the quote with `reason` (#112), never kept where nothing shows it.
     private func reopenQuestion(_ live: LiveRun, id: String, reason: String) {
         resumingRuns.removeValue(forKey: id)
         guard scheduler.running.contains(where: { $0.id == id }) else { return }
@@ -516,7 +516,7 @@ import Foundation
     }
 
     /// Stop or cancellation during an answer's check (#112): the question ends with its turn, and the answer and any steers
-    /// come back on the composer line. Returns what starts in its place.
+    /// come back in the quote. Returns what starts in its place.
     private func endAnswering(_ live: LiveRun, id: String) -> [AgentChatScheduler.Entry] {
         resumingRuns.removeValue(forKey: id)
         handBackAnswer(live, reason: Self.stoppedBeforeSentReason)
@@ -539,13 +539,31 @@ import Foundation
         return []
     }
 
-    private func handBackAnswer(_ live: LiveRun, reason: String) {
-        if let answer = live.pendingAnswer { refuse(answer, reason: reason, key: Self.answerKey(live.run.turn.id)) }
+    /// An answer handed back is keyed by its question, carries that question, and keeps the asking turn's aim, whatever clip
+    /// was open when it was given (#112).
+    private func handBackAnswer(_ live: LiveRun, reason: String, question: Question? = nil) {
+        if var answer = live.pendingAnswer {
+            answer.aim = Self.handBackAim(live, own: nil)
+            let asked = question ?? live.answeredQuestion ?? live.pendingQuestion
+            refuse(answer, reason: reason, key: Self.answerKey(live.run.turn.id), questionTurnID: live.run.turn.id, question: asked?.text)
+        }
         live.pendingAnswer = nil
     }
 
+    /// The aim a steer or an answer handed back from `live` keeps (#112): its own, otherwise the steered or asking turn's,
+    /// so Edit sends it to the same clip whatever is open then.
+    private static func handBackAim(_ live: LiveRun, own: AgentAim?) -> AgentAim? {
+        own ?? live.run.turn.request.aim ?? live.run.scope.clipID.map { AgentAim.clip($0) }
+    }
+
+    private func refuseSteer(_ item: AgentTurn.Request, from live: LiveRun, reason: String) {
+        var item = item
+        item.aim = Self.handBackAim(live, own: item.aim)
+        refuse(item, reason: reason)
+    }
+
     private func handBackSteers(_ live: LiveRun) {
-        for item in live.undispatched + live.pendingSteering { refuse(item, reason: Self.stoppedBeforeSentReason) }
+        for item in live.undispatched + live.pendingSteering { refuseSteer(item, from: live, reason: Self.stoppedBeforeSentReason) }
         live.undispatched.removeAll()
         live.pendingSteering.removeAll()
     }
@@ -557,7 +575,7 @@ import Foundation
     public static let stoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again."
     /// An answer to a question that is no longer open (#112).
     public static let questionClosedReason = "This question is no longer open, so nothing was sent."
-    /// A request or answer whose connector check failed comes back with this on its composer line (#112).
+    /// A request or answer whose connector check failed comes back with this in the quote (#112).
     public static let checkFailedReason = "The agent couldn't take this, so nothing was sent. Send it again."
     /// An answer sent while the thread needs spending approval comes back with this (#112).
     public static let answerAfterApprovalReason = "Answer the key approval first, then send this again."
@@ -574,21 +592,28 @@ import Foundation
         Set(resumingRuns.values.map(\.run.turn.id)).union(activeRuns.values.map(\.run.turn.id))
     }
 
-    /// A request refused after `send` returned, as when its preflight can't save it while it waits. The app shows the
-    /// reason on that request's own composer line and restores its text; it never shares a status with other turns.
-    /// `key` names the request for as long as the app shows it (an answer by its question, so a retry replaces it), and
-    /// `sequence` is the order the chat accepted it in (#112).
+    /// A request refused after `send` returned, as when its preflight can't save it while it waits. The app quotes it
+    /// with its reason and its own Edit and Dismiss; it never shares a status with other turns, and no request is both
+    /// refused here and kept as a saved row. `key` names the request for as long as the app shows it (an answer by its
+    /// question, so a newer answer replaces it), and `sequence` is the order the chat accepted it in. For an answer,
+    /// `questionTurnID` and `question` name the question it answered, so the app can send it again as a request that
+    /// carries the question once the question has ended (#112).
     public struct RefusedRequest: Equatable, Sendable {
         public let request: AgentTurn.Request
         public let reason: String
         public let key: String
         public let sequence: UInt64
+        public let questionTurnID: String?
+        public let question: String?
 
-        public init(request: AgentTurn.Request, reason: String, key: String, sequence: UInt64) {
+        public init(request: AgentTurn.Request, reason: String, key: String, sequence: UInt64, questionTurnID: String? = nil,
+                    question: String? = nil) {
             self.request = request
             self.reason = reason
             self.key = key
             self.sequence = sequence
+            self.questionTurnID = questionTurnID
+            self.question = question
         }
     }
 
@@ -617,9 +642,11 @@ import Foundation
         return refusedRequests.enumerated().sorted { ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset) }.map(\.element)
     }
 
-    private func refuse(_ request: AgentTurn.Request, reason: String, key: String? = nil) {
+    private func refuse(_ request: AgentTurn.Request, reason: String, key: String? = nil, questionTurnID: String? = nil,
+                        question: String? = nil) {
         let sequence = request.acceptance ?? nextSequence()
-        refusedRequests.append(.init(request: request, reason: reason, key: key ?? "request-\(sequence)", sequence: sequence))
+        refusedRequests.append(.init(request: request, reason: reason, key: key ?? "request-\(sequence)", sequence: sequence,
+                                     questionTurnID: questionTurnID, question: question))
     }
 
     /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
@@ -1035,9 +1062,10 @@ import Foundation
     /// come back in the quote, and its slot is freed. Returns the stopped row for the caller to save afterwards.
     private func endPaused(_ paused: LiveRun) -> AgentTurn? {
         pausedRuns.removeValue(forKey: paused.run.requestID)
+        let question = paused.pendingQuestion ?? paused.answeredQuestion
         paused.pendingQuestion = nil
         paused.answeredQuestion = nil
-        handBackAnswer(paused, reason: Self.stoppedBeforeSentReason)
+        handBackAnswer(paused, reason: Self.stoppedBeforeSentReason, question: question)
         handBackSteers(paused)
         scheduler.stopWithoutScheduling(id: paused.run.requestID)
         lastTerminalStatus = .stopped
@@ -1366,7 +1394,7 @@ import Foundation
                     scheduler.stopWithoutScheduling(id: entry.id)
                 }
                 if let pending = pendingRequests.removeValue(forKey: entry.id) {
-                    // A request whose check failed comes back on the composer line, never consumed (#112).
+                    // A request whose check failed comes back in the quote, never consumed (#112).
                     refuse(pending.request, reason: Self.checkFailedReason)
                     if let turnID = pending.turnID { removePersistedQueuedTurn(turnID) }
                 }
@@ -1425,8 +1453,13 @@ import Foundation
                     scheduler.stopWithoutScheduling(id: entry.id)
                     nextEntries = []
                 }
-                refuse(resuming.pendingAnswer ?? resuming.run.turn.request, reason: Self.chatFullReason)
-                for steer in resuming.pendingSteering { refuse(steer, reason: Self.chatFullReason) }
+                // An answer keeps its question's key and text (#112); a Continue hands back the request it resumed.
+                if resuming.pendingAnswer != nil {
+                    handBackAnswer(resuming, reason: Self.chatFullReason)
+                } else {
+                    refuse(resuming.run.turn.request, reason: Self.chatFullReason)
+                }
+                for steer in resuming.pendingSteering { refuseSteer(steer, from: resuming, reason: Self.chatFullReason) }
                 resuming.pendingSteering.removeAll()
                 refreshStatusAndNotify()
                 if !nextEntries.isEmpty {
@@ -1452,12 +1485,12 @@ import Foundation
                                  connector: connector.id.rawValue, model: model)
             // The running row is recorded without notifying; the chat hears of it once the run is its owner (#112).
             if !admit(turn) {
-                // The chat can't save the running row: refuse the request on its own composer line before anything is sent,
-                // even with a free slot, so the app restores or quotes it. A saved queued row goes with it, so nothing on
-                // disk waits for an entry the scheduler no longer has.
+                // The chat can't save the running row: refuse the request into the quote before anything is sent, even
+                // with a free slot. A saved queued row goes with it, so nothing on disk waits for an entry the scheduler no
+                // longer has, and no request is both quoted and saved.
                 refuse(pending.request, reason: Self.chatFullReason)
                 if let queuedID = pending.turnID { removePersistedQueuedTurn(queuedID) }
-                let nextEntries = scheduler.stop(id: entry.id)
+                let nextEntries = releaseSlot(entry.id)
                 launch(nextEntries)
                 refreshStatusAndNotify()
                 finishIdleIfNeeded()
@@ -1577,14 +1610,14 @@ import Foundation
                     // before it ever reached the connector comes back too: its row ends stopped and empty.
                     if let unsent = live.unsentRequest { refuse(unsent, reason: Self.stoppedBeforeSentReason) }
                     live.unsentRequest = nil
-                    for req in undelivered { refuse(req, reason: Self.stoppedBeforeSentReason) }
+                    for req in undelivered { refuseSteer(req, from: live, reason: Self.stoppedBeforeSentReason) }
                 } else {
                     var place = 0
                     for (index, req) in undelivered.enumerated() {
                         // The gate before each steer: a Stop from the previous steer's save sends the rest to the quote, and
                         // the steers already saved stay held rows behind Run on.
                         guard passesGate(live.epoch, live: live) else {
-                            for rest in undelivered[index...] { refuse(rest, reason: Self.stoppedBeforeSentReason) }
+                            for rest in undelivered[index...] { refuseSteer(rest, from: live, reason: Self.stoppedBeforeSentReason) }
                             break
                         }
                         var stamped = req
@@ -1606,7 +1639,7 @@ import Foundation
                     }
                 }
                 // Steering the chat can't hold is refused on its own line, not in this turn's status.
-                for req in droppedSteering { refuse(req, reason: Self.chatFullReason) }
+                for req in droppedSteering { refuseSteer(req, from: live, reason: Self.chatFullReason) }
                 // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                 lastTerminalStatus = waitsForApproval ? .stopped : outcome
                 if let stoppedRow { _ = try? save(stoppedRow) }

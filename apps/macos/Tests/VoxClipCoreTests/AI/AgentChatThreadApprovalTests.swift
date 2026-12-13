@@ -127,7 +127,8 @@ import VoxClipTestSupport
                 let returned = Returned()
                 try await bounded(at) {
                     if let refusal = await current.answer(turnID: question.turnID, answer: .init(text: text)) {
-                        returned.items.append(.init(request: .init(text: text), reason: refusal, key: AgentChatSession.answerKey(question.turnID), sequence: 0))
+                        returned.items.append(.init(request: .init(text: text), reason: refusal, key: AgentChatSession.answerKey(question.turnID),
+                                                    sequence: 0, questionTurnID: question.turnID, question: question.question.text))
                     }
                 }
                 handedBack.append(contentsOf: returned.items)
@@ -195,9 +196,21 @@ import VoxClipTestSupport
             #expect(session.openQuestions.map(\.question.text) == questions.compactMap(\.aiString), "\(at): questions")
         }
         if case .object(let back) = op[ai: "handedBack"] {
-            // An answer that isn't sent comes back on the composer line with its reason (#112).
+            // An answer that isn't sent comes back with its reason (#112), keyed by its question and carrying it; one the
+            // session records keeps the asking turn's aim.
             let reasons = ["answerAfterApproval": AgentChatSession.answerAfterApprovalReason, "checkFailed": AgentChatSession.checkFailedReason]
-            let taken = returned + session.takeRefusedRequests()
+            let recorded = session.takeRefusedRequests()
+            let taken = returned + recorded
+            for item in taken {
+                #expect(item.questionTurnID.map(AgentChatSession.answerKey) == item.key, "\(at): keyed by its question")
+                if case .array(let asking) = op[ai: "questions"] {
+                    #expect(asking.compactMap(\.aiString).contains(item.question ?? ""), "\(at): carries its question")
+                }
+            }
+            for item in recorded {
+                let asker = session.project.agentThread?.turns.first { $0.id == item.questionTurnID }
+                #expect(asker != nil && item.request.aim == asker?.request.aim, "\(at): the asking turn's aim")
+            }
             #expect(taken.map(\.request.text) == [back["text"]?.aiString].compactMap { $0 }, "\(at): handed back")
             #expect(taken.map(\.reason) == [reasons[back["reason"]?.aiString ?? ""]].compactMap { $0 }, "\(at): its reason")
             #expect(!session.isRunning && session.runningTurns.isEmpty, "\(at): nothing is left running")
