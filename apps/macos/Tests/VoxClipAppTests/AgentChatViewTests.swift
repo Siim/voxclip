@@ -186,6 +186,45 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
     }
 
+    /// #114 YM1: the picture warning is about its mark wherever its frame is placed. An edit before the mark re-places it,
+    /// and the warning stays.
+    @Test func aPictureWarningStaysWhenAnEditBeforeTheMarkRePlacesIt() async throws {
+        let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
+        await connector.setImageSupport(true)
+        let recording = try SharedResources.locate().root.appendingPathComponent("fixtures/media/fillers-chirp.mp4")
+        let editor = try open(connector, recording: recording)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let other = try #require(editor.project.edits.clips.first { $0.id != editor.renderedActiveClipID })
+        chat.aim = try #require(AgentAim.mark(other.id, seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
+        await chat.send("Blur this.")
+        #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+        let before = try #require(chat.aim)
+        let ids = try #require(editor.project.transcript?.words.map(\.id))
+        let start = try #require(ids.firstIndex(of: other.startWordId))
+        var next = editor.project
+        next.edits.cutWordIds.append(ids[start + 1])
+        _ = try #require(editor.replace(next, name: "Cut a word before the mark"))
+        let after = try #require(chat.aim)
+        #expect(after.isSameMark(before) && after != before, "\(after)")
+        #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+    }
+
+    /// #114 F3: a reset notice is about the clip the composer fell back to. Switching to Full Take moves the aim, so the
+    /// notice goes.
+    @Test func aResetNoticeGoesWhenTheScopeMovesToFullTake() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = try #require(editor.chatWordAim(["w12"]))
+        var next = editor.project
+        next.transcript?.words.removeAll { $0.id == "w12" }
+        _ = try #require(editor.replace(next, name: "Remove the word"))
+        #expect(chat.notice == "The words you pointed at are gone. Aiming at the clip.")
+        #expect(editor.setScope(nil))
+        #expect(chat.notice == nil)
+    }
+
     /// #114 D3: the picture warning belongs to the aim it was about. Picking new words clears it.
     @Test func aStalePictureWarningGoesWhenNewWordsArePicked() async throws {
         let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
