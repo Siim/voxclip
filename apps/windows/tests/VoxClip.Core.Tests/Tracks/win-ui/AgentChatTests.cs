@@ -220,6 +220,8 @@ public sealed class AgentChatTests
         // Ask again on a mark from another clip: the viewer shows the active clip, so Claude gets the mark's position. The
         // recording's raw frame would skip the clip's crop, blur and look, so it is never read (ADR-R48).
         var offClip = Assert.IsType<AgentAim>(AgentAim.Mark(other, 1, shape, project));
+        // The mark is the composer's aim when it is sent, so the warning about its picture shows (#114 F3).
+        chat.SetAim(offClip);
         Assert.Null(await Send(offClip));
         Assert.Empty(calls);
         Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
@@ -3781,6 +3783,7 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => project, (_, _) => true);
         var other = project.Edits.Clips.First(entry => entry.Id != project.Edits.ActiveClipId).Id;
         var mark = Assert.IsType<AgentAim>(AgentAim.Mark(other, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        chat.SetAim(mark);
         Assert.Null(await chat.MarkedImageAsync(mark, new FrameMarkComposer(), null, TestContext.Current.CancellationToken));
         Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
         var clip = project.Edits.Clips.First(entry => entry.Id == project.Edits.ActiveClipId);
@@ -3792,6 +3795,102 @@ public sealed class AgentChatTests
         project = project with { Transcript = transcript with { Words = transcript.Words.Where(entry => entry.Id != word).ToArray() } };
         chat.UpdateProject();
         Assert.Equal("The words you pointed at are gone. Aiming at the clip.", chat.Notice?.Text);
+    }
+
+    /// <summary>#114 F3: a reset notice is about the clip the composer fell back to. Switching to Full Take moves the aim, so
+    /// the notice goes.</summary>
+    [Fact]
+    public void AResetNoticeGoesWhenTheScopeMovesToFullTake()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        var clip = project.Edits.Clips.First(entry => entry.Id == project.Edits.ActiveClipId);
+        var ids = project.Transcript!.Words.Select(word => word.Id).ToList();
+        var word = ids[ids.IndexOf(clip.StartWordId) + 2];
+        chat.SetAim(Assert.IsType<AgentAim>(chat.WordAim([word])));
+        var transcript = project.Transcript!;
+        project = project with { Transcript = transcript with { Words = transcript.Words.Where(entry => entry.Id != word).ToArray() } };
+        chat.UpdateProject();
+        Assert.Equal("The words you pointed at are gone. Aiming at the clip.", chat.Notice?.Text);
+        project = project with { Edits = project.Edits with { ActiveClipId = null } };
+        chat.UpdateProject();
+        Assert.Null(chat.Notice);
+    }
+
+    /// <summary>#114 YM1: the picture warning is about its mark wherever its frame is placed. An edit before the mark re-places
+    /// it, and the warning stays.</summary>
+    [Fact]
+    public async Task APictureWarningStaysWhenAnEditBeforeTheMarkRePlacesIt()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        var other = project.Edits.Clips.First(entry => entry.Id != project.Edits.ActiveClipId);
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(other.Id, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        chat.SetAim(mark);
+        Assert.Null(await chat.MarkedImageAsync(mark, new FrameMarkComposer(), null, TestContext.Current.CancellationToken));
+        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+        var ids = project.Transcript!.Words.Select(word => word.Id).ToList();
+        var before = ids[ids.IndexOf(other.StartWordId) + 1];
+        project = project with { Edits = project.Edits with { CutWordIds = [.. project.Edits.CutWordIds, before] } };
+        chat.UpdateProject();
+        var placed = Assert.IsType<AgentAim>(chat.Aim);
+        Assert.True(placed.IsSameMark(mark) && placed != mark, $"{placed}");
+        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+    }
+
+    /// <summary>#114 YW1: keeping version B, which drops the aimed frame, resets the aim to the clip and says so. The edit
+    /// clears the old line before it lands, so the reset its own update posts stays.</summary>
+    [Fact]
+    public async Task KeepingAVersionThatDropsTheAimedFrameSaysTheMarkWasCut()
+    {
+        var (chat, project) = await HookVersionsAsync();
+        var words = project().Transcript!.Words;
+        var second = words.First(word => word.Id == "w2");
+        var seconds = (second.Start + second.End) / 2 - words.First(word => word.Id == "w1").Start;
+        chat.SetAim(Assert.IsType<AgentAim>(AgentAim.Mark("clip-main", seconds, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project())));
+        Assert.Equal(AgentAimKind.Mark, chat.CurrentAim.Kind);
+        chat.KeepAlternateRow(Assert.Single(chat.ReviewRows, row => row.Change.Alternates is { Count: > 0 }), "B");
+        Assert.Equal(AgentChatViewModel.MarkCutNotice, chat.Notice?.Text);
+        Assert.Equal(AgentAim.Clip("clip-main"), chat.CurrentAim);
+    }
+
+    /// <summary>#114 YW1: undoing the change that brought the aimed frame in resets the aim to the clip and says so. (A words
+    /// aim follows the recording, so only a transcript edit can drop it; a frame follows the clip's parts.)</summary>
+    [Fact]
+    public async Task UndoingAChangeThatDropsTheAimedFrameSaysTheMarkWasCut()
+    {
+        var (chat, project) = await HookVersionsAsync();
+        chat.KeepAlternateRow(Assert.Single(chat.ReviewRows, row => row.Change.Alternates is { Count: > 0 }), "B");
+        var words = project().Transcript!.Words;
+        var aimed = words.First(word => word.Id == "w14");
+        var seconds = (aimed.Start + aimed.End) / 2 - words.First(word => word.Id == "w13").Start;
+        chat.SetAim(Assert.IsType<AgentAim>(AgentAim.Mark("clip-main", seconds, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project())));
+        Assert.Equal(AgentAimKind.Mark, chat.CurrentAim.Kind);
+        Assert.Null(chat.Notice);
+        var turn = project().AgentThread!.Turns[^1];
+        chat.Undo(turn.Id, turn.Changes[0].Id, confirmed: true);
+        Assert.Equal(AgentChatViewModel.MarkCutNotice, chat.Notice?.Text);
+        Assert.Equal(AgentAim.Clip("clip-main"), chat.CurrentAim);
+    }
+
+    /// <summary>The hook versions proposal with A applied and B on offer. The project replace runs the composer's project update
+    /// at once, as the page does.</summary>
+    private static async Task<(AgentChatViewModel Chat, Func<Project> Project)> HookVersionsAsync()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["proposeHooks"]!;
+        AgentChatViewModel chat = null!;
+        chat = new AgentChatViewModel(() => project, (next, _) =>
+        {
+            project = next;
+            chat.UpdateProject();
+            return true;
+        });
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture"));
+        await chat.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), ct: TestContext.Current.CancellationToken);
+        chat.UpdateProject();
+        return (chat, () => project);
     }
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -106,9 +106,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private readonly List<(int Session, int Order, string Text)> unsent = [];
     /// <summary>Numbers each session the chat attaches, so a new session's acceptance numbers never meet an older one's.</summary>
     private int sessionSerial;
-    /// <summary>The passing line belongs to the aim: a missing-words, mark-cut or picture notice. An aim change replaces it
-    /// with the new aim's notice or clears it (#114 D3).</summary>
-    private bool aimOwnsNotice;
+    /// <summary>The aim a missing-words, mark-cut or picture line was posted for; null for any other line. That line shows
+    /// only while it is the composer's effective aim, so nothing clears it when the aim moves on (#114 D3, F3, YM1).</summary>
+    private AimKey? noticeAim;
     /// <summary>The line the aim check of the send being made posted: that send keeps it, so the creator sees why its target
     /// changed (#114 D3).</summary>
     private AgentChatNotice? sendNotice;
@@ -332,14 +332,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// <summary>A queued message or steer went out without its mark because the marked frame was cut meanwhile (ADR-R48).</summary>
     private void QueuedMarkCut()
     {
-        PostNotice(MarkCutNotice, aim: true);
+        PostAimNotice(MarkCutNotice);
         Refresh();
     }
 
     /// <summary>More marked messages went out in one request than it carries pictures for (ADR-R48).</summary>
     private void PicturesCapped()
     {
-        PostNotice(PicturesCappedNotice, aim: true);
+        PostAimNotice(PicturesCappedNotice);
         Refresh();
     }
 
@@ -362,18 +362,42 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    /// <summary>Shows the one passing line; a new line replaces the old one and the quote stays (#114 C3, D3).</summary>
-    private void PostNotice(string text, string? action = null, bool aim = false)
+    /// <summary>Shows the one passing line; a new line replaces the old one and the quote stays (#114 C3).</summary>
+    private void PostNotice(string text, string? action = null)
     {
         localNotice = new(text, action);
-        aimOwnsNotice = aim;
+        noticeAim = null;
     }
 
-    /// <summary>Clears the passing line after a decision, an aim change or a new send; the quote stays (#114 C3, XT1, D3).</summary>
+    /// <summary>A passing line about the aim: a missing-words, mark-cut or picture notice. It is about <paramref name="about"/>,
+    /// or the effective aim now, and shows only while that is the effective aim (#114 D3, F3, YM1).</summary>
+    private void PostAimNotice(string text, AgentAim? about = null)
+    {
+        localNotice = new(text);
+        var scope = project().Edits.ActiveClipId;
+        noticeAim = new(scope, about ?? Aim ?? AgentAim.Clip(scope));
+    }
+
+    /// <summary>Clears the passing line after a decision or at a new send; the quote stays (#114 C3, XT1, D3).</summary>
     private void ClearNotice()
     {
         localNotice = null;
-        aimOwnsNotice = false;
+        noticeAim = null;
+    }
+
+    /// <summary>The composer's effective aim now: its scope and its aim.</summary>
+    private AimKey CurrentAimKey => new(project().Edits.ActiveClipId, CurrentAim);
+
+    /// <summary>What a line about the aim is about: the scope the composer resolves to (a clip, or null for Full Take) and the
+    /// aim. A mark is the same mark wherever its source frame is placed now, and words compare by their IDs.</summary>
+    private sealed record AimKey(string? Scope, AgentAim Aim)
+    {
+        public bool Equals(AimKey? other) => other is not null && Scope == other.Scope && Same(Aim, other.Aim);
+
+        public override int GetHashCode() => HashCode.Combine(Scope, Aim.Kind);
+
+        private static bool Same(AgentAim left, AgentAim right) => left.IsSameMark(right) ||
+            (left with { WordIds = null } == right with { WordIds = null } && (left.WordIds ?? []).SequenceEqual(right.WordIds ?? []));
     }
 
     /// <summary>A send starts with a fresh passing line: the old one goes, then the aim is checked, and a notice that check
@@ -457,9 +481,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         };
         Quote = unsent.Count > 0 ? new(AgentChatSession.NotSentNotice(unsent.Select(entry => entry.Text))) : null;
         // A passing line never hides the session's action, such as Continue: both show, with that action (#114 C2).
-        Notice = localNotice is { } line && sessionNotice is { Action: not null } acting
+        // A line about the aim shows only while that aim is the composer's effective aim (#114 F3, YM1).
+        var shown = localNotice is { } posted && (noticeAim is not { } about || about.Equals(CurrentAimKey)) ? posted : null;
+        Notice = shown is { } line && sessionNotice is { Action: not null } acting
             ? acting with { Text = $"{line.Text}\n{acting.Text}" }
-            : localNotice ?? sessionNotice;
+            : shown ?? sessionNotice;
         Changed?.Invoke(this, EventArgs.Empty);
         AnnounceAnswerableQuestion();
     }
@@ -785,13 +811,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             var current = project();
             var next = edit(current);
+            // Cleared before the edit lands, as on Mac: a reset the edit's own update posts stays (#114 YW1).
+            ClearNotice();
             if (!ReferenceEquals(next, current) && replaceProject(next, name))
             {
                 var applied = project();
                 session?.UpdateProject(applied);
                 afterEdit?.Invoke(current, applied);
             }
-            ClearNotice();
         }
         catch (AgentTurnException error) { PostNotice(UndoReason(error)); }
         Refresh();

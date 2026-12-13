@@ -438,8 +438,6 @@ internal sealed partial class AgentChatViewModel
     {
         if (Aim == aim) return;
         Aim = aim;
-        // The passing line the old aim owned goes with it; the new aim's check can post its own (#114 D3).
-        if (aimOwnsNotice) ClearNotice();
         ValidateAim();
         Refresh();
     }
@@ -455,13 +453,13 @@ internal sealed partial class AgentChatViewModel
                 return;
             }
             Aim = null;
-            PostNotice(MarkCutNotice, aim: true);
+            PostAimNotice(MarkCutNotice);
             return;
         }
         if (Aim is not { Kind: AgentAimKind.Words } aim) return;
         if (WordAim(aim.WordIds ?? []) is { } available && available.RecordingKey == aim.RecordingKey) return;
         Aim = null;
-        PostNotice(MissingWordsNotice, aim: true);
+        PostAimNotice(MissingWordsNotice);
     }
 
     /// <summary>A chat session on the connector the creator chose, looked up among the registered ones. A Send, and any marked
@@ -511,7 +509,7 @@ internal sealed partial class AgentChatViewModel
         }
         if (image is null && !ct.IsCancellationRequested)
         {
-            PostNotice(PictureUnavailableNotice, aim: true);
+            PostAimNotice(PictureUnavailableNotice, aim);
             Refresh();
         }
         return image;
