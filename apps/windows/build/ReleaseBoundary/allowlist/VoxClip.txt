@@ -6556,6 +6556,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private RefreshExportRow
 member VoxClip.App.ViewModels.EditorViewModel :: method private RefreshTranscriptParagraphs()
 member VoxClip.App.ViewModels.EditorViewModel :: method private Refuse(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private RefuseDifferentRecording(VoxClip.Core.Domain.Shared.MediaReference)
+member VoxClip.App.ViewModels.EditorViewModel :: method private RefusesChatDecision(string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private RememberLocatedRecording(VoxClip.Core.Domain.Shared.MediaReference,string,System.Nullable`1<VoxClip.App.ViewModels.EditorViewModel+RecordingStamp>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Request(VoxClip.App.ViewModels.RewriteStripItem,VoxClip.App.ViewModels.RewriteAsRequest)
 member VoxClip.App.ViewModels.EditorViewModel :: method private RestoreReview(VoxClip.App.ViewModels.EditorViewModel+History,VoxClip.Core.Domain.Editing.AgentThread)
