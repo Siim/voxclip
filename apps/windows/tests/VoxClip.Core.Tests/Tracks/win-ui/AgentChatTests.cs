@@ -1603,6 +1603,53 @@ public sealed class AgentChatTests
         finally { checking.TrySetResult(); }
     }
 
+    /// <summary>N1 (#112): Run on joined while the stopped request still unwinds releases newly authorized work, so the
+    /// composer's Stop reaches it again: B stays held behind the stopped request, and C stops.</summary>
+    [Fact]
+    public async Task ARunOnJoinedWhileStoppedWorkUnwindsReArmsStop()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var releaseA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseC = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        static RawCompletion Working(string model) =>
+            new(null, JsonNode.Parse("""{"say":"Working","calls":[],"done":false}"""), model, new StopKind.Complete(), null, null);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, _) => { await releaseA.Task; return Working(model); },
+            async (_, model, _) => { await releaseC.Task; return Working(model); },
+        });
+        var project = FiveQuestions();
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            var sendingA = chat.SendStepAsync(new AgentRequest("Polish Clip 1", [], chat.CurrentAim), steer: false, ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 1, ct);
+            await chat.SendStepAsync(new AgentRequest("Then trim Clip 1", [], chat.CurrentAim), steer: false, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.StopFromComposer();
+            chat.SetAim(AgentAim.Clip("fq-clip-2"));
+            await chat.SendStepAsync(new AgentRequest("Polish Clip 2", [], chat.CurrentAim), steer: false, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            // Run on while A still unwinds: C starts, B waits for A, and Stop can reach C.
+            await chat.RunQueueStepAsync(Assert.IsType<AgentQueueRunOn>(chat.QueueRunOn).Binding, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 2, ct);
+            Assert.True(chat.CanStop);
+            chat.StopFromComposer();
+            releaseC.SetResult();
+            releaseA.SetResult();
+            await sendingA.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            Assert.Equal(2, connector.Requests.Count);
+            Assert.NotNull(chat.QueueRunOn);
+            var turns = project.AgentThread!.Turns;
+            Assert.Equal(AgentTurnState.Queued, turns.Single(turn => turn.Request.Text == "Then trim Clip 1").State);
+            Assert.Equal(AgentTurnState.Stopped, turns.Single(turn => turn.Request.Text == "Polish Clip 2").State);
+        }
+        finally { releaseA.TrySetResult(); releaseC.TrySetResult(); }
+    }
+
     [Fact]
     public async Task ASettingsChangeBeforeAllowRefusesTheOldAgentsAllow()
     {
@@ -2435,6 +2482,88 @@ public sealed class AgentChatTests
         var turn = project.AgentThread!.Turns[^1];
         Assert.Null(Row(turn).Offer);
         Assert.Equal("on your plan", chat.ShownAgent?.Billing);
+    }
+
+    /// <summary>N3 (#112): a check of another agent never replaces what the newest check of this CLI found.</summary>
+    [Fact]
+    public async Task ACheckOfAnotherAgentKeepsThisCLIsCheck()
+    {
+        var cli = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")]) { AuthMethod = "plan" };
+        var keyed = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.OpenAI, authMethod: "api_key");
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        AgentChatViewModel? chatRef = null;
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
+                chatRef!.ReadyBinding(turn.Connector, turn.Model)),
+            OpenSkill = _ => { },
+        };
+        chatRef = chat;
+        var choice = new Choice(cli, "Claude Code", "on your plan");
+        choice.Wire(chat, () => project);
+        AgentSkillDraftRow Row(AgentTurn turn) => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == turn.Id).SkillDraft);
+        // The app's probe is stale (a key); the send's check finds the plan, so the finished turn's row asks nothing.
+        chat.Provider = new(ConnectorId.ClaudeCode, "Claude Code", "billed to your key", UsesApiKey: true);
+        chat.ProbeCompleted();
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var turn = project.AgentThread!.Turns[^1];
+        Assert.Null(Row(turn).Offer);
+
+        // Another agent is checked next; Not Now. Claude Code's row still reads its own newest check.
+        choice.Current = keyed;
+        choice.Name = "OpenAI";
+        await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        await chat.RespondAsync(approval, false, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Null(Row(turn).Offer);
+        Assert.Empty(keyed.Requests);
+        _ = done;
+    }
+
+    /// <summary>N4 and N6 (#112): while a question pins the agent, a new probe of the same CLI path that finds a key is one
+    /// answer for the label, the agent menu's selected entry and the row.</summary>
+    [Fact]
+    public async Task ANewProbeWhileAQuestionPinsTheAgentIsOneAnswerForLabelMenuAndRow()
+    {
+        var cli = new ScriptedConnector([
+            JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""),
+            JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}"""),
+        ]) { AuthMethod = "plan" };
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        AgentChatViewModel? chatRef = null;
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
+                chatRef!.ReadyBinding(turn.Connector, turn.Model)),
+            OpenSkill = _ => { },
+        };
+        chatRef = chat;
+        var choice = new Choice(cli, "Claude Code", "on your plan");
+        choice.Wire(chat, () => project);
+        AgentSkillDraftRow Row(AgentTurn turn) => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == turn.Id).SkillDraft);
+        chat.Provider = new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false);
+        chat.ProbeCompleted();
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var turn = project.AgentThread!.Turns[^1];
+        await chat.SendAsync("Ask me first", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await WaitUntilAsync(() => chat.OpenQuestions.Count == 1, ct);
+        Assert.Equal("on your plan", chat.ShownAgent?.Billing);
+        Assert.Null(Row(turn).Offer);
+
+        // A new probe of that same path finds a key: the label, the menu's selected entry and the row say the same.
+        cli.AuthMethod = "api_key";
+        chat.Provider = new(ConnectorId.ClaudeCode, "Claude Code", "billed to your key", UsesApiKey: true);
+        chat.ProbeCompleted();
+        Assert.Equal("billed to your key", chat.ShownAgent?.Billing);
+        Assert.Equal("billed to your key", chat.AgentMenuBilling(new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false)));
+        Assert.NotNull(Row(turn).Offer);
+        _ = done;
     }
 
     [Fact]

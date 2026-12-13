@@ -360,12 +360,14 @@ public sealed partial class AgentChatView
         foreach (var agent in agents)
         {
             var selected = model.Provider?.Id == agent.Id;
-            AgentOptions.Children.Add(ActionButton($"{(selected ? "✓ " : "")}{agent.Name} · {agent.Billing}", null, () =>
+            // The selected entry says what the collapsed button says (#112).
+            var billing = selected ? model.AgentMenuBilling(agent) : agent.Billing;
+            AgentOptions.Children.Add(ActionButton($"{(selected ? "✓ " : "")}{agent.Name} · {billing}", null, () =>
             {
                 AgentsScroll.Visibility = Visibility.Collapsed;
                 _ = chooseAgent(agent.Id);
                 AgentButton.Focus(FocusState.Programmatic);
-            }, $"{agent.Name}, {agent.Billing}{(selected ? ", selected" : "")}"));
+            }, $"{agent.Name}, {billing}{(selected ? ", selected" : "")}"));
         }
     }
 

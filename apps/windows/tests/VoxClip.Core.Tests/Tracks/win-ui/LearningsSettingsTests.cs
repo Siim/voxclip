@@ -738,6 +738,24 @@ public sealed class LearningsSettingsTests
         finally { chat.DetachLearnings(); }
     }
 
+    /// <summary>N5 (#112): the select-agent path with Learnings already open. When the probe of the chat's agent finishes,
+    /// the open line looks again: Allow shows without switching panes.</summary>
+    [Fact]
+    public void AProbeOfTheChatsAgentUpdatesTheOpenLearningsLine()
+    {
+        using var fixture = Open(usesApiKey: null);
+        var changes = 0;
+        fixture.Model.Changed += () => changes++;
+        LearningRowState Row() => fixture.Model.RowState(fixture.Model.Learnings.Single());
+        Assert.Null(Row().Allow);
+        Assert.StartsWith("Select ", Row().Reason);
+
+        fixture.Chat.Provider = new(ConnectorId.ClaudeCode, "Claude Code", "billed to your key", UsesApiKey: true);
+        fixture.Chat.ProbeCompleted();
+        Assert.True(changes > 0, "the open pane hears the probe");
+        Assert.Equal("Claude Code · fixture", Row().Allow);
+    }
+
     /// <summary>M4 (#112): a CLI rule's line Allow and its Approve read the open chat's one answer about the binding, so
     /// Allow leads to the price; nothing else is asked how the CLI is signed in.</summary>
     [Fact]

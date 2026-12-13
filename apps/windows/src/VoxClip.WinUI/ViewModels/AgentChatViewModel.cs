@@ -318,6 +318,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
+    // The newest check this chat has looked at (#112).
+    private long seenCheckSequence;
+
     private void SessionChanged()
     {
         if (session is not { } current) return;
@@ -344,8 +347,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var refusalNotice = handedBack.Count > 0
             ? AddToQuote(handedBack.Select(item => new QuoteEntry(item.Key, item.Request, item.Reason, item.Sequence, item.QuestionTurnId, item.Question)))
             : null;
-        // A turn that finishes while another clip's turn still runs saves the project: its learning shows then.
-        if (current.Status is not Status.Running || projectChanged) RefreshLearnings();
+        // A turn that finishes while another clip's turn still runs saves the project: its learning shows then. A new check
+        // may have changed what a learning's Allow and Approve read (#112).
+        var checkedSince = current.LatestCheckSequence != seenCheckSequence;
+        seenCheckSequence = current.LatestCheckSequence;
+        if (current.Status is not Status.Running || projectChanged || checkedSince) RefreshLearnings();
         Refresh();
         ReleaseChatLeaseIfIdle();
         AnnounceActivityStep();
@@ -808,6 +814,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (dispatching)
         {
             if (active.ResumeQueued(binding) is { } refused) localNotice = new(refused);
+            // It released newly authorized work: the composer's Stop and Escape reach it again. A refused click changes nothing.
+            else stopRequested = false;
             Refresh();
             return Task.CompletedTask;
         }

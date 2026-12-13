@@ -78,26 +78,25 @@ internal sealed partial class AgentChatViewModel
             ? agent with { Billing = ShownBilling(gate) } : Provider
         : Provider;
 
-    /// <summary>The billing the agent label shows (#112). While busy: the pinned binding's, as its latest check found it.
-    /// While idle: <see cref="BillingFinding"/> of the idle binding, the same answer a priced row's Allow and a learning's
-    /// Approve read (the idle binding carries the probe's label). Billing never changes what the gates compare.</summary>
-    private string ShownBilling(AgentChatBinding gate)
-    {
-        var check = session?.LastCheckedBilling;
-        if (Busy) return check is { } current && current.Key == gate.Key ? current.Label : gate.Billing;
-        return BillingFinding(gate) is { Label: { } label } ? label : gate.Billing;
-    }
+    /// <summary>The billing the agent menu shows next to <paramref name="agent"/> (#112): for the agent the chat shows, the
+    /// same answer as the collapsed button; for the others, what their probe found.</summary>
+    internal string AgentMenuBilling(AgentChatAgent agent) => ShownAgent is { } shown && shown.Id == agent.Id ? shown.Billing : agent.Billing;
+
+    /// <summary>The billing the agent label shows (#112): <see cref="BillingFinding"/> of the binding the chat shows (the
+    /// pinned one while busy), the same answer a priced row's Allow and a learning's Approve read; the pinned binding's own
+    /// check counts by recency like any other. Billing never changes what the gates compare.</summary>
+    private string ShownBilling(AgentChatBinding gate) => BillingFinding(gate) is { Label: { } label } ? label : gate.Billing;
 
     /// <summary>How a binding bills (#112): the newest, on <see cref="AgentChatSession.NextBillingRecency"/>, of the app's
-    /// completed probe of its own connector and CLI path, the chat's latest check of that connector and path, and a priced
+    /// completed probe of its own connector and CLI path, the chat's newest check of that connector and path, and a priced
     /// prepare that found this exact binding billed to a key. Whether it bills to a key (null when the newest couldn't tell)
-    /// and its label (null for the probe, whose label the binding carries); null when nothing has looked yet.</summary>
+    /// and its label; null when nothing has looked yet.</summary>
     private (bool? UsesKey, string? Label)? BillingFinding(AgentChatBinding binding)
     {
         (bool? UsesKey, string? Label, long Recency)? newest =
-            cliProbes.TryGetValue(ProbeKey(binding.ConnectorId, binding.CliPath), out var probe) ? (probe.UsesKey, null, probe.Recency) : null;
-        if (session?.LastCheckedBilling is { } check && check.Connector == binding.ConnectorId && check.CliPath == binding.CliPath &&
-            check.Sequence > (newest?.Recency ?? 0))
+            cliProbes.TryGetValue(ProbeKey(binding.ConnectorId, binding.CliPath), out var probe)
+                ? (probe.UsesKey, AgentChatBinding.BillingLabel(binding.ConnectorId, probe.UsesKey), probe.Recency) : null;
+        if (session?.CheckedBillingFor(binding.ConnectorId, binding.CliPath) is { } check && check.Sequence > (newest?.Recency ?? 0))
             newest = (check.UsesKey, check.Label, check.Sequence);
         if (session?.NeedsApprovalRecency(binding.Key) is { } found && found > (newest?.Recency ?? 0))
             newest = (true, AgentChatBinding.BillingLabel(binding.ConnectorId, true), found);
@@ -119,7 +118,17 @@ internal sealed partial class AgentChatViewModel
     /// newest word on that connector and CLI path.</summary>
     internal void ProbeCompleted()
     {
-        if (Provider is { Id: ConnectorId.ClaudeCode or ConnectorId.Codex } shown) NoteProbe(shown);
+        if (Provider is not { Id: ConnectorId.ClaudeCode or ConnectorId.Codex } shown) return;
+        NoteProbe(shown);
+        SignInChanged();
+    }
+
+    // A sign-in answer changed (a probe, a check or a priced prepare, #112): this chat's rows, and the open Learnings pane's
+    // lines, look again. The learnings model's change refreshes this chat; this chat's own refresh never notifies it back.
+    private void SignInChanged()
+    {
+        if (Learnings is { } learnings) learnings.RowsChanged();
+        else Refresh();
     }
 
     // Whether a CLI binding bills to a key (#112): its BillingFinding, else the picker's entry before anything looked.
@@ -215,7 +224,7 @@ internal sealed partial class AgentChatViewModel
     {
         if (binding is null || session is not { } active) return;
         active.NoteNeedsApproval(binding);
-        Refresh();
+        SignInChanged();
     }
 
     // Why a row's Allow ended the banner's hold instead of releasing it (#112): the binding it granted, the hold as the refusal

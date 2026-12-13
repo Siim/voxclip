@@ -98,6 +98,9 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     internal static string LineLabel(string skill, string rule) => $"Learned for {skill}: {rule}";
     internal static string LineLabel(Learning learning) => LineLabel(learning.Skill, learning.Rule);
 
+    /// <summary>A chat's sign-in answer changed (#112): every open line looks again at its Allow and Approve.</summary>
+    internal void RowsChanged() => Changed?.Invoke();
+
     /// <summary>Reads the learnings, first finishing any approval cut off after its skill was saved.</summary>
     internal void Reload()
     {
