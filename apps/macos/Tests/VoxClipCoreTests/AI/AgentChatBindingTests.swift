@@ -131,7 +131,7 @@ import VoxClipTestSupport
         #expect(await b.requests.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func allowWhileTheQueueIsHeldRunsTheResumeAndTheQueueThenGoesIdle() async throws {
+    @Test(.timeLimit(.minutes(1))) func allowAfterAStopReleasesOnlyTheApprovalAndRunOnRunsTheQueue() async throws {
         let first = Gate(), second = Gate()
         let done = Self.done
         let reading: JSONValue = .object(["say": .string("Reading the clip."), "calls": .array([]), "done": .bool(false)])
@@ -160,15 +160,22 @@ import VoxClipTestSupport
         await first.open()
         try await until { session.approvalBanner != nil }
         let approval = try #require(session.approvalBanner)
-        // Stop holds the follower and stops clip two; then Allow is the release edge for both holds (#112).
+        // Stop holds the follower, stops clip two, and makes the turn stopped for approval an ordinary stopped row (#112,
+        // G9). Allow then releases only the approval: what Stop held waits for Run on, and Continue still resumes clip one.
         session.stop()
         await second.open()
         try await until { session.project.agentThread?.turns.first { $0.request.text == "Tighten clip two" }?.state == .stopped }
-        let allowed = Task { await session.respond(to: approval, allow: true) }
-        try await until { await a.requests.count == 4 }
+        #expect(await session.respond(to: approval, allow: true) == nil)
         await session.waitUntilIdle()
         _ = await (one.value, two.value, queued.value)
-        #expect(await allowed.value == nil)
+        #expect(await a.requests.count == 2)
+        #expect(session.approvalBanner == nil && session.needsResume)
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 3)
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 4)
         #expect(!session.isBusy && session.approvalBanner == nil && !session.needsResume)
         let turns = session.project.agentThread?.turns ?? []
         #expect(turns.first { $0.request.text == "Tighten clip one" }?.state == .kept)

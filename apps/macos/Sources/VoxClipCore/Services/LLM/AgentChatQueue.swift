@@ -196,6 +196,19 @@ public struct AgentChatScheduler {
         return true
     }
 
+    /// Removes a queued resume (a held Continue), which `removeQueued` never touches.
+    @discardableResult
+    public mutating func removeQueuedResume(id: String) -> Bool {
+        guard let index = queued.firstIndex(where: { $0.id == id && $0.isResume }) else { return false }
+        arrival[queued.remove(at: index).id] = nil
+        return true
+    }
+
+    /// Puts an entry into the queue at `index` without scheduling, keeping a run's converted steers in their own order.
+    public mutating func insertQueuedWithoutScheduling(_ entry: Entry, at index: Int) {
+        queued.insert(entry, at: min(max(index, 0), queued.count))
+    }
+
     public mutating func updateQueuedEntry(id: String, scope: AgentChatScope) {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
         let existing = queued[index]

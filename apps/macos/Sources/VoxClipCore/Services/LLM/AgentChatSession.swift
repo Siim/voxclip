@@ -186,15 +186,19 @@ import Foundation
     /// checks pass the pinned binding; the app passes the binding it shows for a learning or a skill draft.
     public func isApproved(_ binding: AgentChatBinding) -> Bool { keyApprovedBindings.contains(approvalKey(binding.key)) }
 
-    /// Allow for this thread, for one exact binding (#112): a priced action's own inline Allow, through the same owner as
-    /// the banner's. When the banner asks for this same binding, it is the banner's Allow, so held work goes on too.
-    public func allow(_ binding: AgentChatBinding) async {
+    /// Allow for this thread, for one exact binding (#112): a priced action's own inline Allow. When the banner holds the
+    /// thread for this same binding, the one release (`releaseApproval`) runs first, and its refusal, when the agent changed,
+    /// comes back for the row to show. Either way the action's own binding is then approved, so its price can follow. An
+    /// Allow for any other binding only approves that binding: it never releases held work.
+    @discardableResult
+    public func allow(_ binding: AgentChatBinding) -> String? {
+        var refusal: String?
         if let held = approvalNeeded, held.bindingKey == binding.key {
-            _ = await respond(to: held, allow: true)
-            return
+            refusal = releaseApproval(held).refusal
         }
         keyApprovedBindings.insert(approvalKey(binding.key))
         refreshStatusAndNotify()
+        return refusal
     }
 
     /// The busy period's own binding is what its requests run on.
@@ -228,8 +232,14 @@ import Foundation
     private var preflightingIDs: Set<String> = []
     private var preflightStoppingIDs: Set<String> = []
     /// Checks the composer's Stop caught (#112). Stop holds the queue and never loses input, so a request it caught before
-    /// it started goes back to the held queue; a caller's own cancellation isn't Stop and drops its request as before.
+    /// it started goes back to the held queue; a caller's own cancellation isn't Stop and drops its request as before. The
+    /// stop epoch can't tell these apart: both cancel the check's task, and Run on may have re-stamped the entry since.
     private var stopHeldIDs: Set<String> = []
+    /// Moved on by the composer's Stop (Stop all) and by close(), and by nothing else (#112). Every chat work unit carries
+    /// the epoch of the creator action that authorized it (`entryEpochs` while it is queued, promoted, checking or resuming;
+    /// `LiveRun.epoch` once it runs), and the one gate, `passesGate`, lets it go on only while that epoch is current.
+    private var stopEpoch: UInt64 = 0
+    private var entryEpochs: [String: UInt64] = [:]
     private var preflightTasks: [String: Task<Void, Never>] = [:]
     private var preflightingCount: Int { preflightingIDs.count }
     /// The thread's spending approval (#112): a check found metered billing on this unapproved thread. While it is set
@@ -325,6 +335,11 @@ import Foundation
         /// The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands them
         /// back to the composer with the pending ones (#112).
         var undispatched: [AgentTurn.Request] = []
+        /// The stop epoch the creator action that started this run was taken under (#112): the gate compares it.
+        var epoch: UInt64 = 0
+        /// A fresh request's own text until its first connector send (#112). A run stopped before that send ends stopped,
+        /// and this comes back in the quote, so its input is never lost.
+        var unsentRequest: AgentTurn.Request?
 
         init(run: Run, startedAt: Date) {
             self.run = run
@@ -419,6 +434,31 @@ import Foundation
         approvalNeeded = nil
     }
 
+    /// The approval hold's one release (#112), for the banner's Allow and for a row's Allow of the held binding. It checks the
+    /// agent again: when it changed, Allow is refused and the hold ends as Not Now ends it. Otherwise, in one step, the key
+    /// is approved, the hold clears, the turns its check stopped resume in order, and the queue runs, unless Stop's hold
+    /// stands: then everything waits for Run on. Invariant: `approvalNeeded` is never left set with its key approved.
+    private func releaseApproval(_ approval: AgentChatApproval) -> (refusal: String?, started: [AgentChatScheduler.Entry]) {
+        if let refusal = admitBinding(expecting: approval.bindingKey) {
+            endApprovalHold()
+            refreshStatusAndNotify()
+            return (refusal, [])
+        }
+        lastTerminalStatus = .idle
+        keyApprovedBindings.insert(approvalKey(approval.bindingKey))
+        approvalNeeded = nil
+        resumeApprovalStoppedRuns()
+        var started: [AgentChatScheduler.Entry] = []
+        if !awaitingResume {
+            // Allow is a creator action: what it releases carries its epoch.
+            for item in scheduler.queued { entryEpochs[item.id] = stopEpoch }
+            started = scheduler.schedule()
+        }
+        launch(started)
+        refreshStatusAndNotify()
+        return (nil, started)
+    }
+
     private func restorePersistedQueuedTurns() {
         let queuedTurns = (project.agentThread?.turns ?? []).filter { $0.state == .queued }
         guard !queuedTurns.isEmpty else { return }
@@ -426,6 +466,7 @@ import Foundation
             let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
             // Saved requests take acceptance numbers in file order before any new send (#112); none are written back.
             pendingRequests[turn.id] = (accepted(turn.request), turn.id)
+            entryEpochs[turn.id] = stopEpoch
             scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope))
         }
         awaitingResume = true
@@ -481,11 +522,18 @@ import Foundation
         handBackAnswer(live, reason: Self.stoppedBeforeSentReason)
         handBackSteers(live)
         live.answeredQuestion = nil
+        lastTerminalStatus = .stopped
+        // The owner transition ends before the save notifies (#112).
+        let next = releaseSlot(id)
         if var current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }), current.state == .running {
             current.state = .stopped
             _ = try? save(current)
         }
-        lastTerminalStatus = .stopped
+        return next
+    }
+
+    /// Frees an entry's slot. Its followers start only while nothing holds the queue.
+    private func releaseSlot(_ id: String) -> [AgentChatScheduler.Entry] {
         if approvalNeeded == nil && !awaitingResume { return scheduler.stop(id: id) }
         scheduler.stopWithoutScheduling(id: id)
         return []
@@ -589,18 +637,44 @@ import Foundation
         return true
     }
 
-    /// A request the composer's Stop caught before it started returns to the front of the held queue in its own arrival
-    /// place and stays saved behind Run on, as Stop does at acceptance; one the chat can't hold comes back with the
-    /// stopped-before-sent reason (#112).
-    private func requeueStopped(_ requestID: String) {
-        scheduler.requeueFront(id: requestID)
-        awaitingResume = true
-        if !persistQueuedRequest(requestID) {
-            _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
-            if let pending = pendingRequests.removeValue(forKey: requestID) {
-                refuse(pending.request, reason: Self.stoppedBeforeSentReason)
-            }
-            if scheduler.queued.isEmpty { awaitingResume = false }
+    /// The gate's one settle (#112), for an entry the gate refused before it was admitted. An answer ends its question and
+    /// comes back in the quote. A resume (Continue or an approval resume) leaves its turn stopped. A request Stop caught goes
+    /// back to the held queue at its arrival place, saved behind Run on, or into the quote with the stopped-before-sent
+    /// reason when the chat can't hold it; one Run on released after that Stop starts again at once instead. A request its
+    /// caller cancelled is dropped with its saved row. Returns what starts in its place.
+    private func settleGated(_ id: String, byStop: Bool) -> [AgentChatScheduler.Entry] {
+        if let answering = resumingRuns[id], answering.answeredQuestion != nil { return endAnswering(answering, id: id) }
+        if resumingRuns.removeValue(forKey: id) != nil { return releaseSlot(id) }
+        guard pendingRequests[id] != nil else { return releaseSlot(id) }
+        guard byStop else {
+            let next = releaseSlot(id)
+            if let pending = pendingRequests.removeValue(forKey: id), let turnID = pending.turnID { removePersistedQueuedTurn(turnID) }
+            return next
+        }
+        let released = entryEpochs[id] == stopEpoch
+        scheduler.requeueFront(id: id)
+        if !released { awaitingResume = true }
+        let started = released ? scheduler.schedule() : []
+        if !started.contains(where: { $0.id == id }) && !persistQueuedRequest(id) {
+            _ = scheduler.removeQueuedWithoutScheduling(id: id)
+            if let pending = pendingRequests.removeValue(forKey: id) { refuse(pending.request, reason: Self.stoppedBeforeSentReason) }
+            endHoldIfNoVisibleRows()
+        }
+        return started
+    }
+
+    /// The Run-on hold stands only over a visible row (#112): once the last one goes, the hold ends, and a resume held
+    /// behind it (a Continue) is dropped, its turn an ordinary stopped row, as Stop drops one.
+    private func endHoldIfNoVisibleRows() {
+        guard awaitingResume, !scheduler.queued.contains(where: { !$0.isResume }) else { return }
+        dropHeldResumes()
+        awaitingResume = false
+    }
+
+    private func dropHeldResumes() {
+        for entry in scheduler.queued where entry.isResume && resumingRuns[entry.id]?.answeredQuestion == nil {
+            guard scheduler.removeQueuedResume(id: entry.id) else { continue }
+            resumingRuns.removeValue(forKey: entry.id)
         }
     }
 
@@ -667,8 +741,18 @@ import Foundation
             project.agentThread = AgentThread(id: liveThread?.id ?? threadID, mode: liveThread?.mode ?? mode)
         }
         for row in liveRows {
-            if let thread = project.agentThread, thread.turns.first(where: { $0.id == row.id }) != row,
-               let next = try? AgentTurns.record(row, in: project, threadId: thread.id, pinned: pinnedTurnIDs) {
+            if let thread = project.agentThread, let fileRow = thread.turns.first(where: { $0.id == row.id }), fileRow != row {
+                // The file's row is older than the live one. A queued or running row takes the live checkpoint as usual;
+                // a pending or ended one (saved before an answer or a Continue) is put back in place, as a resume is.
+                let next = fileRow.state == .queued || fileRow.state == .running
+                    ? try? AgentTurns.record(row, in: project, threadId: thread.id, pinned: pinnedTurnIDs)
+                    : try? AgentTurns.resume(row, in: project, pinned: pinnedTurnIDs)
+                if let next {
+                    project = next
+                    projectRevision &+= 1
+                }
+            } else if let thread = project.agentThread, !thread.turns.contains(where: { $0.id == row.id }),
+                      let next = try? AgentTurns.record(row, in: project, threadId: thread.id, pinned: pinnedTurnIDs) {
                 project = next
                 projectRevision &+= 1
             }
@@ -686,7 +770,7 @@ import Foundation
         var order: [String] = []
         for turn in (project.agentThread?.turns ?? []) where turn.state == .queued && !liveIDs.contains(turn.id) {
             let requestID = waiting.removeValue(forKey: turn.id) ?? turn.id
-            pendingRequests[requestID] = (accepted(pendingRequests[requestID]?.request ?? turn.request), turn.id)
+            pendingRequests[requestID] = (pendingRequests[requestID]?.request ?? turn.request, turn.id)
             order.append(requestID)
         }
         // A request that was waiting unheld and that the file doesn't have keeps its place after the file's rows, saved
@@ -698,7 +782,11 @@ import Foundation
             order.append(requestID)
         }
         for requestID in order {
-            guard let pending = pendingRequests[requestID] else { continue }
+            guard var pending = pendingRequests[requestID] else { continue }
+            // Every waiting request takes a fresh acceptance number in the rebuilt order, a reused payload included (G7).
+            pending.request.acceptance = nextSequence()
+            pendingRequests[requestID] = pending
+            entryEpochs[requestID] = stopEpoch
             let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
             scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope))
             if pending.turnID == nil, !persistQueuedRequest(requestID) {
@@ -742,6 +830,7 @@ import Foundation
         if approvalNeeded == nil && !awaitingResume, let refusal = admitBinding() { return refusal }
         let requestID = allocateRequestID()
         pendingRequests[requestID] = (stamped, nil)
+        entryEpochs[requestID] = stopEpoch
         let entry = AgentChatScheduler.Entry(id: requestID, scope: scope)
         let started: [AgentChatScheduler.Entry]
         if approvalNeeded != nil || awaitingResume {
@@ -818,7 +907,8 @@ import Foundation
         }
         // A removed resume leaves its turn an ordinary stopped row (#112).
         resumingRuns.removeValue(forKey: id)
-        if scheduler.queued.isEmpty { awaitingResume = false }
+        entryEpochs.removeValue(forKey: id)
+        endHoldIfNoVisibleRows()
         clearApprovalIfIdle()
         launch(started + scheduler.schedule())
         refreshStatusAndNotify()
@@ -835,7 +925,11 @@ import Foundation
             return refusal
         }
         awaitingResume = false
+        // Run on is a creator action (#112): everything it releases carries its epoch, a Stop-caught check that is still
+        // unwinding included, so that check's settle starts it again instead of holding it.
+        for id in stopHeldIDs { entryEpochs[id] = stopEpoch }
         for item in scheduler.queued {
+            entryEpochs[item.id] = stopEpoch
             if let pending = pendingRequests[item.id] {
                 let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
                 scheduler.updateQueuedEntry(id: item.id, scope: scope)
@@ -852,18 +946,20 @@ import Foundation
     }
 
     /// The composer's Stop (#112): one press reaches idle. Running and checking requests stop, open questions end, and
-    /// queued requests stay saved behind the queue header's Run on, so nothing more goes to the agent.
+    /// queued requests stay saved behind the queue header's Run on, so nothing more goes to the agent. A Stop with nothing
+    /// busy does nothing.
+    ///
+    /// Every owner transition happens in one step before anything notifies: the stop epoch moves on (so the gate refuses
+    /// everything authorized before it, wherever it is between owners), the queue's hold is set, every run is marked
+    /// stopping and every check is caught. Then the stopped questions' rows are saved, and the chat notifies once.
     public func stop() {
         guard isBusy else { return }
-        // Promoted but not launched yet: it goes back to the queue like any follower.
-        for entry in scheduler.running where !isEntryRunning(entry.id) && resumingRuns[entry.id] == nil {
-            scheduler.requeueFront(id: entry.id)
-        }
+        stopEpoch &+= 1
         // A held resume is dropped: its turn stays an ordinary stopped row.
-        for entry in scheduler.queued where entry.isResume && resumingRuns[entry.id]?.answeredQuestion == nil {
-            guard scheduler.removeQueuedWithoutScheduling(id: entry.id) else { continue }
-            resumingRuns.removeValue(forKey: entry.id)
-        }
+        dropHeldResumes()
+        // Turns a check stopped for approval become ordinary stopped rows, so a later Allow never revives a turn from before
+        // this Stop. Continue keeps them: it is the creator's own later action.
+        approvalStoppedRuns.removeAll()
         if !scheduler.queued.isEmpty { awaitingResume = true }
         for id in preflightingIDs {
             preflightStoppingIDs.insert(id)
@@ -876,11 +972,16 @@ import Foundation
             live.harnessTask?.cancel()
             live.task?.cancel()
         }
-        for paused in pausedRuns.values.sorted(by: { $0.run.requestID < $1.run.requestID }) { stopPaused(paused) }
+        let ended = pausedRuns.values.sorted(by: { $0.run.requestID < $1.run.requestID }).compactMap(endPaused)
+        for row in ended { _ = try? save(row) }
+        clearApprovalIfIdle()
         refreshStatusAndNotify()
+        finishIdleIfNeeded()
     }
 
     public func close() {
+        // Closing is the strongest stop: nothing authorized before it goes on (#112).
+        stopEpoch &+= 1
         for id in preflightingIDs {
             preflightStoppingIDs.insert(id)
             preflightTasks[id]?.cancel()
@@ -897,6 +998,7 @@ import Foundation
         approvalStoppedRuns.removeAll()
         pendingRequests.removeAll()
         stopHeldIDs.removeAll()
+        entryEpochs.removeAll()
         approvalNeeded = nil
         awaitingResume = false
         scheduler.close()
@@ -919,22 +1021,30 @@ import Foundation
 
     /// Ends a turn paused on its question: it stops, keeps its transcript, and frees its slot for the next request.
     private func stopPaused(_ paused: LiveRun) {
+        let row = endPaused(paused)
+        clearApprovalIfIdle()
+        let started = scheduler.schedule()
+        if let row { _ = try? save(row) }
+        // Each follower passes the gate at launch, so a Stop from the save above holds it.
+        launch(started)
+        refreshStatusAndNotify()
+        finishIdleIfNeeded()
+    }
+
+    /// A paused question's owner transition, with no save or notification (#112): the question ends, its answer and steers
+    /// come back in the quote, and its slot is freed. Returns the stopped row for the caller to save afterwards.
+    private func endPaused(_ paused: LiveRun) -> AgentTurn? {
         pausedRuns.removeValue(forKey: paused.run.requestID)
         paused.pendingQuestion = nil
         paused.answeredQuestion = nil
-        // Steers sent while it was asking, and an answer kept for it, come back on the composer line (#112).
         handBackAnswer(paused, reason: Self.stoppedBeforeSentReason)
         handBackSteers(paused)
-        if var current = project.agentThread?.turns.first(where: { $0.id == paused.run.turn.id }), current.state == .running {
-            current.state = .stopped
-            _ = try? save(current)
-        }
-        let started = scheduler.stop(id: paused.run.requestID)
+        scheduler.stopWithoutScheduling(id: paused.run.requestID)
         lastTerminalStatus = .stopped
-        clearApprovalIfIdle()
-        launch(started + scheduler.schedule())
-        refreshStatusAndNotify()
-        finishIdleIfNeeded()
+        guard var current = project.agentThread?.turns.first(where: { $0.id == paused.run.turn.id }), current.state == .running
+        else { return nil }
+        current.state = .stopped
+        return current
     }
 
     /// Answers an open question. Returns the reason when the answer is refused and nothing was sent; nil once it is accepted
@@ -954,11 +1064,13 @@ import Foundation
         paused.answeredQuestion = paused.pendingQuestion
         paused.pendingQuestion = nil
         paused.pendingAnswer = accepted(answer)
-        onAccepted()
-        // The paused turn kept its slot, so the answer resumes at once and never queues.
-        guard let resumed = scheduler.resume(id: paused.run.requestID) else { return nil }
+        // The paused turn kept its slot, so the answer resumes at once and never queues. Its resume and check are
+        // registered before anyone hears of the acceptance, so a Stop from `onAccepted` finds and settles them (#112).
+        guard let resumed = scheduler.resume(id: paused.run.requestID) else { onAccepted(); return nil }
+        entryEpochs[resumed.id] = stopEpoch
         resumingRuns[resumed.id] = paused
         launch([resumed])
+        onAccepted()
         refreshStatusAndNotify()
         if shouldWait {
             await waitForEntry(requestID: resumed.id, scope: resumed.scope)
@@ -983,21 +1095,9 @@ import Foundation
             return nil
         }
         // Allow is the edge that releases held work: it carries the binding the banner showed (#112).
-        if let refusal = admitBinding(expecting: approval.bindingKey) {
-            endApprovalHold()
-            refreshStatusAndNotify()
-            return refusal
-        }
-        lastTerminalStatus = .idle
-        keyApprovedBindings.insert(approvalKey(approval.bindingKey))
-        // Allow is the release edge for both holds (#112): the resumes and the queue behind them run.
-        awaitingResume = false
-        approvalNeeded = nil
-        resumeApprovalStoppedRuns()
-        let started = scheduler.schedule()
-        launch(started)
-        refreshStatusAndNotify()
-        for entry in started {
+        let released = releaseApproval(approval)
+        if let refusal = released.refusal { return refusal }
+        for entry in released.started {
             await waitForEntry(requestID: entry.id, scope: entry.scope)
         }
         return nil
@@ -1020,6 +1120,7 @@ import Foundation
         }
         for live in resumes.reversed() {
             resumingRuns[live.run.requestID] = live
+            entryEpochs[live.run.requestID] = stopEpoch
             scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
         }
     }
@@ -1125,6 +1226,7 @@ import Foundation
     private func resume(live: LiveRun) async {
         let entry = AgentChatScheduler.Entry(id: live.run.requestID, scope: live.run.scope, isResume: true)
         resumingRuns[entry.id] = live
+        entryEpochs[entry.id] = stopEpoch
         let started = scheduler.enqueueFront(entry)
         launch(started)
         refreshStatusAndNotify()
@@ -1157,11 +1259,19 @@ import Foundation
         return nil
     }
 
-    /// Stop's invariant (#112): once a run is marked stopping, the session starts no connector call for it, turns none of
-    /// its undelivered input into a new request, and registers no pause for it. Every place that would do one of those asks
-    /// this at that point, after any save or notification has returned; the outcome chosen before the save doesn't count.
-    /// The queue it leaves is held by Stop itself, so nothing is promoted either.
-    private func isStopping(_ live: LiveRun) -> Bool { live.stopping }
+    /// The one gate (#112). Invariant: once the composer's Stop or close() has moved `stopEpoch` on, nothing authorized
+    /// before it starts, is admitted, reaches the connector, pauses on a question, is recorded for approval or becomes a new
+    /// request; and a run stopped on its own row (or by its caller's cancellation) does none of these either. It is asked
+    /// at exactly these points, each after any save or notification there has returned:
+    /// - `launch`, for every promotion (a follower's own epoch, never the finishing run's flag);
+    /// - `runEntry`, after the check and before admission;
+    /// - `sendWithThoughts`, right before the connector;
+    /// - the finalizer, before it registers a pause, records an approval stop, or turns each steer into a request.
+    /// Continue's resumable record isn't gated: Continue is the creator's own later action. Every notifying save happens
+    /// after its owner's transition (notify last), so a Stop from inside one finds the work where the gate sees it.
+    private func passesGate(_ epoch: UInt64?, live: LiveRun? = nil) -> Bool {
+        epoch == stopEpoch && live?.stopping != true
+    }
 
     func isStopped(_ run: Run) -> Bool {
         if let live = activeRuns[run.requestID] { return live.stopping }
@@ -1180,8 +1290,13 @@ import Foundation
     }
 
     private func launch(_ entries: [AgentChatScheduler.Entry]) {
-        // An entry Stop sent back to the queue between its promotion and this launch stays there.
+        var settled: [AgentChatScheduler.Entry] = []
         for entry in entries where scheduler.running.contains(where: { $0.id == entry.id }) {
+            // The gate's first point (#112): a promotion authorized before the last Stop never starts. It settles instead.
+            guard passesGate(entryEpochs[entry.id]) else {
+                settled += settleGated(entry.id, byStop: true)
+                continue
+            }
             preflightingIDs.insert(entry.id)
             let task: Task<Void, Never> = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1190,6 +1305,7 @@ import Foundation
             preflightTasks[entry.id] = task
             if let existing = resumingRuns[entry.id] { existing.task = task }
         }
+        if !settled.isEmpty { launch(settled) }
     }
 
     private func runEntry(_ entry: AgentChatScheduler.Entry) async {
@@ -1199,36 +1315,11 @@ import Foundation
         preflightingIDs.remove(entry.id)
         let runningTask = preflightTasks.removeValue(forKey: entry.id)
 
-        if wasStopping || Task.isCancelled {
-            if let answering = resumingRuns[entry.id], answering.answeredQuestion != nil {
-                // Stopped during the answer's check (#112): the question ends and the answer comes back.
-                let nextEntries = endAnswering(answering, id: entry.id)
-                clearApprovalIfIdle()
-                setPreflightStatus(.stopped)
-                if !nextEntries.isEmpty {
-                    launch(nextEntries)
-                    refreshStatusAndNotify()
-                }
-                finishIdleIfNeeded()
-                return
-            }
-            let nextEntries: [AgentChatScheduler.Entry]
-            if heldByStop, resumingRuns[entry.id] == nil, pendingRequests[entry.id] != nil {
-                // The composer's Stop caught it before it started: it goes back to the held queue, saved behind Run on,
-                // or comes back on the composer line when the chat can't hold it (#112).
-                nextEntries = []
-                requeueStopped(entry.id)
-            } else if approvalNeeded == nil && !awaitingResume {
-                nextEntries = scheduler.stop(id: entry.id)
-            } else {
-                scheduler.stopWithoutScheduling(id: entry.id)
-                nextEntries = []
-            }
-            if !heldByStop || resumingRuns[entry.id] != nil,
-               let pending = pendingRequests.removeValue(forKey: entry.id), let turnID = pending.turnID {
-                removePersistedQueuedTurn(turnID)
-            }
-            resumingRuns.removeValue(forKey: entry.id)
+        // The gate's second point (#112): after the check and before admission. Stop, the caller's cancellation, or a Stop
+        // that came after the action that authorized it settle the entry in the one settle.
+        if wasStopping || Task.isCancelled || !passesGate(entryEpochs[entry.id]) {
+            let byStop = heldByStop || entryEpochs[entry.id] != stopEpoch
+            let nextEntries = settleGated(entry.id, byStop: byStop)
             clearApprovalIfIdle()
             setPreflightStatus(.stopped)
             if !nextEntries.isEmpty {
@@ -1359,6 +1450,7 @@ import Foundation
             let request = outgoing(pending.request)
             let turn = AgentTurn(id: turnID, createdAt: createdAt, request: request,
                                  connector: connector.id.rawValue, model: model)
+            // The running row is recorded without notifying; the chat hears of it once the run is its owner (#112).
             if !admit(turn) {
                 // The chat can't save the running row: refuse the request on its own composer line before anything is sent,
                 // even with a free slot, so the app restores or quotes it. A saved queued row goes with it, so nothing on
@@ -1375,6 +1467,7 @@ import Foundation
                           range: AgentAimBounds.resolveRange(request.aim, project: project))
             live = LiveRun(run: run, startedAt: now())
             live.task = runningTask
+            live.unsentRequest = pending.request
         } else {
             let nextEntries: [AgentChatScheduler.Entry]
             if approvalNeeded == nil && !awaitingResume {
@@ -1391,7 +1484,12 @@ import Foundation
             return
         }
 
+        // A run carries its entry's epoch; an entry with none never passes the gate.
+        live.epoch = entryEpochs.removeValue(forKey: entry.id) ?? .max
         activeRuns[entry.id] = live
+        // Notify last (#112): the admission is announced only now that the run owns it, so a Stop from this notification
+        // marks it stopping and the send gate keeps it from the connector.
+        onChange?()
         await execute(live)
     }
 
@@ -1440,13 +1538,16 @@ import Foundation
                 }
             }
 
-            // Asked after every save and notification above has returned, never from the outcome chosen before them (#112).
-            let stopping = isStopping(live)
-            if pausedOnQuestion != nil && stopping {
-                // Stop landed while the question was being saved: it never opens, and the turn ends stopped.
+            // The gate's fourth point (#112), asked after every save and notification above has returned, never from the
+            // outcome chosen before them.
+            let mayGoOn = passesGate(live.epoch, live: live)
+            var stoppedRow: AgentTurn?
+            if pausedOnQuestion != nil && !mayGoOn {
+                // Stop landed while the question was being saved: it never opens, and the turn ends stopped. Its row is
+                // saved after the owner transition below.
                 if var current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }), current.state == .running {
                     current.state = .stopped
-                    _ = try? save(current)
+                    stoppedRow = current
                 }
                 pausedOnQuestion = nil
                 outcome = .stopped
@@ -1460,29 +1561,47 @@ import Foundation
                 refreshStatusAndNotify()
             } else {
                 if resumable && !saveFailed {
-                    if waitsForApproval { approvalStoppedRuns.append(live) }
+                    // Allow never revives a turn stopped after the authorizing action; Continue stays the creator's.
+                    if waitsForApproval && mayGoOn { approvalStoppedRuns.append(live) }
                     resumableRun = live
                 }
                 let undelivered = live.undispatched + live.pendingSteering
                 live.pendingSteering.removeAll()
                 live.undispatched.removeAll()
+                // The finishing run leaves the scheduler before any steer's save can notify (#112).
+                scheduler.stopWithoutScheduling(id: live.run.requestID)
                 var droppedSteering: [AgentTurn.Request] = []
-                if outcome == .stopped || isStopping(live) {
-                    // A stop hands back every steer and answer it caught before they went out, on the composer line (#112),
-                    // even when it landed after the turn finished: nothing goes to the agent after Stop.
+                if outcome == .stopped || !mayGoOn {
+                    // A stop hands back every steer and answer it caught before they went out, in the quote (#112), even
+                    // when it landed after the turn finished: nothing goes to the agent after Stop. A fresh request stopped
+                    // before it ever reached the connector comes back too: its row ends stopped and empty.
+                    if let unsent = live.unsentRequest { refuse(unsent, reason: Self.stoppedBeforeSentReason) }
+                    live.unsentRequest = nil
                     for req in undelivered { refuse(req, reason: Self.stoppedBeforeSentReason) }
-                } else if !undelivered.isEmpty {
-                    for req in undelivered.reversed() {
+                } else {
+                    var place = 0
+                    for (index, req) in undelivered.enumerated() {
+                        // The gate before each steer: a Stop from the previous steer's save sends the rest to the quote, and
+                        // the steers already saved stay held rows behind Run on.
+                        guard passesGate(live.epoch, live: live) else {
+                            for rest in undelivered[index...] { refuse(rest, reason: Self.stoppedBeforeSentReason) }
+                            break
+                        }
                         var stamped = req
                         stamped.aim = stamped.aim ?? live.run.turn.request.aim ?? .clip(openClipID)
                         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
                         let reqID = allocateRequestID()
                         pendingRequests[reqID] = (stamped, nil)
-                        scheduler.enqueueFrontWithoutScheduling(.init(id: reqID, scope: scope))
-                        if !persistQueuedRequest(reqID) {
+                        // A steer turned into a request inherits its run's epoch.
+                        entryEpochs[reqID] = live.epoch
+                        scheduler.insertQueuedWithoutScheduling(.init(id: reqID, scope: scope), at: place)
+                        if persistQueuedRequest(reqID) {
+                            place += 1
+                        } else {
                             _ = scheduler.removeQueuedWithoutScheduling(id: reqID)
                             pendingRequests.removeValue(forKey: reqID)
-                            droppedSteering.insert(req, at: 0)
+                            entryEpochs.removeValue(forKey: reqID)
+                            droppedSteering.append(req)
                         }
                     }
                 }
@@ -1490,8 +1609,10 @@ import Foundation
                 for req in droppedSteering { refuse(req, reason: Self.chatFullReason) }
                 // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                 lastTerminalStatus = waitsForApproval ? .stopped : outcome
-                let nextEntries = scheduler.finish(id: live.run.requestID)
-                // Notify terminal state before starting the next turn so sequential announcements fire cleanly.
+                if let stoppedRow { _ = try? save(stoppedRow) }
+                let nextEntries = scheduler.schedule()
+                // Notify terminal state before starting the next turn so sequential announcements fire cleanly. Each
+                // follower passes the gate at launch.
                 refreshStatusAndNotify()
                 if !nextEntries.isEmpty && approvalNeeded == nil {
                     launch(nextEntries)
@@ -1785,8 +1906,10 @@ import Foundation
         }
         // Stop and cancellation are checked again right before the request goes out: nothing reaches the connector after a
         // stop, whatever was awaited while the request was built (#112).
-        guard !live.stopping, !Task.isCancelled else { throw LLMError.cancelled }
+        // The gate's third point (#112).
+        guard passesGate(live.epoch, live: live), !Task.isCancelled else { throw LLMError.cancelled }
         live.undispatched.removeAll()
+        live.unsentRequest = nil
         return try await connector.send(request, model: model)
     }
 
@@ -1838,7 +1961,7 @@ import Foundation
     /// the CLI session, so two requests can't claim the same last free row (#112). A transition that can't be saved never
     /// sends: false for any save failure. A run that ends without a saved terminal state settles its row again.
     private func admit(_ turn: AgentTurn) -> Bool {
-        (try? save(turn)) != nil
+        (try? save(turn, notify: false)) != nil
     }
 
     /// A resume's stamped row, through the same bounded pass as a fresh turn's (#112).
@@ -1877,7 +2000,7 @@ import Foundation
 
     @discardableResult
     func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false,
-              queuedBefore: String? = nil) throws -> Project? {
+              queuedBefore: String? = nil, notify: Bool = true) throws -> Project? {
         var basis = candidate ?? project
         let thread = basis.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
         var checkpoint = turn
@@ -1895,7 +2018,7 @@ import Foundation
         let saved: Project?
         if appliedProposal, let saveProposal { saved = saveProposal(next) } else { saved = next }
         if project == next { project = saved ?? previous }
-        onChange?()
+        if notify { onChange?() }
         return saved
     }
 

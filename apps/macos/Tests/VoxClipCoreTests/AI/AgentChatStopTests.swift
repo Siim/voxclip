@@ -160,10 +160,14 @@ import VoxClipTestSupport
         try #require(met, "Timed out waiting for \(what)")
     }
 
-    /// The reload owner's invariant (#112), walked through every started state: a request in that state whose row the
-    /// reverted file still has queued keeps exactly one row, carries on, and reaches the connector once.
-    @Test(.timeLimit(.minutes(1)), arguments: AgentChatSession.StartedState.allCases)
-    func aRevertKeepsEveryStartedRequestOnceAndSendsItOnce(_ state: AgentChatSession.StartedState) async throws {
+    /// What the reverted file holds for the started request's row (SM3).
+    enum FileRow: String, CaseIterable, Sendable { case absent, queued, pending, running, failed, stopped }
+
+    /// The reload owner's invariant (#112), walked through every started state and every state the reverted file's copy of
+    /// its row can be in: the request keeps exactly one row, carries on, reaches the connector once, and ends as it would
+    /// have without the revert.
+    @Test(.timeLimit(.minutes(1)), arguments: AgentChatSession.StartedState.allCases, FileRow.allCases)
+    func aRevertKeepsEveryStartedRequestOnceAndSendsItOnce(_ state: AgentChatSession.StartedState, _ fileRow: FileRow) async throws {
         let first = Gate()
         let step = Gate()
         let checking = Gate()
@@ -193,7 +197,19 @@ import VoxClipTestSupport
         var reverted = false
         func revert() {
             reverted = true
-            session.reloadProject(saved)
+            var file = saved
+            if var thread = file.agentThread, let index = thread.turns.firstIndex(where: { $0.id == rowID }) {
+                switch fileRow {
+                case .absent: thread.turns.remove(at: index)
+                case .queued: break
+                case .pending: thread.turns[index].state = .pending
+                case .running: thread.turns[index].state = .running
+                case .failed: thread.turns[index].state = .failed
+                case .stopped: thread.turns[index].state = .stopped
+                }
+                file.agentThread = thread
+            }
+            session.reloadProject(file)
         }
 
         switch state {
@@ -247,7 +263,7 @@ import VoxClipTestSupport
 
         #expect(reverted)
         let rows = session.project.agentThread?.turns.filter { $0.request.text == "Then trim clip one" } ?? []
-        #expect(rows.count == 1 && rows.first?.id == rowID && rows.first?.state != .queued)
+        #expect(rows.count == 1 && rows.first?.id == rowID && rows.first?.state == .kept)
         #expect(session.queuedRequests.isEmpty && !session.isBusy)
         // No second copy was queued, so nothing comes back refused either.
         #expect(session.takeRefusedRequests().isEmpty)

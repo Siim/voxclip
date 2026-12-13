@@ -1,0 +1,472 @@
+import Foundation
+import Testing
+import VoxClipTestSupport
+@testable import VoxClipCore
+
+/// Stop's ownership (#112, round 13): one stop epoch and one gate at a short list of points, and every notifying save
+/// after its owner's transition. Each table case presses the composer's Stop once from inside one notification the
+/// notify-site audit lists. Windows runs the same cases.
+@Suite(.offlineFixtures) @MainActor struct AgentChatStopOwnershipTests {
+    private struct Clips: Decodable { let project: String; let clip1: String; let clip2: String }
+    private static let done: JSONValue = .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+    private static let reading: JSONValue = .object(["say": .string("Reading the clip."), "calls": .array([]), "done": .bool(false)])
+    private static let asking: JSONValue = .object([
+        "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+        "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+    ])
+
+    private actor Gate {
+        var opened = false
+        var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+        func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+    }
+
+    private actor Count { var value = 0; func next() -> Int { value += 1; return value } }
+
+    private func session(_ connector: ScriptedConnector, stepBudget: Int = 8) throws -> (AgentChatSession, Clips) {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture",
+                                           stepBudget: stepBudget)
+        return (session, clips)
+    }
+
+    private func reply(_ object: JSONValue) -> ScriptedConnector.Reply {
+        { _, model in RawCompletion(object: object, model: model, stop: .complete) }
+    }
+
+    private func gated(_ gate: Gate, _ object: JSONValue) -> ScriptedConnector.Reply {
+        { _, model in await gate.wait(); return RawCompletion(object: object, model: model, stop: .complete) }
+    }
+
+    private func waitUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !(await condition()) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        let met = await condition()
+        try #require(met, "Timed out waiting for \(what)")
+    }
+
+    private func refused(_ session: AgentChatSession) -> [[String]] {
+        session.takeRefusedRequests().map { [$0.request.text, $0.reason] }
+    }
+
+    /// What every case holds once the chat settles: no pause and no approval stop registered, no phantom queue entry
+    /// (Run on is offered only over a row the creator can see), and the chat idle with its agent unpinned.
+    private func expectSettled(_ session: AgentChatSession, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(session.liveTurnIDs(in: .paused).isEmpty, sourceLocation: sourceLocation)
+        #expect(session.liveTurnIDs(in: .approvalStopped).isEmpty, sourceLocation: sourceLocation)
+        #expect(!session.needsResume || !session.queuedRequests.isEmpty, sourceLocation: sourceLocation)
+        #expect(!session.isBusy && session.binding == nil, sourceLocation: sourceLocation)
+        #expect(session.project.agentThread?.turns.contains { $0.state == .running } != true, sourceLocation: sourceLocation)
+    }
+
+    enum NotifySite: String, CaseIterable, Sendable {
+        case answerAccepted, admissionSave, steerConversionSave, approvalStopSave, resume, runOn, stopPausedSave,
+             sendQueuedRowSave, endAnsweringSave
+    }
+
+    /// The notify-site table (#112): the composer's Stop, pressed once from inside each notification. Nothing reaches the
+    /// connector after it, no pause or approval stop registers, no phantom queue entry is left, nothing is lost (a request
+    /// that hadn't started is a held row, any other input is in the quote), and the chat ends idle and unlocked.
+    @Test(.timeLimit(.minutes(1)), arguments: NotifySite.allCases)
+    func aStopFromEveryNotifySiteStartsNothingAndLosesNothing(_ site: NotifySite) async throws {
+        let release = Gate()
+        let checking = Gate()
+        let checks = Count()
+        let script: [ScriptedConnector.Reply] = switch site {
+        case .answerAccepted, .endAnsweringSave, .stopPausedSave: [reply(Self.asking), reply(Self.done), reply(Self.done)]
+        case .admissionSave: [reply(Self.done)]
+        case .steerConversionSave: [gated(release, Self.done), reply(Self.done), reply(Self.done)]
+        case .approvalStopSave: [gated(release, Self.reading), reply(Self.done)]
+        case .resume: [reply(Self.reading), reply(Self.done)]
+        case .runOn, .sendQueuedRowSave: [gated(release, Self.done), reply(Self.done)]
+        }
+        let a = ScriptedConnector(script: script, availability: {
+            // In the endAnswering case the answer's check (the second) waits until the test has stopped it.
+            if await checks.next() == 2 && site == .endAnsweringSave { await checking.wait() }
+            return .ready
+        })
+        let budget = switch site { case .steerConversionSave, .resume: 1; case .approvalStopSave: 2; default: 8 }
+        let (session, clips) = try session(a, stepBudget: budget)
+        var stops = 0
+        var armed = false
+        func stopOnce() {
+            guard stops == 0 else { return }
+            stops += 1
+            session.stop()
+        }
+        func row(_ text: String) -> AgentTurn? { session.project.agentThread?.turns.first { $0.request.text == text } }
+
+        switch site {
+        case .answerAccepted:
+            await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+            let question = try #require(session.openQuestions.first)
+            #expect(await session.answer(turnID: question.turnID, answer: .init(text: "Crisp", aim: .clip(clips.clip1)),
+                                         onAccepted: { stopOnce() }) == nil)
+            await session.waitUntilIdle()
+            #expect(await a.requests.count == 1)
+            #expect(session.openQuestions.isEmpty)
+            #expect(refused(session) == [["Crisp", AgentChatSession.stoppedBeforeSentReason]])
+        case .admissionSave:
+            session.onChange = { if row("Tighten clip one")?.state == .running { stopOnce() } }
+            await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+            await session.waitUntilIdle()
+            // Started means admitted: its row ends stopped, and its request comes back in the quote (R4).
+            #expect(await a.requests.isEmpty)
+            #expect(row("Tighten clip one")?.state == .stopped)
+            #expect(refused(session) == [["Tighten clip one", AgentChatSession.stoppedBeforeSentReason]])
+        case .steerConversionSave:
+            session.onChange = { if row("Keep the music low")?.state == .queued { stopOnce() } }
+            let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+            try await waitUntil("the request") { await a.requests.count == 1 }
+            #expect(await session.steer(.init(text: "Keep the music low", aim: .clip(clips.clip1))) == nil)
+            #expect(await session.steer(.init(text: "And trim the pause", aim: .clip(clips.clip1))) == nil)
+            await release.open()
+            await running.value
+            await session.waitUntilIdle()
+            // The steer saved before Stop stays a held row; the rest come back in the quote (R5).
+            #expect(await a.requests.count == 1)
+            #expect(session.queuedRequests.map(\.request.text) == ["Keep the music low"] && session.needsResume)
+            #expect(refused(session) == [["And trim the pause", AgentChatSession.stoppedBeforeSentReason]])
+        case .approvalStopSave:
+            // The step boundary's check finds key billing: the turn stops for approval, and Stop lands in that save (G9).
+            session.onChange = { if row("Tighten clip one")?.state == .stopped { stopOnce() } }
+            let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+            try await waitUntil("the request") { await a.requests.count == 1 }
+            await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+            await release.open()
+            await running.value
+            await session.waitUntilIdle()
+            #expect(await a.requests.count == 1)
+            #expect(session.approvalBanner == nil)
+            // Continue survives: it is the creator's own later action (CW14).
+            let turnID = try #require(row("Tighten clip one")?.id)
+            #expect(session.liveTurnIDs(in: .resumable) == [turnID])
+        case .resume:
+            await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+            await session.waitUntilIdle()
+            session.onChange = { if armed { stopOnce() } }
+            armed = true
+            await session.resume()
+            await session.waitUntilIdle()
+            #expect(await a.requests.count == 1)
+        case .runOn:
+            let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+            try await waitUntil("the request") { await a.requests.count == 1 }
+            #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) == nil)
+            session.stop()
+            await release.open()
+            await running.value
+            await session.waitUntilIdle()
+            session.onChange = { if armed { stopOnce() } }
+            armed = true
+            #expect(session.resumeQueued() == nil)
+            await session.waitUntilIdle()
+            #expect(await a.requests.count == 1)
+            #expect(session.queuedRequests.map(\.request.text) == ["Then trim clip one"] && session.needsResume)
+        case .stopPausedSave:
+            await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+            let question = try #require(session.openQuestions.first)
+            #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1)), startsNewTurn: true) == nil)
+            session.onChange = { if row("Tighten clip one")?.state == .stopped { stopOnce() } }
+            session.stop(turnID: question.turnID)
+            await session.waitUntilIdle()
+            #expect(await a.requests.count == 1)
+            #expect(session.queuedRequests.map(\.request.text) == ["Then trim clip one"] && session.needsResume)
+        case .sendQueuedRowSave:
+            session.onChange = { if row("Then trim clip one")?.state == .queued { stopOnce() } }
+            let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+            try await waitUntil("the request") { await a.requests.count == 1 }
+            #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) == nil)
+            await release.open()
+            await running.value
+            await session.waitUntilIdle()
+            #expect(await a.requests.count == 1)
+            #expect(session.queuedRequests.map(\.request.text) == ["Then trim clip one"] && session.needsResume)
+        case .endAnsweringSave:
+            await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+            let question = try #require(session.openQuestions.first)
+            let answering = Task { await session.answer(turnID: question.turnID, answer: .init(text: "Crisp", aim: .clip(clips.clip1))) }
+            try await waitUntil("the answer's check") { await checks.value >= 2 }
+            // The first Stop catches the answer's check; a second lands from the save that ends its question.
+            session.onChange = { if row("Tighten clip one")?.state == .stopped { stopOnce() } }
+            session.stop()
+            await checking.open()
+            _ = await answering.value
+            await session.waitUntilIdle()
+            #expect(await a.requests.count == 1)
+            #expect(refused(session) == [["Crisp", AgentChatSession.stoppedBeforeSentReason]])
+        }
+        #expect(stops == 1)
+        expectSettled(session)
+    }
+
+    /// close() is the strongest stop (R9): closed from inside the first steer's save, the chat converts no more steers and
+    /// makes no connector call.
+    @Test(.timeLimit(.minutes(1))) func aCloseFromTheSteerConversionSaveMakesNoConnectorCall() async throws {
+        let release = Gate()
+        let a = ScriptedConnector(script: [gated(release, Self.done), reply(Self.done), reply(Self.done)])
+        let (session, clips) = try session(a, stepBudget: 1)
+        var closed = false
+        session.onChange = {
+            guard !closed, session.project.agentThread?.turns.contains(where: { $0.state == .queued }) == true else { return }
+            closed = true
+            session.close()
+        }
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("the request") { await a.requests.count == 1 }
+        #expect(await session.steer(.init(text: "Keep the music low", aim: .clip(clips.clip1))) == nil)
+        #expect(await session.steer(.init(text: "And trim the pause", aim: .clip(clips.clip1))) == nil)
+        await release.open()
+        await running.value
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(closed)
+        #expect(await a.requests.count == 1)
+        #expect(!session.isBusy && session.queuedRequests.isEmpty)
+    }
+
+    /// A row Stop is the run's own flag, never the epoch (CM4): from the terminal save of a turn with a steer waiting, or of
+    /// one asking a question, it ends that turn, hands the steer back, and frees its slot for the next request.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aRowStopFromTheTerminalSaveStopsOnlyThatTurn(_ asks: Bool) async throws {
+        let release = Gate()
+        let a = ScriptedConnector(script: [gated(release, asks ? Self.asking : Self.done), reply(Self.done)])
+        let (session, clips) = try session(a, stepBudget: 1)
+        var stops = 0
+        session.onChange = {
+            guard stops == 0, let row = session.project.agentThread?.turns.first(where: { $0.request.text == "Tighten clip one" })
+            else { return }
+            guard row.state != .running && row.state != .queued || asks && row.summary.contains("Which tone?") else { return }
+            stops += 1
+            session.stop(turnID: row.id)
+        }
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("the request") { await a.requests.count == 1 }
+        #expect(await session.steer(.init(text: "Keep the music low", aim: .clip(clips.clip1))) == nil)
+        #expect(await session.send(.init(text: "Cut clip two", aim: .clip(clips.clip2))) == nil)
+        await release.open()
+        await running.value
+        await session.waitUntilIdle()
+        #expect(stops == 1)
+        #expect(session.openQuestions.isEmpty)
+        #expect(refused(session) == [["Keep the music low", AgentChatSession.stoppedBeforeSentReason]])
+        // The other clip's request still ran: a row Stop holds nothing.
+        #expect(await a.requests.count == 2)
+        expectSettled(session)
+    }
+
+    /// G6: a revert from the admission save. The request that was being admitted is sent exactly once, and no saved copy of
+    /// it waits behind Run on.
+    @Test(.timeLimit(.minutes(1))) func aRevertFromTheAdmissionSaveSendsTheRequestOnce() async throws {
+        let release = Gate()
+        let a = ScriptedConnector(script: [gated(release, Self.done), reply(Self.done), reply(Self.done)])
+        let (session, clips) = try session(a)
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("the request") { await a.requests.count == 1 }
+        #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) == nil)
+        let saved = session.project
+        var reverted = false
+        session.onChange = {
+            guard !reverted, session.project.agentThread?.turns.first(where: { $0.request.text == "Then trim clip one" })?.state == .running
+            else { return }
+            reverted = true
+            session.reloadProject(saved)
+        }
+        await release.open()
+        await running.value
+        await session.waitUntilIdle()
+        #expect(reverted)
+        #expect(session.queuedRequests.isEmpty && !session.needsResume)
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 2)
+    }
+
+    /// SM6: Run on pressed while a check Stop caught is still unwinding. That request runs once, nothing is dropped, and no
+    /// second Run on is needed.
+    @Test(.timeLimit(.minutes(1))) func aRunOnDuringAStopCaughtCheckStartsItOnceWithoutASecondRunOn() async throws {
+        let checking = Gate()
+        let checks = Count()
+        let a = ScriptedConnector(script: [reply(Self.done), reply(Self.done)], availability: {
+            if await checks.next() == 1 { await checking.wait() }
+            return .ready
+        })
+        let (session, clips) = try session(a)
+        let sending = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("the first check") { await checks.value >= 1 }
+        #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) == nil)
+        session.stop()
+        #expect(session.needsResume)
+        #expect(session.resumeQueued() == nil)
+        await checking.open()
+        _ = await sending.value
+        try await waitUntil("both requests") { await a.requests.count == 2 }
+        await session.waitUntilIdle()
+        #expect(!session.needsResume && session.queuedRequests.isEmpty)
+        #expect(session.takeRefusedRequests().isEmpty)
+        #expect(session.project.agentThread?.turns.map(\.request.text) == ["Tighten clip one", "Then trim clip one"])
+    }
+
+    /// R11: Run on is offered only over a row the creator can see. Removing the last one ends the hold, and a Continue held
+    /// behind it is dropped, as Stop drops one: its turn stays stopped and never reaches the connector. (On the Mac a
+    /// Continue can be held only while nothing is busy, where Stop is a no-op, so this is how a held Continue ends.)
+    @Test(.timeLimit(.minutes(1))) func removingTheLastRowEndsTheHoldAndDropsAHeldContinue() async throws {
+        let a = ScriptedConnector(script: [reply(Self.reading), reply(Self.done), reply(Self.done)])
+        let (session, clips) = try session(a, stepBudget: 1)
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        await session.waitUntilIdle()
+        // Key billing: the next request waits for approval, and Not Now holds it behind Run on.
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1)))
+        let approval = try #require(session.approvalBanner)
+        #expect(await session.respond(to: approval, allow: false) == nil)
+        await session.resume()
+        #expect(session.needsResume)
+        // The held Continue shows as its own row; the request is the last row the creator can remove.
+        let row = try #require(session.queuedRequests.first { $0.request.text == "Then trim clip one" })
+        #expect(session.removeQueued(id: row.id))
+        #expect(!session.needsResume && !session.isBusy)
+        await a.setAuthMethod(CLISignIn.plan.rawValue)
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 1)
+        #expect(session.project.agentThread?.turns.first { $0.request.text == "Tighten clip one" }?.state == .stopped)
+    }
+
+    /// G9, the second timing: Stop one tick after a turn stopped for approval, while another clip keeps the chat busy. A
+    /// later Allow revives neither, and Continue still resumes the approval-stopped turn.
+    @Test(.timeLimit(.minutes(1))) func aStopAfterAnApprovalStopKeepsAllowFromRevivingIt() async throws {
+        let first = Gate()
+        let other = Gate()
+        let a = ScriptedConnector(script: [gated(first, Self.reading), gated(other, Self.done), reply(Self.done), reply(Self.done)])
+        let (session, clips) = try session(a, stepBudget: 2)
+        let tighten = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("the first request") { await a.requests.count == 1 }
+        let busy = Task { await session.send(.init(text: "Cut clip two", aim: .clip(clips.clip2))) }
+        try await waitUntil("the other clip's request") { await a.requests.count == 2 }
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await first.open()
+        await tighten.value
+        try await waitUntil("the approval stop") { !session.liveTurnIDs(in: .approvalStopped).isEmpty }
+        session.stop()
+        await other.open()
+        await busy.value
+        await session.waitUntilIdle()
+        let tightenID = try #require(session.project.agentThread?.turns.first { $0.request.text == "Tighten clip one" }?.id)
+        #expect(session.liveTurnIDs(in: .approvalStopped).isEmpty)
+        #expect(session.liveTurnIDs(in: .resumable) == [tightenID])
+
+        // A later request asks for approval; Allow runs it and nothing from before the Stop.
+        #expect(await session.send(.init(text: "Trim clip two", aim: .clip(clips.clip2))) == nil)
+        let approval = try #require(session.approvalBanner)
+        #expect(await session.respond(to: approval, allow: true) == nil)
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 3)
+        // Continue is the creator's own action: it still resumes the turn.
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 4)
+    }
+
+    /// G10: an approval hold and a Stop hold at once. A row's Allow for the held binding releases the approval only; what
+    /// Stop held waits for Run on.
+    @Test(.timeLimit(.minutes(1))) func aRowAllowDuringAStopHoldRunsNothingStopHeld() async throws {
+        let firstCheck = Gate()
+        let secondCheck = Gate()
+        let checks = Count()
+        let a = ScriptedConnector(authMethod: CLISignIn.apiKey.rawValue, script: [reply(Self.done), reply(Self.done)], availability: {
+            if await checks.next() == 1 { await firstCheck.wait() } else { await secondCheck.wait() }
+            return .ready
+        })
+        let (session, clips) = try session(a)
+        let one = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        let two = Task { await session.send(.init(text: "Cut clip two", aim: .clip(clips.clip2))) }
+        try await waitUntil("both checks") { await checks.value >= 2 }
+        await firstCheck.open()
+        try await waitUntil("the approval hold") { session.neededApproval != nil }
+        session.stop()
+        await secondCheck.open()
+        _ = await one.value
+        _ = await two.value
+        await session.waitUntilIdle()
+        let approval = try #require(session.approvalBanner)
+        let binding = AgentChatBinding(connectorID: .claudeCode, model: "fixture")
+        try #require(binding.key == approval.bindingKey)
+
+        #expect(session.allow(binding) == nil)
+        await session.waitUntilIdle()
+        #expect(session.isApproved(binding) && session.approvalBanner == nil)
+        #expect(await a.requests.isEmpty)
+        #expect(session.needsResume && session.queuedRequests.count == 2)
+    }
+
+    /// CW3 with R1: the thread is held for X, the picker moved to Y, and X's row is allowed. The hold ends as Not Now ends
+    /// it, the reason comes back for the row, X's own key is approved for its price, and nothing is stranded.
+    @Test(.timeLimit(.minutes(1))) func aRowAllowAfterTheAgentChangedEndsTheHoldAndApprovesItsOwnKey() async throws {
+        final class Choice { var current: AgentChatProvision; init(_ current: AgentChatProvision) { self.current = current } }
+        let a = ScriptedConnector(authMethod: CLISignIn.apiKey.rawValue, replies: [Self.done])
+        let b = ScriptedConnector(id: .codex, replies: [Self.done])
+        let x = AgentChatBinding(connectorID: a.id, model: "model-a")
+        let choice = Choice(.bound(x, a))
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let session = try AgentChatSession(project: ProjectJSON.decode(FixtureLoader.data(clips.project)),
+                                           shared: SharedResources.locate(), provider: { choice.current })
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        #expect(session.approvalBanner?.bindingKey == x.key)
+        choice.current = .bound(AgentChatBinding(connectorID: b.id, model: "model-b"), b)
+
+        #expect(session.allow(x) == AgentChatSession.agentChangedReason)
+        #expect(session.approvalBanner == nil && session.neededApproval == nil)
+        #expect(session.isApproved(x))
+        #expect(session.needsResume && session.queuedRequests.map(\.request.text) == ["Tighten clip one"])
+        #expect(session.resumeQueued(binding: AgentChatBinding(connectorID: b.id, model: "model-b").key) == nil)
+        await session.waitUntilIdle()
+        #expect(await a.requests.isEmpty)
+        #expect(await b.requests.count == 1)
+    }
+
+    /// CW14: Continue survives a Stop that lands in the terminal save of a turn that ran out of steps.
+    @Test(.timeLimit(.minutes(1))) func aContinueSurvivesAStopInTheTerminalSave() async throws {
+        let a = ScriptedConnector(replies: [Self.reading, Self.done])
+        let (session, clips) = try session(a, stepBudget: 1)
+        var stops = 0
+        session.onChange = {
+            guard stops == 0, let row = session.project.agentThread?.turns.first, row.state != .running && row.state != .queued
+            else { return }
+            stops += 1
+            session.stop()
+        }
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        await session.waitUntilIdle()
+        let turnID = try #require(session.project.agentThread?.turns.first?.id)
+        #expect(stops == 1)
+        #expect(session.liveTurnIDs(in: .resumable) == [turnID])
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 2)
+    }
+
+    /// G7: after a revert rebuilds the queue, every waiting request takes a fresh number in the rebuilt order, so the
+    /// quote lists them in that order even when one payload was reused from memory.
+    @Test(.timeLimit(.minutes(1))) func aRevertRenumbersTheRebuiltQueueInItsOrder() async throws {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        let created = Date(timeIntervalSince1970: 1_795_790_000)
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            AgentTurn(id: "t1", createdAt: created, request: .init(text: "Saved A", aim: .clip(clips.clip1)),
+                      connector: "claude-code", model: "fixture", state: .queued),
+            AgentTurn(id: "t2", createdAt: created, request: .init(text: "Saved B", aim: .clip(clips.clip1)),
+                      connector: "claude-code", model: "fixture", state: .queued),
+        ])
+        let a = ScriptedConnector(script: [], availability: { .unavailable(reason: "Down for a moment.") })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: a, model: "fixture")
+        let saved = session.project
+        #expect(session.removeQueued(id: try #require(session.queuedRequests.first).id))
+        session.reloadProject(saved)
+        #expect(session.queuedRequests.map(\.request.text) == ["Saved A", "Saved B"])
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(session.takeRefusedRequests().map(\.request.text) == ["Saved A", "Saved B"])
+    }
+}
