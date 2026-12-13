@@ -121,7 +121,7 @@ internal sealed partial class AgentChatViewModel
         }
     }
 
-    internal IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions => InClipTabOrder(Activity.PausedQuestions, paused => paused.Scope).ToArray();
+    internal IReadOnlyList<AgentChatActivity.OpenQuestion> OpenQuestions => InClipTabOrder(Activity.OpenQuestions, open => open.Scope).ToArray();
 
     internal static AgentQuestionPresentation PresentQuestion(AgentChatSession.Question question, bool inbox, string? scopeLabel)
     {

@@ -936,8 +936,13 @@ internal sealed partial class AgentChatViewModel
     /// over says nothing new (#114 V8, W4).</summary>
     private void AnnounceAnswerableQuestion()
     {
-        if (ReviewQuestion is not { } card || !announcedQuestions.Add(card.Turn) || Turns.LastOrDefault() is not { } row) return;
-        Announced?.Invoke(this, new($"{row.Agent} asks: {card.Question.Text}", "chat.progress"));
+        // Each question is said once, with its clip, the first time its card can answer (#112).
+        foreach (var card in AnswerableQuestions)
+        {
+            if (!announcedQuestions.Add(card.Turn)) continue;
+            var agent = Turns.FirstOrDefault(row => AgentChatSession.TurnKey.Of(row.Turn) == card.Turn)?.Agent ?? "Claude";
+            Announced?.Invoke(this, new($"{agent} asks about {ScopeLabel(card.Scope)}: {card.Question.Text}", "chat.progress"));
+        }
     }
 
     private void AnnounceSessionChange(AgentChatSession current)

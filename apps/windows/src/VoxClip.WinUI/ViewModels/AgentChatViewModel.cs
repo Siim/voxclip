@@ -277,7 +277,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (OpenQuestions.FirstOrDefault(card => card.Turn == turn) is not { } open) return "A later request came after this question.";
         if (SendReason is { } reason) return reason;
-        if (session is { } current && current.IsAnswerWaiting(turn) && current.NeedsResume) return AnswerHeldReason;
+        if (session is { } waiting && waiting.IsAnswerWaiting(turn) && waiting.NeedsResume) return AnswerHeldReason;
         if (session?.HasWaitingRequests(open.Scope) == true)
             return open.Scope is AgentChatScope.Clip ? "A message for this clip is waiting to go out." : "A message is waiting to go out.";
         return null;
@@ -471,7 +471,6 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void SessionChanged()
     {
         if (session is not { } current) return;
-        Questions = current.Questions;
         var next = current.Project;
         if (next.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && turn.Id != lastObservedTurn)
         {
@@ -490,10 +489,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                 syncedSessionProjectRevision = current.ProjectRevision;
             }
         }
-        foreach (var paused in current.OpenQuestions) askedQuestions[paused.TurnId] = paused;
         var handedBack = current.TakeRefusedRequests();
         var refusalNotice = handedBack.Count > 0
-            ? AddToQuote(handedBack.Select(item => new QuoteEntry(item.Key, item.Request, item.Reason, item.Sequence, item.QuestionTurnId, item.Question)))
+            ? AddToQuote(handedBack.Select(item => new QuoteEntry(item.Key, item.Request, item.Reason, item.Sequence)))
             : null;
         // A turn that finishes while another clip's turn still runs saves the project: its learning shows then. A new check
         // may have changed what a learning's Allow and Approve read (#112).
@@ -523,10 +521,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     // it. An entry leaves only through its own Edit, which moves the request whole into the composer, or its own Dismiss.
     // Memory only: nothing here is saved, and it takes none of the thread's capacity.
     //
-    // An answer's entry is keyed by its question: a newer refused answer to the same question replaces it and is announced
-    // each time. Any other entry is keyed by its acceptance and announced once.
-    internal sealed record QuoteEntry(string Key, AgentRequest Request, string Reason, long Sequence, string? QuestionTurnId = null,
-        string? Question = null);
+    // Each entry is keyed by its acceptance and announced once.
+    internal sealed record QuoteEntry(string Key, AgentRequest Request, string Reason, long Sequence);
 
     /// <summary>One quote row as shown: the entry and why its Edit is unavailable now, or null.</summary>
     internal sealed record AgentQuoteRow(QuoteEntry Entry, string? EditReason);
@@ -535,8 +531,6 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private int refusalsRestored;
     private readonly List<QuoteEntry> quote = [];
     private readonly HashSet<string> announcedQuote = new(StringComparer.Ordinal);
-    // The questions this chat showed, by turn, so an answer refused after its question closed still carries it.
-    private readonly Dictionary<string, AgentChatActivity.PausedQuestion> askedQuestions = new(StringComparer.Ordinal);
     private string? shownEditReason;
 
     /// <summary>What wasn't sent, one row per request, apart from the transient notice: Keep, Discard, edit results and
@@ -562,10 +556,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (quote.Count > 0 && QuoteEditReason != shownEditReason) Refresh();
     }
 
-    internal static string QuoteAnnouncement(QuoteEntry entry) => $"Not sent: “{entry.Request.Text}”. {entry.Reason}";
-
-    /// <summary>#114's message for an answer whose question has ended, sent as a request of its own.</summary>
-    internal static string AnswerMessage(string question, string answer) => $"You asked: “{question}” My answer: {answer}";
+    /// <summary>The quote's line for an entry: #114's notice, “Not sent: “…””, with its reason.</summary>
+    internal static string QuoteAnnouncement(QuoteEntry entry) => $"{AgentChatSession.NotSentNotice([entry.Request.Text])}. {entry.Reason}";
 
     // Adds entries to the quote in acceptance order and returns what to announce, or null when nothing new arrived.
     private string? AddToQuote(IEnumerable<QuoteEntry> entries)
@@ -577,18 +569,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             var index = quote.FindIndex(existing => existing.Key == entry.Key);
             if (index >= 0) quote[index] = entry;
             else quote.Add(entry);
-            if (announcedQuote.Add(entry.Key) || entry.QuestionTurnId is not null) said.Add(QuoteAnnouncement(entry));
+            if (announcedQuote.Add(entry.Key)) said.Add(QuoteAnnouncement(entry));
         }
         quote.Sort((left, right) => left.Sequence != right.Sequence ? left.Sequence.CompareTo(right.Sequence) : string.CompareOrdinal(left.Key, right.Key));
         return said.Count == 0 ? null : string.Join(" ", said);
     }
-
-    // An answer whose question has ended comes back as a request that carries the question, as #114 sends it; an answer to a
-    // question still open, and anything else, comes back as it was.
-    private AgentRequest EditedRequest(QuoteEntry entry) =>
-        entry is { QuestionTurnId: not null, Question: { } question } && session?.OpenQuestions.Any(paused => paused.AnswerKey == entry.Key) != true
-            ? entry.Request with { Text = AnswerMessage(question, entry.Request.Text) }
-            : entry.Request;
 
     // Puts a request back into the composer whole: text, attachments, aim, skill or kit.
     private void PutInComposer(AgentRequest request)
@@ -611,7 +596,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var entry = quote[index];
         quote.RemoveAt(index);
         announcedQuote.Remove(entry.Key);
-        var moved = EditedRequest(entry);
+        var moved = entry.Request;
         PutInComposer(moved);
         Refresh();
         // Focus goes to the composer with it, and the move is said (#112).
@@ -882,7 +867,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             // A refused send or steer returns at once with its reason, so it never reads as queued.
             if (queued.IsCompletedSuccessfully && queued.Result is { } refusal)
             {
-                ShowRefusal(request, refusal.Reason, refusal.Answer);
+                ShowRefusal(request, refusal.Reason);
                 return Task.CompletedTask;
             }
             // Its preflight may already have refused it into the quote while the send ran.
