@@ -291,12 +291,13 @@ public sealed class AgentChatTests
         Assert.Equal("A message’s marked frame was cut, so it went out with its clip.", chat.Notice?.Text);
     }
 
-    public enum Decision { ClipKeep, KeepAll, KeepAllAndExport, TurnKeep, SidebarKeep, ClipUndo, Dismiss, RowAction, Mode }
+    public enum Decision { ClipKeep, KeepAll, KeepAllAndExport, TurnKeep, SidebarKeep, ClipUndo, Dismiss, RowAction, Mode, KeptClipUndo, FindClipsKeep }
 
     /// <summary>#114 I5, J4: every successful decision retires the request notice posted before it: a clip card's Keep and
     /// Undo, Keep All, Keep All and Export, a turn's Keep, the sidebar's Keep and Dismiss on the chat clip, and a mode change.
     /// A row's Rewrite, Export or Make it postable keeps only a Find Clips suggestion first; a chat clip is already a kept
-    /// row, so a row action on it decides nothing and the line stays.</summary>
+    /// row, so a row action on it decides nothing and the line stays. #114 K4, OM1: a clip card's Undo on a clip already
+    /// kept, and Keep on a Find Clips card in the chat, are decisions too. Every decision keeps the quote.</summary>
     [Theory]
     [InlineData(Decision.ClipKeep)]
     [InlineData(Decision.KeepAll)]
@@ -307,6 +308,8 @@ public sealed class AgentChatTests
     [InlineData(Decision.Dismiss)]
     [InlineData(Decision.RowAction)]
     [InlineData(Decision.Mode)]
+    [InlineData(Decision.KeptClipUndo)]
+    [InlineData(Decision.FindClipsKeep)]
     public async Task EveryDecisionRetiresTheRequestNoticeBeforeIt(Decision decision)
     {
         var editor = new EditorViewModel(Basis());
@@ -324,12 +327,41 @@ public sealed class AgentChatTests
         await chat.SendAsync("Make two clips", TestContext.Current.CancellationToken);
         var turn = Assert.Single(chat.Turns);
         Assert.True(turn.Turn.IsPending);
-        // A message with a position-only mark went out before the decision.
-        session.PictureUnavailable!(AgentAim.Clip(editor.Project.Edits.ActiveClipId));
-        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
         var clip = turn.ClipCards[0].Id;
+        if (decision == Decision.KeptClipUndo)
+        {
+            chat.KeepClip(clip);
+            Assert.EndsWith("Kept", chat.Turns[0].ClipCards[0].Meta);
+        }
+        if (decision == Decision.FindClipsKeep)
+        {
+            var words = editor.Project.Transcript!.Words;
+            clip = Assert.Single(editor.AddAiResult(new("lantern-run", editor.Project.ModifiedAt, "fixture", "fixture", ClipPreset.Best, null,
+                editor.Project.Transcript.Language, new string('a', 64), [new AiClip("Lantern keeper", "One short story", 8, words[20].Id, words[24].Id)])));
+            Assert.Contains(chat.Turns.SelectMany(row => row.ClipCards), card => card.Id == clip);
+        }
+        // A message with a position-only mark went out before the decision, and an earlier message wasn't sent.
+        session.PictureUnavailable!(AgentAim.Clip(editor.Project.Edits.ActiveClipId));
+        session.Unsent!([new(99, new AgentRequest("Make it shorter.", []))]);
+        var quoted = AgentChatSession.NotSentNotice(["Make it shorter."]);
+        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+        Assert.Equal(quoted, chat.Quote?.Text);
         switch (decision)
         {
+            case Decision.KeptClipUndo:
+                chat.UndoClip(clip);
+                Assert.DoesNotContain(editor.Project.Edits.Clips, item => item.Id == clip);
+                Assert.Null(chat.Notice);
+                Assert.Equal(quoted, chat.Quote?.Text);
+                // One undo step: undoing it brings the kept clip back.
+                editor.Undo();
+                Assert.Contains(editor.Project.Edits.Clips, item => item.Id == clip);
+                editor.Redo();
+                break;
+            case Decision.FindClipsKeep:
+                chat.KeepClip(clip);
+                Assert.Contains(editor.Project.Edits.Clips, item => item.Id == clip && item.Selected);
+                break;
             case Decision.ClipKeep: chat.KeepClip(clip); break;
             case Decision.SidebarKeep: Assert.True(editor.Keep(clip)); break;
             case Decision.RowAction:
@@ -350,8 +382,81 @@ public sealed class AgentChatTests
             Assert.EndsWith("Kept", Assert.Single(chat.Turns).ClipCards[0].Meta);
         else if (decision is Decision.ClipUndo or Decision.Dismiss) Assert.DoesNotContain(editor.Project.Edits.Clips, item => item.Id == clip);
         else if (decision == Decision.Mode) Assert.Equal(AgentMode.Claude, chat.Mode);
-        else Assert.False(Assert.Single(chat.Turns).Turn.IsPending);
+        else if (decision is not (Decision.KeptClipUndo or Decision.FindClipsKeep)) Assert.False(Assert.Single(chat.Turns).Turn.IsPending);
         Assert.Null(chat.Notice);
+        Assert.Equal(quoted, chat.Quote?.Text);
+    }
+
+    /// <summary>#114 K5: Remove and Dismiss on a clip the chat still proposes are the chat's decisions, so they wait while a
+    /// turn can publish: refused with the reason during the next request's check and while it runs, the clip stays. Once the
+    /// turn ends they work, and retire the line from before them.</summary>
+    [Fact]
+    public async Task RemovingAPendingChatClipWaitsForTheTurn()
+    {
+        var editor = new EditorViewModel(Basis());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.Chat = chat;
+        editor.Changed += (_, _) => chat.UpdateProject();
+        static JsonObject Proposal(string title, int start) => new() { ["tool"] = "propose_timeline",
+            ["args"] = new JsonObject { ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = title },
+                ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = start + 2 }), ["reason"] = title } };
+        static RawCompletion Answer(JsonObject reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ran = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Answer(new JsonObject { ["say"] = "Two clips", ["done"] = true,
+                ["calls"] = new JsonArray(Proposal("Copper", 14), Proposal("Lantern", 9)) }, model)),
+            async (_, model, cancellationToken) =>
+            {
+                running.SetResult();
+                await ran.Task.WaitAsync(cancellationToken);
+                return Answer(new JsonObject { ["say"] = "Read it.", ["done"] = true, ["calls"] = new JsonArray() }, model);
+            },
+        })
+        {
+            StatusProbe = async (call, ct) =>
+            {
+                if (call == 2)
+                {
+                    checking.SetResult();
+                    await checkedIn.Task.WaitAsync(ct);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        chat.AttachSession(session);
+        var cancellation = TestContext.Current.CancellationToken;
+        await chat.SendAsync("Make two clips", cancellation);
+        var cards = Assert.Single(chat.Turns).ClipCards;
+        var (first, second) = (cards[0].Id, cards[1].Id);
+        void Refused()
+        {
+            Assert.Equal("Stop the running turn to change this proposal.", editor.ChatDecisionReason(first));
+            Assert.False(editor.Remove(first));
+            Assert.False(editor.Dismiss(second));
+            Assert.Contains(editor.Project.Edits.Clips, item => item.Id == first);
+            Assert.Contains(editor.Project.Edits.Clips, item => item.Id == second);
+        }
+        var sending = chat.SendAsync("Read the clips", cancellation);
+        await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try { Refused(); }
+        finally { checkedIn.SetResult(); }
+        await running.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try { Refused(); }
+        finally { ran.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Null(editor.ChatDecisionReason(first));
+        session.PictureUnavailable!(AgentAim.Clip(editor.Project.Edits.ActiveClipId));
+        Assert.True(editor.Remove(first));
+        Assert.Null(chat.Notice);
+        session.PictureUnavailable!(AgentAim.Clip(editor.Project.Edits.ActiveClipId));
+        Assert.True(editor.Dismiss(second));
+        Assert.Null(chat.Notice);
+        Assert.DoesNotContain(editor.Project.Edits.Clips, item => item.Id == first || item.Id == second);
     }
 
     [Fact]

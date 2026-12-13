@@ -712,22 +712,25 @@ public sealed partial class EditorViewModel : ObservableObject
 
     // A turn that can still publish holds only the chat's proposals; other suggestions stay keepable (Rewrite and Export keep
     // first) (#114).
-    internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatPublishReason is { } waiting && AgentClipReference.IsPendingChatClip(project, clip.Id) ? waiting
+    internal string? WorkspaceClipKeepReason(ClipRange clip) => ChatDecisionReason(clip.Id) is { } waiting ? waiting
         : IsReadOnly ? "This project can't be edited."
         : AgentClipReference.IsPending(project, clip) ? null : "This clip is already kept.";
 
     /// <summary>Keep a suggestion: it becomes the next numbered clip.</summary>
-    public bool Keep(string id)
+    public bool Keep(string id, bool fromChatCard = false)
     {
         if (project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is not { } target || WorkspaceClipKeepReason(target) is not null) return false;
         if (AgentClipReference.KeepingPendingClip(project, id) is { } kept)
-            return DecidingChatClip(id, () => Announce(ReplaceChatProject(kept, "Keep clip"), () => $"Clip {Number(id)} kept."));
-        if (HasSeveralRecordings && state is { } current && current.Clips.Any(clip => clip.Id == id && !clip.Selected))
+            return DecidingChatClip(id, fromChatCard, () => Announce(ReplaceChatProject(kept, "Keep clip"), () => $"Clip {Number(id)} kept."));
+        return DecidingChatClip(id, fromChatCard, () =>
         {
-            var next = reduce(current, new EditOperation.SetClipSelected(id, true));
-            return Announce(next != current && ReplaceProject(EditingEngine.ApplyToProject(project, next), "Keep clip"), () => $"Clip {Number(id)} kept.");
-        }
-        return Announce(ApplyBatch([new EditOperation.SetClipSelected(id, true)]), () => $"Clip {Number(id)} kept.");
+            if (HasSeveralRecordings && state is { } current && current.Clips.Any(clip => clip.Id == id && !clip.Selected))
+            {
+                var next = reduce(current, new EditOperation.SetClipSelected(id, true));
+                return Announce(next != current && ReplaceProject(EditingEngine.ApplyToProject(project, next), "Keep clip"), () => $"Clip {Number(id)} kept.");
+            }
+            return Announce(ApplyBatch([new EditOperation.SetClipSelected(id, true)]), () => $"Clip {Number(id)} kept.");
+        });
     }
     /// <summary>A row's Rewrite or Export (design §3.4): a suggestion is kept first, as one undo step with no prompt, so the
     /// action opens on it exactly as on a kept clip. True when the clip is kept now; false for an unknown clip or a
@@ -740,18 +743,29 @@ public sealed partial class EditorViewModel : ObservableObject
         return Announce(ApplyBatch(SuggestedClips.Select(clip => (EditOperation)new EditOperation.SetClipSelected(clip.Id, true)).ToArray()), () => count == 1 ? "1 clip kept." : $"{count} clips kept.");
     }
     /// <summary>Dismiss a suggestion; its AI result stays cached in the project.</summary>
-    public bool Dismiss(string id) => DecidingChatClip(id, () => Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => "Suggestion dismissed."));
-    public bool Remove(string id)
+    public bool Dismiss(string id, bool fromChatCard = false) =>
+        DecidingChatClip(id, fromChatCard, () => Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => "Suggestion dismissed."));
+    public bool Remove(string id, bool fromChatCard = false)
     {
         var number = Number(id);
-        return DecidingChatClip(id, () => Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => $"Clip {number} removed."));
+        return DecidingChatClip(id, fromChatCard, () => Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => $"Clip {number} removed."));
     }
-    /// <summary>Keep, Dismiss or Remove on a clip the chat proposed is a decision on that proposal, wherever it is made: the
-    /// chat's line from before it goes when it succeeds, and a reset its own edit posts stays (#114 I5, J4). Other clips
-    /// decide as they always did. A row action keeps only a suggestion first, never a chat clip, which is already a kept
-    /// row.</summary>
-    private bool DecidingChatClip(string id, Func<bool> decision) =>
-        Chat is { } chat && AgentClipReference.IsPendingChatClip(project, id) ? chat.Decide(decision) : decision();
+    /// <summary>Why a decision on this clip has to wait, or null. A clip action is the chat's decision when it comes from a chat
+    /// clip card, whatever its clip, or acts on a clip the chat still proposes, wherever it is made (the sidebar, its menu or
+    /// its keys). The chat's decisions wait while a turn can publish (#114 K5). Hand edits and ordinary Find Clips rows never
+    /// wait.</summary>
+    internal string? ChatDecisionReason(string id, bool fromChatCard = false) =>
+        fromChatCard || AgentClipReference.IsPendingChatClip(project, id) ? AgentChatPublishReason : null;
+    /// <summary>The chat's decision on a clip, the one place it is made: it waits while a turn can publish, and when it succeeds
+    /// the chat's line from before it goes while a reset its own edit posts stays (#114 I5, J4, K4, K5, OM1). Other clip
+    /// actions decide as they always did. A row action keeps only a suggestion first, never a chat clip, which is already a
+    /// kept row.</summary>
+    private bool DecidingChatClip(string id, bool fromChatCard, Func<bool> decision)
+    {
+        if (!fromChatCard && !AgentClipReference.IsPendingChatClip(project, id)) return decision();
+        if (ChatDecisionReason(id, fromChatCard) is not null) return false;
+        return Chat is { } chat ? chat.Decide(decision) : decision();
+    }
     public bool Rename(string id, string? title) => ApplyBatch([new EditOperation.RenameClip(id, string.IsNullOrWhiteSpace(title) ? null : title.Trim())]);
     /// <summary>Why <see cref="Rename"/> can't take this title, or null: a title is at most 120 code points once trimmed
     /// (project.schema.json), and the reducer would drop a longer one. The rename dialog shows it inline.</summary>
