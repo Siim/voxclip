@@ -23942,14 +23942,14 @@ member VoxClip.Core.Services.Project.HarnessTool :: field public ReadFrames
 member VoxClip.Core.Services.Project.HarnessTool :: field public ReadTakes
 member VoxClip.Core.Services.Project.HarnessTool :: field public ReadTranscript
 member VoxClip.Core.Services.Project.HarnessTool :: field public value__
-member VoxClip.Core.Services.Project.HarnessToolDefinition :: field internal AlternateShape
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method internal AgentDefinitions(string)
+member VoxClip.Core.Services.Project.HarnessToolDefinition :: method internal AlternateShape(string)
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method internal McpDefinitions(string)
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method internal get_AgentTools()
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private .cctor()
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private ObjectSchema(System.Text.Json.Nodes.JsonObject,string[])
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private TimelineSchema(string)
-member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private WithoutRepeatedAlternates(System.Text.Json.Nodes.JsonNode)
+member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private WithoutRepeatedAlternates(System.Text.Json.Nodes.JsonNode,string)
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method public Create(string,VoxClip.Core.Services.Project.HarnessTool,string)
 member VoxClip.Core.Services.Project.HarnessTools :: field private Empty
 member VoxClip.Core.Services.Project.HarnessTools :: field private Wire
