@@ -360,15 +360,36 @@ public sealed partial class AgentChatSession : IDisposable
     private void HandBackAnswerLocked(LiveRun live, string reason, Question? question = null)
     {
         if (live.PendingAnswer is { } answer)
-            RefuseLocked(answer with { Aim = HandBackAim(live, null) }, reason, AnswerKey(live.Run.Turn.Id), live.Run.Turn.Id,
-                (question ?? live.AnsweredQuestion ?? live.PendingQuestion)?.Text);
+            RefuseAnswerLocked(answer, AnswerIdentityLocked(live, question ?? live.AnsweredQuestion ?? live.PendingQuestion), reason);
         live.PendingAnswer = null;
+    }
+
+    /// <summary>Whose answer <paramref name="live"/>'s current question takes (#112): keyed by the turn and the question's
+    /// ordinal, with the asking turn's aim.</summary>
+    private static AnswerIdentity AnswerIdentityLocked(LiveRun live, Question? question) =>
+        new(live.Run.Turn.Id, AnswerKey(live.Run.Turn.Id, live.QuestionOrdinal), question?.Text ?? "", HandBackAim(live, null));
+
+    private void RefuseAnswerLocked(AgentRequest answer, AnswerIdentity identity, string reason) =>
+        RefuseLocked(answer with { Aim = identity.Aim }, reason, identity.Key, identity.TurnId,
+            identity.Question.Length == 0 ? null : identity.Question);
+
+    /// <summary>A steer handed back keeps its own aim, else the steered turn's (#112). The admitted answer that hasn't gone out
+    /// yet comes back as the answer it is, never as a steer.</summary>
+    private void RefuseSteerLocked(LiveRun live, AgentRequest item, string reason)
+    {
+        if (live.InFlightAnswer is { } inFlight && inFlight.Acceptance == item.Acceptance)
+        {
+            live.InFlightAnswer = null;
+            RefuseAnswerLocked(item, inFlight.Identity, reason);
+            return;
+        }
+        RefuseLocked(item with { Aim = HandBackAim(live, item.Aim) }, reason);
     }
 
     private void HandBackSteersLocked(LiveRun live)
     {
         foreach (var item in live.Undispatched.Concat(live.Run.PendingSteering))
-            RefuseLocked(item with { Aim = HandBackAim(live, item.Aim) }, StoppedBeforeSentReason);
+            RefuseSteerLocked(live, item, StoppedBeforeSentReason);
         live.Undispatched.Clear();
         live.Run.PendingSteering.Clear();
     }
@@ -594,6 +615,11 @@ public sealed partial class AgentChatSession : IDisposable
         /// needs spending approval reopens the question; Stop ends it. Either way the answer comes back in the
         /// quote.</summary>
         internal AgentRequest? PendingAnswer;
+        /// <summary>How many questions this run has paused on; the latest names its answer's key (#112).</summary>
+        internal int QuestionOrdinal;
+        /// <summary>The admitted answer still waiting to go out, by its acceptance, and whose answer it is (#112). The send gate
+        /// consumes it; until then a Stop or refusal hands it back as an answer, never as a steer.</summary>
+        internal (long? Acceptance, AnswerIdentity Identity)? InFlightAnswer;
         internal Question? AnsweredQuestion;
         /// <summary>The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands
         /// them back to the composer with the pending ones (#112).</summary>
@@ -1473,7 +1499,8 @@ public sealed partial class AgentChatSession : IDisposable
         foreach (var entry in scheduler.Paused)
         {
             if (pausedRuns.TryGetValue(entry.Id, out var paused) && paused.PendingQuestion is { } question)
-                list.Add(new(paused.Run.Turn.Id, paused.Run.RequestId, paused.Run.Scope, question));
+                list.Add(new(paused.Run.Turn.Id, paused.Run.RequestId, paused.Run.Scope, question,
+                    AnswerKey(paused.Run.Turn.Id, paused.QuestionOrdinal)));
         }
         return list;
     }
@@ -1738,7 +1765,7 @@ public sealed partial class AgentChatSession : IDisposable
                         if (resuming.PendingAnswer is not null) HandBackAnswerLocked(resuming, ChatFullReason);
                         else RefuseLocked(resuming.Run.Turn.Request, ChatFullReason);
                         foreach (var steer in resuming.Run.PendingSteering)
-                            RefuseLocked(steer with { Aim = HandBackAim(resuming, steer.Aim) }, ChatFullReason);
+                            RefuseSteerLocked(resuming, steer, ChatFullReason);
                         resuming.Run.PendingSteering.Clear();
                     }
                     else
@@ -1746,8 +1773,13 @@ public sealed partial class AgentChatSession : IDisposable
                         resuming.Stopping = false;
                         resuming.RunCancellation = cts;
                         resuming.Run.Turn = project.AgentThread!.Turns.First(item => item.Id == resuming.Run.Turn.Id);
-                        // The answer goes out first, ahead of anything steered in meanwhile.
-                        if (resuming.PendingAnswer is { } answer) resuming.Run.PendingSteering.Insert(0, answer);
+                        // The answer goes out first, ahead of anything steered in meanwhile, and stays an answer until it
+                        // does (#112).
+                        if (resuming.PendingAnswer is { } answer)
+                        {
+                            resuming.InFlightAnswer = (answer.Acceptance, AnswerIdentityLocked(resuming, resuming.AnsweredQuestion));
+                            resuming.Run.PendingSteering.Insert(0, answer);
+                        }
                         resuming.PendingAnswer = null;
                         resuming.AnsweredQuestion = null;
                         live = resuming;
@@ -2121,6 +2153,7 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 else if (pausedOnQuestion is not null)
                 {
+                    live.QuestionOrdinal++;
                     live.PendingQuestion = pausedOnQuestion;
                     pausedRuns[live.Run.RequestId] = live;
                     lastTerminalStatus = outcome;
@@ -2156,12 +2189,19 @@ public sealed partial class AgentChatSession : IDisposable
                         // A fresh request stopped before it ever reached the connector comes back too: its row ends stopped.
                         if (live.UnsentRequest is { } unsent) RefuseLocked(unsent, StoppedBeforeSentReason);
                         live.UnsentRequest = null;
-                        foreach (var item in undelivered) RefuseLocked(item with { Aim = HandBackAim(live, item.Aim) }, StoppedBeforeSentReason);
+                        foreach (var item in undelivered) RefuseSteerLocked(live, item, StoppedBeforeSentReason);
                     }
                     if (undelivered.Length > 0 && !stopping)
                     {
                         for (var idx = undelivered.Length - 1; idx >= 0; idx--)
                         {
+                            // A turn that ends without sending its admitted answer hands it back as the answer (#112).
+                            if (live.InFlightAnswer is { } inFlight && inFlight.Acceptance == undelivered[idx].Acceptance)
+                            {
+                                live.InFlightAnswer = null;
+                                RefuseAnswerLocked(undelivered[idx], inFlight.Identity, CheckFailedReason);
+                                continue;
+                            }
                             var open = OpenClipIdLocked;
                             var stamped = undelivered[idx] with { Aim = undelivered[idx].Aim ?? live.Run.Turn.Request.Aim ?? AgentAim.Clip(open) };
                             var scope = AgentChatScope.Resolve(stamped, project, open);
@@ -2180,7 +2220,7 @@ public sealed partial class AgentChatSession : IDisposable
                         }
                     }
                     // Steering the chat can't hold is refused on its own line, not in this turn's status.
-                    foreach (var item in droppedSteering) RefuseLocked(item with { Aim = HandBackAim(live, item.Aim) }, ChatFullReason);
+                    foreach (var item in droppedSteering) RefuseSteerLocked(live, item, ChatFullReason);
                     // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                     lastTerminalStatus = waitsForApproval ? new SessionStatus.Stopped() : outcome;
                     // Try Again resends the request whose run failed, never another that ran beside it (#112).
@@ -2400,6 +2440,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (projectRevision != builtAt) throw new ProjectMovedException(projectRevision);
                 live.Undispatched.Clear();
                 live.UnsentRequest = null;
+                live.InFlightAnswer = null;
                 live.ThoughtAttempt = attempt;
                 sending = connector.SendAsync(request with { OnThought = PublishAsync }, model, ct);
             }
@@ -2601,7 +2642,61 @@ public sealed partial class AgentChatSession : IDisposable
     private AgentRequest AcceptedLocked(AgentRequest request) => request.Acceptance is null ? request with { Acceptance = NextSequence() } : request;
 
     /// <summary>The key the app shows an unsent answer to <paramref name="turnId"/>'s question under.</summary>
-    public static string AnswerKey(string turnId) => "answer-" + turnId;
+    public static string AnswerKey(string turnId, int ordinal) =>
+        "answer-" + turnId + "-" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>An answer's identity (#112), from acceptance until the send gate consumes it: the asking turn, its question's
+    /// key and text, and the asking turn's aim. An answer refused or stopped before it went out comes back with it.</summary>
+    public sealed record AnswerIdentity(string TurnId, string Key, string Question, AgentAim? Aim);
+
+    /// <summary>A refusal returned before the chat accepted the request (#112): its reason and, when the chat took the request
+    /// as an answer, the question it answered.</summary>
+    public sealed record Refusal(string Reason, AnswerIdentity? Answer);
+
+    /// <summary><see cref="SendAsync"/> with the whole refusal (#112): when the chat takes the request as the answer to an open
+    /// question, a returned refusal names that question, so the app keeps it an answer.</summary>
+    public async Task<Refusal?> SubmitAsync(AgentRequest request, CancellationToken ct = default, bool startsNewTurn = false,
+        Action? onAccepted = null)
+    {
+        if (ct.IsCancellationRequested) return null;
+        string? turnId = null;
+        AgentRequest aimed;
+        lock (gate)
+        {
+            var open = OpenClipIdLocked;
+            aimed = request with { Aim = request.Aim ?? AgentAim.Clip(open) };
+            if (!startsNewTurn && aimed.Skill is null && aimed.StyleKit is null &&
+                MatchingPausedQuestionLocked(AgentChatScope.Resolve(aimed, project, open)) is { } paused)
+                turnId = paused.Run.Turn.Id;
+        }
+        if (turnId is not null) return await SubmitAnswerAsync(turnId, aimed, ct, onAccepted);
+        return await SendAsync(request, ct, startsNewTurn, onAccepted) is { } reason ? new(reason, null) : null;
+    }
+
+    /// <summary><see cref="SteerAsync"/> with the whole refusal (#112); a steer with no running turn to steer is sent, possibly
+    /// as an answer.</summary>
+    public async Task<Refusal?> SubmitSteerAsync(AgentRequest request, CancellationToken ct = default, Action? onAccepted = null)
+    {
+        bool steers;
+        lock (gate)
+        {
+            var open = OpenClipIdLocked;
+            var stamped = request.Aim is null && open is not null ? request with { Aim = AgentAim.Clip(open) } : request;
+            steers = SteeringTargetLocked(AgentChatScope.Resolve(stamped, project, open)) is not null;
+        }
+        if (!steers) return await SubmitAsync(request, ct, onAccepted: onAccepted);
+        return await SteerAsync(request, ct, onAccepted) is { } reason ? new(reason, null) : null;
+    }
+
+    /// <summary><see cref="AnswerAsync"/> with the whole refusal (#112): it names the question while that question is open.</summary>
+    public async Task<Refusal?> SubmitAnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default, Action? onAccepted = null)
+    {
+        AnswerIdentity? identity;
+        lock (gate)
+            identity = pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId && item.PendingQuestion is not null) is { } paused
+                ? AnswerIdentityLocked(paused, paused.PendingQuestion) : null;
+        return await AnswerAsync(turnId, answer, ct, onAccepted) is { } reason ? new(reason, identity) : null;
+    }
 
     private void RefuseLocked(AgentRequest request, string reason, string? key = null, string? questionTurnId = null, string? question = null)
     {

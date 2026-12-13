@@ -37,7 +37,10 @@ public sealed record AgentChatActivity(
     public sealed record QueuedTurn(
         string Id, AgentRequest Request, AgentChatScope Scope, AgentChatScheduler.QueuePlacement Placement);
 
-    public sealed record PausedQuestion(string TurnId, string RequestId, AgentChatScope Scope, AgentChatSession.Question Question);
+    /// <summary>A question a paused turn asked. Its answer key, the turn and the question's ordinal, is what an unsent answer
+    /// to it is quoted under (#112).</summary>
+    public sealed record PausedQuestion(string TurnId, string RequestId, AgentChatScope Scope, AgentChatSession.Question Question,
+        string AnswerKey = "");
 }
 
 public sealed class AgentChatWorkers

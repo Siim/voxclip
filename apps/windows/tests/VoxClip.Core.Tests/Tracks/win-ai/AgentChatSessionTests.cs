@@ -381,6 +381,41 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task AnAnswerStoppedWhileItsMarkIsCapturedComesBackAsTheAnswer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var marked = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""");
+        var connector = new ScriptedConnector([asking, Reply("Done.", true)]) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var capturing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.MarkedFrame = async (_, token) =>
+        {
+            capturing.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        };
+        await session.SendAsync(new AgentRequest("Tighten the open clip", []), ct);
+        var question = Assert.Single(session.OpenQuestions);
+        var asker = session.Project.AgentThread!.Turns.Single(turn => turn.Id == question.TurnId);
+
+        // Stop lands after the answer was admitted, while its restored mark is captured, before anything went out (#112): it
+        // comes back once, as the answer to its question, never as a steer.
+        var answering = session.AnswerAsync(question.TurnId, new AgentRequest("Crisp", [], marked.Aim), ct);
+        await capturing.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        session.Stop();
+        release.TrySetResult();
+        await answering.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var entry = Assert.Single(session.TakeRefusedRequests());
+        Assert.Equal((question.AnswerKey, question.TurnId, "Pick a tone"), (entry.Key, entry.QuestionTurnId, entry.Question));
+        Assert.Equal(("Crisp", asker.Request.Aim), (entry.Request.Text, entry.Request.Aim));
+        Assert.Single(connector.Requests);
+    }
+
+    [Fact]
     public async Task MarkedFrameReachesOnlyImageCapableSelectedConnector()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;

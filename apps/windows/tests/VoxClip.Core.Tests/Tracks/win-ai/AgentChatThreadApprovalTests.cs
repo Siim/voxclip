@@ -97,7 +97,7 @@ public sealed class AgentChatThreadApprovalTests
                     var answering = session.AnswerAsync(question.TurnId, answer, Cancellation);
                     await Bounded(at, answering);
                     if (answering.Result is { } refusal)
-                        handedBack.Add(new(answer, refusal, AgentChatSession.AnswerKey(question.TurnId), 0, question.TurnId, question.Question.Text));
+                        handedBack.Add(new(answer, refusal, question.AnswerKey, 0, question.TurnId, question.Question.Text));
                     break;
                 case "allow":
                     var needed = session.NeededApproval ?? throw new Xunit.Sdk.XunitException($"{at}: nothing needs approval");
@@ -182,7 +182,7 @@ public sealed class AgentChatThreadApprovalTests
             Assert.True(taken.Select(item => item.Reason).SequenceEqual([reason]), $"{at}: its reason");
             foreach (var item in taken)
             {
-                Assert.True(item.QuestionTurnId is { } asked && item.Key == AgentChatSession.AnswerKey(asked), $"{at}: keyed by its question");
+                Assert.True(item.QuestionTurnId is { } asked && item.Key == AgentChatSession.AnswerKey(asked, 1), $"{at}: keyed by its question");
                 if (op["questions"] is JsonArray asking)
                     Assert.True(asking.Select(text => text!.GetValue<string>()).Contains(item.Question), $"{at}: carries its question");
             }
