@@ -637,6 +637,33 @@ import VoxClipTestSupport
         #expect(notices == [try #require(section[ai: "expectedNotice"].aiString)])
     }
 
+    /// #114 I8: Stop wins over the between-step check. Stopped while that check waits, with the sign-in switched to a key
+    /// meanwhile, the turn ends stopped: no key approval shows, nothing is left to continue, and no further request goes out.
+    @Test func aStopDuringTheBetweenStepCheckWinsOverAKeyApproval() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.steerNotSent
+        let looking = try #require(replay.steerAfterKeep[ai: "reviseReplies"].aiArray.first)
+        let gated = gatedScript([looking] + section[ai: "nextReplies"].aiArray, gate: 0)
+        let availability = Availability()
+        let connector = ScriptedConnector(script: gated.script, availability: { await availability.status() })
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let running = Task { await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString))) }
+        for await _ in gated.entered { break }
+        let (checking, checkStarted) = AsyncStream<Void>.makeStream()
+        let (checked, finishCheck) = AsyncStream<Void>.makeStream()
+        await availability.holdNextCheck(entered: checkStarted, released: checked)
+        gated.release.yield(())
+        for await _ in checking { break }
+        session.stop()
+        await connector.setSignIn("api_key")
+        finishCheck.yield(())
+        try await running.value
+        #expect(session.status == .stopped)
+        await session.resume()
+        #expect(await connector.requests.count == 1)
+    }
+
     /// A turn whose request asks a question while steers wait for it (#114 T9).
     private func questionWithSteersBehindIt(_ section: JSONValue, steers: [String])
         async throws -> (session: AgentChatSession, connector: ScriptedConnector, notices: () -> [String]) {

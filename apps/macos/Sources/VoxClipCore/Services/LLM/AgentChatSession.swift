@@ -79,9 +79,13 @@ import Foundation
     /// aim it went out with instead: the mark's clip, or the full take. It is about that message, never the composer's aim
     /// (#114 H1).
     public var onMarkCut: (@MainActor (AgentAim) -> Void)?
-    /// Called when more marked messages go out in one request than it can carry pictures for, with how many marks went as
-    /// their positions only (#114 H1).
-    public var onPicturesCapped: (@MainActor (Int) -> Void)?
+    /// Called when a request goes out with more marks than it carries pictures for, with how many pictures went and how many
+    /// marks went as their positions only, counted after the final check (#114 H1, I1). Never for a connector that takes no
+    /// images.
+    public var onPicturesCapped: (@MainActor (_ pictures: Int, _ positions: Int) -> Void)?
+    /// Called when a mark's picture couldn't be taken for a request that goes out, with that mark: Claude gets its position
+    /// (#114 I4).
+    public var onPictureUnavailable: (@MainActor (AgentAim) -> Void)?
     /// A request the session accepted and never sent, with the number it was accepted under. The app quotes it under that
     /// number, never by its text, so two requests with the same words are both quoted (#114 C5).
     public struct UnsentRequest: Sendable, Equatable {
@@ -115,9 +119,12 @@ import Foundation
     private var steering: [Steer] = []
     /// The steers taken for the request being prepared. They count as sent only when that request goes out (#114 Y5).
     private var preparing: [Steer] = []
+    /// The notices about the request being prepared: a cut mark, a picture that couldn't be taken, pictures past the limit.
+    /// They are told only when that request goes out, and dropped when it doesn't (#114 I4).
+    private var provisional: [@MainActor () -> Void] = []
     /// The retry snapshot of a turn that ran out of steps, was blocked or failed. A question ends its turn, so nothing is
-    /// kept for one (#114 round 8). Each write is numbered, so a run suspended again after a resume is a new suspension
-    /// (#114 H4).
+    /// kept for one (#114 round 8). Each write is numbered, and so is each resume that takes it, so a run suspended again
+    /// after a resume, or a Continue that was blocked, is a new suspension (#114 H4, I2).
     private var suspended: Run? { didSet { suspensions += 1 } }
     private var suspensions = 0
     /// A steer that waited in the queue and now opens its own turn. Like any steer, it counts as sent only when that turn's
@@ -373,7 +380,8 @@ import Foundation
         }
         keyApprovedThreads.insert(approval.threadID)
         // Allow goes on only with what it allowed: the queue as it was and the suspension it was asked about. A notification
-        // that sends, steers or continues owns them after it, and a newer suspension is left alone (#114 F2, H4).
+        // that sends, steers or continues owns them after it, and a newer suspension, or one a resume took, is left alone
+        // (#114 F2, H4, I2).
         let owned = (accepted: accepted, suspension: suspensions)
         setStatus(.idle)
         guard !active, accepted == owned.accepted, suspensions == owned.suspension else { return }
@@ -392,6 +400,8 @@ import Foundation
             return
         }
         active = true; stopping = false
+        // Taking the pause counts as a new one, even when the check then blocks and leaves it in place (#114 I2).
+        suspensions += 1
         workingAim = paused.turn.request.aim
         onChange?()
         let blocker = await preflight()
@@ -431,8 +441,8 @@ import Foundation
         let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
         var run = Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project))
         run.aimedChange = steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
-        // Said once the run is built, so nothing it is built from changes after (#114 H4).
-        if let cut = checked.cut { onMarkCut?(cut) }
+        // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
+        if let cut = checked.cut { provisional.append { [weak self] in self?.onMarkCut?(cut) } }
         return run
     }
 
@@ -491,7 +501,11 @@ import Foundation
     /// steers or continues starts work this ending can't take (#114 H3, H4).
     private func end(_ outcome: Status? = nil, preflight: Bool = false) {
         active = false; workingAim = nil
-        let batch = settlement(keepsQueue: isAwaitingApproval(outcome ?? status))
+        provisional.removeAll()
+        // A promoted steer no run claimed is quoted with the rest, never lost (#114 I3).
+        let unclaimed: [Unsent] = [promoted].compactMap { $0 }.map { ($0.order, $0.request) }
+        promoted = nil
+        let batch = unclaimed + settlement(keepsQueue: isAwaitingApproval(outcome ?? status))
         if let outcome {
             if preflight { setPreflightStatus(outcome) } else { setStatus(outcome) }
         }
@@ -536,7 +550,8 @@ import Foundation
             // outcome too: a connector can report its own cancellation without Stop or a cancelled task (#114 Y4). Requests
             // the creator queued stay and go out in order; one queued before a question doesn't answer it (#114 XM2).
             let stopped = stopping || Task.isCancelled || status == .stopped
-            let asked: Bool = if case .question = status { true } else { false }
+            // Notices about a request that never went out are dropped with it (#114 I4).
+            provisional.removeAll()
             let unsentPromoted = promoted
             promoted = nil
             let promotedUnsent: [Unsent] = [unsentPromoted].compactMap { $0 }.map { ($0.order, $0.request) }
@@ -544,7 +559,7 @@ import Foundation
                 // The caller's cancellation ends the drain too: nothing queued goes out, so the steers and the creator's
                 // queued requests are quoted together, in the order they were accepted (#114 C1).
                 dropUnsent(promotedUnsent + takeQueue())
-            } else if asked || dropsUnsent || stopped {
+            } else if dropsUnsent || stopped {
                 dropUnsent(promotedUnsent + takeWaitingSteers())
             } else {
                 // Steers left over wait behind the steers already waiting, which were accepted before them, and ahead of the
@@ -577,24 +592,28 @@ import Foundation
             var badReply = false
             while index < stepBudget || run.feedback != nil && run.didMatchRetry {
                 if stopping || Task.isCancelled { break }
-                if index > 0, let blocker = await preflight() {
+                let blocker = index > 0 ? await preflight() : nil
+                // Stopped while that check waited: nothing more goes out, even when it said ready or asked for a key, and the
+                // stopped turn can't be continued (#114 Y5, I8).
+                if stopping || Task.isCancelled { break }
+                if let blocker {
                     dropsUnsent = true
                     try finish(&run, status: blocker, resumable: true)
                     return
                 }
-                // Stopped while that check waited: nothing more goes out, even when it said ready (#114 Y5).
-                if stopping || Task.isCancelled { break }
-                try retarget(&run, publish: promoted == nil)
-                workingAim = run.turn.request.aim
+                try retarget(&run, from: steering, publish: promoted == nil)
                 // The steers are taken before any of them is said to have lost its mark, so one accepted meanwhile waits for the
-                // next request (#114 H4).
+                // next request (#114 H4). One accepted while the retarget was saved is in this batch, so the run takes its aim
+                // too, without saving again (#114 I7).
                 let taken = steering
                 steering.removeAll()
                 preparing += taken
+                try retarget(&run, from: taken, publish: false)
+                workingAim = run.turn.request.aim
                 let steers = taken.map { outgoing($0.request) }
                 run.steering += steers.map(\.request)
                 run.outgoingMarks += steers.compactMap(\.request.aim).filter { $0.kind == .mark }
-                if let cut = steers.lazy.compactMap(\.cut).first { onMarkCut?(cut) }
+                if let cut = steers.lazy.compactMap(\.cut).first { provisional.append { [weak self] in self?.onMarkCut?(cut) } }
                 let activeStep = index + 1
                 setStatus(.running(run.turn.summary, step: activeStep))
                 var expectedProposalInputs = project
@@ -604,15 +623,18 @@ import Foundation
                     let raw: RawCompletion
                     if harness { raw = try await completeHarness(&run) }
                     else {
-                        var marked = await newMarkImages(&run)
+                        let pictures = await newMarkImages(&run)
+                        var marked = pictures.images
                         guard !stopping, !Task.isCancelled else { break }
                         raw = try await complete {
                             self.recheckMarks(&run, pictures: &marked)
+                            self.notePictures(pictures, kept: marked)
                             var request = await self.makeRequest(run)
                             if !marked.isEmpty { request.images = marked.map(\.image) }
                             // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
                             guard !self.stopping, !Task.isCancelled else { throw CancellationError() }
                             self.preparing.removeAll()
+                            self.tellProvisional()
                             if self.promoted != nil {
                                 self.promoted = nil
                                 try self.save(run.turn)
@@ -651,6 +673,8 @@ import Foundation
                 if let question = reply.question, mode != .claude {
                     guard await finalizeChecks(&run, refreshOnly: true) else { break }
                     run.turn.summary = AgentChatPrompt.questionSummary(say: reply.say, question: question.text)
+                    // The steers it leaves are dropped, decided before anything hears of the question (#114 I6).
+                    dropsUnsent = true
                     try finish(&run, status: .question(question))
                     return
                 }
@@ -724,8 +748,10 @@ import Foundation
     }
 
     private func completeHarness(_ run: inout Run) async throws -> RawCompletion {
-        var marked = await newMarkImages(&run)
+        let pictures = await newMarkImages(&run)
+        var marked = pictures.images
         recheckMarks(&run, pictures: &marked)
+        notePictures(pictures, kept: marked)
         let state = HarnessRun(run, project: project)
         let projectID = project.id
         let tools = try HarnessTool.mcpDefinitions(shared: shared)
@@ -777,6 +803,7 @@ import Foundation
         guard !stopping, !Task.isCancelled else { throw LLMError.cancelled }
         preparing.removeAll()
         promoted = nil
+        tellProvisional()
         let finalRequest = request
         let task = Task { try await self.sendWithThoughts(finalRequest) }
         harnessTask = task
@@ -966,8 +993,11 @@ import Foundation
         return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
     }
 
-    func retarget(_ run: inout Run, publish: Bool = true) throws {
-        guard let steered = steering.last(where: { $0.request.aim != nil }), let requested = steered.request.aim else { return }
+    func retarget(_ run: inout Run, publish: Bool = true) throws { try retarget(&run, from: steering, publish: publish) }
+
+    /// Points the run at the newest aim among `steers`, and saves it when `publish` is set.
+    private func retarget(_ run: inout Run, from steers: [Steer], publish: Bool) throws {
+        guard let steered = steers.last(where: { $0.request.aim != nil }), let requested = steered.request.aim else { return }
         let aim = sendable(requested)
         guard aim != run.turn.request.aim else { return }
         run.turn.request.aim = aim
@@ -1013,7 +1043,7 @@ import Foundation
         for index in run.steering.indices { recheck(&run.steering[index].aim) }
         let dropped = pictures.map { sendable($0.aim) }.filter { $0.kind != .mark }
         if !dropped.isEmpty { pictures = pictures.filter { sendable($0.aim).kind == .mark } }
-        if let cut = cut ?? dropped.first { onMarkCut?(cut) }
+        if let cut = cut ?? dropped.first { provisional.append { [weak self] in self?.onMarkCut?(cut) } }
     }
 
     public var reviewLevel: AgentReviewLevel = .balanced
@@ -1021,21 +1051,54 @@ import Foundation
     /// Each marked picture travels with the message that carried the mark: the first message or a steer, at any step, in
     /// order, at most `maxMarkPictures` per request. Each picture goes once per run. Without an image, the step's prompt still
     /// carries the mark's time and coordinates; marks past the cap go that way and the composer says so.
-    private func newMarkImages(_ run: inout Run) async -> [(aim: AgentAim, image: LLMImage)] {
+    private func newMarkImages(_ run: inout Run) async -> MarkPictures {
         var marks: [AgentAim] = []
         for aim in run.outgoingMarks where !run.sentMarks.contains(where: { aim.isSameMark($0) }) && !marks.contains(where: { aim.isSameMark($0) }) {
             marks.append(aim)
         }
         run.outgoingMarks = []
-        guard !marks.isEmpty else { return [] }
+        guard !marks.isEmpty else { return .init(images: [], marks: [], unavailable: [], capturing: false) }
+        let supportsImages = await connector.supportsImages()
+        let capturing = markedFrame != nil && supportsImages
         var images: [(aim: AgentAim, image: LLMImage)] = []
+        var unavailable: [AgentAim] = []
         for aim in marks.prefix(Self.maxMarkPictures) where sendable(aim).kind == .mark {
             if let image = await markImage(aim) { images.append((aim, image)) }
+            else if capturing, !stopping, !Task.isCancelled { unavailable.append(aim) }
         }
         // Only a mark whose picture goes out counts as sent: one past the cap sends its picture when it is steered again.
         run.sentMarks += images.map(\.aim)
-        if marks.count > Self.maxMarkPictures { onPicturesCapped?(marks.count - Self.maxMarkPictures) }
-        return images
+        return .init(images: images, marks: marks, unavailable: unavailable, capturing: capturing)
+    }
+
+    /// The marks a step's request carries pictures for: the new marks, the pictures taken, the marks whose picture couldn't be
+    /// taken and whether the connector takes pictures at all.
+    private struct MarkPictures {
+        let images: [(aim: AgentAim, image: LLMImage)]
+        let marks: [AgentAim]
+        let unavailable: [AgentAim]
+        let capturing: Bool
+    }
+
+    /// What the request's pictures came to after the final check: a mark whose picture couldn't be taken goes as its
+    /// position, and past the limit the composer says how many pictures went and how many marks went as positions. Both are
+    /// told only if the request goes out (#114 I1, I4).
+    private func notePictures(_ pictures: MarkPictures, kept: [(aim: AgentAim, image: LLMImage)]) {
+        if let missing = pictures.unavailable.first(where: { sendable($0).kind == .mark }) {
+            provisional.append { [weak self] in self?.onPictureUnavailable?(missing) }
+        }
+        let positions = pictures.marks.filter { sendable($0).kind == .mark }.count - kept.count
+        let sent = kept.count
+        if pictures.capturing, pictures.marks.count > Self.maxMarkPictures, positions > 0 {
+            provisional.append { [weak self] in self?.onPicturesCapped?(sent, positions) }
+        }
+    }
+
+    /// The request is going out: its notices are told now (#114 I4).
+    private func tellProvisional() {
+        let notices = provisional
+        provisional.removeAll()
+        for notice in notices { notice() }
     }
 
     private func markImage(_ aim: AgentAim?) async -> LLMImage? {
