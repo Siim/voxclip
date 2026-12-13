@@ -617,7 +617,7 @@ public sealed partial class AgentChatSession : IDisposable
         }
 
         // An answer it turned into keeps its refusal (#112), as when the question closed meanwhile.
-        if (answerTurnId is not null) return await AnswerAsync(answerTurnId, request, ct);
+        if (answerTurnId is not null) return await AnswerAsync(answerTurnId, request, ct, onAccepted);
         if (refusal is not null)
         {
             Launch(started);
@@ -649,10 +649,13 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
-    public Task<string?> SteerAsync(AgentRequest request, CancellationToken ct = default)
+    /// <summary>Steers the turn running on the request's clip, or sends it when none runs there. <paramref name="onAccepted"/>
+    /// runs once it is accepted, before anything can hand it back (#112).</summary>
+    public Task<string?> SteerAsync(AgentRequest request, CancellationToken ct = default, Action? onAccepted = null)
     {
         // A cancelled caller never adds work, to a running turn or to the queue.
         if (ct.IsCancellationRequested) return Task.FromResult<string?>(null);
+        var steered = false;
         lock (gate)
         {
             var open = OpenClipIdLocked;
@@ -662,10 +665,12 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 if (ct.IsCancellationRequested) return Task.FromResult<string?>(null);
                 target.Run.PendingSteering.Add(AcceptedLocked(request));
-                return Task.FromResult<string?>(null);
+                steered = true;
             }
         }
-        return SendAsync(request, ct);
+        if (!steered) return SendAsync(request, ct, onAccepted: onAccepted);
+        onAccepted?.Invoke();
+        return Task.FromResult<string?>(null);
     }
 
     public bool RemoveQueued(string id)
@@ -908,7 +913,8 @@ public sealed partial class AgentChatSession : IDisposable
 
     /// <summary>Answers an open question. Returns the reason when the answer is refused and nothing was sent; null once it is
     /// accepted and sent (#112). While the thread needs spending approval it is refused, so it comes back to the composer.</summary>
-    public async Task<string?> AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default)
+    /// <remarks><paramref name="onAccepted"/> runs once the answer is taken, before its check can hand anything back.</remarks>
+    public async Task<string?> AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default, Action? onAccepted = null)
     {
         // A cancelled caller leaves the question open and sends nothing.
         if (ct.IsCancellationRequested) return null;
@@ -939,6 +945,7 @@ public sealed partial class AgentChatSession : IDisposable
             RefreshStatusAndNotify();
             return null;
         }
+        onAccepted?.Invoke();
         // Its run is tied to the caller's cancellation the same way an ordinary send is.
         BindCancellation(resumed.Id, ct);
         Launch([resumed]);
