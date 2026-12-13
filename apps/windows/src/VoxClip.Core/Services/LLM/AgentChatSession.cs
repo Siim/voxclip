@@ -198,6 +198,24 @@ public sealed partial class AgentChatSession : IDisposable
     /// chat's checks pass the pinned binding; the app passes the binding it shows for a learning or a skill draft.</summary>
     public bool IsApproved(AgentChatBinding approved) { lock (gate) return IsApprovedLocked(approved); }
 
+    /// <summary>Allow for this thread, for one exact binding (#112): a priced action's own inline Allow, through the same
+    /// owner as the banner's. When the banner asks for this same binding, it is the banner's Allow, so held work goes on.</summary>
+    public async Task AllowAsync(AgentChatBinding binding, CancellationToken ct = default)
+    {
+        AgentChatApproval? held;
+        lock (gate)
+        {
+            held = approvalNeeded is { } needed && needed.BindingKey == binding.Key ? needed : null;
+            if (held is null) keyApprovedBindings.Add(ApprovalKeyLocked(binding.Key));
+        }
+        if (held is not null)
+        {
+            await RespondAsync(held, true, ct);
+            return;
+        }
+        RefreshStatusAndNotify();
+    }
+
     /// <summary>The pinned connector while busy (#112), for a request the app sends on the busy period's agent.</summary>
     public ILlmConnector? PinnedConnector { get { lock (gate) return IsBusyLocked && binding is not null ? connector : null; } }
 
