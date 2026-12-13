@@ -447,6 +447,26 @@ import VoxClipTestSupport
         #expect(await a.requests.count == 2)
     }
 
+    /// M3: a saved row its check refused, then a revert to the version that still has it. The file wins: the row comes back
+    /// held and its refusal not yet handed back goes, so the request is never both quoted and runnable.
+    @Test(.timeLimit(.minutes(1))) func aRevertThatBringsBackARefusedRowDropsItsRefusal() async throws {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Saved A", aim: .clip(clips.clip1)),
+                      connector: "claude-code", model: "fixture", state: .queued),
+        ])
+        let a = ScriptedConnector(script: [], availability: { .unavailable(reason: "Down for a moment.") })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: a, model: "fixture")
+        let saved = session.project
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(session.queuedRequests.isEmpty)
+        session.reloadProject(saved)
+        #expect(session.queuedRequests.map(\.request.text) == ["Saved A"])
+        #expect(session.takeRefusedRequests().isEmpty)
+    }
+
     /// G7: after a revert rebuilds the queue, every waiting request takes a fresh number in the rebuilt order, so the
     /// quote lists them in that order even when one payload was reused from memory.
     @Test(.timeLimit(.minutes(1))) func aRevertRenumbersTheRebuiltQueueInItsOrder() async throws {

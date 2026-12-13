@@ -867,11 +867,16 @@ public enum BillingRecency {
             current.append(entry.id)
         }
         var order: [String] = []
+        var fileRows: Set<String> = []
         for turn in (project.agentThread?.turns ?? []) where turn.state == .queued && !liveIDs.contains(turn.id) {
             let requestID = waiting.removeValue(forKey: turn.id) ?? turn.id
             pendingRequests[requestID] = (pendingRequests[requestID]?.request ?? turn.request, turn.id)
             order.append(requestID)
+            fileRows.insert(turn.id)
         }
+        // The file wins (#112): a row it brings back as held replaces a refusal of that same saved row not yet handed back,
+        // so the request is never both quoted and runnable. Matched by the row's ID, never by text.
+        refusedRequests.removeAll { $0.sourceTurnID.map(fileRows.contains) == true }
         // A request that was waiting unheld and that the file doesn't have keeps its place after the file's rows, saved
         // again; a held one the file dropped leaves with it, since the file's held set replaces the old one.
         for requestID in current where !order.contains(requestID) {
