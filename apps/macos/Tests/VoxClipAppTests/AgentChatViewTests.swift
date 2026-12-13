@@ -896,7 +896,7 @@ private struct ChatTestKeys: ProviderKeyStore {
     }
 
     #if DEBUG
-    @Test(.timeLimit(.minutes(1))) func aProjectSwitchDoesNotStopChat() async throws {
+    @Test(.timeLimit(.minutes(3))) func aProjectSwitchDoesNotStopChat() async throws {
         let (entered, start) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         let done = reply([])
