@@ -1626,10 +1626,13 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == "A message’s marked frame was cut, so it went out with its clip.")
     }
 
-    enum ChatDecision: Sendable, CaseIterable { case clipKeep, keepAll, turnKeep }
+    enum ChatDecision: Sendable, CaseIterable { case clipKeep, keepAll, turnKeep, sidebarKeep, clipUndo, dismiss, rowAction, mode }
 
-    /// #114 I5: every successful chat decision retires the request notice posted before it: a clip card's Keep, Keep All and
-    /// a turn's Keep. Keep All and Export is in ExportJobTests.
+    /// #114 I5, J4: every successful chat decision retires the request notice posted before it: a clip card's Keep and Undo,
+    /// Keep All, a turn's Keep, Keep and Dismiss on the chat clip from the sidebar, the Clip menu or the clip bar (all
+    /// `EditorModel.keep` and `dismiss`), and a mode change. Keep All and Export is in ExportJobTests. A row's Rewrite,
+    /// Export or Make it postable keeps only a suggestion first; a chat clip is already a kept row, so a row action on it
+    /// decides nothing and the line stays.
     @Test(arguments: ChatDecision.allCases)
     func everyDecisionRetiresTheRequestNoticeBeforeIt(_ decision: ChatDecision) async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]), syntheticWords: true)
@@ -1638,19 +1641,32 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("Make two clips")
         let turn = try #require(chat.turns.last)
         let card = try #require(chat.clipCards(for: turn).first)
-        if decision == .clipKeep { #expect(editor.apply([.setClipSelected(id: card.id, selected: false)], name: "Set up a pending clip")) }
+        if [.clipKeep, .sidebarKeep].contains(decision) {
+            #expect(editor.apply([.setClipSelected(id: card.id, selected: false)], name: "Set up a pending clip"))
+        }
         #expect(chat.pendingCount == 1)
         // A message with a position-only mark went out before the decision.
         chat.pictureUnavailable(.clip(editor.renderedActiveClipID))
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
         switch decision {
-        case .clipKeep:
-            chat.keepClip(try #require(chat.clipCards(for: turn).first))
-            #expect(chat.clipCards(for: turn).first?.meta.hasSuffix("Kept") == true)
+        case .clipKeep: chat.keepClip(try #require(chat.clipCards(for: turn).first))
+        case .sidebarKeep: editor.keep(card.id)
+        case .clipUndo: chat.undoClip(try #require(chat.clipCards(for: turn).first))
+        case .dismiss: editor.dismiss(card.id)
+        case .rowAction:
+            #expect(!editor.isSuggestion(card.id))
+            #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+            return
+        case .mode: chat.setMode(.claude)
         case .keepAll: chat.keepAll()
         case .turnKeep: chat.keep(turn.id)
         }
-        if decision != .clipKeep { #expect(chat.pendingCount == 0) }
+        switch decision {
+        case .clipKeep, .sidebarKeep: #expect(chat.clipCards(for: turn).first?.meta.hasSuffix("Kept") == true)
+        case .clipUndo, .dismiss: #expect(!editor.project.edits.clips.contains { $0.id == card.id })
+        case .mode: #expect(chat.mode == .claude)
+        default: #expect(chat.pendingCount == 0)
+        }
         #expect(chat.notice == nil)
     }
 

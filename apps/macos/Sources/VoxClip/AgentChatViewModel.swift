@@ -144,8 +144,9 @@ import VoxClipMedia
         postNotice(Self.pictureUnavailableNotice)
     }
 
-    /// A decision made outside the turn's own Keep and Undo, such as a clip card's Keep or Keep All and Export: the passing
-    /// line from before it goes when it succeeds, and a reset its own edit posts stays. The quote stays (#114 I5, YW1).
+    /// A decision made outside the turn's own Keep and Undo, such as Keep, Dismiss or Undo on a chat clip wherever it is made,
+    /// Keep All and Export or a mode change: the passing line from before it goes when it succeeds, and a reset its own edit
+    /// posts stays. The quote stays (#114 I5, J4, YW1).
     @discardableResult func decide(_ decision: () -> Bool) -> Bool {
         let before = (line, lineGeneration)
         clearNotice()
@@ -1087,10 +1088,15 @@ import VoxClipMedia
 
     func setMode(_ mode: AgentThread.Mode) {
         guard optionReason == nil, self.mode != mode else { return }
-        chosenMode = mode
-        var project = editor.project
-        if project.agentThread != nil { project.agentThread?.mode = mode; update(project, name: "Change chat mode") }
-        if project.agentThread == nil { sessionKey = nil }
+        // A chat setting is a decision: the line from before it goes once the mode changes (#114 J4).
+        decide {
+            chosenMode = mode
+            var project = editor.project
+            var changed = true
+            if project.agentThread != nil { project.agentThread?.mode = mode; changed = update(project, name: "Change chat mode") != nil }
+            if project.agentThread == nil { sessionKey = nil }
+            return changed
+        }
     }
 
     func selectProvider(_ provider: ProviderChoice) {

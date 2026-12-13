@@ -49,13 +49,10 @@ extension AgentChatViewModel {
         }
     }
 
+    /// Keep and Undo decide through the editor, which retires the chat's line for any decision on a chat clip (#114 J4).
     func keepClip(_ card: AgentChatClipCard) {
         guard card.keepReason == nil else { return }
-        decide {
-            let before = editor.project
-            editor.keep(card.id)
-            return editor.project != before
-        }
+        editor.keep(card.id)
     }
 
     func undoClip(_ card: AgentChatClipCard) {

@@ -1769,7 +1769,15 @@ struct EditorRenderSnapshot {
     }
     func removeClip(_ id: String) {
         guard !asksBeforeRemoving(id, suggestion: false, then: { [weak self] in self?.removeClip(id) }) else { return }
-        rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Remove clip", announcing: clipNumber(id).map { "Clip \($0) removed." } ?? "Clip removed.")
+        decidingChatClip(id) {
+            rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Remove clip", announcing: clipNumber(id).map { "Clip \($0) removed." } ?? "Clip removed.")
+        }
+    }
+    /// Keep, Dismiss or Remove on a clip the chat proposed is a decision on that proposal, wherever it is made: the chat's line
+    /// from before it goes when it succeeds, and a reset its own edit posts stays (#114 I5, J4). Other clips decide as they
+    /// always did. A row action keeps only a suggestion first, never a chat clip, which is already a kept row.
+    @discardableResult private func decidingChatClip(_ id: String, _ decision: () -> Bool) -> Bool {
+        project.isPendingAgentClip(id) ? agentChat.decide(decision) : decision()
     }
     /// Remove or Dismiss on the open Rewrite's own clip (its tab, or the clip it rewrites) while it holds unused or running
     /// paid work: asks first, inline in that Rewrite on its tab ("Remove this clip and discard 3 paid takes (≈ $0.12)?",
@@ -1832,17 +1840,18 @@ struct EditorRenderSnapshot {
         project.edits.activeClipId == id ? [.setActiveClip(clipId: clipAfter(id))] : []
     }
     /// A row action as one undo step; the playhead follows when the selection moved.
-    private func rowAction(_ commands: [EditCommand], name: String, announcing message: String) {
+    @discardableResult private func rowAction(_ commands: [EditCommand], name: String, announcing message: String) -> Bool {
         let active = project.edits.activeClipId
-        guard apply(commands, name: name) else { return }
+        guard apply(commands, name: name) else { return false }
         announce(message)
         if project.edits.activeClipId != active { seekToActiveClip() }
+        return true
     }
     func keep(_ id: String) {
         guard workspaceClipKeepReason(id) == nil else { return }
         if let next = project.keepingPendingAgentClip(id) {
             let message = keptAnnouncement(id)
-            if replace(next, name: "Keep clip", fromAgentChat: true) != nil { announce(message) }
+            if decidingChatClip(id, { replace(next, name: "Keep clip", fromAgentChat: true) != nil }) { announce(message) }
             return
         }
         rowAction([.setClipSelected(id: id, selected: true)] + focusNext(after: id), name: "Keep clip", announcing: keptAnnouncement(id))
@@ -1870,7 +1879,7 @@ struct EditorRenderSnapshot {
     }
     func dismiss(_ id: String) {
         guard !asksBeforeRemoving(id, suggestion: true, then: { [weak self] in self?.dismiss(id) }) else { return }
-        rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Dismiss suggestion", announcing: "Suggestion dismissed.")
+        decidingChatClip(id) { rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Dismiss suggestion", announcing: "Suggestion dismissed.") }
     }
     /// Return on the focused suggestion keeps it, ⌫ dismisses it, and focus moves to the
     /// next suggestion (design §6.2). False when no suggestion has focus.
