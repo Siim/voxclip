@@ -153,6 +153,172 @@ import VoxClipTestSupport
         #expect(await a.requests.count == 1)
     }
 
+    private func waitUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !(await condition()) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        let met = await condition()
+        try #require(met, "Timed out waiting for \(what)")
+    }
+
+    /// The reload owner's invariant (#112), walked through every started state: a request in that state whose row the
+    /// reverted file still has queued keeps exactly one row, carries on, and reaches the connector once.
+    @Test(.timeLimit(.minutes(1)), arguments: AgentChatSession.StartedState.allCases)
+    func aRevertKeepsEveryStartedRequestOnceAndSendsItOnce(_ state: AgentChatSession.StartedState) async throws {
+        let first = Gate()
+        let step = Gate()
+        let checking = Gate()
+        let checks = Count()
+        let done = Self.done, asking = Self.asking, reading = Self.reading
+        let follower: [ScriptedConnector.Reply] = switch state {
+        case .paused, .resuming: [reply(asking), reply(done)]
+        case .approvalStopped: [{ _, model in await step.wait(); return RawCompletion(object: reading, model: model, stop: .complete) }, reply(done)]
+        case .resumable: [reply(reading), reply(done)]
+        case .running: [{ _, model in await step.wait(); return RawCompletion(object: done, model: model, stop: .complete) }]
+        case .checking, .promoted: [reply(done)]
+        }
+        let a = ScriptedConnector(script: [
+            { _, model in await first.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+        ] + follower, availability: {
+            let n = await checks.next()
+            // Check 2 is the follower's own; check 3 is its answer's or its step boundary's.
+            if (state == .checking && n == 2) || (state == .resuming && n == 3) { await checking.wait() }
+            return state == .resumable && n == 3 ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        let (session, clips) = try session(a)
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitForRequest(a)
+        #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) == nil)
+        let saved = session.project
+        let rowID = try #require(saved.agentThread?.turns.first { $0.request.text == "Then trim clip one" && $0.state == .queued }?.id)
+        var reverted = false
+        func revert() {
+            reverted = true
+            session.reloadProject(saved)
+        }
+
+        switch state {
+        case .promoted:
+            session.onChange = { [unowned session] in
+                guard !reverted, session.liveTurnIDs(in: .promoted).contains(rowID) else { return }
+                revert()
+            }
+            await first.open()
+        case .checking:
+            await first.open()
+            try await waitForChecks(checks, 2)
+            revert()
+            await checking.open()
+        case .running:
+            await first.open()
+            try await waitUntil("the follower to run") { await a.requests.count == 2 }
+            revert()
+            await step.open()
+        case .paused:
+            await first.open()
+            try await waitUntil("the question") { !session.openQuestions.isEmpty }
+            revert()
+            #expect(await session.answer(turnID: rowID, answer: .init(text: "Crisp")) == nil)
+        case .resuming:
+            await first.open()
+            try await waitUntil("the question") { !session.openQuestions.isEmpty }
+            let answering = Task { await session.answer(turnID: rowID, answer: .init(text: "Crisp")) }
+            try await waitForChecks(checks, 3)
+            revert()
+            await checking.open()
+            #expect(await answering.value == nil)
+        case .approvalStopped:
+            await first.open()
+            try await waitUntil("the follower to run") { await a.requests.count == 2 }
+            await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+            await step.open()
+            try await waitUntil("the approval stop") { session.neededApproval != nil && !session.isRunning }
+            let approval = try #require(session.neededApproval)
+            revert()
+            await session.respond(to: approval, allow: true)
+        case .resumable:
+            await first.open()
+            await running.value
+            await session.waitUntilIdle()
+            revert()
+            await session.resume()
+        }
+        await running.value
+        await session.waitUntilIdle()
+
+        #expect(reverted)
+        let rows = session.project.agentThread?.turns.filter { $0.request.text == "Then trim clip one" } ?? []
+        #expect(rows.count == 1 && rows.first?.id == rowID && rows.first?.state != .queued)
+        #expect(session.queuedRequests.isEmpty && !session.isBusy)
+        // No second copy was queued, so nothing comes back refused either.
+        #expect(session.takeRefusedRequests().isEmpty)
+        let expected = switch state {
+        case .checking, .promoted, .running: 2
+        case .paused, .resuming, .approvalStopped, .resumable: 3
+        }
+        #expect(await a.requests.count == expected)
+    }
+
+    @Test func aRevertRestoresAnUnheldQueueInTheFilesOrder() async throws {
+        let gate = Gate()
+        let done = Self.done
+        let a = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let (session, clips) = try session(a)
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitForRequest(a)
+        #expect(await session.send(.init(text: "First follow-up", aim: .clip(clips.clip1))) == nil)
+        #expect(await session.send(.init(text: "Second follow-up", aim: .clip(clips.clip1))) == nil)
+        let saved = session.project
+        let first = try #require(session.queuedRequests.first)
+        #expect(session.removeQueued(id: first.id))
+
+        // File › Revert while the queue waits unheld (#112): the file's order comes back, not the order left in memory.
+        session.reloadProject(saved)
+        #expect(session.queuedRequests.map(\.request.text) == ["First follow-up", "Second follow-up"])
+        #expect(session.needsResume)
+        session.stop()
+        await gate.open()
+        await running.value
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRevertToAFileWithNoChatKeepsTheOpenQuestionAnswerable() async throws {
+        let a = ScriptedConnector(replies: [Self.asking, Self.done])
+        let (session, clips) = try session(a)
+        let beforeChat = session.project
+        #expect(beforeChat.agentThread == nil)
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        let question = try #require(session.openQuestions.first)
+
+        // File › Revert to the version saved before the first chat (#112): the question's row comes back with the thread.
+        session.reloadProject(beforeChat)
+        #expect(session.project.agentThread?.turns.map(\.id) == [question.turnID])
+        #expect(await session.answer(turnID: question.turnID, answer: .init(text: "Crisp")) == nil)
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 2)
+        #expect(session.project.agentThread?.turns.first?.state != .running)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func savedRequestsTakeTheirOrderFromTheFileBeforeAnyNewSend() async throws {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Saved A", aim: .clip(clips.clip1)),
+                      connector: "claude-code", model: "fixture", state: .queued),
+        ])
+        let a = ScriptedConnector(script: [], availability: { .unavailable(reason: "Down for a moment.") })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: a, model: "fixture")
+        #expect(await session.send(.init(text: "New B", aim: .clip(clips.clip1))) == nil)
+        #expect(session.queuedRequests.map(\.request.text) == ["Saved A", "New B"])
+
+        // Both checks fail, B's first or not: the hand-back keeps the file's order ahead of the new send (#112).
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(session.takeRefusedRequests().map(\.request.text) == ["Saved A", "New B"])
+    }
+
     @Test func oneStopEndsAnOpenQuestionToo() async throws {
         let a = ScriptedConnector(script: [reply(Self.asking)])
         let (session, clips) = try session(a)
