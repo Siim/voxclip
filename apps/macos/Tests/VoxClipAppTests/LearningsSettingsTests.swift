@@ -546,13 +546,109 @@ import VoxClipTestSupport
         #expect(await connector.requests.count == 1)
     }
 
+    /// One recorded model per request, so a test can say which binding a send went to.
+    private actor Models { var sent: [String] = []; func add(_ model: String) { sent.append(model) } }
+
+    @Test func aPricedDraftFromAnotherModelsTurnAllowsThatModelOnItsRowThenPricesAndSendsOnce() async throws {
+        struct Replay: Decodable { let recipe: String }
+        let shared = try SharedResources.locate()
+        let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: shared.root.appending(path: "fixtures/agent-chat/replays/save-as-skill.json")))
+        let done: JSONValue = .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+        let models = Models()
+        let connector = ScriptedConnector(authMethod: CLISignIn.apiKey.rawValue, script: [
+            { _, model in await models.add(model); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await models.add(model); return RawCompletion(object: .object(["markdown": .string(replay.recipe)]), model: model, stop: .complete) },
+        ])
+        let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue, connector: connector, model: "default")
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.app.set("llm.connector", .string(connector.id.rawValue))
+        fixture.app.set("llm.model.claude-code", .string("model-y"))
+        let chat = fixture.chat
+        chat.showSkillSettings = {}
+        await chat.send("Tighten the open clip")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected key approval, got \(chat.status)"); return }
+        await chat.respond(approval, allow: true)
+        await chat.waitUntilIdle()
+        let onX = try #require(chat.turns.first { $0.id == "t1" })
+
+        // Allow was for Y. The X turn's row offers Allow for X itself (#112), then the price, then one send to X.
+        guard case .needsApproval(let binding) = chat.pricedBinding(for: onX.connector, model: onX.model) else {
+            Issue.record("Expected X to need its own approval"); return
+        }
+        #expect(binding.model == "default")
+        #expect(chat.prepareSkillDraft(onX) == nil)
+        await chat.allowPriced(id: onX.connector, model: onX.model)
+        #expect(chat.pricedBinding(for: onX.connector, model: onX.model) == .ready(binding))
+        #expect(chat.skillDraftReason(for: onX) == nil)
+        await chat.prepareSkillDraft(onX)?.value
+        let quote = try #require(chat.skillDraftQuote)
+        #expect(quote.maximumUSD != nil && quote.binding == binding)
+        chat.confirmSkillDraft()
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await models.sent.count == 2 && !chat.skillDraftBusy })
+        #expect(await models.sent == ["model-y", "default"])
+    }
+
+    @Test func aPricedLearningFromAnotherModelsTurnAllowsThatModelOnItsLineThenPricesAndSendsOnce() async throws {
+        let done: JSONValue = .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+        let edit = JSONValue.object(["replace": .array([.object(["old": .string("Lift the bed."), "new": .string("Duck the bed.")])]), "append": .null])
+        let models = Models()
+        let connector = ScriptedConnector(authMethod: CLISignIn.apiKey.rawValue, script: [
+            { _, model in await models.add(model); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await models.add(model); return RawCompletion(object: edit, model: model, stop: .complete) },
+        ])
+        let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue, connector: connector, model: "default")
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.app.set("llm.connector", .string(connector.id.rawValue))
+        fixture.app.set("llm.model.claude-code", .string("model-y"))
+        let chat = fixture.chat
+        await chat.send("Tighten the open clip")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected key approval, got \(chat.status)"); return }
+        await chat.respond(approval, allow: true)
+        await chat.waitUntilIdle()
+
+        // The rule's line asks for X itself (#112); after Allow, Approve shows the price, then sends once to X.
+        let model = fixture.app.learnings
+        #expect(model.approveReason(fixture.learning) == AgentSkillDraft.keyApprovalReason)
+        #expect(model.neededApproval(fixture.learning) != nil)
+        await model.allow(fixture.learning)
+        #expect(model.neededApproval(fixture.learning) == nil && model.approveReason(fixture.learning) == nil)
+        await model.approve(fixture.learning)?.value
+        #expect(model.quote?.id == fixture.learning.id && model.quote?.prepared.binding?.model == "default")
+        await model.confirmQuote()?.value
+        #expect(await models.sent == ["model-y", "default"])
+    }
+
+    @Test func aPricedLearningWhoseProjectIsClosedSaysToOpenItAndStoresNoQuote() async throws {
+        let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.editor.close()
+        let model = fixture.app.learnings
+        #expect(model.approveReason(fixture.learning) == LearningsModel.openProjectReason)
+        #expect(model.approve(fixture.learning) == nil)
+        #expect(model.quote == nil && model.neededApproval(fixture.learning) == nil)
+    }
+
+    @Test func aDraftOrLearningOnAConnectorNoLongerOfferedSaysItIsUnavailable() async throws {
+        let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue, model: "default")
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        var gone = fixture.learning
+        gone.connector = "retired-agent"
+        let chat = fixture.chat
+        #expect(chat.pricedBinding(for: "retired-agent", model: "default") == .unavailable("retired-agent · default isn’t available now."))
+        #expect(fixture.app.learnings.approveReason(gone) == "The connector that offered this rule is unavailable.")
+        var turn = try #require(chat.turns.first { $0.id == "t1" })
+        turn.connector = "retired-agent"
+        #expect(chat.skillDraftReason(for: turn) == "retired-agent · default isn’t available now.")
+        #expect(chat.prepareSkillDraft(turn) == nil && chat.skillDraftQuote == nil)
+    }
+
     @Test func approveWithAnAPIKeyNeedsTheProjectAndKeyApproval() throws {
         let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         #expect(fixture.app.learnings.approveReason(fixture.learning) == AgentSkillDraft.keyApprovalReason)
         #expect(fixture.app.learnings.approve(fixture.learning) == nil)
         fixture.editor.close()
-        #expect(fixture.app.learnings.approveReason(fixture.learning) == "Open the project this rule came from to approve it with an API key.")
+        #expect(fixture.app.learnings.approveReason(fixture.learning) == LearningsModel.openProjectReason)
     }
 }
 

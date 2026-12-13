@@ -327,6 +327,14 @@ import VoxClipCore
 
     private var skillDraftActions: some View {
         VStack(alignment: .leading, spacing: 5) {
+            if case .needsApproval = chat.pricedBinding(for: turn.connector, model: turn.model) {
+                // The draft's own binding asks first, here on its row (#112); Save as skill then shows the price.
+                Button("Allow \(chat.pricedLabel(for: turn.connector, model: turn.model)) for This Thread") {
+                    Task { await chat.allowPriced(id: turn.connector, model: turn.model) }
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier("voxclip.chat.allow-skill-draft")
+            }
             ChatAction(title: "Save as skill", reason: chat.skillDraftReason(for: turn)) { chat.prepareSkillDraft(turn) }
                 .accessibilityIdentifier("voxclip.chat.save-as-skill")
             if chat.skillDraftTurn == turn.id {

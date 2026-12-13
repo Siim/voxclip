@@ -182,6 +182,64 @@ import VoxClipMedia
         return binding
     }
 
+    /// What a priced action can do with the binding it really sends to (#112): exactly one of these.
+    enum PricedBinding: Equatable {
+        /// Free to send, or already allowed in this thread: the price can be shown.
+        case ready(AgentChatBinding)
+        /// Key-billed and not yet allowed: the action's own row offers Allow for this exact binding first.
+        case needsApproval(AgentChatBinding)
+        /// The connector or its sign-in can't be used now; the reason names it and what to do.
+        case unavailable(String)
+    }
+
+    /// The one lookup for a learning or a skill draft from a turn on `id` and `model` (#112). The binding is that turn's own:
+    /// the chat's agent with that model when it is the same connector, or that connector's own settings otherwise.
+    func pricedBinding(for id: String, model: String) -> PricedBinding {
+        guard let connector = ConnectorID(rawValue: id), let provider = editor.app.providers.first(where: { $0.id == id }) else {
+            return .unavailable("\(Self.connectorName(id)) · \(model) isn’t available now.")
+        }
+        let shown = editor.app.effectiveModel(for: provider) == model ? editor.app.harnessModelName(provider) : model
+        let binding = requestBinding(for: id, model: model) ?? AgentChatBinding(
+            connectorID: connector, model: model, cliPath: editor.app.string("llm.cliPath.\(provider.id)"),
+            baseURL: editor.app.string("llm.baseUrl.\(provider.id)", fallback: provider.baseUrl ?? ""),
+            effort: provider.decisionEffort ?? .high, estimatedUSD: Self.estimate(model: model), billing: billing(provider), defaultMode: mode)
+        switch connector {
+        case .ollama, .lmstudio, .appleFoundation: return .ready(binding)
+        case .claudeCode, .codex:
+            guard let signIn = editor.app.cliSignIn(connector) else {
+                return .unavailable("Select \(provider.choiceName) · \(shown) in the chat to check how it’s signed in.")
+            }
+            if signIn != .apiKey { return .ready(binding) }
+        default: break
+        }
+        return keyApproved(binding) ? .ready(binding) : .needsApproval(binding)
+    }
+
+    /// The name a binding's Allow and reasons use: its connector and model.
+    func pricedLabel(for id: String, model: String) -> String {
+        guard let provider = editor.app.providers.first(where: { $0.id == id }) else { return "\(Self.connectorName(id)) · \(model)" }
+        let shown = editor.app.effectiveModel(for: provider) == model ? editor.app.harnessModelName(provider) : model
+        return "\(provider.choiceName) · \(shown)"
+    }
+
+    private static func connectorName(_ id: String) -> String {
+        switch ConnectorID(rawValue: id) {
+        case .claudeCode: "Claude Code"
+        case .codex: "Codex"
+        case .anthropic: "Anthropic"
+        case .openai: "OpenAI"
+        case .ollama: "Ollama"
+        case .lmstudio: "LM Studio"
+        default: id
+        }
+    }
+
+    /// The inline Allow on a priced action's own row (#112): this thread allows that exact binding, and nothing else.
+    func allowPriced(id: String, model: String) async {
+        guard case .needsApproval(let binding) = pricedBinding(for: id, model: model), let session else { return }
+        await session.allow(binding)
+    }
+
     /// The model an approval banner names: the one its binding runs (#112), whatever the picker says now.
     func modelName(of approval: AgentChatApproval) -> String {
         guard let provider = editor.app.providers.first(where: { $0.id == approval.connector.rawValue }),
@@ -450,17 +508,11 @@ import VoxClipMedia
 
     func skillDraftReason(for turn: AgentTurn) -> String? {
         guard AgentSkillDraft.canDraft(turn) else { return "Only finished turns can be saved as a skill." }
-        guard let connector = ConnectorID(rawValue: turn.connector) else { return "The connector that ran this turn is unavailable." }
-        switch connector {
-        case .claudeCode, .codex:
-            if case .approvalRequired(let approval) = status, approval.connector == connector { return AgentSkillDraft.keyApprovalReason }
-            guard let signIn = editor.app.cliSignIn(connector) else { return "Select this agent to check how it’s signed in." }
-            if signIn == .apiKey && !keyApproved(requestBinding(for: turn.connector, model: turn.model)) { return AgentSkillDraft.keyApprovalReason }
-        case .ollama, .lmstudio, .appleFoundation: break
-        default:
-            if !keyApproved(requestBinding(for: turn.connector, model: turn.model)) { return AgentSkillDraft.keyApprovalReason }
+        switch pricedBinding(for: turn.connector, model: turn.model) {
+        case .ready: return skillDraftReason
+        case .needsApproval: return AgentSkillDraft.keyApprovalReason
+        case .unavailable(let reason): return reason
         }
-        return skillDraftReason
     }
 
     var skillDraftPriceReason: String? {
@@ -485,8 +537,10 @@ import VoxClipMedia
             guard let self else { return }
             defer { skillDraftBusy = false; skillDraftTask = nil }
             do {
+                // Priced only for the binding it really sends to, once that is ready (#112); never without one.
+                guard case .ready(let binding) = pricedBinding(for: turn.connector, model: turn.model) else { return }
                 let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: requestConnector(for: turn.connector),
-                                                                 binding: requestBinding(for: turn.connector, model: turn.model))
+                                                                 binding: binding)
                 try Task.checkCancellation()
                 if prepared.maximumUSD != nil {
                     guard keyApproved(prepared) else {

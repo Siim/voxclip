@@ -128,7 +128,6 @@ import VoxClipCore
         if quote != nil { return "Answer the price first." }
         guard let app, app.shared != nil else { return "The skill library is unavailable." }
         guard let connector = ConnectorID(rawValue: learning.connector) else { return "The connector that offered this rule is unavailable." }
-        let chat = app.openChat(project: learning.projectId)
         switch connector {
         case .ollama, .lmstudio, .appleFoundation: return nil
         case .claudeCode, .codex:
@@ -136,8 +135,29 @@ import VoxClipCore
             if signIn != .apiKey { return nil }
         default: break
         }
-        guard let chat else { return "Open the project this rule came from to approve it with an API key." }
-        return chat.keyApproved(chat.requestBinding(for: learning.connector, model: learning.model)) ? nil : AgentSkillDraft.keyApprovalReason
+        // A priced rule is drafted only on a binding its own project's chat can name and allow (#112).
+        guard let chat = app.openChat(project: learning.projectId) else { return Self.openProjectReason }
+        switch chat.pricedBinding(for: learning.connector, model: learning.model) {
+        case .ready: return nil
+        case .needsApproval: return AgentSkillDraft.keyApprovalReason
+        case .unavailable(let reason): return reason
+        }
+    }
+
+    static let openProjectReason = "Open the project this rule came from to draft this skill."
+
+    /// The binding a priced rule still needs this thread to allow, or nil (#112): its line then shows Allow inline.
+    func neededApproval(_ learning: Learning) -> String? {
+        guard learning.state != .approved, quote == nil, busy == nil,
+              let chat = app?.openChat(project: learning.projectId),
+              case .needsApproval = chat.pricedBinding(for: learning.connector, model: learning.model) else { return nil }
+        return chat.pricedLabel(for: learning.connector, model: learning.model)
+    }
+
+    /// The learning line's own Allow (#112): its project's chat allows that exact binding; Approve then prices it.
+    func allow(_ learning: Learning) async {
+        await app?.openChat(project: learning.projectId)?.allowPriced(id: learning.connector, model: learning.model)
+        reload()
     }
 
     /// A rule whose approval may already be in its skill is read-only until recovery has checked that skill: reloading
@@ -160,7 +180,7 @@ import VoxClipCore
 
     func priceReason(_ learning: Learning) -> String? {
         guard let prepared = quote?.prepared, quote?.id == learning.id, let amount = prepared.maximumUSD else { return nil }
-        guard let chat = app?.openChat(project: learning.projectId) else { return "Open the project this rule came from to approve it with an API key." }
+        guard let chat = app?.openChat(project: learning.projectId) else { return Self.openProjectReason }
         if !chat.keyApproved(prepared) { return AgentSkillDraft.keyApprovalReason }
         if let full = chat.receiptRoomReason { return full }
         guard let left = chat.capLeft, left >= amount else { return "This request would exceed the video's cap." }
@@ -192,10 +212,17 @@ import VoxClipCore
                 // It sends on the agent its approval is checked for (#112).
                 let chat = app.openChat(project: learning.projectId)
                 let connector = chat?.requestConnector(for: learning.connector) ?? app.connector(learning.connector)
+                var binding: AgentChatBinding?
+                if case .ready(let ready) = chat?.pricedBinding(for: learning.connector, model: learning.model) { binding = ready }
                 let prepared = try await AgentSkillDraft.prepareLearning(learning, skills: skills, shared: shared, connector: connector,
-                                                                         binding: chat?.requestBinding(for: learning.connector, model: learning.model))
+                                                                         binding: binding)
                 try Task.checkCancellation()
                 if prepared.maximumUSD != nil {
+                    // A priced quote is kept only for a binding this thread allowed; otherwise the line says what to do.
+                    guard prepared.binding != nil, chat?.keyApproved(prepared) == true else {
+                        rowErrors[learning.id] = chat == nil ? Self.openProjectReason : AgentSkillDraft.keyApprovalReason
+                        return
+                    }
                     quote = (learning.id, learning.rule, learning.skill, prepared)
                     busy = nil
                     return
@@ -477,6 +504,12 @@ import VoxClipCore
                     Button("Not now") { model.cancelQuote() }.controlSize(.small)
                 }
             } else {
+                if let label = model.neededApproval(learning) {
+                    // The rule's own binding asks first, here on its line (#112); Approve then shows the price.
+                    Button("Allow \(label) for This Thread") { Task { await model.allow(learning) } }
+                        .controlSize(.small)
+                        .accessibilityIdentifier("voxclip.learning.allow")
+                }
                 HStack(alignment: .top) {
                     ChatAction(title: model.approveTitle(learning), reason: model.approveReason(learning)) {
                         model.approve(learning.id, draft: draft)
