@@ -49,7 +49,9 @@ import VoxClipCore
                     } else if let question = chat.reviewQuestion {
                         AgentChatQuestion(chat: chat, question: question)
                     }
-                    AgentNotSentQuote(chat: chat)
+                    ForEach(chat.quote) { entry in
+                        AgentQuoteRow(chat: chat, entry: entry)
+                    }
                     if let notice = chat.notice {
                         Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }
@@ -467,19 +469,30 @@ func contextLabel(_ context: AgentTurn.Context) -> String {
     }
 }
 
-/// What the chat didn't send, in its own region with an inline Dismiss (#112). It stays through later notices, Keep and
-/// Discard until each request goes out again or the creator dismisses it.
-struct AgentNotSentQuote: View {
+/// One request the chat didn't send (#112): its text, which the creator can select and copy, its reason, and its own Edit
+/// and Dismiss. Edit stays visible, disabled with its reason, while the composer holds a draft. The quote stays through
+/// later notices, Keep and Discard.
+struct AgentQuoteRow: View {
     let chat: AgentChatViewModel
+    let entry: AgentChatViewModel.QuoteEntry
 
     var body: some View {
-        if let text = chat.notSentText {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(text).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                Button("Dismiss") { chat.dismissNotSent() }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .accessibilityLabel("Dismiss what wasn't sent")
+        let editReason = chat.quoteEditReason
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Not sent: “\(entry.request.text)”").font(.caption).textSelection(.enabled)
+            Text(entry.reason).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button("Edit") { chat.editQuoted(key: entry.key) }
+                    .disabled(editReason != nil)
+                    .help(editReason ?? "Put this request back in the composer")
+                    .accessibilityLabel("Edit: \(entry.request.text)")
+                Button("Dismiss") { chat.dismissQuoted(key: entry.key) }
+                    .accessibilityLabel("Dismiss: \(entry.request.text)")
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+            if let editReason {
+                Text(editReason).font(.caption2).foregroundStyle(.secondary)
             }
         }
     }

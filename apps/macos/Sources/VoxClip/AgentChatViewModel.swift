@@ -56,7 +56,6 @@ import VoxClipMedia
     var aim: AgentAim? {
         didSet {
             if aim != oldValue, aimNotice { notice = nil }
-            releaseTakenIfCleared()
         }
     }
     var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
@@ -113,7 +112,6 @@ import VoxClipMedia
     var draft = "" {
         didSet {
             guard draft != oldValue else { return }
-            releaseTakenIfCleared()
             let previous = highlightedStyleKit(in: oldValue)?.id
             skillIndex = 0
             styleKitIndex = 0
@@ -128,14 +126,14 @@ import VoxClipMedia
     private var skillIndex = 0
     private var styleKitIndex = 0
     private var mentionsDismissed = false
-    private(set) var chosenSkill: ResolvedSkill? { didSet { releaseTakenIfCleared() } }
+    private(set) var chosenSkill: ResolvedSkill?
     private(set) var skillDraftTurn: String?
     private(set) var skillDraftError: String?
     private(set) var skillDraftQuote: AgentSkillDraft.Prepared?
     private(set) var skillDraftBusy = false
     @ObservationIgnored private var skillDraftTask: Task<Void, Never>?
-    private(set) var chosenStyleKit: StyleKit? { didSet { releaseTakenIfCleared() } }
-    private(set) var attachments: [AgentTurn.Context] = [] { didSet { releaseTakenIfCleared() } }
+    private(set) var chosenStyleKit: StyleKit?
+    private(set) var attachments: [AgentTurn.Context] = []
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
     private(set) var focusRevision = 0
     private(set) var modeMenuRevision = 0
@@ -922,34 +920,30 @@ import VoxClipMedia
         effectEditRedo = nil
     }
 
-    /// Returns true once the request is accepted. `handBack` names the entry the composer took back, key and generation
-    /// (#112): it leaves the notice the moment the chat accepts the send, and a refusal replaces its own entry.
+    /// Returns true once the request is accepted.
     @discardableResult
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil,
               preserveWhitespace: Bool = false, styleKit: StyleKit? = nil, startsNewTurn: Bool = false,
-              handBack taken: NotSentEntry? = nil, onAccepted: () -> Void = {}) async -> Bool {
+              onAccepted: () -> Void = {}) async -> Bool {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session else { return false }
         syncProject()
-        // The transient line clears; what wasn't sent has its own region and stays (#112).
+        // The transient line clears; the quote has its own rows and stays (#112).
         if !aimNotice { notice = nil }
         sending += 1
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
-        // Retired at acceptance, never after the send's await returns: a hand-back that arrives meanwhile survives.
-        let accept = { if let taken { self.retireNotSent(taken) } }
         let refusal: String?
-        if steer { refusal = await session.steer(request, onAccepted: accept) }
+        if steer { refusal = await session.steer(request) }
         else {
             refusal = await session.send(request, startsNewTurn: startsNewTurn) {
-                accept()
                 onAccepted()
                 syncProject()
             }
         }
-        // Refused at admission: the same path as a refusal Core reports later, so the request is never lost.
+        // Refused before the chat accepted it: back into the composer or into the quote, so the request is never lost.
         if let refusal {
-            showRefusal(request, reason: refusal, key: taken?.key)
+            showRefusal(request, reason: refusal)
             return false
         }
         return true
@@ -967,61 +961,77 @@ import VoxClipMedia
             && chosenSkill == nil && chosenStyleKit == nil
     }
 
-    /// A handed-back entry as one send took it: its key and the generation it had then (#112).
-    struct NotSentEntry: Equatable {
+    /// One request the chat didn't send, in the quote (#112): the whole request, its reason, and the order the chat accepted
+    /// it in. An answer's entry also names the question it answered.
+    struct QuoteEntry: Equatable, Identifiable {
         let key: String
-        let generation: Int
+        let request: AgentTurn.Request
+        let reason: String
+        let sequence: UInt64
+        var questionTurnID: String? = nil
+        var question: String? = nil
+        var id: String { key }
     }
 
-    /// One request the chat handed back, keyed so a retry replaces it, in the order the chat accepted it (#112). Its
-    /// generation grows each time a new hand-back replaces it, so a send retires only the generation it took.
-    private struct NotSent {
-        let key: String
-        let generation: Int
-        var request: AgentTurn.Request
-        var reason: String
-        var sequence: UInt64
-    }
-
-    private var notSent: [NotSent] = []
-    @ObservationIgnored private var notSentGenerations = 0
-    /// What wasn't sent, in its own region beside the transient notice: the reasons, and a quote of each request the
-    /// composer doesn't hold. Keep, Discard, edit results and errors never hide or clear it (#112).
-    private(set) var notSentText: String?
-    /// What each entry was last announced as, by key, so a replacement that says the same isn't announced again.
-    @ObservationIgnored private var announcedNotSent: [String: String] = [:]
-    /// The entry the composer took back. Editing the draft keeps it; only clearing the composer completely drops it.
-    @ObservationIgnored private var taken: NotSentEntry?
-
-    /// The hand-back owner (#112). Invariant: every request the session hands back (a refused request, a stopped steer, an
-    /// unsent answer) has exactly one entry here, keyed by its request, in the order the chat accepted it. An entry leaves
-    /// only when (a) a send that carries its key and generation is accepted, or (b) the creator presses Dismiss.
+    /// The quote (#112, #114's Unsent with the whole request, its reason, and its own Edit and Dismiss). Invariant: every
+    /// request the chat didn't send and the composer didn't take back has exactly one entry, in the order the chat accepted
+    /// it. An entry leaves only through its own Edit, which moves the request whole into the composer, or its own Dismiss.
+    /// Memory only: nothing here is saved, and it takes none of the thread's capacity. Keep, Discard, edit results and errors
+    /// never hide or clear it.
     ///
-    /// A new hand-back under a key replaces that entry with a new generation. The earliest of a batch comes back whole
-    /// (text, attachments, aim, skill or kit) only into a composer that holds nothing else; the rest are quoted, and two
-    /// drafts are never mixed. Each entry is announced once for what it says.
-    private func handBack(_ items: [AgentChatSession.RefusedRequest]) {
-        guard !items.isEmpty else { return }
-        for item in items {
-            notSentGenerations += 1
-            let entry = NotSent(key: item.key, generation: notSentGenerations, request: item.request, reason: item.reason,
-                                sequence: item.sequence)
-            if let index = notSent.firstIndex(where: { $0.key == item.key }) { notSent[index] = entry } else { notSent.append(entry) }
-            // The composer still holding this request now holds its newest generation.
-            if taken?.key == item.key { taken = NotSentEntry(key: item.key, generation: entry.generation) }
-        }
-        notSent.sort { ($0.sequence, $0.key) < ($1.sequence, $1.key) }
-        if taken == nil, let earliest = items.min(by: { $0.sequence < $1.sequence }),
-           let entry = notSent.first(where: { $0.key == earliest.key }) {
-            restore(entry)
-        }
-        showNotSent()
+    /// An answer's entry is keyed by its question: a newer refused answer to the same question replaces it and is announced
+    /// each time. Any other entry is keyed by its acceptance and announced once.
+    private(set) var quote: [QuoteEntry] = []
+    @ObservationIgnored private var announcedQuote: Set<String> = []
+    /// The questions this chat showed, by turn, so an answer refused after its question closed still carries it.
+    @ObservationIgnored private var askedQuestions: [String: String] = [:]
+
+    static let editBlockedReason = "Send or clear the composer first."
+
+    /// Why a quote entry's Edit can't run now, or nil (#112): the composer must hold no text, attachments, skill or kit. An
+    /// aim chip alone doesn't block it; Edit replaces it with the entry's aim.
+    var quoteEditReason: String? {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && chosenSkill == nil
+            && chosenStyleKit == nil ? nil : Self.editBlockedReason
     }
 
-    /// Puts an entry back into a composer that holds nothing else, whole, and marks it taken.
-    private func restore(_ entry: NotSent) {
-        guard composerTakes(entry.request) else { return }
-        let request = entry.request
+    static func quoteAnnouncement(_ entry: QuoteEntry) -> String { "Not sent: “\(entry.request.text)”. \(entry.reason)" }
+
+    /// #114's message for an answer whose question has ended, sent as a request of its own.
+    static func answerMessage(question: String, answer: String) -> String {
+        "You asked: “\(question)” My answer: \(answer)"
+    }
+
+    /// Adds what the session handed back to the quote, in acceptance order, and announces what is new.
+    private func addToQuote(_ items: [AgentChatSession.RefusedRequest]) {
+        guard !items.isEmpty else { return }
+        var said: [String] = []
+        for item in items {
+            let entry = QuoteEntry(key: item.key, request: item.request, reason: item.reason, sequence: item.sequence,
+                                   questionTurnID: item.questionTurnID, question: item.question)
+            place(entry)
+            if announcedQuote.insert(entry.key).inserted || entry.questionTurnID != nil { said.append(Self.quoteAnnouncement(entry)) }
+        }
+        if !said.isEmpty { editor.announce(said.joined(separator: " ")) }
+    }
+
+    private func place(_ entry: QuoteEntry) {
+        if let index = quote.firstIndex(where: { $0.key == entry.key }) { quote[index] = entry } else { quote.append(entry) }
+        quote.sort { ($0.sequence, $0.key) < ($1.sequence, $1.key) }
+    }
+
+    /// An answer whose question has ended comes back as a request that carries the question, as #114 sends it; an answer to
+    /// a question still open, and anything else, comes back as it was.
+    private func editedRequest(_ entry: QuoteEntry) -> AgentTurn.Request {
+        guard let turnID = entry.questionTurnID, let question = entry.question,
+              session?.openQuestions.contains(where: { $0.turnID == turnID }) != true else { return entry.request }
+        var request = entry.request
+        request.text = Self.answerMessage(question: question, answer: request.text)
+        return request
+    }
+
+    /// Puts a request back into the composer whole: text, attachments, aim, skill or kit.
+    private func putInComposer(_ request: AgentTurn.Request) {
         let generated = request.skill.map { "/\($0.name)" } ?? request.styleKit.map { "Apply @\($0.mentionName)." }
         draft = request.text == generated ? "" : request.text
         draftSelection = nil
@@ -1030,78 +1040,57 @@ import VoxClipMedia
         aim = request.aim
         chosenSkill = request.skill
         chosenStyleKit = request.styleKit
-        taken = NotSentEntry(key: entry.key, generation: entry.generation)
     }
 
-    /// The send that took `entry` was accepted: that generation leaves the notice. A newer generation that arrived
-    /// meanwhile stays, with its composer text. When the composer is then empty, the earliest remaining entry comes back
-    /// whole, so each can leave through its own send. `forgetAnnouncement` is false only for an answer retried from its
-    /// card, so the same refusal isn't announced again.
-    private func retireNotSent(_ entry: NotSentEntry, forgetAnnouncement: Bool = true) {
-        guard let index = notSent.firstIndex(where: { $0.key == entry.key && $0.generation == entry.generation }) else { return }
-        notSent.remove(at: index)
-        if forgetAnnouncement { announcedNotSent[entry.key] = nil }
-        if taken == entry {
-            // Sent another way (its question's card) while the composer still held it: the composer lets it go.
-            draft = ""
-            draftSelection = nil
-            attachments = []
-            aim = nil
-            chosenSkill = nil
-            chosenStyleKit = nil
-            taken = nil
+    /// Moves an entry's request whole into the composer and removes the entry (#112). It does nothing while
+    /// `quoteEditReason` is set.
+    @discardableResult
+    func editQuoted(key: String) -> Bool {
+        guard quoteEditReason == nil, let index = quote.firstIndex(where: { $0.key == key }) else { return false }
+        let entry = quote.remove(at: index)
+        announcedQuote.remove(entry.key)
+        putInComposer(editedRequest(entry))
+        return true
+    }
+
+    /// Removes one entry from the quote; the others and the composer stay as they are (#112).
+    @discardableResult
+    func dismissQuoted(key: String) -> Bool {
+        guard let index = quote.firstIndex(where: { $0.key == key }) else { return false }
+        quote.remove(at: index)
+        announcedQuote.remove(key)
+        return true
+    }
+
+    /// A refusal the chat returned rather than recorded (#112): the request goes back into the composer when it holds
+    /// nothing but, at most, the request's own aim, and into the quote otherwise; either way its reason shows on the line
+    /// and is announced every time. An answer is keyed by its question and keeps the asking turn's aim.
+    private func showRefusal(_ request: AgentTurn.Request, reason: String, questionTurnID: String? = nil) {
+        let sequence = request.acceptance ?? session?.nextSequence() ?? UInt64(quote.count + 1)
+        let entry: QuoteEntry
+        if let turnID = questionTurnID {
+            var answer = request
+            answer.aim = askingAim(turnID) ?? request.aim
+            entry = QuoteEntry(key: AgentChatSession.answerKey(turnID), request: answer, reason: reason, sequence: sequence,
+                               questionTurnID: turnID, question: askedQuestions[turnID])
+        } else {
+            entry = QuoteEntry(key: "refused-\(sequence)", request: request, reason: reason, sequence: sequence)
         }
-        if taken == nil, let earliest = notSent.first { restore(earliest) }
-        showNotSent()
-    }
-
-    /// Clearing the composer completely lets go of the entry it took; editing it doesn't. The aim chip alone isn't a
-    /// draft: a send leaves it, as it leaves the request's own aim.
-    private func releaseTakenIfCleared() {
-        guard taken != nil, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments.isEmpty,
-              chosenSkill == nil, chosenStyleKit == nil else { return }
-        taken = nil
-    }
-
-    /// Whether the region showing what wasn't sent is up, with its Dismiss.
-    var showsNotSent: Bool { notSentText != nil }
-
-    /// The creator dismissed what wasn't sent: every entry leaves, and the composer keeps whatever it holds as a draft.
-    func dismissNotSent() {
-        notSent.removeAll()
-        announcedNotSent.removeAll()
-        taken = nil
-        showNotSent()
-    }
-
-    private func showNotSent() {
-        guard !notSent.isEmpty else {
-            notSentText = nil
-            return
+        notice = reason
+        if composerTakes(entry.request) {
+            putInComposer(editedRequest(entry))
+            editor.announce(reason)
+        } else {
+            place(entry)
+            announcedQuote.insert(entry.key)
+            editor.announce(Self.quoteAnnouncement(entry))
         }
-        let holding = taken?.key
-        var reasons: [String] = []
-        for item in notSent where !reasons.contains(item.reason) { reasons.append(item.reason) }
-        let quoted = notSent.filter { $0.key != holding }.map { "“\($0.request.text)”" }
-        let joined = reasons.joined(separator: " ")
-        let text: String
-        switch quoted.count {
-        case 0: text = joined
-        case 1: text = "\(joined) Your request: \(quoted[0])"
-        default: text = "\(joined) Your requests: \(quoted.joined(separator: " · "))"
-        }
-        notSentText = text
-        // Announced per entry, never by comparing the region's text: a new entry, or one that now says something else.
-        let fresh = notSent.filter { announcedNotSent[$0.key] != $0.reason + "\n" + $0.request.text }
-        guard !fresh.isEmpty else { return }
-        for item in fresh { announcedNotSent[item.key] = item.reason + "\n" + item.request.text }
-        editor.announce(text)
     }
 
-    /// A request refused before the chat accepted it: it joins the notice in the order it was refused, or replaces `key`.
-    private func showRefusal(_ request: AgentTurn.Request, reason: String, key: String? = nil) {
-        let sequence = session?.nextSequence() ?? UInt64(notSent.count + 1)
-        handBack([.init(request: request, reason: reason, key: key ?? "refused-\(sequence)", sequence: sequence)])
+    /// The aim of the turn that asked `turnID`'s question: its request's own, else the clip it ran on.
+    private func askingAim(_ turnID: String) -> AgentAim? {
+        editor.project.agentThread?.turns.first(where: { $0.id == turnID })?.request.aim
+            ?? session?.openQuestions.first(where: { $0.turnID == turnID })?.scope.clipID.map { AgentAim.clip($0) }
     }
 
     func submitDraft(steer: Bool = false) async {
@@ -1116,8 +1105,6 @@ import VoxClipMedia
         let preserveWhitespace = skillQuery != nil
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? kit.map { "Apply @\($0.mentionName)." } ?? "" : draft
         let context = attachments
-        // Sending the request the composer took back: accepted, it leaves the notice; refused, it replaces its own entry.
-        let handBack = taken
         draft = ""
         draftSelection = nil
         chosenSkill = nil
@@ -1125,7 +1112,7 @@ import VoxClipMedia
         attachments = []
         selectionAttachments = []
         await send(message, steer: steer && skill == nil && kit == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace,
-                   styleKit: kit, handBack: handBack)
+                   styleKit: kit)
     }
 
     func focusComposer(includeSelection: Bool) {
@@ -1341,15 +1328,11 @@ import VoxClipMedia
         let request = AgentTurn.Request(text: text, aim: answerAim)
         sending += 1
         defer { sending -= 1 }
-        // An unsent answer is shown under its question (#112): this one replaces it, so it leaves the notice as it goes out
-        // and comes back under the same key if it is refused, at once or when its check fails, never twice.
-        let key = AgentChatSession.answerKey(turnID)
-        let held = notSent.first { $0.key == key }.map { NotSentEntry(key: $0.key, generation: $0.generation) }
-        // Retired as the answer is taken, keeping its announcement: the same refusal again isn't announced twice.
-        let refusal = await session.answer(turnID: turnID, answer: request) {
-            if let held { self.retireNotSent(held, forgetAnnouncement: false) }
+        // Refused at once (its question closed meanwhile, or the thread needs approval): back into the composer or the
+        // quote under its question (#112). Answering from the card never touches the question's quote entry.
+        if let refusal = await session.answer(turnID: turnID, answer: request) {
+            showRefusal(request, reason: refusal, questionTurnID: turnID)
         }
-        if let refusal { showRefusal(request, reason: refusal, key: key) }
     }
 
     func waitUntilIdle() async {
@@ -1415,7 +1398,8 @@ import VoxClipMedia
                 self.status = session.status
                 self.refreshActivity()
                 self.next = session.next
-                self.handBack(session.takeRefusedRequests())
+                for paused in session.openQuestions { self.askedQuestions[paused.turnID] = paused.question.text }
+                self.addToQuote(session.takeRefusedRequests())
                 let projectChanged = session.projectRevision != self.syncedSessionProjectRevision
                 if projectChanged {
                     self.syncedSessionProjectRevision = session.projectRevision
