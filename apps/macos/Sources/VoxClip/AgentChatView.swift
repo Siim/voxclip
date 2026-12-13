@@ -49,14 +49,9 @@ import VoxClipCore
                     } else if let question = chat.reviewQuestion {
                         AgentChatQuestion(chat: chat, question: question)
                     }
+                    AgentNotSentQuote(chat: chat)
                     if let notice = chat.notice {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                            // The "Not sent" notice stays until its requests go out; the creator can dismiss it (#112).
-                            if chat.showsNotSent {
-                                Button("Dismiss") { chat.dismissNotSent() }.buttonStyle(.link).font(.caption)
-                            }
-                        }
+                        Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 }
                 .padding(12)
@@ -461,5 +456,23 @@ func contextLabel(_ context: AgentTurn.Context) -> String {
     case .panel: context.panel?.capitalized ?? "Panel"
     case .laneItem: context.itemKind?.capitalized ?? "Timeline item"
     case .timeRange: "Time range"
+    }
+}
+
+/// What the chat didn't send, in its own region with an inline Dismiss (#112). It stays through later notices, Keep and
+/// Discard until each request goes out again or the creator dismisses it.
+struct AgentNotSentQuote: View {
+    let chat: AgentChatViewModel
+
+    var body: some View {
+        if let text = chat.notSentText {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(text).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Button("Dismiss") { chat.dismissNotSent() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .accessibilityLabel("Dismiss what wasn't sent")
+            }
+        }
     }
 }

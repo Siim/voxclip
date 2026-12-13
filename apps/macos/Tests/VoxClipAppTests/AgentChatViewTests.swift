@@ -2689,7 +2689,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         await running.value
         await chat.waitUntilIdle()
         #expect(chat.draft == "A new idea")
-        #expect(chat.notice == "\(AgentChatSession.stoppedBeforeSentReason) Your requests: “Keep the music low” · “And trim the pause”")
+        #expect(chat.notSentText == "\(AgentChatSession.stoppedBeforeSentReason) Your requests: “Keep the music low” · “And trim the pause”")
         #expect(await a.requests.count == 1)
     }
 
@@ -2726,7 +2726,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         await answering.value
         await chat.waitUntilIdle()
         #expect(chat.draft == "Keep the music low" && chat.attachments == [captions])
-        #expect(chat.notice == "\(AgentChatSession.stoppedBeforeSentReason) Your request: “Crisp”")
+        #expect(chat.notSentText == "\(AgentChatSession.stoppedBeforeSentReason) Your request: “Crisp”")
         #expect(await a.requests.count == 1)
     }
 
@@ -2750,13 +2750,253 @@ private struct ChatTestKeys: ProviderKeyStore {
             await chat.answerQuestion(turnID: question.turnID, answer: "Crisp")
             await chat.waitUntilIdle()
         }
-        let notice = try #require(chat.notice)
+        let notice = try #require(chat.notSentText)
         #expect(chat.draft == "Crisp" && !notice.contains("“Crisp”"))
         #if DEBUG
         #expect(editor.announcements.filter { $0 == notice }.count == 1)
         #endif
         #expect(chat.openQuestions.count == 1 && checks.withLock { $0 } == 4)
         #expect(await a.requests.count == 1)
+    }
+
+    /// A chat 199 rows deep, so a second request saved at once leaves no room: the refusals below are real.
+    private func nearlyFullChat(_ connector: ScriptedConnector) throws -> EditorModel {
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...199).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "default", state: .pending)
+        })
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        return editor
+    }
+
+    enum HandBackExit: String, CaseIterable, Sendable {
+        case stop, refusedCheck, unavailable, faultAfterStop, retryFailsAgain, acceptedResend, editedResend, dismiss, keepUnrelated
+    }
+
+    /// The hand-back owner's invariant (#112), walked through every exit: each request handed back has exactly one entry,
+    /// in acceptance order, and leaves only through an accepted send that carries it, or Dismiss.
+    @Test(.timeLimit(.minutes(1)), arguments: HandBackExit.allCases)
+    func theHandBackOwnerKeepsOneEntryPerRequestThroughEveryExit(_ exit: HandBackExit) async throws {
+        actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
+        let gate = ParallelGate()
+        let other = ParallelGate()
+        let checking = ParallelGate()
+        let checks = Checks()
+        let done = reply([])
+        let connector = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await other.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            let n = await checks.next()
+            if exit == .faultAfterStop { await checking.wait() }
+            return exit == .unavailable && n == 2 ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        // A follower must have room to wait for its own check to find the agent down.
+        let editor = try exit == .unavailable ? open(connector) : nearlyFullChat(connector)
+        defer { editor.close(); gate.open(); other.open(); checking.open() }
+        let chat = editor.agentChat
+        if exit != .unavailable { chat.aim = .clip("fq-clip-1") }
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        let stopped = AgentChatSession.stoppedBeforeSentReason
+
+        switch exit {
+        case .refusedCheck:
+            // The chat can't save a request that would wait behind the running one: refused at once, back whole.
+            let running = Task { await chat.send("Tighten Clip 1") }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await !connector.requests.isEmpty })
+            chat.attach(captions)
+            chat.draft = "Then trim Clip 1"
+            await chat.submitDraft()
+            #expect(chat.draft == "Then trim Clip 1" && chat.attachments == [captions])
+            #expect(chat.notSentText == AgentChatSession.chatFullReason)
+            gate.open()
+            await running.value
+        case .unavailable:
+            // A follower's own check finds the agent down: it comes back whole, once.
+            let running = Task { await chat.send("Tighten Clip 1") }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await !connector.requests.isEmpty })
+            #expect(await chat.send("Then trim Clip 1") == true)
+            gate.open()
+            await running.value
+            await chat.waitUntilIdle()
+            #expect(chat.draft == "Then trim Clip 1")
+            #expect(chat.notSentText == AgentChatSession.checkFailedReason)
+        case .faultAfterStop:
+            // Stop lands during a fresh request's check: it is held behind Run on, so nothing is handed back or lost.
+            let sending = Task { await chat.send("Tighten Clip 1") }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await checks.count >= 1 })
+            chat.stop()
+            checking.open()
+            await sending.value
+            await chat.waitUntilIdle()
+            #expect(chat.notSentText == nil)
+            #expect(chat.queuedBubbles.map(\.text) == ["Tighten Clip 1"])
+            #expect(await connector.requests.isEmpty)
+            return
+        case .stop, .retryFailsAgain, .acceptedResend, .editedResend, .dismiss, .keepUnrelated:
+            let running = Task { await chat.send("Tighten Clip 1") }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await !connector.requests.isEmpty })
+            await chat.send("Keep the music low", steer: true, context: [captions])
+            await chat.send("And trim the pause", steer: true)
+            chat.aim = nil
+            chat.stop()
+            gate.open()
+            await running.value
+            await chat.waitUntilIdle()
+            #expect(chat.draft == "Keep the music low" && chat.attachments == [captions])
+            #expect(chat.notSentText == "\(stopped) Your request: “And trim the pause”")
+        }
+
+        switch exit {
+        case .refusedCheck, .unavailable, .faultAfterStop, .stop:
+            break
+        case .retryFailsAgain:
+            // Another request runs, so the resend would wait in a chat with no room: it fails again and replaces its own
+            // entry, back in the composer whole; the other steer stays quoted once.
+            let started = Task { await chat.send("Start on Clip 1", aim: .clip("fq-clip-1")) }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 2 })
+            await chat.submitDraft()
+            #expect(chat.draft == "Keep the music low" && chat.attachments == [captions])
+            #expect(chat.notSentText == "\(stopped) \(AgentChatSession.chatFullReason) Your request: “And trim the pause”")
+            other.open()
+            _ = await started.value
+        case .acceptedResend, .editedResend:
+            other.open()
+            if exit == .editedResend { chat.draft = "Keep the music low, please" }
+            await chat.submitDraft()
+            // Accepted: it leaves, and the empty composer takes the other steer back whole (#112).
+            #expect(chat.draft == "And trim the pause" && chat.attachments.isEmpty)
+            #expect(chat.notSentText == stopped)
+            await chat.submitDraft()
+            await chat.waitUntilIdle()
+            #expect(chat.notSentText == nil)
+        case .dismiss:
+            chat.dismissNotSent()
+            #expect(chat.notSentText == nil && chat.draft == "Keep the music low")
+        case .keepUnrelated:
+            // Keep or Discard elsewhere sets only the transient line: what wasn't sent stays, with its Dismiss.
+            chat.keepAll()
+            #expect(chat.notSentText == "\(stopped) Your request: “And trim the pause”" && chat.showsNotSent)
+            #expect(chat.draft == "Keep the music low")
+        }
+        await chat.waitUntilIdle()
+        #if DEBUG
+        // Each entry was announced once for what it said; nothing was announced twice for the same thing.
+        let notices = editor.announcements.filter { $0.hasPrefix(stopped) || $0.hasPrefix(AgentChatSession.chatFullReason)
+            || $0.hasPrefix(AgentChatSession.checkFailedReason) }
+        #expect(Set(notices).count == notices.count)
+        #endif
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anAnswerResentFromTheComposerWhoseCheckFailsAgainStaysWithItsAttachment() async throws {
+        actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
+        let checks = Checks()
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let a = ScriptedConnector(script: [{ _, model in RawCompletion(object: asking, model: model, stop: .complete) }], availability: {
+            // The send's check passes; every answer's check finds the agent down.
+            await checks.next() > 1 ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        #expect(!chat.openQuestions.isEmpty)
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.attach(captions)
+        chat.draft = "Crisp, and keep it short"
+        await chat.submitDraft()
+        #expect(chat.draft == "Crisp, and keep it short" && chat.attachments == [captions])
+        #expect(chat.notSentText != nil)
+
+        // Sent again from the untouched composer while the agent is still down (#112): the second hand-back arrives
+        // before the send returns, and survives it, text, attachment and notice.
+        await chat.submitDraft()
+        await chat.waitUntilIdle()
+        #expect(chat.draft == "Crisp, and keep it short" && chat.attachments == [captions])
+        #expect(chat.notSentText != nil && chat.showsNotSent)
+        #expect(await a.requests.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aResendBringsTheNextStoppedSteerBackWithItsAttachment() async throws {
+        let gate = ParallelGate()
+        let done = reply([])
+        let a = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        await chat.send("Keep the music low", steer: true)
+        await chat.send("And trim the pause", steer: true, context: [captions])
+        chat.stop()
+        gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.draft == "Keep the music low")
+
+        // Resending the first leaves the composer empty: the second comes back whole, attachment and all (#112), and it
+        // leaves the notice when it is sent itself.
+        await chat.submitDraft()
+        await chat.waitUntilIdle()
+        #expect(chat.draft == "And trim the pause" && chat.attachments == [captions])
+        #expect(chat.showsNotSent)
+        await chat.submitDraft()
+        await chat.waitUntilIdle()
+        #expect(!chat.showsNotSent && chat.notSentText == nil)
+        #expect(await a.requests.count == 3)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSecondStopAfterAnAcceptedResendIsAnnouncedAgain() async throws {
+        let first = ParallelGate()
+        let second = ParallelGate()
+        let done = reply([])
+        let a = ScriptedConnector(script: [
+            { _, model in await first.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await second.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close(); first.open(); second.open() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await a.requests.count == 1 })
+        await chat.send("Keep the music low", steer: true)
+        chat.stop()
+        first.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.notSentText == AgentChatSession.stoppedBeforeSentReason)
+
+        // The resend is accepted and runs; a different steer is then stopped the same way (#112): it is new, so it is told.
+        let resent = Task { await chat.submitDraft() }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await a.requests.count == 2 })
+        #expect(chat.notSentText == nil)
+        await chat.send("Add a title", steer: true)
+        chat.stop()
+        second.open()
+        await resent.value
+        await chat.waitUntilIdle()
+        #expect(chat.draft == "Add a title" && chat.notSentText == AgentChatSession.stoppedBeforeSentReason)
+        #if DEBUG
+        #expect(editor.announcements.filter { $0 == AgentChatSession.stoppedBeforeSentReason }.count == 2)
+        #endif
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
@@ -2794,7 +3034,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         await running.value
         await chat.waitUntilIdle()
         #expect(chat.draft == "Keep the music low")
-        #expect(chat.notice?.hasSuffix("Your request: “And trim the pause”") == true)
+        #expect(chat.notSentText?.hasSuffix("Your request: “And trim the pause”") == true)
 
         // Refused case: another request on Clip 1 runs, so the resend would queue in a chat with no room left to save it.
         var started: Task<Bool, Never>?
@@ -2803,20 +3043,24 @@ private struct ChatTestKeys: ProviderKeyStore {
             try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 2 })
         }
 
-        // Resending the restored steer (#112): accepted or refused, the other steer's quote stays until it is sent.
+        // Resending the restored steer (#112): the other steer never leaves the notice until it is sent itself.
         await chat.submitDraft()
-        if !accepted {
-            #expect(chat.notice?.contains(AgentChatSession.chatFullReason) == true && chat.draft == "Keep the music low")
+        if accepted {
+            // The composer is empty again, so the other steer comes back into it whole and is no longer quoted.
+            #expect(chat.draft == "And trim the pause")
+            #expect(chat.notSentText?.contains("“") == false)
+        } else {
+            // Refused: the resend comes back into the composer, and the other steer stays quoted.
+            #expect(chat.notSentText?.contains(AgentChatSession.chatFullReason) == true && chat.draft == "Keep the music low")
+            #expect(chat.notSentText?.contains("“And trim the pause”") == true)
             other.open()
             _ = await started?.value
         }
         await chat.waitUntilIdle()
-        #expect(chat.notice?.contains("“And trim the pause”") == true)
-        #expect(chat.notice?.contains("“Keep the music low”") == false)
         #expect(await connector.requests.count == 2)
         #expect(chat.showsNotSent)
         chat.dismissNotSent()
-        #expect(chat.notice == nil)
+        #expect(chat.notSentText == nil)
     }
 
     @Test func aCLISwitchedToAKeyShowsKeyBillingFromTheNextCheck() async throws {
@@ -2954,7 +3198,7 @@ private struct ChatTestKeys: ProviderKeyStore {
 
         // The question closed before the answer arrived (#112): nothing is sent and the answer comes back with why.
         await chat.answerQuestion(turnID: question.turnID, answer: "Crisp")
-        #expect(chat.notice == AgentChatSession.questionClosedReason)
+        #expect(chat.notSentText == AgentChatSession.questionClosedReason)
         #expect(chat.draft == "Crisp")
         #expect(await connector.requests.count == 1)
     }
@@ -3241,17 +3485,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         chat.aim = .clip("fq-clip-2")
         chat.draft = "Tighten Clip 2"
         await chat.submitDraft()
-        try #require(await TestDeadline.until { chat.notice != nil })
+        try #require(await TestDeadline.until { chat.notSentText != nil })
         // The composer holds only the Clip 2 aim the request itself kept, so the whole request comes back (#112).
         let refusal = AgentChatSession.chatFullReason
-        #expect(chat.notice == refusal)
+        #expect(chat.notSentText == refusal)
         #expect(chat.draft == "Tighten Clip 2" && chat.aim == .clip("fq-clip-2"))
 
         release.open()
         await running.value
         await chat.waitUntilIdle()
         // Clip 1's finish doesn't overwrite the refusal.
-        #expect(chat.notice == refusal)
+        #expect(chat.notSentText == refusal)
         #expect(await !connector.requests.contains { Self.currentPromptMessage($0.instruction).contains("Tighten Clip 2") })
     }
 
@@ -3298,9 +3542,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         chat.attachSelection([captions], adding: true)
         let aim = chat.currentAim
         await chat.submitDraft()
-        try #require(await TestDeadline.until { chat.notice != nil })
+        try #require(await TestDeadline.until { chat.notSentText != nil })
 
-        #expect(chat.notice == AgentChatSession.chatFullReason)
+        #expect(chat.notSentText == AgentChatSession.chatFullReason)
         #expect(chat.draft == "Tighten the open clip")
         #expect(chat.attachments == [captions])
         #expect(chat.aim == aim)
@@ -3316,9 +3560,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         chat.attachSelection([captions], adding: true)
         let aim = chat.currentAim
         await chat.submitDraft()
-        try #require(await TestDeadline.until { chat.notice != nil })
+        try #require(await TestDeadline.until { chat.notSentText != nil })
 
-        #expect(chat.notice == AgentChatSession.chatFullReason)
+        #expect(chat.notSentText == AgentChatSession.chatFullReason)
         #expect(chat.draft == "Tighten the open clip")
         #expect(chat.attachments == [captions])
         #expect(chat.aim == aim)
@@ -3365,7 +3609,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         let aim = chat.currentAim
         await chat.submitDraft()
 
-        #expect(chat.notice == AgentChatSession.chatFullReason)
+        #expect(chat.notSentText == AgentChatSession.chatFullReason)
         #expect(chat.draft == "Tighten the open clip")
         #expect(chat.attachments == [captions])
         #expect(chat.aim == aim)
@@ -3387,12 +3631,12 @@ private struct ChatTestKeys: ProviderKeyStore {
         chat.attachSelection([music], adding: true)
         gate.open()
         await sending.value
-        try #require(await TestDeadline.until { chat.notice != nil })
+        try #require(await TestDeadline.until { chat.notSentText != nil })
 
         #expect(chat.draft.isEmpty)
         #expect(chat.attachments == [music])
-        #expect(chat.notice?.hasPrefix(AgentChatSession.chatFullReason) == true)
-        #expect(chat.notice?.contains("Tighten the open clip") == true)
+        #expect(chat.notSentText?.hasPrefix(AgentChatSession.chatFullReason) == true)
+        #expect(chat.notSentText?.contains("Tighten the open clip") == true)
         #expect(await connector.requests.isEmpty)
     }
 
@@ -3427,7 +3671,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("Follow-up on Clip 1")
 
         // The composer holds only the aim the request itself kept, so the whole request comes back into it (#112).
-        #expect(chat.notice == AgentChatSession.chatFullReason && chat.draft == "Follow-up on Clip 1")
+        #expect(chat.notSentText == AgentChatSession.chatFullReason && chat.draft == "Follow-up on Clip 1")
         #expect(chat.queuedBubbles.isEmpty)
         release.open()
         await running.value
