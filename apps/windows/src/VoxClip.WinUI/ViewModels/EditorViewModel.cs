@@ -193,6 +193,8 @@ public sealed partial class EditorViewModel : ObservableObject
     private int projectWorkHolds;
     internal bool HasProjectWorkInFlight => projectWorkHolds > 0;
     internal Func<Task>? SaveProjectWork { get; set; }
+    /// <summary>The project's chat: a restored snapshot keeps running only the turn it still runs (#114 round 7).</summary>
+    internal AgentChatViewModel? Chat { get; set; }
     internal Task SaveProjectWorkAsync() => SaveProjectWork?.Invoke() ?? Task.CompletedTask;
 
     internal IDisposable? TryHoldProjectWork()
@@ -756,31 +758,37 @@ public sealed partial class EditorViewModel : ObservableObject
         return Announce(ApplyBatch([new EditOperation.AddClip(new(id, start, end, title, ClipOrigin.Manual, null, null, true)), new EditOperation.SetActiveClip(id)],
             range is null ? null : "Make clip"), () => $"Clip {Number(id)} made.") ? id : null;
     }
-    private bool agentChatRunning;
-    internal bool AgentChatRunning { get => agentChatRunning; set => SetProperty(ref agentChatRunning, value); }
+    private string? agentChatPublishReason;
+    /// <summary>Why the chat's proposals wait: a chat turn that can still publish (#114), or null.</summary>
+    internal string? AgentChatPublishReason { get => agentChatPublishReason; set => SetProperty(ref agentChatPublishReason, value); }
 
     /// <summary>The chat's live pinned rows (running or resuming turns). Every hand edit this editor logs into the chat
     /// history passes them to retention, which never trims them (#112).</summary>
     internal Func<IReadOnlySet<string>>? AgentChatPinnedTurnIds { get; set; }
     private IReadOnlySet<string> AgentChatPinnedTurns => AgentChatPinnedTurnIds?.Invoke() ?? new HashSet<string>(StringComparer.Ordinal);
 
-    // A running turn holds only its own proposals; other suggestions stay keepable (Rewrite and Export keep first).
-    internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatRunning && AgentClipReference.IsPendingChatClip(project, clip.Id) ? AgentChatViewModel.RunningEditReason
+    // A turn that can still publish holds only the chat's proposals; other suggestions stay keepable (Rewrite and Export keep
+    // first) (#114).
+    internal string? WorkspaceClipKeepReason(ClipRange clip) => ChatDecisionReason(clip.Id) is { } waiting ? waiting
         : IsReadOnly ? "This project can't be edited."
         : AgentClipReference.IsPending(project, clip) ? null : "This clip is already kept.";
 
     /// <summary>Keep a suggestion: it becomes the next numbered clip.</summary>
-    public bool Keep(string id)
+    public bool Keep(string id, bool fromChatCard = false)
     {
-        if (project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is not { } target || WorkspaceClipKeepReason(target) is not null) return false;
+        if (project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is not { } target || RefusesChatDecision(id, fromChatCard) ||
+            WorkspaceClipKeepReason(target) is not null) return false;
         if (AgentClipReference.KeepingPendingClip(project, id) is { } kept)
-            return Announce(ReplaceChatProject(kept, "Keep clip"), () => $"Clip {Number(id)} kept.");
-        if (HasSeveralRecordings && state is { } current && current.Clips.Any(clip => clip.Id == id && !clip.Selected))
+            return DecidingChatClip(id, fromChatCard, () => Announce(ReplaceChatProject(kept, "Keep clip"), () => $"Clip {Number(id)} kept."));
+        return DecidingChatClip(id, fromChatCard, () =>
         {
-            var next = reduce(current, new EditOperation.SetClipSelected(id, true));
-            return Announce(next != current && ReplaceProject(EditingEngine.ApplyToProject(project, next), "Keep clip"), () => $"Clip {Number(id)} kept.");
-        }
-        return Announce(ApplyBatch([new EditOperation.SetClipSelected(id, true)]), () => $"Clip {Number(id)} kept.");
+            if (HasSeveralRecordings && state is { } current && current.Clips.Any(clip => clip.Id == id && !clip.Selected))
+            {
+                var next = reduce(current, new EditOperation.SetClipSelected(id, true));
+                return Announce(next != current && ReplaceProject(EditingEngine.ApplyToProject(project, next), "Keep clip"), () => $"Clip {Number(id)} kept.");
+            }
+            return Announce(ApplyBatch([new EditOperation.SetClipSelected(id, true)]), () => $"Clip {Number(id)} kept.");
+        });
     }
     /// <summary>A row's Rewrite or Export (design §3.4): a suggestion is kept first, as one undo step with no prompt, so the
     /// action opens on it exactly as on a kept clip. True when the clip is kept now; false for an unknown clip or a
@@ -793,11 +801,36 @@ public sealed partial class EditorViewModel : ObservableObject
         return Announce(ApplyBatch(SuggestedClips.Select(clip => (EditOperation)new EditOperation.SetClipSelected(clip.Id, true)).ToArray()), () => count == 1 ? "1 clip kept." : $"{count} clips kept.");
     }
     /// <summary>Dismiss a suggestion; its AI result stays cached in the project.</summary>
-    public bool Dismiss(string id) => Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => "Suggestion dismissed.");
-    public bool Remove(string id)
+    public bool Dismiss(string id, bool fromChatCard = false) =>
+        DecidingChatClip(id, fromChatCard, () => Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => "Suggestion dismissed."));
+    public bool Remove(string id, bool fromChatCard = false)
     {
         var number = Number(id);
-        return Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => $"Clip {number} removed.");
+        return DecidingChatClip(id, fromChatCard, () => Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => $"Clip {number} removed."));
+    }
+    /// <summary>Why a decision on this clip has to wait, or null. A clip action is the chat's decision when it comes from a chat
+    /// clip card, whatever its clip, or acts on a clip the chat still proposes, wherever it is made (the sidebar, its menu or
+    /// its keys). The chat's decisions wait while a turn can publish (#114 K5). Hand edits and ordinary Find Clips rows never
+    /// wait.</summary>
+    internal string? ChatDecisionReason(string id, bool fromChatCard = false) =>
+        fromChatCard || AgentClipReference.IsPendingChatClip(project, id) ? AgentChatPublishReason : null;
+    /// <summary>The chat's decision on a clip, the one place it is made: it waits while a turn can publish, and when it succeeds
+    /// the chat's line from before it goes while a reset its own edit posts stays (#114 I5, J4, K4, K5, OM1). Other clip
+    /// actions decide as they always did. A row action keeps only a suggestion first, never a chat clip, which is already a
+    /// kept row.</summary>
+    private bool DecidingChatClip(string id, bool fromChatCard, Func<bool> decision)
+    {
+        if (!fromChatCard && !AgentClipReference.IsPendingChatClip(project, id)) return decision();
+        if (RefusesChatDecision(id, fromChatCard)) return false;
+        return Chat is { } chat ? chat.Decide(decision) : decision();
+    }
+    /// <summary>True when the chat's decision on this clip has to wait, and the editor says why, so a refused menu command or
+    /// key is never silent (#114 NW2).</summary>
+    private bool RefusesChatDecision(string id, bool fromChatCard)
+    {
+        if (ChatDecisionReason(id, fromChatCard) is not { } reason) return false;
+        Announcement?.Invoke(this, reason);
+        return true;
     }
     public bool Rename(string id, string? title) => ApplyBatch([new EditOperation.RenameClip(id, string.IsNullOrWhiteSpace(title) ? null : title.Trim())]);
     /// <summary>Why <see cref="Rename"/> can't take this title, or null: a title is at most 120 code points once trimmed
@@ -882,6 +915,9 @@ public sealed partial class EditorViewModel : ObservableObject
         if (isLeaving) return;
         var captions = new Dictionary<string, string>(project.Share.Captions) { [targetId] = text };
         project = project with { Share = new(captions), ModifiedAt = DateTimeOffset.UtcNow };
+        // A post caption changes the project without a model change: the chat's copy follows it, so an answer sees it and a
+        // chat update never writes the old caption back (#114 R4).
+        Chat?.UpdateProject();
         SaveRequested?.Invoke(this, EventArgs.Empty);
     }
 
@@ -899,6 +935,22 @@ public sealed partial class EditorViewModel : ObservableObject
         {
             Notice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
             return;
+        }
+        // A restored snapshot never brings back a live turn: one it holds running is stopped unless a run owns it now (a turn
+        // stopped for approval or one Continue can resume stays stopped). Its queued rows are the chat's own, in the chat's
+        // order, so a request that ran or was removed never waits again and one still waiting stays (#112).
+        if (Chat is { } chat && thread is not null)
+        {
+            var running = chat.RunningTurnIds;
+            if (thread.Turns.Any(turn => turn.State == AgentTurnState.Running && !running.Contains(turn.Id)))
+                thread = AgentTurns.RecoveringAfterRelaunch(project with { AgentThread = thread }, running).AgentThread;
+            if (chat.QueuedTurnIds is { } queued && thread is not null)
+            {
+                var current = project.AgentThread?.Turns ?? [];
+                var rows = queued.Select(id => current.FirstOrDefault(turn => turn.Id == id)).OfType<AgentTurn>().ToArray();
+                if (!thread.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Id).SequenceEqual(rows.Select(row => row.Id)))
+                    thread = AgentTurns.ReplacingQueuedRows(project with { AgentThread = thread }, rows, project.AgentThread).AgentThread;
+            }
         }
         CaptionDrag.Cancel();
         if (undoGroup is not null) undoGroup.Interrupted = true;

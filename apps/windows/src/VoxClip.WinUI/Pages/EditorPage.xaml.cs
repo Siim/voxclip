@@ -352,7 +352,7 @@ public sealed partial class EditorPage : Page
         => ExportRenderInput.Media(project);
     private async Task<ComposeSnapshot> SnapshotAsync(CancellationToken ct, EditState? stateOverride = null, Project? projectOverride = null)
     {
-        if (projectOverride is null && stateOverride is null && agentChat is { ComparingBefore: true } chat)
+        if (projectOverride is null && stateOverride is null && agentChat is { UsesTemporaryPreview: true } chat)
         {
             projectOverride = chat.PreviewProject();
             stateOverride = EditingEngine.FromProject(projectOverride);
@@ -405,7 +405,7 @@ public sealed partial class EditorPage : Page
         var sourceTime = position.SourceTime;
         if (position.EditedTime >= previewDuration && previewStoryEnd is { } storyEnd)
             sourceTime = storyEnd;
-        else if (agentChat?.ComparingBefore != true && ViewModel.State?.ActiveClipId is { } clipId && position.EditedTime >= previewDuration &&
+        else if (agentChat?.UsesTemporaryPreview != true && ViewModel.State?.ActiveClipId is { } clipId && position.EditedTime >= previewDuration &&
             ViewModel.Clips.FirstOrDefault(clip => clip.Id == clipId) is { } active &&
             ViewModel.Words.FirstOrDefault(word => word.Id == active.Clip.EndWordId) is { } endWord)
             sourceTime = endWord.End;
@@ -662,23 +662,27 @@ public sealed partial class EditorPage : Page
                 () => disposed || ViewModel.IsRelinking || lifetime.IsCancellationRequested,
                 async capturedProject =>
                 {
+                    // The Before preview and a version's preview are temporary: built from the chat's preview project, not
+                    // the editor's state (#114).
+                    var temporary = agentChat?.UsesTemporaryPreview == true;
                     var comparing = agentChat?.ComparingBefore == true;
+                    var previewAlternate = agentChat?.PreviewAlternateId;
                     Project render;
                     try { render = agentChat?.PreviewProject() ?? capturedProject; }
-                    catch (Exception) when (comparing)
+                    catch (Exception) when (temporary)
                     {
-                        agentChat!.SetBefore(false);
-                        agentChat.SetNotice("The earlier preview is no longer available.");
-                        comparing = false; render = capturedProject;
+                        agentChat!.ClearTemporaryPreview();
+                        agentChat.SetNotice(comparing ? "The earlier preview is no longer available." : "That version preview is no longer available.");
+                        temporary = comparing = false; previewAlternate = null; render = capturedProject;
                     }
-                    var state = comparing ? EditingEngine.FromProject(render) : ViewModel.State;
-                    var snapshot = await SnapshotAsync(lifetime.Token, state, comparing ? render : ViewModel.ScopedProject(state));
-                    return (comparing, render, snapshot);
+                    var state = temporary ? EditingEngine.FromProject(render) : ViewModel.State;
+                    var snapshot = await SnapshotAsync(lifetime.Token, state, temporary ? render : ViewModel.ScopedProject(state));
+                    return (temporary, comparing, previewAlternate, render, snapshot);
                 },
                 async (capturedProject, prepared) =>
                 {
-                    var (comparing, render, snapshot) = prepared;
-                    if (comparing != (agentChat?.ComparingBefore == true)) return;
+                    var (temporary, comparing, previewAlternate, render, snapshot) = prepared;
+                    if (comparing != (agentChat?.ComparingBefore == true) || previewAlternate != agentChat?.PreviewAlternateId) return;
                     var clipChanged = previewClipId != render.Edits.ActiveClipId;
                     previewClipId = render.Edits.ActiveClipId;
                     previewDuration = snapshot.Timeline.Duration;
@@ -701,13 +705,13 @@ public sealed partial class EditorPage : Page
                     else { await preview.UpdateSnapshotAsync(snapshot, lifetime.Token); presenter?.Attach(snapshot); }
                     previewProject = render;
                     loadedSnapshot = snapshot;
-                    CaptionDrag.IsHitTestVisible = !comparing;
+                    CaptionDrag.IsHitTestVisible = !temporary;
                     CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
-                    if (!comparing) Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
+                    if (!temporary) Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
                     if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
                     previewStage.ClearRecordingRetry();
                 },
-                anyChangeIsStale: () => agentChat?.ComparingBefore == true);
+                anyChangeIsStale: () => agentChat?.UsesTemporaryPreview == true);
         }
         catch (Exception exception)
         {

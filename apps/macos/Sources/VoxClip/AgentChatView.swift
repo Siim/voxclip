@@ -32,9 +32,11 @@ import VoxClipCore
                     ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
                         if index == chat.turns.count - 1 || turn.isPending || turn.proposedClips?.isEmpty == false || !chat.effectCards(for: turn).isEmpty || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
                             AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
+                            TurnQuestion(chat: chat, turn: turn)
                         } else {
                             DisclosureGroup("Turn \(index + 1) · \(title(turn)) · \(state(turn))") {
                                 AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
+                                TurnQuestion(chat: chat, turn: turn)
                             }.font(.callout).padding(.leading, 12)
                         }
                     }
@@ -42,13 +44,6 @@ import VoxClipCore
                         AgentQueuedRequestBubble(chat: chat, item: item)
                     }
                     AgentWorkingActivity(chat: chat)
-                    if !chat.openQuestions.isEmpty {
-                        ForEach(chat.openQuestions) { paused in
-                            AgentChatQuestion(chat: chat, question: paused.question, turnID: paused.turnID, scopeLabel: chat.scopeLabel(paused.scope))
-                        }
-                    } else if let question = chat.reviewQuestion {
-                        AgentChatQuestion(chat: chat, question: question)
-                    }
                     ForEach(chat.quote) { entry in
                         AgentQuoteRow(chat: chat, entry: entry)
                     }
@@ -177,10 +172,6 @@ import VoxClipCore
     let number: Int
 
     private var agent: String { turn.displayAgent }
-    private var idleReason: String? {
-        if chat.isRunning { return "Stop the running turn to change this proposal." }
-        return chat.editor.capabilities.edit ? nil : "This project can't be edited."
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -310,13 +301,15 @@ import VoxClipCore
     private var turnActions: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .top) {
-                ChatAction(title: "Keep", reason: idleReason ?? (turn.isPending ? nil : "This turn isn't pending.")) { chat.keep(turn.id) }
-                ChatAction(title: chat.undoTitle(turn.id), reason: idleReason ?? chat.undoReason(turn.id)) { chat.undo(turn.id) }
+                ChatAction(title: "Keep", reason: chat.reviewEditReason ?? (turn.isPending ? nil : "This turn isn't pending.")) {
+                    chat.keep(turn.id)
+                }
+                ChatAction(title: chat.undoTitle(turn.id), reason: chat.undoReason(turn.id)) { chat.undo(turn.id) }
                 ChatAction(title: "▶ Play", reason: chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil) {
                     chat.play(turn.changes.first { $0.state == .applied }, in: shell)
                 }
             }
-            if chat.pendingCount > 1 { ChatAction(title: "Keep All", reason: idleReason) { chat.keepAll() } }
+            if chat.pendingCount > 1 { ChatAction(title: "Keep All", reason: chat.reviewEditReason) { chat.keepAll() } }
             if chat.exportTurn?.id == turn.id, let title = chat.editor.pendingExportTitle(AgentChatViewModel.proposalExportAspects) {
                 ChatAction(title: title, reason: chat.proposalExportReason) { chat.exportProposal() }
                 if let line = chat.editor.pendingExportLine { Text(line).font(.caption).foregroundStyle(.secondary) }
@@ -374,7 +367,7 @@ import VoxClipCore
                 if change.state == .undone {
                     ChatAction(title: "Redo", reason: chat.redoReason(turn.id, change: change.id)) { chat.redo(turn.id, change: change.id) }
                 } else {
-                    ChatAction(title: chat.undoTitle(turn.id, change: change.id), reason: idleReason ?? chat.undoReason(turn.id, change: change.id)) { chat.undo(turn.id, change: change.id) }
+                    ChatAction(title: chat.undoTitle(turn.id, change: change.id), reason: chat.undoReason(turn.id, change: change.id)) { chat.undo(turn.id, change: change.id) }
                         .accessibilityLabel("Undo \(change.label)")
                 }
             }
@@ -439,14 +432,27 @@ import VoxClipCore
 @MainActor struct ChatAction: View {
     let title: String
     let reason: String?
+    /// False where the reason is shown once elsewhere, as on the change card's pinned action row (#114 X9).
+    var showsReason = true
     let action: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Button(action: action) { Text(title).fixedSize(horizontal: false, vertical: true) }
                 .controlSize(.small).disabled(reason != nil)
-            if let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if showsReason, let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
+    }
+}
+
+/// The question a turn ended with sits under that turn. It stays in the transcript and answers only while its turn is the
+/// latest and nothing runs (#114 round 8).
+@MainActor private struct TurnQuestion: View {
+    let chat: AgentChatViewModel
+    let turn: AgentTurn
+
+    var body: some View {
+        if let card = chat.openQuestion(for: turn) { AgentChatQuestion(chat: chat, card: card, scopeLabel: chat.scopeLabel(card.scope)) }
     }
 }
 
@@ -486,7 +492,9 @@ struct AgentQuoteRow: View {
     var body: some View {
         let editReason = chat.quoteEditReason
         VStack(alignment: .leading, spacing: 4) {
-            Text("Not sent: “\(entry.request.text)”").font(.caption).textSelection(.enabled)
+            // #114's notice text and styling (#114 X1, C3) on #112's entry with its own Edit and Dismiss.
+            Text(AgentChatSession.notSentNotice([entry.request.text])).font(.caption).foregroundStyle(.secondary)
+                .textSelection(.enabled)
             Text(entry.reason).font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 12) {
                 Button("Edit") { chat.editQuoted(key: entry.key) }

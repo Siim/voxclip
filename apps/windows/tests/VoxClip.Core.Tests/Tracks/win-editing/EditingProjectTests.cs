@@ -278,6 +278,38 @@ public sealed class EditingProjectTests
             Assert.Throws<VoxClipException>(() => ProjectSerialization.Deserialize(golden, previous)).Code);
     }
 
+    /// <summary>Malformed v10 version sets (#114 S7): both readers refuse each one, as the project schema does.</summary>
+    [Fact]
+    public void MalformedV10VersionSetsAreRefused()
+    {
+        var folder = Path.Combine(FixtureLoader.SharedRoot, "fixtures");
+        var malformed = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "agent-chat", "v10-cases.json")))!["malformed"]!;
+        var source = File.ReadAllText(Path.Combine(folder, malformed["project"]!.GetValue<string>()));
+        var cases = malformed["cases"]!.AsArray();
+        Assert.NotEmpty(cases);
+        foreach (var vector in cases)
+        {
+            var document = JsonNode.Parse(source)!;
+            JsonNode Parent(string[] keys) => keys[..^1].Aggregate(document, (node, key) =>
+                node is JsonArray array ? array[int.Parse(key, System.Globalization.CultureInfo.InvariantCulture)]! : node[key]!);
+            foreach (var pointer in vector!["remove"]!.AsArray().Select(item => item!.GetValue<string>()))
+            {
+                var keys = pointer.Split('/')[1..];
+                if (Parent(keys) is JsonArray items) items.RemoveAt(int.Parse(keys[^1], System.Globalization.CultureInfo.InvariantCulture));
+                else Parent(keys).AsObject().Remove(keys[^1]);
+            }
+            foreach (var (pointer, value) in vector["set"]!.AsObject())
+            {
+                var keys = pointer.Split('/')[1..];
+                var parent = Parent(keys);
+                if (parent is JsonArray items) items[int.Parse(keys[^1], System.Globalization.CultureInfo.InvariantCulture)] = value!.DeepClone();
+                else parent[keys[^1]] = value!.DeepClone();
+            }
+            var json = document.ToJsonString();
+            Assert.True(Record.Exception(() => ProjectSerialization.Deserialize(json)) is VoxClipException, vector["name"]!.GetValue<string>());
+        }
+    }
+
     [Fact]
     public void StoryPartsRoundTripInPlayOrder()
     {

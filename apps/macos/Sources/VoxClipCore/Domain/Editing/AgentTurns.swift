@@ -231,7 +231,7 @@ public enum AgentTurns {
             var turn = thread.turns[index]
             for changeIndex in turn.changes.indices {
                 let change = turn.changes[changeIndex]
-                guard change.check == nil, turn.reviewState(for: change) == .applied else { continue }
+                guard change.check == nil, !change.hasAlternates, turn.reviewState(for: change) == .applied else { continue }
                 turn.keepAddedClips(change, in: &next)
                 turn.changes[changeIndex].review = .kept
                 turn.changes[changeIndex].version = change.reviewVersion
@@ -249,11 +249,92 @@ public enum AgentTurns {
         var turn = thread.turns[turnIndex]
         guard turn.isPending, let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId }) else { return project }
         let change = turn.changes[changeIndex]
+        if change.hasAlternates, let chosen = change.chosenAlternate {
+            return try chooseAlternate(project, turnId: turnId, changeId: changeId, alternateId: chosen, at: at, pinned: pinned)
+        }
         guard [.applied, .needsYou].contains(turn.reviewState(for: change)) else { return project }
         var next = project
         turn.keepAddedClips(change, in: &next)
         turn.changes[changeIndex].review = .kept
         turn.changes[changeIndex].version = change.reviewVersion
+        resolveKeptClipChanges(&turn)
+        thread.turns[turnIndex] = turn
+        return try finish(next, thread, pinned: pinned, decidedAt: at)
+    }
+
+    /// Claude mode keeps the version it chose for one row and leaves that row's other versions one click away under Done.
+    /// The turn's other rows keep their own review state.
+    public static func keepVersions(_ project: Project, turnId: String, changeId: String, pinned: Set<String> = []) throws -> Project {
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        var turn = thread.turns[turnIndex]
+        guard let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId && $0.state == .applied }) else {
+            throw Refusal.unknownChange
+        }
+        var next = project
+        turn.keepAddedClips(turn.changes[changeIndex], in: &next)
+        turn.changes[changeIndex].review = .kept
+        turn.changes[changeIndex].version = turn.changes[changeIndex].reviewVersion
+        resolveKeptClipChanges(&turn)
+        thread.turns[turnIndex] = turn
+        return try finish(next, thread, pinned: pinned)
+    }
+
+    public static func previewAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String) throws -> Project {
+        let thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        let turn = thread.turns[turnIndex]
+        guard let change = turn.changes.first(where: { $0.id == changeId && $0.state == .applied }),
+              let alternate = change.alternates?.first(where: { $0.id == alternateId }), !alternate.patch.isEmpty
+        else { throw Refusal.unknownChange }
+        if alternate.id == change.chosenAlternate { return project }
+        let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
+        guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
+        var wire = prepared.document
+        for patch in alternate.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
+        return try Self.project(from: wire, basedOn: project)
+    }
+
+    /// Why a revision is refused when its aimed change was kept, chosen or undone while the turn ran (#114 T4).
+    public static let staleRevision = "stale: the aimed change was kept or undone while this turn ran. Nothing changed."
+
+    /// Keeps one version of a change. `at` is when the creator chose it; Claude mode's own keep passes nil, so it records no
+    /// decision (#113).
+    public static func chooseAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String,
+                                       at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        var turn = thread.turns[turnIndex]
+        guard let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId && $0.state == .applied }) else {
+            throw Refusal.unknownChange
+        }
+        let change = turn.changes[changeIndex]
+        // An empty version would keep as nothing; the readers refuse one, so this only guards a project built in memory (#114 V2).
+        guard let alternates = change.alternates, let chosen = alternates.first(where: { $0.id == alternateId }), !chosen.patch.isEmpty else {
+            throw Refusal.unknownChange
+        }
+        var next = project
+        if chosen.id != change.chosenAlternate {
+            let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
+            guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
+            var wire = prepared.document
+            for patch in chosen.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
+            next = try Self.project(from: wire, basedOn: project)
+            let swapDelta = try diff(project, next)
+            let later = thread.turns.dropFirst(turnIndex + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
+            if let conflict = swapDelta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
+                throw Refusal.conflict(conflict.path)
+            }
+        }
+        var updated = change
+        updated.patch = chosen.patch
+        updated.check = chosen.check
+        updated.review = .kept
+        updated.version = change.reviewVersion
+        updated.alternates = nil
+        updated.chosenAlternate = nil
+        turn.keepAddedClips(updated, in: &next)
+        turn.changes[changeIndex] = updated
         resolveKeptClipChanges(&turn)
         thread.turns[turnIndex] = turn
         return try finish(next, thread, pinned: pinned, decidedAt: at)
@@ -317,10 +398,28 @@ public enum AgentTurns {
         return next
     }
 
-    public static func recoveringAfterRelaunch(_ project: Project) -> Project {
+    /// A running turn with no live session behind it is stopped: on load, and when Undo or Redo restores a snapshot, which
+    /// never brings back a live turn. `liveTurnIDs` are the turns a session runs right now, if any (#114 round 7, #112).
+    /// A restored snapshot's queued rows are the chat's (#112): the snapshot's own are replaced by `rows`, the saved rows of
+    /// the requests the chat still holds queued or held, in its order. Undo never brings back a request that ran or was
+    /// removed, and never drops one that still waits. `thread` gives a snapshot without a chat its thread back.
+    public static func replacingQueuedRows(_ project: Project, with rows: [AgentTurn], thread fallback: AgentThread?) -> Project {
+        guard var thread = project.agentThread ?? (rows.isEmpty ? nil : fallback.map { AgentThread(id: $0.id, mode: $0.mode) })
+        else { return project }
+        thread.turns.removeAll { $0.state == .queued }
+        let present = Set(thread.turns.map(\.id))
+        thread.turns += rows.filter { $0.state == .queued && !present.contains($0.id) }
+        var next = project
+        next.agentThread = thread
+        return next
+    }
+
+    public static func recoveringAfterRelaunch(_ project: Project, keeping liveTurnIDs: Set<String> = []) -> Project {
         var project = project
         guard var thread = project.agentThread else { return project }
-        for index in thread.turns.indices where thread.turns[index].state == .running { thread.turns[index].state = .stopped }
+        for index in thread.turns.indices where thread.turns[index].state == .running && !liveTurnIDs.contains(thread.turns[index].id) {
+            thread.turns[index].state = .stopped
+        }
         project.agentThread = thread
         return project
     }
@@ -422,7 +521,9 @@ public enum AgentTurns {
                               changeId: String, label: String, undoName: String,
                               checkFromBasis: ((Project) -> String?)? = nil,
                               reviewIfChecked: AgentChange.Review = .applied,
-                              replacingChangeID: String? = nil, pinned: Set<String> = []) throws -> Project {
+                              replacingChangeID: String? = nil,
+                              alternates: [AgentChange.Alternate]? = nil,
+                              chosenAlternate: String? = nil, pinned: Set<String> = []) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard replacingChangeID != nil || thread.turns[index].isPending else { throw Refusal.notPending }
@@ -437,14 +538,29 @@ public enum AgentTurns {
            !AgentChangeContext.revisionStaysOnChange(oldChange, revised: revised, basis: basis, applied: project, proposed: proposed) {
             throw Refusal.outsideAim
         }
+        // Every stored version must pass the same item rule a lone revised proposal gets, since choosing one later
+        // applies its patch over this basis (preview and Keep do the same).
+        if let oldChange, let alternates, alternates.count > 1 {
+            for alternate in alternates where alternate.id != chosenAlternate && !alternate.patch.isEmpty {
+                var wire = prepared.document
+                for patch in alternate.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
+                let version = try Self.project(from: wire, basedOn: project)
+                guard let versionChange = try change(from: basis, to: version, id: oldChange.id, label: label, undoName: undoName) else { continue }
+                if !AgentChangeContext.revisionStaysOnChange(oldChange, revised: versionChange, basis: basis, applied: project, proposed: version) {
+                    throw Refusal.outsideAim
+                }
+            }
+        }
         let version = oldChange?.reviewVersion ?? thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
         revised?.version = min(version, Int(Int32.max) - 1) + 1
         revised?.previousLabel = oldChange?.label
         revised?.clipId = oldChange?.clipId
+        revised?.alternates = alternates
+        revised?.chosenAlternate = chosenAlternate
         if revised != nil {
             let check = checkFromBasis?(basis)
             revised?.check = check
-            revised?.review = check == nil ? .applied : reviewIfChecked
+            revised?.review = (alternates?.count ?? 0) > 1 || check != nil ? reviewIfChecked : .applied
         }
         let revisionDelta = try diff(project, proposed)
         let later = thread.turns.dropFirst(index + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
@@ -505,7 +621,9 @@ public enum AgentTurns {
                 && (!pendingOnly || !target.isIndividuallyKept(change))
         }
         guard !selected.isEmpty else { throw Refusal.unknownChange }
-        guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty }) else { throw Refusal.unavailable(prunedReason) }
+        guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty }) else {
+            throw Refusal.unavailable(prunedReason)
+        }
         func targetPatch(_ change: AgentChange) -> [AgentPatch] {
             pendingOnly ? change.patch.filter { !target.isIndividuallyKept($0) } : change.patch
         }
@@ -678,7 +796,11 @@ public enum AgentTurns {
     }
 
     private static func prune(_ turn: inout AgentTurn) {
-        for index in turn.changes.indices { turn.changes[index].patch = [] }
+        for index in turn.changes.indices {
+            turn.changes[index].patch = []
+            turn.changes[index].alternates = nil
+            turn.changes[index].chosenAlternate = nil
+        }
         for index in turn.events.indices { turn.events[index].patch = nil }
     }
 

@@ -20,6 +20,7 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     private string metaStatus = "";
     private ClipStripState stripState;
     private string? keepReason = "This clip is already kept.";
+    private string? removeReason;
     private string action = "";
     private string number = "";
     private string accessibleName = "";
@@ -159,7 +160,11 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     /// <summary>Whether the row's commands act on the open project: Keep, Dismiss, Rename, Remove, Export clip…, Keep all and
     /// Find clips…. False while Home shows, where the project's rows only navigate, because the editor they would act on
     /// is hidden (design §2). The window disables the commands and ignores any key that still reaches them.</summary>
-    public bool Edits { get => edits; set { if (SetProperty(ref edits, value)) { OnPropertyChanged(nameof(ShowsRetry)); OnPropertyChanged(nameof(CanExportClip)); OnPropertyChanged(nameof(ShowsMakeIt)); } } }
+    public bool Edits { get => edits; set { if (SetProperty(ref edits, value)) { OnPropertyChanged(nameof(ShowsRetry)); OnPropertyChanged(nameof(CanExportClip)); OnPropertyChanged(nameof(ShowsMakeIt)); OnPropertyChanged(nameof(CanRemove)); } } }
+    /// <summary>Why Remove or Dismiss has to wait, or null: on a clip the chat still proposes, they are the chat's decisions
+    /// and wait while a turn can publish (#114 K5).</summary>
+    public string? RemoveReason { get => removeReason; set { if (SetProperty(ref removeReason, value)) OnPropertyChanged(nameof(CanRemove)); } }
+    public bool CanRemove => Edits && RemoveReason is null;
     /// <summary>The row's thumbnail: the take's or clip's frame, else its caption card (design §5.4).</summary>
     public MediaTile? Media { get => media; set => SetProperty(ref media, value); }
     /// <summary>The Suggested header offers Keep all from two suggestions up.</summary>
@@ -290,6 +295,7 @@ public sealed class ShellViewModel
                 row.ExportState = export.State; row.ExportProgress = export.Progress;
                 row.StripState = ClipState(clip.Clip, pending, export.State == ClipExportState.Exported);
                 row.KeepReason = showingHome ? "This project can't be edited." : editor.WorkspaceClipKeepReason(clip.Clip);
+                row.RemoveReason = showingHome ? null : editor.ChatDecisionReason(clip.Id);
                 if (export.State is ClipExportState.Exported or ClipExportState.Exporting) row.MetaStatus += " · " + export.Label;
                 // Claude mode's pill while it makes the clip (design §6.7): Ready, Making…, Waiting.
                 var claude = editor.ClaudeClipStateFor(clip.Id);

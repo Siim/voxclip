@@ -9,6 +9,7 @@ using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Logging;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
 using VoxClip.Tests.Support;
@@ -444,6 +445,168 @@ public sealed class AgentChatSessionTests
         Assert.Contains("\"region\":", text.Instruction);
     }
 
+    /// <summary>#114 Y5: a marked steer counts as sent only when its request goes out. Stopped while its picture is being
+    /// prepared, it is dropped and quoted once, and no request carries it.</summary>
+    [Fact]
+    public async Task AMarkedSteerStoppedWhileItsPictureIsPreparedIsQuoted()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked screen."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var notices = new List<string>();
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = async (_, _) =>
+        {
+            framing.SetResult();
+            await framed.Task;
+            return image;
+        };
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(request.Aim!.ClipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            release.SetResult();
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            session.Stop();
+        }
+        finally
+        {
+            release.TrySetResult();
+            framed.TrySetResult();
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Single(connector.Requests);
+        Assert.Equal([AgentChatSession.NotSentNotice([request.Text])], notices);
+    }
+
+    /// <summary>#114 Z7: a marked steer that arrived during the last step becomes its own follow-up turn. It counts as sent
+    /// only when that turn's request goes out: stopped while its picture is prepared, it is dropped and quoted once, leaves no
+    /// turn behind, and never reaches a later request as the creator's message.</summary>
+    [Fact]
+    public async Task APromotedMarkedSteerStoppedWhileItsPictureIsPreparedIsQuotedAndNeverSent()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Tidied the clip."), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("The ending is already tight."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        var notices = new List<string>();
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = async (_, _) =>
+        {
+            framing.SetResult();
+            await framed.Task;
+            return image;
+        };
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(request.Aim!.ClipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            release.SetResult();
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            session.Stop();
+        }
+        finally
+        {
+            release.TrySetResult();
+            framed.TrySetResult();
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Single(connector.Requests);
+        Assert.Equal([AgentChatSession.NotSentNotice([request.Text])], notices);
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.Request.Text == request.Text);
+
+        await session.SendAsync(new("Tighten the ending.", []), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.DoesNotContain(request.Text, connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.Single(notices);
+    }
+
+    /// <summary>#114 R11: a promoted steer's turn reaches the project only when its request goes out, so no save or undo
+    /// snapshot taken while its picture is prepared holds the unsent steer.</summary>
+    [Fact]
+    public async Task APromotedSteerStaysOutOfTheProjectUntilItGoesOut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Tidied the clip."), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked screen."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        var published = new List<Project>();
+        session.OnChange = () => published.Add(session.Project);
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = async (_, _) =>
+        {
+            framing.SetResult();
+            await framed.Task;
+            return image;
+        };
+        bool HoldsSteer(Project project) => project.AgentThread?.Turns.Any(turn => turn.Request.Text == request.Text) == true;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(request.Aim!.ClipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            release.SetResult();
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.False(HoldsSteer(session.Project));
+            Assert.DoesNotContain(published, HoldsSteer);
+        }
+        finally
+        {
+            release.TrySetResult();
+            framed.TrySetResult();
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Equal(request.Text, session.Project.AgentThread!.Turns[^1].Request.Text);
+    }
+
     [Fact]
     public async Task SteeredMarkSendsItsPictureWithTheSteer()
     {
@@ -523,8 +686,8 @@ public sealed class AgentChatSessionTests
             }) { SupportsImages = true };
             var session = SyntheticSession(connector);
             session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(new(Label(aim), "image/jpeg", [255, 216, 255, 217], 320, 180));
-            var capped = 0;
-            session.PicturesCapped = () => capped++;
+            var capped = new List<(int Pictures, int Positions)>();
+            session.PicturesCapped = (pictures, positions) => capped.Add((pictures, positions));
             var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(steers[0].Aim!.ClipId)), Cancellation);
             try
             {
@@ -540,8 +703,738 @@ public sealed class AgentChatSessionTests
             Assert.Equal(steers.Take(vector["pictures"]!.GetValue<int>()).Select(steer => Label(steer.Aim)), connector.Requests[2].Images.Select(image => image.Label));
             Assert.Equal(vector["againPictures"]!.AsArray().Select(index => Label(steers[index!.GetValue<int>()].Aim)),
                 connector.Requests[3].Images.Select(image => image.Label));
-            Assert.Equal(vector["capped"]!.GetValue<bool>() ? 1 : 0, capped);
+            // Past the limit, the line counts what went: the pictures, and the other marks as positions (#114 I1).
+            var pictures = vector["pictures"]!.GetValue<int>();
+            (int, int)[] expected = vector["capped"]!.GetValue<bool>() ? [(pictures, vector["steers"]!.GetValue<int>() - pictures)] : [];
+            Assert.Equal(expected, capped);
         }
+    }
+
+    /// <summary>#114 I1: past the limit, the line counts what really went: the pictures attached after the final check, and
+    /// the other marks as positions. A failed capture counts as a position and leaves its place to the next mark (#114 PW5),
+    /// and a connector that takes no images gets no such line.</summary>
+    [Theory]
+    [InlineData(true, -1, 3, 1)]
+    [InlineData(true, 99, 0, 4)]
+    [InlineData(true, 1, 3, 1)]
+    [InlineData(false, -1, -1, -1)]
+    public async Task PastTheLimitTheLineCountsWhatWent(bool images, int failing, int pictures, int positions)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark-steers.json"))!;
+        var steers = replay["steers"]!.AsArray().Select(steer => steer.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!).ToArray();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked parts."), model)),
+        }) { SupportsImages = images };
+        var session = SyntheticSession(connector);
+        bool Fails(AgentAim aim) => failing == 99 || failing >= 0 && aim.IsSameMark(steers[failing].Aim!);
+        session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(Fails(aim) ? null : new("Marked", "image/jpeg", [255, 216, 255, 217], 320, 180));
+        var capped = new List<(int Pictures, int Positions)>();
+        session.PicturesCapped = (sent, rest) => capped.Add((sent, rest));
+        var missing = new List<AgentAim>();
+        session.PictureUnavailable = missing.Add;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(steers[0].Aim!.ClipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { foreach (var steer in steers) await session.SteerAsync(steer, Cancellation); }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Equal(images ? Math.Max(pictures, 0) : 0, connector.Requests[1].Images.Count);
+        (int, int)[] expected = pictures < 0 ? [] : [(pictures, positions)];
+        Assert.Equal(expected, capped);
+        Assert.Equal(images && failing >= 0 ? 1 : 0, missing.Count);
+    }
+
+    /// <summary>#114 PW5, K3: a picture whose mark is cut while the pictures are taken leaves its slot to the next mark, and
+    /// only pictures that go out count as sent. Of four marks A–D, A's frame is cut during the third capture: B, C and D go.
+    /// Restored and steered again in a later step, A sends its picture then.</summary>
+    [Fact]
+    public async Task ACutMarkLeavesItsPictureToTheNextMark()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark-steers.json"))!;
+        var cut = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!["cut"]!;
+        var clipId = cut["clipId"]!.GetValue<string>();
+        // A sits on the frame the cut removes; B, C and D are later in the clip.
+        var steers = replay["steers"]!.AsArray().Select(steer => steer.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!)
+            .Select((steer, index) => index == 0 ? steer : steer with { Aim = steer.Aim! with { SourceSeconds = 7.5 } }).ToArray();
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            async (_, model, cancellationToken) =>
+            {
+                reading.SetResult();
+                await read.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked parts."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var before = session.Project;
+        var captures = 0;
+        session.MarkedFrame = (aim, _) =>
+        {
+            if (++captures == 3)
+            {
+                var project = session.Project;
+                session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                    ? clip with { StartWordId = cut["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+            }
+            var label = "ABCD"[Array.FindIndex(steers, steer => aim.IsSameMark(steer.Aim))].ToString();
+            return Task.FromResult<LlmImage?>(new(label, "image/jpeg", [255, 216, 255, 217], 320, 180));
+        };
+        var capped = new List<(int Pictures, int Positions)>();
+        session.PicturesCapped = (sent, rest) => capped.Add((sent, rest));
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { foreach (var steer in steers) await session.SteerAsync(steer, Cancellation); }
+        finally { release.SetResult(); }
+        await reading.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            session.UpdateProject(session.Project with { Edits = before.Edits });
+            await session.SteerAsync(steers[0] with { Text = "And this one again." }, Cancellation);
+        }
+        finally { read.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Equal(["B", "C", "D"], connector.Requests[1].Images.Select(image => image.Label));
+        Assert.Equal(["A"], connector.Requests[2].Images.Select(image => image.Label));
+        Assert.Empty(capped);
+    }
+
+    /// <summary>#114 K3: a retry refills a slot the same way. A, B and C go with the first request, which fails on the
+    /// network; A's frame is cut while chat waits, so the retry sends B, C and D.</summary>
+    [Fact]
+    public async Task ARetryAfterACutRefillsThePictureSlot()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark-steers.json"))!;
+        var cut = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!["cut"]!;
+        var clipId = cut["clipId"]!.GetValue<string>();
+        var steers = replay["steers"]!.AsArray().Select(steer => steer.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!)
+            .Select((steer, index) => index == 0 ? steer : steer with { Aim = steer.Aim! with { SourceSeconds = 7.5 } }).ToArray();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }), model);
+            },
+            (_, _, _) => throw new LlmException(new(LlmErrorKind.Network, VoxClipErrorCode.Offline, "You're offline. Your edits are saved.")),
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked parts."), model)),
+        }) { SupportsImages = true };
+        AgentChatSession? session = null;
+        Task Cut(TimeSpan _, CancellationToken __)
+        {
+            var project = session!.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = cut["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+            return Task.CompletedTask;
+        }
+        session = SyntheticSession(connector, Cut);
+        session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(new("ABCD"[Array.FindIndex(steers, steer => aim.IsSameMark(steer.Aim))].ToString(),
+            "image/jpeg", [255, 216, 255, 217], 320, 180));
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { foreach (var steer in steers) await session.SteerAsync(steer, Cancellation); }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Equal(["A", "B", "C"], connector.Requests[1].Images.Select(image => image.Label));
+        Assert.Equal(["B", "C", "D"], connector.Requests[2].Images.Select(image => image.Label));
+    }
+
+    /// <summary>#114 L3: a mark a check found cut stays clip-only for the rest of the step. Five marks A–E: A, B and C go
+    /// with the first request, which fails on the network. D's frame is cut during the wait, so the retry's check turns D's
+    /// message into its clip; that retry fails too. D is restored and A cut during the next wait: the last retry sends B, C
+    /// and E, and D still goes as its clip. Steered again, D sends its picture in the next step.</summary>
+    [Fact]
+    public async Task AMarkCutAtACheckGetsNoPictureUntilItIsSteeredAgain()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark-steers.json"))!;
+        var cut = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!["cut"]!;
+        var clipId = cut["clipId"]!.GetValue<string>();
+        var steers = replay["steers"]!.AsArray().Select(steer => steer.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!).ToList();
+        // A sits on the frame a later start removes, D on one a sooner end removes; B, C and E are in between.
+        steers.Add(steers[3] with { Text = "And this one (5).", Aim = steers[3].Aim! with { Shape = FrameMark.Box(new(0.5, 0.125, 0.2, 0.25)) } });
+        AgentRequest[] marks = [.. steers.Select((steer, index) => index == 0 ? steer
+            : steer with { Aim = steer.Aim! with { SourceSeconds = index == 3 ? 8.3 : 7.5 } })];
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        LlmException Offline() => new(new(LlmErrorKind.Network, VoxClipErrorCode.Offline, "You're offline. Your edits are saved."));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, _, _) => throw Offline(),
+            (_, _, _) => throw Offline(),
+            async (_, model, cancellationToken) =>
+            {
+                reading.SetResult();
+                await read.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked parts."), model)),
+        }) { SupportsImages = true };
+        AgentChatSession? session = null;
+        var end = "";
+        var waits = 0;
+        void Edit(Func<ClipRange, ClipRange> change)
+        {
+            var project = session!.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId ? change(clip) : clip).ToArray() } });
+        }
+        Task Wait(TimeSpan _, CancellationToken __)
+        {
+            if (++waits == 1) Edit(clip => clip with { EndWordId = "w15" });
+            else Edit(clip => clip with { EndWordId = end, StartWordId = cut["startWordId"]!.GetValue<string>() });
+            return Task.CompletedTask;
+        }
+        session = SyntheticSession(connector, Wait);
+        end = session.Project.Edits.Clips.First(clip => clip.Id == clipId).EndWordId;
+        session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(new("ABCDE"[Array.FindIndex(marks, steer => aim.IsSameMark(steer.Aim))].ToString(),
+            "image/jpeg", [255, 216, 255, 217], 320, 180));
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { foreach (var steer in marks) await session.SteerAsync(steer, Cancellation); }
+        finally { release.SetResult(); }
+        await reading.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { await session.SteerAsync(marks[3] with { Text = "And this one again." }, Cancellation); }
+        finally { read.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(5, connector.Requests.Count);
+        string[] Labels(int index) => [.. connector.Requests[index].Images.Select(image => image.Label)];
+        Assert.Equal(["A", "B", "C"], Labels(1));
+        Assert.Equal(["A", "B", "C"], Labels(2));
+        Assert.Equal(["B", "C", "E"], Labels(3));
+        // Only B, C and E still carry their marks' places; A and D go as their clip.
+        Assert.Equal(3, connector.Requests[3].Instruction.Split("\"sourceSeconds\"").Length - 1);
+        Assert.Equal(["D"], Labels(4));
+    }
+
+    /// <summary>#114 J3: a message's own mark goes with it when a steer taken before the first request points elsewhere. The
+    /// mark's picture can't be taken (its clip isn't in the viewer), so the message carries the mark's shape and source time,
+    /// and "Claude gets the mark's position" is true.</summary>
+    [Fact]
+    public async Task AMessagesMarkGoesWithItWhenASteerMovesTheAimFirst()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector([Reply("Blurred it.")])
+        {
+            SupportsImages = true,
+            StatusProbe = async (call, ct) =>
+            {
+                if (call == 1)
+                {
+                    checking.SetResult();
+                    await checkedIn.Task.WaitAsync(ct);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var session = SyntheticSession(connector);
+        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(null);
+        var missing = new List<AgentAim>();
+        session.PictureUnavailable = missing.Add;
+        var other = session.Project.Edits.Clips.First(clip => clip.Id != request.Aim!.ClipId).Id;
+        var sending = session.SendAsync(request, Cancellation);
+        await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { await session.SteerAsync(new("Make it brighter.", [], AgentAim.Clip(other)), Cancellation); }
+        finally { checkedIn.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var sent = Assert.Single(connector.Requests);
+        Assert.Contains("Make it brighter.", sent.Instruction, StringComparison.Ordinal);
+        var message = MessageData(sent.Instruction);
+        Assert.Equal("Blur this.", message["text"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(fixture["request"]!["aim"]!["shape"], message["aim"]!["shape"]), message.ToJsonString());
+        Assert.Equal(fixture["request"]!["aim"]!["sourceSeconds"]!.GetValue<double>(), message["aim"]!["sourceSeconds"]!.GetValue<double>());
+        Assert.True(Assert.Single(missing).IsSameMark(request.Aim!));
+    }
+
+    /// <summary>#114 J3: a message whose mark is still the run's aim carries no aim of its own; the aim section has it.</summary>
+    [Fact]
+    public async Task AMessageAimedAtItsOwnMarkCarriesNoSecondAim()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector([Reply("Blurred it.")]) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(null);
+        await session.SendAsync(request, Cancellation);
+        Assert.Null(MessageData(Assert.Single(connector.Requests).Instruction)["aim"]);
+    }
+
+    /// <summary>#114 K1: two copies of one scribble decoded on their own are the same mark, point by point, as on Mac. A steer
+    /// that brings the copy back neither moves the aim nor adds a message aim or a second picture; a changed point is
+    /// another mark.</summary>
+    [Fact]
+    public async Task ADecodedCopyOfAScribbleIsTheSameMark()
+    {
+        var node = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!["request"]!;
+        node["aim"]!["shape"] = new JsonObject
+        {
+            ["kind"] = "scribble",
+            ["points"] = new JsonArray(new JsonObject { ["x"] = 0.3, ["y"] = 0.3 }, new JsonObject { ["x"] = 0.5, ["y"] = 0.4 },
+                new JsonObject { ["x"] = 0.6, ["y"] = 0.6 }),
+        };
+        var text = node.ToJsonString();
+        AgentRequest Decode() => JsonSerializer.Deserialize<AgentRequest>(text, JsonSerializerOptions.Web)!;
+        var first = Decode();
+        var copy = Decode() with { Text = "Make it softer." };
+        Assert.Equal(first.Aim, copy.Aim);
+        Assert.Equal(first.Aim!.GetHashCode(), copy.Aim!.GetHashCode());
+        var moved = first.Aim with { Shape = FrameMark.Scribble([new(0.3, 0.3), new(0.5, 0.45), new(0.6, 0.6)]) };
+        Assert.NotEqual(first.Aim, moved);
+        Assert.False(first.Aim.IsSameMark(moved));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Softened it."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var captures = 0;
+        session.MarkedFrame = (_, _) =>
+        {
+            captures++;
+            return Task.FromResult<LlmImage?>(new("Marked", "image/jpeg", [255, 216, 255, 217], 320, 180));
+        };
+        var sending = session.SendAsync(first, Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { await session.SteerAsync(copy, Cancellation); }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Single(connector.Requests[0].Images);
+        Assert.Empty(connector.Requests[1].Images);
+        Assert.Null(MessageData(connector.Requests[1].Instruction)["aim"]);
+        Assert.Equal(1, captures);
+    }
+
+    /// <summary>The current message's data, as the instruction carries it.</summary>
+    private static JsonNode MessageData(string instruction)
+    {
+        var lines = instruction.Split('\n');
+        return JsonNode.Parse(lines[Array.IndexOf(lines, "CURRENT USER MESSAGE AND CONTEXT (data)") + 1])!;
+    }
+
+    /// <summary>#114 PM1, PW2: a picture notice is told once per step. The first request fails on the network, and the
+    /// creator steers while chat waits to try again: the retry carries the same picture, so nothing is told after the steer.
+    /// </summary>
+    [Fact]
+    public async Task APictureNoticeIsToldOnceAcrossANetworkRetry()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, _, _) => throw new LlmException(new(LlmErrorKind.Network, VoxClipErrorCode.Offline, "You're offline. Your edits are saved.")),
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred it."), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Brightened it."), model)),
+        }) { SupportsImages = true };
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task Delay(TimeSpan _, CancellationToken ct)
+        {
+            waiting.TrySetResult();
+            await resume.Task.WaitAsync(ct);
+        }
+        var session = SyntheticSession(connector, Delay);
+        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(null);
+        var told = new List<string>();
+        session.PictureUnavailable = _ => told.Add("picture");
+        var sending = session.SendAsync(request, Cancellation);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(new("Make it brighter.", []), Cancellation);
+            told.Add("steer");
+        }
+        finally { resume.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Equal(["picture", "steer"], told);
+    }
+
+    /// <summary>#114 J3, PM1: a retry counts what it carries. The mark's picture can't be taken; its frame is cut while chat
+    /// waits to try again, then restored before the last try. The mark went as its clip from the cut on, so only the first
+    /// request says Claude gets its position.</summary>
+    [Fact]
+    public async Task ARetryAfterACutAndARestoreClaimsNoPosition()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        LlmException Offline() => new(new(LlmErrorKind.Network, VoxClipErrorCode.Offline, "You're offline. Your edits are saved."));
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, _, _) => throw Offline(),
+            (_, _, _) => throw Offline(),
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred it."), model)),
+        }) { SupportsImages = true };
+        AgentChatSession? session = null;
+        VoxClip.Core.Domain.Shared.Project? before = null;
+        var waits = 0;
+        Task Delay(TimeSpan _, CancellationToken __)
+        {
+            var project = session!.Project;
+            if (++waits == 1)
+            {
+                before = project;
+                session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                    ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+            }
+            else session.UpdateProject(project with { Edits = before!.Edits });
+            return Task.CompletedTask;
+        }
+        session = SyntheticSession(connector, Delay);
+        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(null);
+        var told = new List<string>();
+        session.PictureUnavailable = _ => told.Add("picture");
+        session.MarkCut = _ => told.Add("cut");
+        await session.SendAsync(request, Cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Equal(["picture", "cut"], told);
+        Assert.DoesNotContain("\"sourceSeconds\"", connector.Requests[2].Instruction);
+    }
+
+    /// <summary>#114 I3: a steer whose mark was cut, left over by a one-step turn, opens its own turn. A mark-cut observer that
+    /// throws changes nothing: the steer goes out once with its clip and nothing is lost or quoted.</summary>
+    [Fact]
+    public async Task APromotedSteerGoesOutWhenTheMarkCutObserverThrows()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Tidied the clip."), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the clip."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        session.MarkedFrame = (_, _) => throw new InvalidOperationException("A cut mark should not read a frame");
+        var notices = new List<string>();
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var throws = true;
+        session.MarkCut = _ =>
+        {
+            if (!throws) return;
+            throws = false;
+            throw new InvalidOperationException("The observer failed.");
+        };
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            var project = session.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.False(throws);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("Blur this.", connector.Requests[1].Instruction, StringComparison.Ordinal);
+        Assert.Empty(notices);
+        Assert.False(session.HasWaitingRequests);
+    }
+
+    /// <summary>#114 J1, OM2, OW3: a promoted steer's turn is saved before its request goes out. When that save is refused
+    /// (here the steer is too large for the thread), nothing went: one connector call, no line saying its cut mark went with
+    /// its clip, and the promoted steer and the one accepted during its check are quoted together, once, in order. Nothing
+    /// waits and the session is free.</summary>
+    [Fact]
+    public async Task APromotedSteerWhoseTurnCannotBeSavedIsQuotedAndNeverSaidToGo()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        request = request with { Text = request.Text + new string('a', 2 * 1024 * 1024) };
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Tidied the clip."), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the clip."), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Shortened the clip."), model)),
+        })
+        {
+            SupportsImages = true,
+            // The promoted steer's own check waits, so another steer arrives during it.
+            StatusProbe = async (call, ct) =>
+            {
+                if (call == 2)
+                {
+                    checking.SetResult();
+                    await checkedIn.Task.WaitAsync(ct);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var session = SyntheticSession(connector, budget: 1);
+        session.MarkedFrame = (_, _) => throw new InvalidOperationException("A cut mark should not read a frame");
+        var notices = new List<string>();
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var cuts = new List<AgentAim>();
+        session.MarkCut = cuts.Add;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            var project = session.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+        }
+        finally { release.SetResult(); }
+        await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { await session.SteerAsync(new("Make it shorter.", []), Cancellation); }
+        finally { checkedIn.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        Assert.Single(connector.Requests);
+        Assert.Empty(cuts);
+        Assert.Equal([AgentChatSession.NotSentNotice([request.Text, "Make it shorter."])], notices);
+        Assert.False(session.HasWaitingRequests);
+        Assert.IsType<AgentChatSession.SessionStatus.Failed>(session.Status);
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.Request.Text == request.Text);
+    }
+
+    /// <summary>#114 I4: notices about a request are told only when it goes out. A steer whose mark was cut, ahead of a marked
+    /// steer whose picture is still being taken when the creator stops: both are quoted, and nothing says either went out.</summary>
+    [Fact]
+    public async Task NoticesAboutARequestStoppedBeforeItLeavesAreDropped()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked screen."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var notices = new List<string>();
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var told = new List<string>();
+        session.MarkCut = _ => told.Add("cut");
+        session.PictureUnavailable = _ => told.Add("unavailable");
+        session.PicturesCapped = (_, _) => told.Add("capped");
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = async (_, _) =>
+        {
+            framing.TrySetResult();
+            await framed.Task;
+            return image;
+        };
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            var project = session.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+            var valid = Assert.IsType<AgentAim>(AgentAim.Mark(clipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), session.Project));
+            await session.SteerAsync(new("Blur that.", [], valid), Cancellation);
+            release.SetResult();
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            session.Stop();
+        }
+        finally
+        {
+            release.TrySetResult();
+            framed.TrySetResult();
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Single(connector.Requests);
+        Assert.Empty(told);
+        Assert.Equal([AgentChatSession.NotSentNotice(["Blur this.", "Blur that."])], notices);
+    }
+
+    public enum Observer { OnChange, OnAccepted, Unsent, MarkCut, PicturesCapped, PictureUnavailable }
+
+    /// <summary>#114 I3, I6, decision 1: for every callback the session makes, an observer that throws leaves the session
+    /// exactly as a quiet one does. #114 J2, PW3: so does one whose failure can't be logged either, and the next Send sends
+    /// only its own message; the log gets the failure's kind, never its message.</summary>
+    [Theory]
+    [InlineData(Observer.OnChange, false)]
+    [InlineData(Observer.OnAccepted, false)]
+    [InlineData(Observer.Unsent, false)]
+    [InlineData(Observer.MarkCut, false)]
+    [InlineData(Observer.PicturesCapped, false)]
+    [InlineData(Observer.PictureUnavailable, false)]
+    [InlineData(Observer.OnAccepted, true)]
+    [InlineData(Observer.OnChange, true)]
+    [InlineData(Observer.Unsent, true)]
+    public async Task AThrowingObserverChangesNothing(Observer observer, bool failingLog)
+    {
+        var quiet = await ObservedAsync(observer, throws: false, failingLog ? new FailingLog() : null);
+        Assert.DoesNotContain("heard=0", quiet, StringComparison.Ordinal);
+        var log = failingLog ? new FailingLog() : null;
+        Assert.Equal(quiet, await ObservedAsync(observer, throws: true, log));
+        if (log is null) return;
+        Assert.NotEmpty(log.Lines);
+        Assert.All(log.Lines, line => Assert.Equal("A chat observer failed: type=InvalidOperationException hresult=0x80131509", line));
+    }
+
+    /// <summary>A log whose every write fails, after keeping what it was given.</summary>
+    private sealed class FailingLog : ILog
+    {
+        public List<string> Lines { get; } = [];
+        public void RegisterSecret(string secret) { }
+        public void Write(LogLevel level, string category, string message)
+        {
+            Lines.Add(message);
+            throw new IOException("The log is full.");
+        }
+        public Task<IReadOnlyList<string>> ReadRecentAsync(int count, CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>(Lines);
+        public Task FlushAsync(CancellationToken ct) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    /// <summary>One run with <paramref name="observer"/> listening, and what it left: requests, quotes, status, queue and how
+    /// often the observer heard. With a <paramref name="log"/>, the creator then sends one more message.</summary>
+    private static async Task<string> ObservedAsync(Observer observer, bool throws, ILog? log = null)
+    {
+        var heard = 0;
+        void Hear()
+        {
+            heard++;
+            if (throws) throw new InvalidOperationException("The observer failed.");
+        }
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var marked = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var steers = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark-steers.json"))!["steers"]!.AsArray()
+            .Select(steer => steer.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!).ToArray();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gated = observer is Observer.MarkCut or Observer.PicturesCapped or Observer.Unsent;
+        JsonObject First() => observer == Observer.MarkCut ? Reply("Tidied the clip.")
+            : Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.TrySetResult();
+                if (gated) await release.Task.WaitAsync(cancellationToken);
+                return Completion(gated ? First() : Reply("Done."), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Done."), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Done."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: observer == Observer.MarkCut ? 1 : 8);
+        session.Log = log;
+        var quoted = new List<string>();
+        session.Unsent = items =>
+        {
+            quoted.AddRange(items.Select(item => item.Request.Text));
+            if (observer == Observer.Unsent) Hear();
+        };
+        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(observer == Observer.PictureUnavailable ? null
+            : new("Marked", "image/jpeg", [255, 216, 255, 217], 320, 180));
+        if (observer == Observer.OnChange) session.OnChange = Hear;
+        if (observer == Observer.MarkCut) session.MarkCut = _ => Hear();
+        if (observer == Observer.PicturesCapped) session.PicturesCapped = (_, _) => Hear();
+        if (observer == Observer.PictureUnavailable) session.PictureUnavailable = _ => Hear();
+        var first = observer == Observer.PictureUnavailable ? marked : new AgentRequest("Tidy this clip.", [], AgentAim.Clip(clipId));
+        var sending = session.SendAsync(first, Cancellation, onAccepted: observer == Observer.OnAccepted ? Hear : null);
+        if (gated)
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            try
+            {
+                if (observer == Observer.MarkCut)
+                {
+                    await session.SteerAsync(marked, Cancellation);
+                    var project = session.Project;
+                    session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                        ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+                }
+                else if (observer == Observer.PicturesCapped)
+                    foreach (var steer in steers) await session.SteerAsync(steer, Cancellation);
+                else
+                {
+                    await session.SteerAsync(new("Keep the joke.", []), Cancellation);
+                    session.Stop();
+                }
+            }
+            finally { release.TrySetResult(); }
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var next = "";
+        if (log is not null)
+        {
+            var before = connector.Requests.Count;
+            await session.SendAsync(new("Make it shorter.", []), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            next = $" next={connector.Requests.Count - before}:{connector.Requests[^1].Instruction.Contains("Make it shorter.", StringComparison.Ordinal)}";
+        }
+        return $"heard={heard}{next} requests={connector.Requests.Count} images={string.Join(",", connector.Requests.Select(request => request.Images.Count))} " +
+            $"quoted={string.Join("|", quoted)} status={session.Status.GetType().Name} waiting={session.HasWaitingRequests} " +
+            $"turns={string.Join(",", session.Project.AgentThread?.Turns.Select(turn => turn.State) ?? [])}";
     }
 
     [Fact]
@@ -566,8 +1459,8 @@ public sealed class AgentChatSessionTests
         }) { SupportsImages = true };
         var session = SyntheticSession(connector);
         session.MarkedFrame = (_, _) => throw new InvalidOperationException("A cut mark should not read a frame");
-        var cuts = 0;
-        session.MarkCut = () => cuts++;
+        var cuts = new List<AgentAim>();
+        session.MarkCut = cuts.Add;
         var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         try
@@ -587,7 +1480,7 @@ public sealed class AgentChatSessionTests
         Assert.Contains("Blur this.", steer);
         Assert.DoesNotContain("\"shape\"", steer);
         Assert.DoesNotContain("\"sourceSeconds\"", steer);
-        Assert.Equal(1, cuts);
+        Assert.Equal([AgentAim.Clip(clipId)], cuts);
     }
 
     /// <summary>A request queued behind its clip's running turn re-checks its mark when it starts, not when it was queued (#111
@@ -801,15 +1694,15 @@ public sealed class AgentChatSessionTests
         session = SyntheticSession(connector, Cut);
         var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
         session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(image);
-        var cuts = 0;
-        session.MarkCut = () => cuts++;
+        var cuts = new List<AgentAim>();
+        session.MarkCut = cuts.Add;
         await session.SendAsync(request, Cancellation);
         Assert.Equal(2, connector.Requests.Count);
         Assert.Same(image, Assert.Single(connector.Requests[0].Images));
         Assert.Empty(connector.Requests[1].Images);
         Assert.DoesNotContain("\"kind\":\"mark\"", connector.Requests[1].Instruction);
         Assert.DoesNotContain("\"sourceSeconds\"", connector.Requests[1].Instruction);
-        Assert.Equal(1, cuts);
+        Assert.Equal([AgentAim.Clip(clipId)], cuts);
     }
 
     [Fact]
@@ -914,6 +1807,45 @@ public sealed class AgentChatSessionTests
         var turn = Assert.Single(session.Project.AgentThread!.Turns);
         Assert.Equal([true, false], turn.Steps.Select(step => step.Ok));
         Assert.False(session.Project.Edits.Corrections.ContainsKey("w3"));
+    }
+
+    /// <summary>#114 I7: a steer accepted while the retarget is saved goes out in the same step, so the run takes its aim: the
+    /// steer to the range after the steer to the whole clip bounds that step's proposal, and a correction outside the range
+    /// is refused.</summary>
+    [Fact]
+    public async Task ASteerAcceptedWhileTheRetargetIsSavedBoundsTheStep()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var range = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = range.Aim!.ClipId!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Reply("Correcting.", false, fixture["outside"]!.DeepClone()), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Done."), model)),
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var steered = 0;
+        session.OnChange = () =>
+        {
+            if (session.Project.AgentThread?.Turns.LastOrDefault() is not { State: AgentTurnState.Running } turn) return;
+            if (steered == 0 && turn.Request.Aim?.Kind == AgentAimKind.Moment)
+            {
+                steered = 1;
+                _ = session.SteerAsync(new("Edit the whole clip.", [], AgentAim.Clip(clipId)), Cancellation);
+            }
+            else if (steered == 1 && turn.Request.Aim == AgentAim.Clip(clipId))
+            {
+                steered = 2;
+                session.OnChange = null;
+                _ = session.SteerAsync(range, Cancellation);
+            }
+        };
+        await session.SendAsync(new("Edit this moment.", [], AgentAim.Moment(clipId, 10)), Cancellation);
+        Assert.Equal(2, steered);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal([false], turn.Steps.Select(step => step.Ok));
+        Assert.Equal(range.Aim, turn.Request.Aim);
     }
 
     [Fact]
@@ -1142,7 +2074,8 @@ public sealed class AgentChatSessionTests
         var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
         var turns = saved.AgentThread!.Turns;
         Assert.Equal([firstMessage, skillMessage], turns.Select(turn => turn.Request.Text));
-        Assert.Equal(AgentTurnState.Stopped, turns[0].State);
+        // The question ended its turn; a skill starts something else, so it carries no question (#114 round 8).
+        Assert.Equal(AgentTurnState.Kept, turns[0].State);
         Assert.Equal(skill, turns[1].Request.Skill);
         var instruction = connector.Requests[^1].Instruction;
         var lines = instruction.Split('\n');
@@ -1151,6 +2084,7 @@ public sealed class AgentChatSessionTests
         var sent = JsonNode.Parse(lines[messageLine])!["skill"]!;
         Assert.Equal((skill.Name, skill.Text), (sent["name"]!.GetValue<string>(), sent["text"]!.GetValue<string>()));
         Assert.DoesNotContain("The user added while you worked:", instruction);
+        Assert.DoesNotContain("You asked:", instruction);
     }
 
     [Fact]
@@ -1741,6 +2675,32 @@ public sealed class AgentChatSessionTests
         Assert.Equal(checks, calls.Count);
     }
 
+    /// <summary>#114 V10: a turn that ends with a question is finalized like a finished one. A check made before an edit on
+    /// the same clip is run again, so its card shows the final clip, and the summary keeps the question.</summary>
+    [Fact]
+    public async Task AQuestionRefreshesAStaleCheckBeforeItEndsTheTurn()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var clipId = project.Edits.Clips[0].Id;
+        var check = new JsonObject { ["tool"] = "check", ["args"] = new JsonObject { ["clipId"] = clipId, ["targets"] = new JsonArray("X") } };
+        var speed = TimelineCall(new() { ["clipId"] = clipId, ["reason"] = "Keep it brief.", ["speed"] = new JsonObject { ["rate"] = 1.25 } });
+        var asking = Reply("Ready.", false, check, speed);
+        asking["question"] = new JsonObject { ["text"] = "Keep it?", ["answers"] = new JsonArray("Yes", "No") };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([asking]), "fixture",
+            context: new(ClipId: clipId), check: (snapshot, id, targets) =>
+            {
+                var rate = ClipControlsProject.Controls(id, snapshot)?.Speed ?? 1;
+                var line = FormattableString.Invariant($"{rate}:{string.Join(',', targets)}");
+                return System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, lines = new[] { line } });
+            });
+        await session.SendAsync(new("Check the clip for X", []), Cancellation);
+
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal("1.25:X", Assert.Single(turn.Check!.Lines));
+        Assert.Contains("Keep it?", turn.Summary, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task DeliversRefusalsAndStopsAtTheStepBudget()
     {
@@ -1852,6 +2812,9 @@ public sealed class AgentChatSessionTests
     [InlineData(true)]
     [InlineData(false)]
     public async Task StopDuringPreflightHoldsTheInFlightRequestAndTheQueue(bool ready)
+    /// <summary>#114 W2: Stop during a preflight, whatever the check then says, drops the request it checked and quotes back
+    /// what was queued behind it, so nothing is left queued in an idle session; the next send goes out alone.</summary>
+    public async Task StopDuringPreflightQuotesBackTheQueuedRequest(bool ready)
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1866,6 +2829,8 @@ public sealed class AgentChatSessionTests
             }
         };
         var session = Session(connector);
+        var notices = new List<string>();
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
         var sending = session.SendAsync(new("First request", []), Cancellation);
         await entered.Task.WaitAsync(Cancellation);
         await session.SendAsync(new("Queued request", []), Cancellation);
@@ -1885,6 +2850,10 @@ public sealed class AgentChatSessionTests
         Assert.Null(session.ResumeQueued());
         await session.WaitUntilIdleAsync(Cancellation);
         Assert.Equal(3, connector.Requests.Count);
+        Assert.Equal([AgentChatSession.NotSentNotice(["Queued request"])], notices);
+        Assert.False(session.HasWaitingRequests);
+        await session.SendAsync(new("Next request", []), Cancellation);
+        Assert.Equal(["Next request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
     }
 
     [Fact]
@@ -1983,9 +2952,9 @@ public sealed class AgentChatSessionTests
         Assert.Equal(stopping ? ["Check the cut"] : [], session.QueuedRequests.Select(item => item.Request.Text));
     }
 
-    private static AgentChatSession SyntheticSession(ScriptedConnector connector, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    private static AgentChatSession SyntheticSession(ScriptedConnector connector, Func<TimeSpan, CancellationToken, Task>? delay = null, int budget = 8)
     {
-        var session = Session(connector, delay: delay);
+        var session = Session(connector, budget, delay);
         var project = session.Project;
         var transcript = project.Transcript!;
         session.UpdateProject(project with { Transcript = transcript with { Words = transcript.Words.Select(word => word with { Text = "moon" }).ToArray() } });

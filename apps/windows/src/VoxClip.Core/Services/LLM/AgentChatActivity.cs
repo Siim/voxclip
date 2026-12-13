@@ -12,7 +12,7 @@ public sealed record AgentChatActivity(
     public string ThoughtSummary { get; init; } = string.Empty;
     public IReadOnlyList<RunningTurn> RunningTurns { get; init; } = [];
     public IReadOnlyList<QueuedTurn> QueuedTurns { get; init; } = [];
-    public IReadOnlyList<PausedQuestion> PausedQuestions { get; init; } = [];
+    public IReadOnlyList<OpenQuestion> OpenQuestions { get; init; } = [];
     // Requests Stop all cancels: the running turns and those still checking their connector (spec/agent-chat-activity.md).
     public int StoppableRequestCount { get; init; }
     /// <summary>The inline spending-approval banner (#112): a check found metered billing on this unapproved thread, work
@@ -37,10 +37,12 @@ public sealed record AgentChatActivity(
     public sealed record QueuedTurn(
         string Id, AgentRequest Request, AgentChatScope Scope, AgentChatScheduler.QueuePlacement Placement);
 
-    /// <summary>A question a paused turn asked. Its answer key, the turn and the question's ordinal, is what an unsent answer
-    /// to it is quoted under (#112).</summary>
-    public sealed record PausedQuestion(string TurnId, string RequestId, AgentChatScope Scope, AgentChatSession.Question Question,
-        string AnswerKey = "");
+    /// <summary>A question a finished turn ended with that is still open (#114, #112): no later turn other than a queued one
+    /// overlaps its scope (its clip, or the full take). Derived from the project.</summary>
+    public sealed record OpenQuestion(AgentChatSession.TurnKey Turn, AgentChatScope Scope, AgentChatSession.Question Question)
+    {
+        public string TurnId => Turn.Id;
+    }
 }
 
 public sealed class AgentChatWorkers

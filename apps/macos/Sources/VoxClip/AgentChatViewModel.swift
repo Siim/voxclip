@@ -5,7 +5,6 @@ import VoxClipCore
 import VoxClipMedia
 
 @MainActor @Observable final class AgentChatViewModel {
-    static let runningEditReason = "Stop the running turn to change this proposal."
 
     enum ReviewTab: Hashable { case chat, changes }
     var reviewTab: ReviewTab = .chat
@@ -46,22 +45,109 @@ import VoxClipMedia
     var proposalCursor: ProposalCursor?
     var proposalFocus: ProposalFocus?
     var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
+    var showingAlternateID: String?
     var reviewDoneOpen = false
-    private(set) var notice: String?
+    /// The one passing line under the quote of what wasn't sent (#114 C3). A reset about the composer's own aim shows only
+    /// while that aim hasn't moved since it was posted; any other line shows until a newer line, a send or a successful
+    /// decision replaces it (#114 ZM1, H1).
+    var notice: String? {
+        guard let line else { return nil }
+        if let lineGeneration, lineGeneration != aimGeneration || notedAim != currentAimKey { return nil }
+        return line
+    }
+    private var line: String?
+    /// The aim generation a reset was posted at; nil for any other line (#114 ZM1).
+    private var lineGeneration: Int?
     private(set) var chosenMode: AgentThread.Mode = .propose
-    private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
-    static let markCutNotice = AgentChatSession.markCutReason
+    /// The composer's words are gone, so it aims at the clip, or at the full take when no clip is open (#114 H5).
+    static func missingWordsNotice(clip: String?) -> String {
+        "The words you pointed at are gone. Aiming at " + (clip == nil ? "the full take." : "the clip.")
+    }
+    static let markCutNotice = "The marked frame was cut. Mark it again."
     /// While the chat is busy its agent is pinned (#112): the picker and every action that changes the agent wait.
     static let agentRunningReason = "Stop or finish the running requests to change the agent."
-    static let agentQuestionReason = "Answer or stop the open question to change the agent."
-    static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
-    static let picturesCappedNotice = "Only \(AgentChatSession.maxMarkPictures) pictures go at once, so Claude gets the other marks’ positions."
-    private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
-    var aim: AgentAim? {
-        didSet {
-            if aim != oldValue, aimNotice { notice = nil }
+    static let pictureUnavailableNotice = "Picture not available for that message, so Claude gets the mark’s position."
+    /// A message's marked frame was cut, so it went out with `fallback`: its clip, or the full take. The message may be a
+    /// queued one, a steer or the turn's own on a later step or a retry (#114 H1, QM1).
+    static func markCutRequestNotice(_ fallback: AgentAim) -> String {
+        "A message’s marked frame was cut, so it went out with " + (fallback.clipId == nil ? "the full take." : "its clip.")
+    }
+    /// What a request with more marks than pictures carried: `pictures` pictures went and `positions` marks went as positions
+    /// only (#114 I1).
+    static func picturesCappedNotice(pictures: Int, positions: Int) -> String {
+        (pictures == 0 ? "No pictures" : pictures == 1 ? "1 picture" : "\(pictures) pictures") + " went with those messages, so Claude gets the "
+            + (pictures == 0 ? "" : "other ") + (positions == 1 ? "mark’s position." : "\(positions) marks’ positions.")
+    }
+    /// The composer's effective aim: the project, the scope it resolves to (a clip, or nil for Full Take) and the aim. A mark
+    /// is the same mark wherever its source frame is placed now (#114 D3, YM1, H2).
+    private struct AimKey: Equatable {
+        let project: String
+        let scope: String?
+        let aim: AgentAim
+
+        static func == (lhs: AimKey, rhs: AimKey) -> Bool {
+            lhs.project == rhs.project && lhs.scope == rhs.scope && (lhs.aim.isSameMark(rhs.aim) || lhs.aim == rhs.aim)
         }
     }
+    /// Goes up each time the composer's effective aim changes: another aim, scope or project. It never goes down, so a reset
+    /// whose aim moved on never shows again (#114 ZM1, H2).
+    private var aimGeneration = 0
+    /// The effective aim the generation was last moved on for.
+    private var notedAim: AimKey?
+    /// The composer's effective aim now. The scope is the project's, so a reset posted in the same update as a scope change
+    /// is about the new scope.
+    private var currentAimKey: AimKey {
+        let scope = editor.project.edits.activeClipId
+        return AimKey(project: editor.project.id, scope: scope, aim: aim ?? .clip(scope))
+    }
+
+    /// Moves the aim generation on when the effective aim isn't the one last noted. Called wherever the aim, the scope or
+    /// the project can change; the same mark placed again is the same aim (#114 ZM1, YM1).
+    private func noteAim() {
+        let key = currentAimKey
+        guard key != notedAim else { return }
+        notedAim = key
+        aimGeneration += 1
+    }
+
+    /// The one passing line beside the quote: an error, a refusal, a fallback or a notice about a request that went out. A
+    /// new line replaces it; a successful decision or a new send removes it, and the quote stays (#114 C3, XT1, XT2, H1).
+    private func postNotice(_ text: String) {
+        line = text
+        lineGeneration = nil
+    }
+
+    /// A reset about the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back first,
+    /// so the reset belongs to the aim as it is now, and it shows until that aim moves on (#114 ZM1, YW1).
+    private func postReset(_ text: String) {
+        noteAim()
+        line = text
+        lineGeneration = aimGeneration
+    }
+
+    /// Clears the passing line after a decision or at a new send; the quote stays (#114 C3, D3).
+    private func clearNotice() {
+        line = nil
+        lineGeneration = nil
+    }
+
+    /// A request went out with a mark whose picture couldn't be taken, so Claude gets its position (ADR-R48, #114 I4).
+    func pictureUnavailable(_ mark: AgentAim) {
+        postNotice(Self.pictureUnavailableNotice)
+    }
+
+    /// A decision made outside the turn's own Keep and Undo, such as Keep, Dismiss or Undo on a chat clip wherever it is made,
+    /// Keep All and Export or a mode change: the passing line from before it goes when it succeeds, and a reset its own edit
+    /// posts stays. The quote stays (#114 I5, J4, YW1).
+    @discardableResult func decide(_ decision: () -> Bool) -> Bool {
+        let before = (line, lineGeneration)
+        clearNotice()
+        if decision() { return true }
+        if line == nil { (line, lineGeneration) = before }
+        return false
+    }
+
+    var aim: AgentAim? { didSet { noteAim() } }
     var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
     let frameMarks = FrameMarkComposer()
 
@@ -107,9 +193,8 @@ import VoxClipMedia
         let recapture = shown.flatMap { editor.nativePreview?.stillCapture(at: $0.rendered) }
         // A mark whose frame was cut gets no picture; the session sends it as the clip aim and says so.
         guard let placed = shown?.aim ?? aim.resolvingMark(in: editor.project) else { return nil }
-        if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
-        notice = Self.pictureUnavailableNotice
-        return nil
+        // The session says when a picture couldn't be taken, once the request goes out (#114 I4).
+        return await frameMarks.image(for: placed, recapture: recapture)
     }
     var draftSelection: NSRange?
     private(set) var timeInsertionRevision = 0
@@ -155,6 +240,10 @@ import VoxClipMedia
     /// The chat's one session (#112): made when the chat attaches and never replaced, only closed with the chat.
     @ObservationIgnored private var session: AgentChatSession?
     @ObservationIgnored private var syncedSessionProjectRevision: UInt64 = 0
+    #if DEBUG
+    /// Test seam: the attached session, so a test can stand in for one of its callbacks (#114 NM3).
+    var sessionForTesting: AgentChatSession? { session }
+    #endif
 
     init(editor: EditorModel) {
         self.editor = editor
@@ -366,10 +455,60 @@ import VoxClipMedia
     var isRunning: Bool {
         if let session, session.isRunning { return true }
         if case .running = status { return true }
-        return sending > 0 && !status.isApprovalRequired && openQuestions.isEmpty
+        return sending > 0 && !status.isApprovalRequired
     }
-    /// The composer's Stop is there whenever the chat is busy (#112), an open question alone included.
+    /// The composer's Stop is there whenever the chat is busy (#112). A question ends its turn, so it keeps nothing busy.
     var stopAvailable: Bool { isRunning || busy }
+    /// A turn can still publish: it is running or being checked before it starts. Every decision on the project (Keep,
+    /// Undo, choosing a version, Redo, effects, offers, settings, export) waits for it. A question ends its turn, so it
+    /// blocks nothing (#114 round 8).
+    var turnCanPublish: Bool { isRunning }
+
+    /// The one decision guard (#114, #112): why a decision waits for a turn that can still publish, “Stop the running turn
+    /// to …”. With `over`, only a running or checked request that could publish over that change's clips holds it, so a card
+    /// acts on its own change while other clips' turns run (#110 under #112). Nil when nothing holds it.
+    func publishReason(to action: String, over change: ProposalCursor? = nil) -> String? {
+        guard turnCanPublish else { return nil }
+        if let change, let session, !session.mayPublishOver(turnID: change.turnID, changeID: change.changeID) { return nil }
+        return "Stop the running turn to \(action)."
+    }
+
+    /// The aims of the requests the session is checking or working on, queued or resumed, on every clip, so a card's
+    /// “Revising…” follows the requests actually going out, not the last saved turn (#114 Z11, R8; #112).
+    private(set) var workingAims: [AgentAim] = []
+    /// The question cards already said aloud (#114 W4).
+    @ObservationIgnored private var announcedQuestions: Set<AgentChatSession.TurnKey> = []
+    /// The turns a run owns right now: a restored snapshot keeps only these running (#114 round 7, #112).
+    var runningTurnIDs: Set<String> { session?.liveTurnIDs(in: .running) ?? [] }
+    /// The saved rows of the requests the chat holds queued or held, in its order; nil without a session (#112).
+    var queuedTurnIDs: [String]? { session?.queuedTurnIDs }
+
+    /// The open question a turn ended with, if any: the card under that turn shows it. The project decides: only a copy of
+    /// the turn that ended with the question has a card, and only while no later turn on its scope came after it (#114 W5,
+    /// #112).
+    func openQuestion(for turn: AgentTurn) -> AgentChatActivity.OpenQuestion? {
+        let key = AgentChatSession.TurnKey(turn)
+        return openQuestions.first { $0.turn == key }
+    }
+
+    /// A stopped answer waits behind Run on, holding its card (#112).
+    static let answerHeldReason = "Your answer waits behind Run on. Run on, or remove it to answer again."
+
+    /// The one rule for answering a question card (#114 round 9, #112). It answers while its question is open, nothing
+    /// checking, promoted, queued or held waits on its scope, and the chat can send. Another clip running leaves it open. The
+    /// transcript, the review inbox and its count all read this, so a second answer can't go out.
+    func questionReason(for card: AgentChatActivity.OpenQuestion) -> String? {
+        guard openQuestions.contains(where: { $0.turn == card.turn }) else { return "A later request came after this question." }
+        if let disabledReason { return disabledReason }
+        if let session, session.isAnswerWaiting(for: card.turn), session.needsResume { return Self.answerHeldReason }
+        if session?.hasWaitingRequests(in: card.scope) == true {
+            return card.scope.clipID == nil ? "A message is waiting to go out." : "A message for this clip is waiting to go out."
+        }
+        return nil
+    }
+
+    /// The questions the creator can answer now, in clip-tab order (#114 V7, #112).
+    var answerableQuestions: [AgentChatActivity.OpenQuestion] { openQuestions.filter { questionReason(for: $0) == nil } }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
@@ -411,6 +550,8 @@ import VoxClipMedia
     private func refreshActivity() {
         let snapshot = session?.activity(withWorkers: workerActivity) ?? .idle(workers: workerActivity)
         if activity != snapshot { activity = snapshot }
+        let aims = session?.workingAims ?? []
+        if workingAims != aims { workingAims = aims }
         let nowBusy = session?.isBusy ?? false
         if busy != nowBusy { busy = nowBusy }
         let pinned = nowBusy ? session?.binding : nil
@@ -478,8 +619,7 @@ import VoxClipMedia
     /// Why the agent can't change now (#112): the picker and the fix actions that change the agent wait while the chat is
     /// busy. Held work (waiting for approval or for Run on) doesn't lock them.
     var agentChangeReason: String? {
-        guard busy else { return nil }
-        return openQuestions.isEmpty ? Self.agentRunningReason : Self.agentQuestionReason
+        busy ? Self.agentRunningReason : nil
     }
 
     /// The binding the chat would start on now, or why it can't (#112): no agent chosen, one chat doesn't support, or a
@@ -765,7 +905,7 @@ import VoxClipMedia
         return SkillLibrary.load(shared: shared, data: editor.app.locations.root)
     }
     var optionReason: String? {
-        if isRunning { return "Stop the running turn to change this setting." }
+        if let reason = publishReason(to: "change this setting") { return reason }
         if status.isApprovalRequired { return "Answer the key approval first." }
         return nil
     }
@@ -794,9 +934,10 @@ import VoxClipMedia
     }
 
     /// A probe of `provider` finished: a ready answer about the chat's own agent supersedes the last check's Unavailable, so
-    /// Send and Run on come back (#112).
+    /// Send and Run on come back (#112), which can make a question answerable, so the observer looks again (#114 A2).
     func providerProbed(_ provider: ProviderChoice, result: ConnectorStatus?) {
         if result == .ready, provider.id == self.provider?.id, case .unavailable = status { status = .idle }
+        announceAnswerableQuestion()
     }
 
     var disabledReason: String? {
@@ -924,7 +1065,7 @@ import VoxClipMedia
             if let run = shapeIdeas?.ideas.first(where: { $0.id == chip.id })?.runs {
                 let binding = loadSkills().binding(for: run)
                 await send(chip.prompt, skill: binding?.skill)
-                notice = binding?.notice
+                if let fallback = binding?.notice { postNotice(fallback) }
                 return
             }
             let request = chip.request(using: loadSkills())
@@ -963,6 +1104,7 @@ import VoxClipMedia
         openVoxClipSettings(pane: "ai")
     }
 
+
     func switchToClaudeCode() {
         guard agentChangeReason == nil, let claude = providers.first(where: { $0.id == ConnectorID.claudeCode.rawValue }) else { return }
         if providerReason(claude) == nil { selectProvider(claude) }
@@ -970,9 +1112,11 @@ import VoxClipMedia
     }
 
     func syncProject() {
+        noteAim()
         validateWordAim()
         validateMarkAim()
         session?.updateProject(editor.project)
+        announceAnswerableQuestion()
         if effectAdjustment != nil && adjustingEffectCard == nil { endEffectAdjustment() }
     }
 
@@ -980,7 +1124,7 @@ import VoxClipMedia
         guard let aim, aim.kind == .words else { return }
         if let available = editor.chatWordAim(aim.wordIds ?? []), available.recordingKey == aim.recordingKey { return }
         self.aim = nil
-        notice = Self.missingWordsNotice
+        postReset(Self.missingWordsNotice(clip: editor.project.edits.activeClipId))
     }
 
     /// A mark follows its source frame on the clip clock; a trim or delete that cuts the frame drops it (ADR-R48).
@@ -991,7 +1135,7 @@ import VoxClipMedia
             return
         }
         self.aim = nil
-        notice = Self.markCutNotice
+        postReset(Self.markCutNotice)
     }
 
     func resetOnReload() {
@@ -1015,29 +1159,30 @@ import VoxClipMedia
     @discardableResult
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil,
               preserveWhitespace: Bool = false, styleKit: StyleKit? = nil, startsNewTurn: Bool = false,
-              onAccepted: () -> Void = {}) async -> Bool {
+              answering: AgentChatSession.TurnKey? = nil, onAccepted: () -> Void = {}) async -> Bool {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session else { return false }
         syncProject()
-        // The transient line clears; the quote has its own rows and stays (#112).
-        if !aimNotice { notice = nil }
+        // A send starts from a fresh passing line; the aim check below can post its own, which stays (#114 D3). The quote has
+        // its own rows and stays (#112).
+        clearNotice()
         sending += 1
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
-        // The whole refusal: a request the chat took as an answer comes back as that answer (#112).
         let refusal: AgentChatSession.Refusal?
         if steer { refusal = await session.submitSteer(request) }
         else {
-            refusal = await session.submit(request, startsNewTurn: startsNewTurn) {
+            refusal = await session.submit(request, startsNewTurn: startsNewTurn, answering: answering) {
                 onAccepted()
                 syncProject()
             }
         }
         // Refused before the chat accepted it: back into the composer or into the quote, so the request is never lost.
         if let refusal {
-            showRefusal(request, reason: refusal.reason, answer: refusal.answer)
+            showRefusal(request, reason: refusal.reason)
             return false
         }
+        announceAnswerableQuestion()
         return true
     }
 
@@ -1054,14 +1199,12 @@ import VoxClipMedia
     }
 
     /// One request the chat didn't send, in the quote (#112): the whole request, its reason, and the order the chat accepted
-    /// it in. An answer's entry also names the question it answered.
+    /// it in.
     struct QuoteEntry: Equatable, Identifiable {
         let key: String
         let request: AgentTurn.Request
         let reason: String
         let sequence: UInt64
-        var questionTurnID: String? = nil
-        var question: String? = nil
         /// The saved queued row this request was refused from, so a reload that brings that row back replaces it (#112).
         var sourceTurnID: String? = nil
         var id: String { key }
@@ -1071,14 +1214,9 @@ import VoxClipMedia
     /// request the chat didn't send and the composer didn't take back has exactly one entry, in the order the chat accepted
     /// it. An entry leaves only through its own Edit, which moves the request whole into the composer, or its own Dismiss.
     /// Memory only: nothing here is saved, and it takes none of the thread's capacity. Keep, Discard, edit results and errors
-    /// never hide or clear it.
-    ///
-    /// An answer's entry is keyed by its question: a newer refused answer to the same question replaces it and is announced
-    /// each time. Any other entry is keyed by its acceptance and announced once.
+    /// never hide or clear it. Each entry is keyed by its acceptance and announced once.
     private(set) var quote: [QuoteEntry] = []
     @ObservationIgnored private var announcedQuote: Set<String> = []
-    /// The questions this chat showed, by turn, so an answer refused after its question closed still carries it.
-    @ObservationIgnored private var askedQuestions: [String: AgentChatActivity.PausedQuestion] = [:]
 
     static let editBlockedReason = "Send or clear the composer first."
 
@@ -1089,11 +1227,9 @@ import VoxClipMedia
             && chosenStyleKit == nil ? nil : Self.editBlockedReason
     }
 
-    static func quoteAnnouncement(_ entry: QuoteEntry) -> String { "Not sent: “\(entry.request.text)”. \(entry.reason)" }
-
-    /// #114's message for an answer whose question has ended, sent as a request of its own.
-    static func answerMessage(question: String, answer: String) -> String {
-        "You asked: “\(question)” My answer: \(answer)"
+    /// The quote's line for an entry: #114's notice, “Not sent: “…””, with its reason.
+    static func quoteAnnouncement(_ entry: QuoteEntry) -> String {
+        AgentChatSession.notSentNotice([entry.request.text]) + ". \(entry.reason)"
     }
 
     /// Adds what the session handed back to the quote, in acceptance order, and announces what is new.
@@ -1102,9 +1238,9 @@ import VoxClipMedia
         var said: [String] = []
         for item in items {
             let entry = QuoteEntry(key: item.key, request: item.request, reason: item.reason, sequence: item.sequence,
-                                   questionTurnID: item.questionTurnID, question: item.question, sourceTurnID: item.sourceTurnID)
+                                   sourceTurnID: item.sourceTurnID)
             place(entry)
-            if announcedQuote.insert(entry.key).inserted || entry.questionTurnID != nil { said.append(Self.quoteAnnouncement(entry)) }
+            if announcedQuote.insert(entry.key).inserted { said.append(Self.quoteAnnouncement(entry)) }
         }
         if !said.isEmpty { editor.announce(said.joined(separator: " ")) }
     }
@@ -1112,16 +1248,6 @@ import VoxClipMedia
     private func place(_ entry: QuoteEntry) {
         if let index = quote.firstIndex(where: { $0.key == entry.key }) { quote[index] = entry } else { quote.append(entry) }
         quote.sort { ($0.sequence, $0.key) < ($1.sequence, $1.key) }
-    }
-
-    /// An answer whose question has ended comes back as a request that carries the question, as #114 sends it; an answer to
-    /// a question still open, and anything else, comes back as it was.
-    private func editedRequest(_ entry: QuoteEntry) -> AgentTurn.Request {
-        guard entry.questionTurnID != nil, let question = entry.question,
-              session?.openQuestions.contains(where: { $0.answerKey == entry.key }) != true else { return entry.request }
-        var request = entry.request
-        request.text = Self.answerMessage(question: question, answer: request.text)
-        return request
     }
 
     /// Puts a request back into the composer whole: text, attachments, aim, skill or kit.
@@ -1143,7 +1269,7 @@ import VoxClipMedia
         guard quoteEditReason == nil, let index = quote.firstIndex(where: { $0.key == key }) else { return false }
         let entry = quote.remove(at: index)
         announcedQuote.remove(entry.key)
-        let moved = editedRequest(entry)
+        let moved = entry.request
         putInComposer(moved)
         // Focus goes to the composer with it, and the move is said (#112).
         focusComposer(includeSelection: false)
@@ -1179,22 +1305,13 @@ import VoxClipMedia
 
     /// A refusal the chat returned rather than recorded (#112): the request goes back into the composer when it holds
     /// nothing but, at most, the request's own aim, and into the quote otherwise; either way its reason shows on the line
-    /// and is announced every time. An answer is keyed by its question and keeps the asking turn's aim, so a composer chip
-    /// pointing elsewhere quotes it rather than taking it back as a fresh message.
-    private func showRefusal(_ request: AgentTurn.Request, reason: String, answer identity: AgentChatSession.AnswerIdentity? = nil) {
+    /// and is announced every time.
+    private func showRefusal(_ request: AgentTurn.Request, reason: String) {
         let sequence = request.acceptance ?? session?.nextSequence() ?? UInt64(quote.count + 1)
-        let entry: QuoteEntry
-        if let identity {
-            var answer = request
-            answer.aim = identity.aim ?? request.aim
-            entry = QuoteEntry(key: identity.key, request: answer, reason: reason, sequence: sequence,
-                               questionTurnID: identity.turnID, question: identity.question.isEmpty ? nil : identity.question)
-        } else {
-            entry = QuoteEntry(key: "refused-\(sequence)", request: request, reason: reason, sequence: sequence)
-        }
-        notice = reason
+        let entry = QuoteEntry(key: "refused-\(sequence)", request: request, reason: reason, sequence: sequence)
+        postNotice(reason)
         if composerTakes(entry.request) {
-            putInComposer(editedRequest(entry))
+            putInComposer(entry.request)
             editor.announce(reason)
         } else {
             place(entry)
@@ -1203,10 +1320,32 @@ import VoxClipMedia
         }
     }
 
-    /// The aim of the turn that asked `turnID`'s question: its request's own, else the clip it ran on.
-    private func askingAim(_ turnID: String) -> AgentAim? {
-        editor.project.agentThread?.turns.first(where: { $0.id == turnID })?.request.aim
-            ?? session?.openQuestions.first(where: { $0.turnID == turnID })?.scope.clipID.map { AgentAim.clip($0) }
+    /// Whether the composer's own chip (its stored aim, never the active clip it falls back to) resolves inside `scope`: a
+    /// mark, range or words on that clip, or any chip for a full-take question (#114 V4, #112).
+    private func chipResolves(inside scope: AgentChatScope) -> Bool {
+        guard let aim else { return false }
+        guard let clip = scope.clipID else { return true }
+        if aim.kind == .change {
+            return AgentChatScope.resolve(request: .init(text: "", aim: aim), in: editor.project) == scope
+        }
+        return aim.clipId == clip
+    }
+
+    /// A question card's answer is an ordinary request that answers its own card (#114 R2, V4; #112): the card's turn goes
+    /// to the chat with it. It keeps the composer's chip and attached context only when the chip resolves inside the asking
+    /// turn's scope; otherwise it aims at that scope (its clip, or the full take), so it never answers another card. The
+    /// draft stays. It goes out only while that card can answer.
+    @discardableResult
+    func answer(_ text: String, to turn: AgentChatSession.TurnKey) async -> Bool {
+        guard let card = openQuestions.first(where: { $0.turn == turn }), questionReason(for: card) == nil else { return false }
+        let keepsChip = chipResolves(inside: card.scope)
+        let context = keepsChip ? attachments : []
+        if keepsChip {
+            attachments = []
+            selectionAttachments = []
+        }
+        let answerAim: AgentAim = keepsChip ? (aim ?? currentAim) : .clip(card.scope.clipID)
+        return await send(text, context: context, aim: answerAim, answering: card.turn)
     }
 
     func submitDraft(steer: Bool = false) async {
@@ -1376,7 +1515,7 @@ import VoxClipMedia
     func stop() { session?.stop() }
 
     /// Requests the composer's Stop cancels: running turns and those still checking their connector.
-    var stopAllCount: Int { max(activity.stoppableRequestCount, workingRows.count) + openQuestions.count }
+    var stopAllCount: Int { max(activity.stoppableRequestCount, workingRows.count) }
 
     var composerStopLabel: String {
         let count = stopAllCount
@@ -1403,13 +1542,6 @@ import VoxClipMedia
 
     func stop(turnID: String) { session?.stop(turnID: turnID) }
 
-    /// Stops a turn paused on its question: it ends, keeps its transcript and frees its slot for the next request.
-    func stopQuestion(turnID: String, scopeLabel: String) {
-        guard !closed, let session, session.openQuestions.contains(where: { $0.turnID == turnID }) else { return }
-        session.stop(turnID: turnID)
-        editor.announce("Stopped \(scopeLabel).")
-    }
-
     /// A queued row's ×: the request leaves the queue and its saved row goes (#112).
     @discardableResult
     func removeQueued(id: String) -> Bool {
@@ -1432,28 +1564,8 @@ import VoxClipMedia
     func resumeQueued(binding: String? = nil) {
         guard !closed, disabledReason == nil, needsResumeQueued, let session else { return }
         syncProject()
-        if let refusal = session.resumeQueued(binding: binding) { notice = refusal }
+        if let refusal = session.resumeQueued(binding: binding) { postNotice(refusal) }
         refreshActivity()
-    }
-
-    func answerQuestion(turnID: String, answer: String) async {
-        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !closed, !text.isEmpty, let session else { return }
-        let pausedScope = session.openQuestions.first(where: { $0.turnID == turnID })?.scope
-        let answerAim: AgentAim = pausedScope?.clipID.map(AgentAim.clip) ?? currentAim
-        let request = AgentTurn.Request(text: text, aim: answerAim)
-        sending += 1
-        defer { sending -= 1 }
-        // Refused at once (its question closed meanwhile, or the thread needs approval): back into the composer or the
-        // quote under its question (#112). Answering from the card never touches the question's quote entry.
-        if let refusal = await session.submitAnswer(turnID: turnID, answer: request) {
-            // A question that closed meanwhile is named from what this chat showed.
-            let shown = askedQuestions[turnID]
-            let identity = refusal.answer ?? shown.map {
-                AgentChatSession.AnswerIdentity(turnID: turnID, key: $0.answerKey, question: $0.question.text, aim: askingAim(turnID))
-            }
-            showRefusal(request, reason: refusal.reason, answer: identity)
-        }
     }
 
     func waitUntilIdle() async {
@@ -1466,15 +1578,21 @@ import VoxClipMedia
         guard let session else { return }
         if allow { sending += 1 }
         defer { if allow { sending -= 1 } }
-        if let refusal = await session.respond(to: approval, allow: allow) { notice = refusal }
+        if let refusal = await session.respond(to: approval, allow: allow) { postNotice(refusal) }
         refreshActivity()
+        announceAnswerableQuestion()
     }
 
     func setMode(_ mode: AgentThread.Mode) {
         guard optionReason == nil, self.mode != mode else { return }
-        chosenMode = mode
-        var project = editor.project
-        if project.agentThread != nil { project.agentThread?.mode = mode; update(project, name: "Change chat mode") }
+        // A chat setting is a decision: the line from before it goes once the mode changes (#114 J4).
+        decide {
+            chosenMode = mode
+            var project = editor.project
+            var changed = true
+            if project.agentThread != nil { project.agentThread?.mode = mode; changed = update(project, name: "Change chat mode") != nil }
+            return changed
+        }
     }
 
     /// Chooses the chat's agent. While busy the picker waits (#112); while idle the choice applies at the next idle → busy
@@ -1505,8 +1623,11 @@ import VoxClipMedia
             self.syncedSessionProjectRevision = session.projectRevision
             session.learnings = editor.app.learnings.store
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
-            session.onMarkCut = { [weak self] in self?.notice = Self.markCutNotice }
-            session.onPicturesCapped = { [weak self] in self?.notice = Self.picturesCappedNotice }
+            session.onMarkCut = { [weak self] fallback in self?.postNotice(Self.markCutRequestNotice(fallback)) }
+            session.onPicturesCapped = { [weak self] pictures, positions in
+                self?.postNotice(Self.picturesCappedNotice(pictures: pictures, positions: positions))
+            }
+            session.onPictureUnavailable = { [weak self] mark in self?.pictureUnavailable(mark) }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 self.syncedSessionProjectRevision = session.projectRevision
@@ -1519,7 +1640,8 @@ import VoxClipMedia
                 self.status = session.status
                 self.refreshActivity()
                 self.next = session.next
-                for paused in session.openQuestions { self.askedQuestions[paused.turnID] = paused }
+                // The one observer of the answerable questions looks again after everything below (#114 A2).
+                defer { self.announceAnswerableQuestion() }
                 self.addToQuote(session.takeRefusedRequests())
                 let projectChanged = session.projectRevision != self.syncedSessionProjectRevision
                 if projectChanged {
@@ -1538,7 +1660,7 @@ import VoxClipMedia
             }
             self.session = session
             refreshActivity()
-        } catch { notice = error.localizedDescription }
+        } catch { postNotice(error.localizedDescription) }
     }
 
     @discardableResult private func update(_ project: Project, name: String) -> Project? {
@@ -1558,7 +1680,19 @@ import VoxClipMedia
                 editor.announce("\(turn.displayAgent) proposed \(change.label), pending. Keep, Undo.")
             } else { editor.announce("\(turn.displayAgent) finished.") }
         case .stopped: editor.announce("\(turn.displayAgent) stopped.")
+        // A question is said when its card can answer, not when its turn ends (#114 W4).
         default: break
+        }
+    }
+
+    /// The one observer of the answerable questions. It runs after everything that can change whether a card answers: a
+    /// send or approval settling, a project sync, a session update, a connector check and a provider choice. It says each
+    /// question once, the first time its card can answer, with its clip; one a later request closed at once is never said
+    /// (#114 V8, W4, A2; #112).
+    private func announceAnswerableQuestion() {
+        for card in answerableQuestions where announcedQuestions.insert(card.turn).inserted {
+            let agent = turns.first { AgentChatSession.TurnKey($0) == card.turn }?.displayAgent ?? "Claude"
+            editor.announce("\(agent) asks about \(scopeLabel(card.scope)): \(card.question.text)")
         }
     }
 
@@ -1573,6 +1707,7 @@ import VoxClipMedia
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
+
     func keepSafeReviewRows() {
         let count = safeReviewRows.count
         if change("Keep safe changes", { try AgentTurns.keepSafe($0, pinned: pinnedTurnIDs) }) { editor.announce("You kept \(count) changes.") }
@@ -1584,12 +1719,20 @@ import VoxClipMedia
         }
     }
 
+    func keepAlternateRow(_ row: ReviewRow, alternateID: String) {
+        if change("Keep version \(alternateID)", only: row.cursor, {
+            try AgentTurns.chooseAlternate($0, turnId: row.turnID, changeId: row.change.id, alternateId: alternateID, pinned: pinnedTurnIDs)
+        }) {
+            editor.announce("You kept version \(alternateID) of \(row.change.label).")
+        }
+    }
+
     func redo(_ id: String, change changeID: String) {
         change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID, pinned: pinnedTurnIDs) }
     }
 
     func redoReason(_ id: String, change changeID: String) -> String? {
-        if isRunning { return Self.runningEditReason }
+        if let reason = publishReason(to: "change this proposal") { return reason }
         guard editor.capabilities.edit else { return "This project can't be edited." }
         do { _ = try AgentTurns.redo(editor.project, turnId: id, changeId: changeID); return nil }
         catch AgentTurns.Refusal.conflict { return "You changed this since undoing it. Redo would replace your change." }
@@ -1606,7 +1749,7 @@ import VoxClipMedia
     }
 
     func undoReason(_ id: String, change: String? = nil) -> String? {
-        if runningTurnBlocks(id, change: change) { return "Stop the running turn to undo a change." }
+        if let reason = publishReason(to: "undo a change", over: change.map { ProposalCursor(turnID: id, changeID: $0) }) { return reason }
         guard editor.capabilities.edit else { return "This project can't be edited." }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }
         catch { return reason(for: error) }
@@ -1625,11 +1768,11 @@ import VoxClipMedia
             let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
             if plan.requiresConfirmation { undoConfirmation = plan }
             else { applyUndo(plan) }
-        } catch { notice = reason(for: error) }
+        } catch { postNotice(reason(for: error)) }
     }
 
     func handEditUndoReason(_ id: String, at index: Int, event: AgentTurn.Event) -> String? {
-        if isRunning { return "Stop the running turn to undo a change." }
+        if let reason = publishReason(to: "undo a change") { return reason }
         guard editor.capabilities.edit else { return "This project can't be edited." }
         do { _ = try AgentTurns.undoHandEdit(editor.project, turnId: id, at: index, event: event); return nil }
         catch { return reason(for: error) }
@@ -1658,20 +1801,20 @@ import VoxClipMedia
         }
     }
 
-    /// `only`: the one change this edit touches, which may change while other clips' turns run.
+    /// Every proposal edit, Keep, Undo and choosing a version included, waits while a turn can still publish over it (#114,
+    /// #112). `only`: the one change this edit touches, which may change while other clips' turns run.
     @discardableResult private func change(_ name: String, resolvesProposal: Bool = false, only: ProposalCursor? = nil,
                                            _ apply: (Project) throws -> Project) -> Bool {
-        let blocked = only.map { runningTurnBlocks($0.turnID, change: $0.changeID) } ?? isRunning
-        guard !blocked, editor.capabilities.edit else { return false }
+        guard publishReason(to: name, over: only) == nil, editor.capabilities.edit else { return false }
         do {
             let project = try apply(editor.project)
             if resolvesProposal { editor.resetAgentPreviewMode() }
-            notice = nil
+            clearNotice()
             guard project != editor.project else { return false }
             update(project, name: name)
             return true
         }
-        catch { notice = reason(for: error); return false }
+        catch { postNotice(reason(for: error)); return false }
     }
 
     /// Rows the live session is running or resuming. Every edit this chat saves passes them to history retention,
@@ -1707,7 +1850,8 @@ import VoxClipMedia
     }
 
     var proposalExportReason: String? {
-        if isRunning { return "Wait for the turn to finish before exporting." }
+        // Export keeps every pending turn, so it waits like Keep All (#114).
+        if let reason = publishReason(to: "export") { return reason }
         if editor.exporting { return "An export is already running." }
         guard let target = proposalExportTarget else { return "The export needs one clip." }
         if let blocker = editor.exportBlockers([target], aspects: Self.proposalExportAspects).first { return blocker.reason }
@@ -1755,7 +1899,7 @@ import VoxClipMedia
     }
 
     func effectUndoReason(_ cards: [AgentEffectCard]) -> String? {
-        if isRunning { return Self.runningEditReason }
+        if let reason = publishReason(to: "change this proposal") { return reason }
         if !editor.capabilities.edit { return "This project can't be edited." }
         if cards.isEmpty { return "No effects from this turn can be undone." }
         if let blocked = cards.compactMap(\.actionReason).first { return blocked }
@@ -1798,7 +1942,7 @@ import VoxClipMedia
 
     var canRedoEffectUndo: Bool {
         _ = editor.projectRevision
-        guard !isRunning, editor.capabilities.edit, let redo = effectEditRedo else { return false }
+        guard !turnCanPublish, editor.capabilities.edit, let redo = effectEditRedo else { return false }
         return Self.sameProjectIgnoringScope(redo.from, editor.project)
     }
 
@@ -1902,7 +2046,7 @@ import VoxClipMedia
     func offerReason(_ offer: AgentTurn.Offer, ignoringCap: Bool = false) -> String? {
         if offer.state != .offered { return offer.state.rawValue.capitalized }
         if !editor.capabilities.edit { return "This project can't be edited." }
-        if isRunning { return "Stop the running turn to open this offer." }
+        if let reason = publishReason(to: "open this offer") { return reason }
         if !editor.project.edits.clips.contains(where: { $0.id == offer.target }) { return "The clip for this offer isn't here anymore." }
         if offer.kind == .generateMusic, hasMusicKey == false { return "Add an ElevenLabs key to make an original track." }
         if offer.kind == .generateMusic, editor.musicPanel.isBusy { return "Finish the current music task first." }
@@ -2015,16 +2159,11 @@ import VoxClipMedia
     }
 
     func recordPurchase(offerID: String, assetID: String?, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false) {
-        guard var thread = editor.project.agentThread,
-              let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
-              let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || continuing && $0.state == .bought) }) else { return }
-        if !continuing || assetID != nil { thread.turns[index].offers[offerIndex].state = .bought }
-        if let assetID { thread.turns[index].offers[offerIndex].assetId = assetID }
-        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: Date()))
+        // Matched by the offer's stable ID, also after its version was withdrawn (#114 S8).
+        guard let project = AgentOffers.recordPurchase(editor.project, offerID: offerID, assetID: assetID, title: title, usd: usd,
+                                                       at: Date(), continuing: continuing) else { return }
         let extra = allowedTopUps[offerID] ?? 0
         allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
-        var project = editor.project
-        project.agentThread = thread
         update(project, name: "Record chat purchase")
     }
 
@@ -2040,13 +2179,7 @@ import VoxClipMedia
     }
 
     private func attachPurchase(offerID: String, assetID: String) {
-        var project = editor.project
-        guard var thread = project.agentThread,
-              let turn = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
-              let offer = thread.turns[turn].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || $0.state == .bought) }) else { return }
-        thread.turns[turn].offers[offer].state = .bought
-        thread.turns[turn].offers[offer].assetId = assetID
-        project.agentThread = thread
+        guard let project = AgentOffers.attachPurchase(editor.project, offerID: offerID, assetID: assetID) else { return }
         update(project, name: "Attach chat purchase")
     }
 }

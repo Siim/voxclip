@@ -146,7 +146,7 @@ public sealed partial class EditorViewModel
     internal bool AdjustProjectEffect(string effectId, Action<JsonObject> change, string? name = null, AgentEffectCard? agentCard = null)
     {
         if (IsReadOnly || isLeaving) return false;
-        if (agentCard is not null && (AgentChatRunning || AgentEffectCard.Actionable(project, agentCard)?.Effect?.Id != effectId)) return false;
+        if (agentCard is not null && (AgentChatPublishReason is not null || AgentEffectCard.Actionable(project, agentCard)?.Effect?.Id != effectId)) return false;
         JsonElement? found = null;
         foreach (var candidate in project.ClipEffects)
             if (candidate.GetProperty("id").GetString() == effectId) { found = candidate; break; }
@@ -206,7 +206,7 @@ public sealed partial class EditorViewModel
     internal async Task<bool> RetrackProjectEffectAsync(string effectId, string tracking, ClipEffectRect? rect = null, AgentEffectCard? agentCard = null, CancellationToken ct = default)
     {
         if (IsReadOnly || isLeaving) return false;
-        if (agentCard is not null && (AgentChatRunning || AgentEffectCard.Actionable(project, agentCard)?.Effect?.Id != effectId)) return false;
+        if (agentCard is not null && (AgentChatPublishReason is not null || AgentEffectCard.Actionable(project, agentCard)?.Effect?.Id != effectId)) return false;
         JsonElement? found = null;
         foreach (var candidate in project.ClipEffects)
             if (candidate.GetProperty("id").GetString() == effectId) { found = candidate; break; }

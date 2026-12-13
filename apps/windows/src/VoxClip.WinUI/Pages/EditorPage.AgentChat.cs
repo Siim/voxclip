@@ -44,6 +44,7 @@ public sealed partial class EditorPage
             PrepareSkill = PrepareSkillAsync,
             OpenSkill = OpenSkillDraft
         };
+        ViewModel.Chat = chat;
         chat.ReviewLearning = id =>
         {
             App.OpenSettings();
@@ -203,7 +204,7 @@ public sealed partial class EditorPage
         // A busy chat holds the project's lease; when another AI job holds it, the draft is never taken (#112).
         if (agentChat?.HoldsChatLease != true && ViewModel.LlmRuns.IsBusy) return AgentChatViewModel.LeaseBusyReason;
         // While busy the pinned agent already passed these checks; they read the provider again once idle (#112).
-        if (agentChat?.Busy == true || agentChat?.Question is not null) return null;
+        if (agentChat?.Busy == true) return null;
         if (App.Services.SharedRoot is null) return "VoxClip is missing some of its files. Reinstall VoxClip. Your edits are safe.";
         if (ChatSelection.Length == 0) return NoChatAgentReason;
         if (ChatConnectorReason() is { } unavailable) return unavailable;
@@ -288,17 +289,17 @@ public sealed partial class EditorPage
         return GuardChatStepAsync(chat, chat.SendStepAsync(request, steer, lifetime.Token, startsNewTurn, onAccepted, ChatStepSettled));
     }
 
-    private async Task AnswerChatQuestionAsync(string turnId, string answer)
+    private async Task AnswerChatQuestionAsync(AgentChatSession.TurnKey turn, string answer)
     {
         if (disposed || agentChat is not { } chat) return;
         if (chat.StepRunning)
         {
-            await chat.AnswerQuestionAsync(turnId, answer, lifetime.Token);
+            await chat.AnswerQuestionAsync(turn, answer, lifetime.Token);
             return;
         }
         try
         {
-            await chat.AnswerQuestionWithLeaseAsync(turnId, answer,
+            await chat.AnswerQuestionWithLeaseAsync(turn, answer,
                 onLeaseAcquired: () => chat.StepRunning = true,
                 onLeaseReleased: () =>
                 {

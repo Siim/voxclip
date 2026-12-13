@@ -17,28 +17,49 @@ enum HarnessChatTools {
         return try items.map { try text($0, max: maxLength) }
     }
 
-    static func timeline(_ arguments: JSONValue) throws -> (JSONValue, String?, [JSONValue], [[String: String]]) {
-        var fields = try HarnessTimeline.requireObject(arguments, keys: HarnessTool.proposeTimeline.keys.union(["revises", "label"]))
+    static func timeline(_ arguments: JSONValue) throws -> (JSONValue, String?, [JSONValue], [[String: String]], [[AgentAlternates.AlternateInput]]) {
+        var fields = try HarnessTimeline.requireObject(arguments, keys: HarnessTool.proposeTimeline.keys.union(["revises", "label", "alternates"]))
         let revises = try fields.removeValue(forKey: "revises").map { try text($0, max: 200) }
         func takeLabel(_ fields: inout [String: JSONValue]) throws -> JSONValue {
             try fields.removeValue(forKey: "label").map { .string(try text($0, max: 120)) } ?? .null
+        }
+        func takeAlternates(_ fields: inout [String: JSONValue]) throws -> [AgentAlternates.AlternateInput] {
+            guard let raw = fields.removeValue(forKey: "alternates") else { return [] }
+            guard case .array(let items) = raw, (1...2).contains(items.count) else {
+                throw HarnessError.invalid("Offer 2 or 3 versions (1 or 2 alternates) for one change.")
+            }
+            return try items.map { item in
+                var entry = try HarnessTimeline.requireObject(item, keys: HarnessTimeline.keys.union(["label"]))
+                let altLabel = try takeLabel(&entry).aiString
+                let altChecks = try takeChecks(&entry)
+                return AgentAlternates.AlternateInput(timeline: .object(entry), label: altLabel, checks: altChecks)
+            }
         }
         if let value = fields["timelines"] {
             _ = try HarnessTimeline.requireObject(.object(fields), keys: ["timelines"])
             guard case .array(let items) = value, (1...6).contains(items.count) else { throw HarnessError.invalid("Propose one to six timelines.") }
             var labels: [JSONValue] = []
             var checks: [[String: String]] = []
+            var alternates: [[AgentAlternates.AlternateInput]] = []
+            var withAlternates = 0
             let timelines = try items.map { item in
-                var timeline = try HarnessTimeline.requireObject(item, keys: HarnessTimeline.keys.union(["label"]))
+                var timeline = try HarnessTimeline.requireObject(item, keys: HarnessTimeline.keys.union(["label", "alternates"]))
                 labels.append(try takeLabel(&timeline))
+                let altItems = try takeAlternates(&timeline)
+                if !altItems.isEmpty {
+                    withAlternates += 1
+                    if withAlternates > 1 { throw HarnessError.invalid("Offer alternates on at most one change per turn.") }
+                }
+                alternates.append(altItems)
                 checks.append(try takeChecks(&timeline))
                 return JSONValue.object(timeline)
             }
-            return (.object(["timelines": .array(timelines)]), revises, labels, checks)
+            return (.object(["timelines": .array(timelines)]), revises, labels, checks, alternates)
         }
         let label = try takeLabel(&fields)
+        let altItems = try takeAlternates(&fields)
         let checks = try takeChecks(&fields)
-        return (.object(fields), revises, [label], [checks])
+        return (.object(fields), revises, [label], [checks], [altItems])
     }
 
     private static func takeChecks(_ timeline: inout [String: JSONValue]) throws -> [String: String] {

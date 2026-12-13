@@ -14,28 +14,28 @@ public enum BillingRecency {
         public let answers: [String]
     }
 
-    /// An answer's identity (#112), from acceptance until the send gate consumes it: the asking turn, its question's key and
-    /// text, and the asking turn's aim. An answer refused or stopped before it went out comes back with it, keyed by its
-    /// question and never as a steer.
-    public struct AnswerIdentity: Equatable, Sendable {
-        public let turnID: String
-        public let key: String
-        public let question: String
-        public let aim: AgentAim?
-
-        public init(turnID: String, key: String, question: String, aim: AgentAim?) {
-            self.turnID = turnID
-            self.key = key
-            self.question = question
-            self.aim = aim
+    /// A turn instance: its ID and when it was made, in whole milliseconds as a save writes it. A snapshot restore or a
+    /// saved and reloaded copy keeps it; an ordinal ID reused after Undo doesn't match it (#114 V3).
+    public struct TurnKey: Hashable, Sendable {
+        public let id: String
+        public let createdAtMS: Int64
+        public init(_ turn: AgentTurn) {
+            id = turn.id
+            // The writer's exact rounding, so a saved and reverted copy of the turn has the same key (#114 W1).
+            createdAtMS = UTCTimestamp.milliseconds(from: turn.createdAt) ?? Int64((turn.createdAt.timeIntervalSince1970 * 1000).rounded())
         }
     }
 
-    /// A refusal returned before the chat accepted the request (#112): its reason and, when the chat took the request as an
-    /// answer, the question it answered.
+    /// A question a turn ended with. The turn is finished: the answer is the next request, built from the project as it is
+    /// then and sent to the agent selected then (#114 round 8).
+    public struct AskedQuestion: Sendable, Equatable {
+        public let turn: TurnKey
+        public let question: Question
+    }
+
+    /// A refusal returned before the chat accepted the request (#112).
     public struct Refusal: Equatable, Sendable {
         public let reason: String
-        public let answer: AnswerIdentity?
     }
 
     public enum Status: Sendable, Equatable {
@@ -102,17 +102,78 @@ public enum BillingRecency {
         }
     }
 
-    public var openQuestions: [AgentChatActivity.PausedQuestion] {
-        scheduler.paused.compactMap { entry in
-            guard let paused = pausedRuns[entry.id], let question = paused.pendingQuestion else { return nil }
-            return AgentChatActivity.PausedQuestion(
-                turnID: paused.run.turn.id,
-                requestID: paused.run.requestID,
-                scope: paused.run.scope,
-                question: question,
-                answerKey: Self.answerKey(paused.run.turn.id, ordinal: paused.questionOrdinal)
-            )
+    /// The questions still open (#114, #112), derived from the project: a turn this session recorded a question for ended
+    /// with it, and no later turn other than a queued one overlaps its scope (its clip, or the full take). Another clip's
+    /// later turn leaves it open; a full-take turn closes every one. Queued and held rows never close one.
+    public var openQuestions: [AgentChatActivity.OpenQuestion] { openQuestions(ignoring: nil) }
+
+    /// `openQuestions`, leaving out one turn: an answer's own row, so it never closes the question it answers.
+    private func openQuestions(ignoring ignoredTurnID: String?) -> [AgentChatActivity.OpenQuestion] {
+        guard !questions.isEmpty, let turns = project.agentThread?.turns else { return [] }
+        var open: [AgentChatActivity.OpenQuestion] = []
+        for (index, turn) in turns.enumerated() {
+            let key = TurnKey(turn)
+            guard let question = questions[key], Self.ended(turn, with: question) else { continue }
+            let scope = questionScope(of: turn)
+            let closed = turns[(index + 1)...].contains { later in
+                later.state != .queued && later.id != ignoredTurnID && questionScope(of: later).overlaps(scope)
+            }
+            if !closed { open.append(.init(turn: key, scope: scope, question: question)) }
         }
+        return open
+    }
+
+    private func questionScope(of turn: AgentTurn) -> AgentChatScope {
+        AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
+    }
+
+    /// Whether the project's copy of a turn is the one that ended with `question`: finished (it has a completion time and
+    /// isn't running), with the question in its saved summary. Any review state counts, so a turn with one row undone keeps
+    /// its question. A restored snapshot from before the question, such as a stopped running copy, has no completion time
+    /// (#114 W5, A1). The cards only supply the answer options for a turn this confirms.
+    public nonisolated static func ended(_ turn: AgentTurn, with question: Question) -> Bool {
+        guard turn.completedAt != nil, turn.state != .running else { return false }
+        let asked = question.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return turn.summary.contains(String(String.UnicodeScalarView(asked.unicodeScalars.prefix(600))))
+    }
+
+    /// Whether a request that hasn't gone out yet overlaps `scope` (#112, #114): one checking its agent, promoted and not
+    /// yet started, queued, or held for approval or behind Run on. The full take overlaps every clip.
+    public func hasWaitingRequests(in scope: AgentChatScope) -> Bool {
+        let waiting = scheduler.running.filter { activeRuns[$0.id] == nil } + scheduler.queued
+        return waiting.contains { $0.scope.overlaps(scope) } || approvalStoppedRuns.contains { $0.run.scope.overlaps(scope) }
+    }
+
+    /// The aims of the requests being checked or worked on (#114 R8, #112): each running turn's as its steers retarget it,
+    /// and each request still checking its agent.
+    public var workingAims: [AgentAim] {
+        scheduler.running.compactMap { entry in
+            if let live = activeRuns[entry.id] { return live.run.turn.request.aim }
+            guard preflightingIDs.contains(entry.id) else { return nil }
+            return pendingRequests[entry.id]?.request.aim ?? resumingRuns[entry.id]?.run.turn.request.aim
+        }
+    }
+
+    /// Whether an answer to `key`'s question waits to go out: queued, checking or held (#112). A held one keeps its card
+    /// closed until Run on sends it or its row is removed.
+    public func isAnswerWaiting(for key: TurnKey) -> Bool {
+        pendingRequests.contains { id, pending in
+            pending.answers?.turn == key && (scheduler.queued.contains { $0.id == id } || preflightingIDs.contains(id))
+        }
+    }
+
+    /// The saved rows of the requests waiting to go out, queued or held, in the session's order (#112). A restored snapshot's
+    /// queued rows are replaced by these, so Undo never brings back a request that ran or was removed.
+    public var queuedTurnIDs: [String] { scheduler.queued.compactMap { pendingRequests[$0.id]?.turnID } }
+
+    /// The answer as it goes out: it carries the question it answers (#114 round 8).
+    nonisolated static func answerMessage(question: String, answer: String) -> String {
+        "You asked: “\(question)” My answer: \(answer)"
+    }
+
+    /// The header of the quote of requests that weren't sent: “Not sent: “…””, quoting each in order (#114 X1).
+    public nonisolated static func notSentNotice(_ texts: [String]) -> String {
+        "Not sent: " + texts.map { "“\($0)”" }.joined(separator: ", ")
     }
 
     public var activity: AgentChatActivity { activity(withWorkers: agentWorkers.snapshot) }
@@ -133,12 +194,12 @@ public enum BillingRecency {
         if let primary = primaryLiveRun {
             return .init(state: status, turnID: primary.run.turn.id, startedAt: primary.startedAt, endedAt: nil,
                          activeStep: primary.activeStep, finishedSteps: primary.finishedSteps, workers: visible,
-                         thoughtSummary: primary.thoughtSummary, runningTurns: running, queuedTurns: queued, pausedQuestions: questions,
+                         thoughtSummary: primary.thoughtSummary, runningTurns: running, queuedTurns: queued, openQuestions: questions,
                          stoppableRequestCount: stoppableRequestCount, approvalBanner: approvalBanner, neededApproval: neededApproval)
         }
         return .init(state: status, turnID: lastActivityTurnID, startedAt: lastActivityStartedAt, endedAt: lastActivityEndedAt,
                      activeStep: nil, finishedSteps: lastFinishedSteps, workers: visible, thoughtSummary: "",
-                     runningTurns: running, queuedTurns: queued, pausedQuestions: questions,
+                     runningTurns: running, queuedTurns: queued, openQuestions: questions,
                      stoppableRequestCount: stoppableRequestCount, approvalBanner: approvalBanner, neededApproval: neededApproval)
     }
 
@@ -184,12 +245,31 @@ public enum BillingRecency {
     /// The connector of the pinned binding, or of the latest busy period while idle.
     private(set) var connector: any LLMConnector
     public var markedFrame: (@MainActor (AgentAim) async -> LLMImage?)?
-    /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile; the
-    /// composer then asks the creator to mark it again.
-    public var onMarkCut: (@MainActor () -> Void)?
-    /// Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
-    /// positions, and the composer says so.
-    public var onPicturesCapped: (@MainActor () -> Void)?
+    #if DEBUG
+    /// Test seam: awaited with the rest of a request's preparation, before its marks are checked (#114 K2).
+    var preparingRequest: (@MainActor () async -> Void)?
+    #endif
+    /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile, with the
+    /// aim it went out with instead: the mark's clip, or the full take. It is about that message, never the composer's aim
+    /// (#114 H1).
+    public var onMarkCut: (@MainActor (AgentAim) -> Void)?
+    /// Called when a request goes out with more marks than it carries pictures for, with how many pictures went and how many
+    /// marks went as their positions only, counted after the final check (#114 H1, I1). Never for a connector that takes no
+    /// images.
+    public var onPicturesCapped: (@MainActor (_ pictures: Int, _ positions: Int) -> Void)?
+    /// Called when a mark's picture couldn't be taken for a request that goes out, with that mark: Claude gets its position
+    /// (#114 I4).
+    public var onPictureUnavailable: (@MainActor (AgentAim) -> Void)?
+    /// A request the session accepted and never sent, with the number it was accepted under. The app quotes it under that
+    /// number, never by its text, so two requests with the same words are both quoted (#114 C5).
+    public struct UnsentRequest: Sendable, Equatable {
+        public let order: Int
+        public let request: AgentTurn.Request
+    }
+    /// Called with the accepted requests that never went out, in the order they were accepted: steers whose turn's preflight
+    /// failed or was stopped, and whatever was still queued when the session settled. They are dropped, never sent with a
+    /// later turn (#114 X1, C1).
+    public var onUnsent: (@MainActor ([UnsentRequest]) -> Void)?
     /// The most marked pictures one request carries (ADR-R48).
     public static let maxMarkPictures = 3
     private var model: String
@@ -271,11 +351,30 @@ public enum BillingRecency {
     var scheduler: AgentChatScheduler
     private var nextRequestOrdinal = 0
     private var nextTurnOrdinal = 0
-    private var pendingRequests: [String: (request: AgentTurn.Request, turnID: String?)] = [:]
+    /// A request waiting to go out (#112): the request and its saved queued row. Session only: the question it answers,
+    /// bound when it was accepted (#114 XM4), and for a steer turned into a request, its aimed row as it was when the steer
+    /// was accepted (#114 V3). A reload reopens a saved row as an ordinary request.
+    private struct PendingRequest {
+        var request: AgentTurn.Request
+        var turnID: String?
+        var answers: AskedQuestion? = nil
+        var steer: Steer? = nil
+    }
+
+    /// An accepted steer, with its aimed row as it was then (#114 V3). The steered revision is checked against it: a row
+    /// kept, chosen or undone meanwhile makes the revision stale. Its acceptance number is the request's.
+    struct Steer {
+        var request: AgentTurn.Request
+        var row: AgentChange?
+    }
+
+    private var pendingRequests: [String: PendingRequest] = [:]
+    /// The questions turns ended with in this session, by turn instance. The answer options live only here; each card stays
+    /// with its turn while it is open (#114 round 9, #112).
+    public private(set) var questions: [TurnKey: Question] = [:]
     private var awaitingResume = false { didSet { syncPromotionHold() } }
     public var needsResume: Bool { awaitingResume && !scheduler.queued.isEmpty }
     private var activeRuns: [String: LiveRun] = [:]
-    private var pausedRuns: [String: LiveRun] = [:]
     private var resumingRuns: [String: LiveRun] = [:]
     private var resumableRun: LiveRun?
     /// Turns a check stopped at a step boundary because the thread needed spending approval, in the order they stopped.
@@ -298,9 +397,9 @@ public enum BillingRecency {
     /// nothing new starts: queued requests stay ordinary saved rows and run in order after Allow.
     private var approvalNeeded: AgentChatApproval? { didSet { syncPromotionHold() } }
 
-    /// Whether any work waits for the thread's approval: a queued request, an open question, or a turn its check stopped.
+    /// Whether any work waits for the thread's approval: a queued request or a turn its check stopped.
     private var hasApprovalWaiters: Bool {
-        !scheduler.queued.isEmpty || !pausedRuns.isEmpty || !approvalStoppedRuns.isEmpty
+        !scheduler.queued.isEmpty || !approvalStoppedRuns.isEmpty
     }
 
     /// The approval the thread needs while work waits for it (#112).
@@ -351,27 +450,34 @@ public enum BillingRecency {
         var images: [LLMImage] = []
         /// The steers that went out in this run, rendered into each request after their marks are checked again.
         var steering: [AgentTurn.Request] = []
-        var pendingSteering: [AgentTurn.Request] = []
         var feedback: String? = nil
         var refusal: String? = nil
         var refusedTool: String? = nil
         var didMatchRetry = false
         var claims: [String] = []
-        var asked = false
         /// The marks whose pictures already went out in this run; a steer with a new mark sends its own (ADR-R48).
         var sentMarks: [AgentAim] = []
         /// The marks on the messages going out with the next request, in order: the turn's own, then each steer's.
         var outgoingMarks: [AgentAim] = []
+        /// The question this turn's request answers: it goes out with the answer (#114 round 8).
+        var question: String?
+        /// The message's own aim when it was a mark: the mark, or its clip once its frame is cut. It goes out with the message
+        /// whatever aim a steer moves the run to, so "this" still has its place (#114 J3).
+        var ownAim: AgentAim?
+        /// The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen or
+        /// undone since then is stale (#114 T4).
+        var aimedChange: AgentChange?
+    }
+
+    nonisolated static func aimedChange(_ aim: AgentAim?, in project: Project) -> AgentChange? {
+        guard let aim, aim.kind == .change, let turnID = aim.turnId, let changeID = aim.changeId else { return nil }
+        return project.agentThread?.turns.first { $0.id == turnID }?.changes.first { $0.id == changeID }
     }
 
     private final class LiveRun {
         var run: Run
-        var pendingSteering: [AgentTurn.Request] = []
-        /// How many questions this run has paused on; the latest names its answer's key (#112).
-        var questionOrdinal = 0
-        /// The admitted answer still waiting to go out, by its acceptance, and whose answer it is (#112). The send gate
-        /// consumes it; until then a Stop or refusal hands it back as an answer, never as a steer.
-        var inFlightAnswer: (acceptance: UInt64?, identity: AnswerIdentity)?
+        /// Steers accepted for this run that the next step hasn't taken yet, each with its aimed row (#112, #114 V3).
+        var pendingSteering: [Steer] = []
         var stopping = false
         var progress = ""
         var step = 1
@@ -384,14 +490,13 @@ public enum BillingRecency {
         var activeHarness: HarnessHTTP?
         var harnessTask: Task<RawCompletion, Error>?
         var task: Task<Void, Never>?
-        var pendingQuestion: Question?
-        /// The answer going out as the turn resumes, and the question it answers (#112). A check that fails or needs spending
-        /// approval reopens the question; Stop ends it. Either way the answer comes back in the quote.
-        var pendingAnswer: AgentTurn.Request?
-        var answeredQuestion: Question?
-        /// The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands them
-        /// back to the composer with the pending ones (#112).
-        var undispatched: [AgentTurn.Request] = []
+        /// The steers taken for the next request that haven't reached the connector yet. A stop hands them back to the
+        /// composer with the pending ones (#112); they count as sent only when that request goes out (#114 Y5).
+        var undispatched: [Steer] = []
+        /// The notices about this run's request being prepared: a cut mark, a picture that couldn't be taken, pictures past
+        /// the limit. They are told only when that request goes out, and dropped when it doesn't (#114 I4). Each run keeps
+        /// its own, so one run's Stop drops only its notices.
+        var provisional: [@MainActor () -> Void] = []
         /// The stop epoch the creator action that started this run was taken under (#112): the gate compares it.
         var epoch: UInt64 = 0
         /// A fresh request's own text until its first connector send (#112). A run stopped before that send ends stopped,
@@ -447,12 +552,12 @@ public enum BillingRecency {
                       now: now, delay: delay, agentWorkers: agentWorkers)
     }
 
-    /// Busy (#112), the one derivation: work runs, checks its connector, was promoted and not yet launched, resumes, waits
-    /// unheld in the queue, or a question is open. Held work (waiting for approval or for Run on, a held resume included)
-    /// isn't busy and pins nothing.
+    /// Busy (#112), the one derivation: work runs, checks its connector, was promoted and not yet launched, resumes, or
+    /// waits unheld in the queue. A question ends its turn, so it keeps nothing busy (#114). Held work (waiting for approval
+    /// or for Run on, a held resume included) isn't busy and pins nothing.
     public var isBusy: Bool {
-        !scheduler.running.isEmpty || !scheduler.paused.isEmpty || !activeRuns.isEmpty || !preflightingIDs.isEmpty
-            || !pausedRuns.isEmpty || (!scheduler.queued.isEmpty && !scheduler.holdsPromotion)
+        !scheduler.running.isEmpty || !activeRuns.isEmpty || !preflightingIDs.isEmpty
+            || (!scheduler.queued.isEmpty && !scheduler.holdsPromotion)
     }
 
     /// Refused when the agent changed between what the banner or queue header showed and what it would run on.
@@ -525,7 +630,7 @@ public enum BillingRecency {
         for turn in queuedTurns {
             let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
             // Saved requests take acceptance numbers in file order before any new send (#112); none are written back.
-            pendingRequests[turn.id] = (accepted(turn.request), turn.id)
+            pendingRequests[turn.id] = .init(request: accepted(turn.request), turnID: turn.id)
             entryEpochs[turn.id] = stopEpoch
             scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope))
         }
@@ -563,35 +668,6 @@ public enum BillingRecency {
         return blocker
     }
 
-    /// The answer's check failed or found the thread needs approval: the question opens again and the answer comes back in
-    /// the quote with `reason` (#112), never kept where nothing shows it.
-    private func reopenQuestion(_ live: LiveRun, id: String, reason: String) {
-        resumingRuns.removeValue(forKey: id)
-        guard scheduler.running.contains(where: { $0.id == id }) else { return }
-        scheduler.pause(id: id)
-        handBackAnswer(live, reason: reason)
-        live.pendingQuestion = live.answeredQuestion
-        live.answeredQuestion = nil
-        pausedRuns[id] = live
-    }
-
-    /// Stop or cancellation during an answer's check (#112): the question ends with its turn, and the answer and any steers
-    /// come back in the quote. Returns what starts in its place.
-    private func endAnswering(_ live: LiveRun, id: String) -> [AgentChatScheduler.Entry] {
-        resumingRuns.removeValue(forKey: id)
-        handBackAnswer(live, reason: Self.stoppedBeforeSentReason)
-        handBackSteers(live)
-        live.answeredQuestion = nil
-        lastTerminalStatus = .stopped
-        // The owner transition ends before the save notifies (#112).
-        let next = releaseSlot(id)
-        if var current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }), current.state == .running {
-            current.state = .stopped
-            _ = try? save(current)
-        }
-        return next
-    }
-
     /// Frees an entry's slot. Its followers start only while nothing holds the queue.
     private func releaseSlot(_ id: String) -> [AgentChatScheduler.Entry] {
         if approvalNeeded == nil && !awaitingResume { return scheduler.stop(id: id) }
@@ -599,69 +675,27 @@ public enum BillingRecency {
         return []
     }
 
-    /// An answer handed back is keyed by its question, carries that question, and keeps the asking turn's aim, whatever clip
-    /// was open when it was given (#112).
-    private func handBackAnswer(_ live: LiveRun, reason: String, question: Question? = nil) {
-        if let answer = live.pendingAnswer {
-            refuseAnswer(answer, as: answerIdentity(live, question: question ?? live.answeredQuestion ?? live.pendingQuestion), reason: reason)
-        }
-        live.pendingAnswer = nil
-    }
-
-    /// Whose answer `live`'s current question takes (#112): keyed by the turn and the question's ordinal, with the asking
-    /// turn's aim.
-    private func answerIdentity(_ live: LiveRun, question: Question?) -> AnswerIdentity {
-        AnswerIdentity(turnID: live.run.turn.id, key: Self.answerKey(live.run.turn.id, ordinal: live.questionOrdinal),
-                       question: question?.text ?? "", aim: Self.handBackAim(live, own: nil))
-    }
-
-    private func refuseAnswer(_ answer: AgentTurn.Request, as identity: AnswerIdentity, reason: String) {
-        var answer = answer
-        answer.aim = identity.aim
-        refuse(answer, reason: reason, key: identity.key, questionTurnID: identity.turnID,
-               question: identity.question.isEmpty ? nil : identity.question)
-    }
-
-    /// The aim a steer or an answer handed back from `live` keeps (#112): its own, otherwise the steered or asking turn's,
-    /// so Edit sends it to the same clip whatever is open then.
+    /// The aim a steer handed back from `live` keeps (#112): its own, otherwise the steered turn's, so Edit sends it to the
+    /// same clip whatever is open then.
     private static func handBackAim(_ live: LiveRun, own: AgentAim?) -> AgentAim? {
         own ?? live.run.turn.request.aim ?? live.run.scope.clipID.map { AgentAim.clip($0) }
     }
 
     private func refuseSteer(_ item: AgentTurn.Request, from live: LiveRun, reason: String) {
-        // The admitted answer that hasn't gone out yet comes back as the answer it is (#112).
-        if let inFlight = live.inFlightAnswer, inFlight.acceptance == item.acceptance {
-            live.inFlightAnswer = nil
-            refuseAnswer(item, as: inFlight.identity, reason: reason)
-            return
-        }
         var item = item
         item.aim = Self.handBackAim(live, own: item.aim)
         refuse(item, reason: reason)
     }
 
-    private func handBackSteers(_ live: LiveRun) {
-        for item in live.undispatched + live.pendingSteering { refuseSteer(item, from: live, reason: Self.stoppedBeforeSentReason) }
-        live.undispatched.removeAll()
-        live.pendingSteering.removeAll()
-    }
-
     /// A local server with no model selected (#139); the composer never offers Send then, and this is its backstop.
     public static let needsModelReason = "Choose a model for this local server in Settings › AI."
     public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
-    /// A steer or answer a stop caught before it went out comes back with this (#112).
+    /// A request or steer a stop (or its caller's cancellation) caught before it went out comes back with this (#112).
     public static let stoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again."
-    /// An answer to a question that is no longer open (#112).
-    public static let questionClosedReason = "This question is no longer open, so nothing was sent."
-    /// A request or answer whose connector check failed comes back with this in the quote (#112).
+    /// A request whose connector check failed comes back with this in the quote (#112).
     public static let checkFailedReason = "The agent couldn't take this, so nothing was sent. Send it again."
-    /// An answer sent while the thread needs spending approval comes back with this (#112).
-    public static let answerAfterApprovalReason = "Answer the key approval first, then send this again."
-    public static let markCutReason = "The marked frame was cut. Mark it again."
-    public static let staleBuildReason = "The project kept changing while this request was prepared, so nothing was sent. Try again."
-
-    /// A request the project kept changing under, even after the last allowed rebuild: it is refused, never sent stale (#112).
-    struct StaleBuild: Error { let carriesMarks: Bool }
+    /// A steer its turn left when it ended with a question (#114 I6): the question comes first.
+    public static let askedFirstReason = "Not sent: the agent asked a question first. Answer it, or send this again."
     public static let staleResumeReason = "This request is no longer in the chat history, so it can't resume. Send it again to start over."
 
     /// Rows history retention must keep whole: a resume's row from the moment Resume is accepted until its run ends,
@@ -672,28 +706,21 @@ public enum BillingRecency {
 
     /// A request refused after `send` returned, as when its preflight can't save it while it waits. The app quotes it
     /// with its reason and its own Edit and Dismiss; it never shares a status with other turns, and no request is both
-    /// refused here and kept as a saved row. `key` names the request for as long as the app shows it (an answer by its
-    /// question, so a newer answer replaces it), and `sequence` is the order the chat accepted it in. For an answer,
-    /// `questionTurnID` and `question` name the question it answered, so the app can send it again as a request that
-    /// carries the question once the question has ended (#112).
+    /// refused here and kept as a saved row. `key` names the request for as long as the app shows it, and `sequence` is
+    /// the order the chat accepted it in (#112).
     public struct RefusedRequest: Equatable, Sendable {
         public let request: AgentTurn.Request
         public let reason: String
         public let key: String
         public let sequence: UInt64
-        public let questionTurnID: String?
-        public let question: String?
         /// The saved queued row this request came from, if any, so a reload that brings that row back can keep one copy.
         public let sourceTurnID: String?
 
-        public init(request: AgentTurn.Request, reason: String, key: String, sequence: UInt64, questionTurnID: String? = nil,
-                    question: String? = nil, sourceTurnID: String? = nil) {
+        public init(request: AgentTurn.Request, reason: String, key: String, sequence: UInt64, sourceTurnID: String? = nil) {
             self.request = request
             self.reason = reason
             self.key = key
             self.sequence = sequence
-            self.questionTurnID = questionTurnID
-            self.question = question
             self.sourceTurnID = sourceTurnID
         }
     }
@@ -714,20 +741,16 @@ public enum BillingRecency {
         return request
     }
 
-    /// The key the app shows an unsent answer to `turnID`'s question under.
-    public static func answerKey(_ turnID: String, ordinal: Int) -> String { "answer-\(turnID)-\(ordinal)" }
-
     /// The requests refused since the last call, in the order the chat accepted them.
     public func takeRefusedRequests() -> [RefusedRequest] {
         defer { refusedRequests.removeAll() }
         return refusedRequests.enumerated().sorted { ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset) }.map(\.element)
     }
 
-    private func refuse(_ request: AgentTurn.Request, reason: String, key: String? = nil, questionTurnID: String? = nil,
-                        question: String? = nil, sourceTurnID: String? = nil) {
+    private func refuse(_ request: AgentTurn.Request, reason: String, sourceTurnID: String? = nil) {
         let sequence = request.acceptance ?? nextSequence()
-        refusedRequests.append(.init(request: request, reason: reason, key: key ?? "request-\(sequence)", sequence: sequence,
-                                     questionTurnID: questionTurnID, question: question, sourceTurnID: sourceTurnID))
+        refusedRequests.append(.init(request: request, reason: reason, key: "request-\(sequence)", sequence: sequence,
+                                     sourceTurnID: sourceTurnID))
     }
 
     /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
@@ -741,22 +764,25 @@ public enum BillingRecency {
         let later = scheduler.queued.drop { $0.id != requestID }.dropFirst()
         let before = later.lazy.compactMap { self.pendingRequests[$0.id]?.turnID }.first
         guard (try? save(queuedTurn, queuedBefore: before)) != nil else { return false }
-        pendingRequests[requestID] = (pending.request, turnID)
+        pendingRequests[requestID]?.turnID = turnID
         return true
     }
 
-    /// The gate's one settle (#112), for an entry the gate refused before it was admitted. An answer ends its question and
-    /// comes back in the quote. A resume (Continue or an approval resume) leaves its turn stopped. A request Stop caught goes
-    /// back to the held queue at its arrival place, saved behind Run on, or into the quote with the stopped-before-sent
-    /// reason when the chat can't hold it; one Run on released after that Stop starts again at once instead. A request its
-    /// caller cancelled is dropped with its saved row. Returns what starts in its place.
+    /// The gate's one settle (#112), for an entry the gate refused before it was admitted. A resume (Continue or an approval
+    /// resume) leaves its turn stopped. A request Stop caught goes back to the held queue at its arrival place, saved behind
+    /// Run on (an answer keeps its question), or into the quote with the stopped-before-sent reason when the chat can't hold
+    /// it; one Run on released after that Stop starts again at once instead. A request its caller cancelled touches nothing
+    /// else and sets no hold: it leaves with its saved row and comes back in the quote (#114 A6). Returns what starts in its
+    /// place.
     private func settleGated(_ id: String, byStop: Bool) -> [AgentChatScheduler.Entry] {
-        if let answering = resumingRuns[id], answering.answeredQuestion != nil { return endAnswering(answering, id: id) }
         if resumingRuns.removeValue(forKey: id) != nil { return releaseSlot(id) }
         guard pendingRequests[id] != nil else { return releaseSlot(id) }
         guard byStop else {
             let next = releaseSlot(id)
-            if let pending = pendingRequests.removeValue(forKey: id), let turnID = pending.turnID { removePersistedQueuedTurn(turnID) }
+            if let pending = pendingRequests.removeValue(forKey: id) {
+                if let turnID = pending.turnID { removePersistedQueuedTurn(turnID) }
+                refuse(pending.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: pending.turnID)
+            }
             return next
         }
         let released = entryEpochs[id] == stopEpoch
@@ -780,7 +806,7 @@ public enum BillingRecency {
     }
 
     private func dropHeldResumes() {
-        for entry in scheduler.queued where entry.isResume && resumingRuns[entry.id]?.answeredQuestion == nil {
+        for entry in scheduler.queued where entry.isResume {
             guard scheduler.removeQueuedResume(id: entry.id) else { continue }
             resumingRuns.removeValue(forKey: entry.id)
         }
@@ -804,7 +830,7 @@ public enum BillingRecency {
     /// Every state a request the session owns can be in once it has started (#112): the one list the reload owner and its
     /// table test walk. A state added here needs its own case in `liveTurnIDs(in:)`, so it can't be missed there.
     public enum StartedState: CaseIterable, Sendable {
-        case checking, promoted, running, resuming, paused, approvalStopped, resumable
+        case checking, promoted, running, resuming, approvalStopped, resumable
     }
 
     /// The turn IDs of the requests the session owns in `state`, read from the session's own state.
@@ -816,7 +842,6 @@ public enum BillingRecency {
             return Set(scheduler.running.filter { !isEntryRunning($0.id) }.compactMap { turnID($0.id) })
         case .running: return Set(activeRuns.values.map(\.run.turn.id))
         case .resuming: return Set(resumingRuns.values.map(\.run.turn.id))
-        case .paused: return Set(pausedRuns.values.map(\.run.turn.id))
         case .approvalStopped: return Set(approvalStoppedRuns.map(\.run.turn.id))
         case .resumable: return Set([resumableRun?.run.turn.id].compactMap { $0 })
         }
@@ -832,8 +857,8 @@ public enum BillingRecency {
     /// Invariant: after a reload, every request the session still owns (`liveTurnIDs`, every started state) keeps its live
     /// row exactly once; the not-started queue is in the file's order; and no request is sent twice.
     ///
-    /// The live rows are recorded again into the reloaded file, which gets the chat thread back if it had none, so a live
-    /// question stays answerable; a live row the file can't take ends its owner instead of leaving it without a row. Queued
+    /// The live rows are recorded again into the reloaded file, which gets the chat thread back if it had none; a live row
+    /// the file can't take ends its owner instead of leaving it without a row. Queued
     /// requests haven't started, so they aren't live: the queue is rebuilt from the file's queued rows in file order,
     /// reusing a waiting request's own payload when its row matches, then any request that was waiting unheld and that the
     /// file doesn't have, in its current order (a held set is replaced by the file's). Restored rows take acceptance
@@ -879,7 +904,8 @@ public enum BillingRecency {
         var fileRows: Set<String> = []
         for turn in (project.agentThread?.turns ?? []) where turn.state == .queued && !liveIDs.contains(turn.id) {
             let requestID = waiting.removeValue(forKey: turn.id) ?? turn.id
-            pendingRequests[requestID] = (pendingRequests[requestID]?.request ?? turn.request, turn.id)
+            // A reopened row is an ordinary request: what only the session knew about it (an answer, a steer's row) goes.
+            pendingRequests[requestID] = .init(request: pendingRequests[requestID]?.request ?? turn.request, turnID: turn.id)
             order.append(requestID)
             fileRows.insert(turn.id)
         }
@@ -891,7 +917,7 @@ public enum BillingRecency {
         for requestID in current where !order.contains(requestID) {
             guard let pending = pendingRequests[requestID] else { continue }
             if held { pendingRequests.removeValue(forKey: requestID); continue }
-            pendingRequests[requestID] = (pending.request, nil)
+            pendingRequests[requestID]?.turnID = nil
             order.append(requestID)
         }
         for requestID in order {
@@ -920,11 +946,16 @@ public enum BillingRecency {
         stop(turnID: turnID)
     }
 
-    /// Returns the reason when the request is refused inline and nothing was queued or sent. `startsNewTurn` (an edit sent
-    /// from Notes) never answers a waiting question: it is its own request, like a skill. `onAccepted` runs once the
+    /// Returns the reason when the request is refused inline and nothing was queued or sent. `onAccepted` runs once the
     /// request is admitted, queued or started.
+    ///
+    /// An answer is an ordinary request that carries its question (#114 round 8): `answering` is a question card's own turn,
+    /// and the card's answer answers it while it is open. Without a card, a request answers only when its scope overlaps
+    /// exactly one open question and nothing waits on that question's scope. A skill, a style kit or a new turn
+    /// (`startsNewTurn`, an edit sent from Notes) never answers: it is its own request.
     @discardableResult
-    public func send(_ request: AgentTurn.Request, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async -> String? {
+    public func send(_ request: AgentTurn.Request, startsNewTurn: Bool = false, answering card: TurnKey? = nil,
+                     onAccepted: () -> Void = {}) async -> String? {
         // A cancelled caller never enqueues. Cancellation can arrive from another thread at any moment, even without
         // a suspension, so this is checked again right before admitting the request and once more after launch.
         guard !Task.isCancelled else { return nil }
@@ -932,17 +963,15 @@ public enum BillingRecency {
         var stamped = accepted(request)
         stamped.aim = stamped.aim ?? .clip(openClipID)
         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
-
-        if !startsNewTurn, stamped.skill == nil, stamped.styleKit == nil, let paused = matchingPausedQuestion(for: scope) {
-            return await answer(turnID: paused.run.turn.id, answer: stamped, onAccepted: onAccepted)
-        }
+        // Bound now, while the creator sees the question (#114 XM4); whether it still carries it is decided as it goes out.
+        let answers = startsNewTurn || stamped.skill != nil || stamped.styleKit != nil ? nil : question(answeredBy: scope, card: card)
 
         // Cancellation can arrive from another thread while the scope resolves: check again before admitting it.
         guard !Task.isCancelled else { return nil }
         // The idle → busy edge reads the provider; a send while the queue is held is saved without it (#112).
         if approvalNeeded == nil && !awaitingResume, let refusal = admitBinding() { return refusal }
         let requestID = allocateRequestID()
-        pendingRequests[requestID] = (stamped, nil)
+        pendingRequests[requestID] = .init(request: stamped, turnID: nil, answers: answers)
         entryEpochs[requestID] = stopEpoch
         let entry = AgentChatScheduler.Entry(id: requestID, scope: scope)
         let started: [AgentChatScheduler.Entry]
@@ -968,8 +997,15 @@ public enum BillingRecency {
             await waitForEntry(requestID: requestID, scope: scope)
         } else if Task.isCancelled {
             // A parallel or queued submission gets the first one's cancellation handling. Its launched task can't
-            // run before this main-actor code returns, so it stops before anything is sent.
-            if !removeQueued(id: requestID) { stopEntry(id: requestID) }
+            // run before this main-actor code returns, so it stops before anything is sent. The caller's cancellation
+            // touches only its own request: one still queued leaves with its saved row and comes back in the quote (#114 A6).
+            let cancelled = pendingRequests[requestID]
+            if removeQueued(id: requestID) {
+                if let cancelled { refuse(cancelled.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: cancelled.turnID) }
+                refreshStatusAndNotify()
+            } else {
+                stopEntry(id: requestID)
+            }
         }
         return nil
     }
@@ -979,37 +1015,25 @@ public enum BillingRecency {
         id.isLocalServer && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// `send` with the whole refusal (#112): when the chat took the request as the answer to an open question, a returned
-    /// refusal names that question, so the app keeps it an answer.
-    public func submit(_ request: AgentTurn.Request, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async -> Refusal? {
-        guard !Task.isCancelled else { return nil }
-        var probe = request
-        probe.aim = probe.aim ?? .clip(openClipID)
-        let scope = AgentChatScope.resolve(request: probe, in: project, defaultClipID: openClipID)
-        if !startsNewTurn, probe.skill == nil, probe.styleKit == nil, let paused = matchingPausedQuestion(for: scope) {
-            var stamped = accepted(request)
-            stamped.aim = probe.aim
-            return await submitAnswer(turnID: paused.run.turn.id, answer: stamped, onAccepted: onAccepted)
-        }
-        return await send(request, startsNewTurn: startsNewTurn, onAccepted: onAccepted).map { Refusal(reason: $0, answer: nil) }
+    /// The open question a request accepted now answers (#114 XM4, #112): the card's own while it is open; without a card,
+    /// the one open question the request's scope overlaps, when it is the only one and nothing waits on its scope.
+    private func question(answeredBy scope: AgentChatScope, card: TurnKey?) -> AskedQuestion? {
+        let open = openQuestions
+        if let card { return open.first { $0.turn == card }.map { AskedQuestion(turn: $0.turn, question: $0.question) } }
+        let overlapping = open.filter { $0.scope.overlaps(scope) }
+        guard overlapping.count == 1, let only = overlapping.first, !hasWaitingRequests(in: only.scope) else { return nil }
+        return AskedQuestion(turn: only.turn, question: only.question)
+    }
+
+    /// `send` with the whole refusal (#112).
+    public func submit(_ request: AgentTurn.Request, startsNewTurn: Bool = false, answering card: TurnKey? = nil,
+                       onAccepted: () -> Void = {}) async -> Refusal? {
+        await send(request, startsNewTurn: startsNewTurn, answering: card, onAccepted: onAccepted).map { Refusal(reason: $0) }
     }
 
     /// `steer` with the whole refusal (#112); a steer with no running turn to steer is sent, possibly as an answer.
     public func submitSteer(_ request: AgentTurn.Request, onAccepted: () -> Void = {}) async -> Refusal? {
-        guard !Task.isCancelled else { return nil }
-        var stamped = request
-        if stamped.aim == nil, let open = openClipID { stamped.aim = .clip(open) }
-        if steeringTarget(for: AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)) != nil {
-            return await steer(request, onAccepted: onAccepted).map { Refusal(reason: $0, answer: nil) }
-        }
-        return await submit(request, onAccepted: onAccepted)
-    }
-
-    /// `answer` with the whole refusal (#112): it names the question while that question is open.
-    public func submitAnswer(turnID: String, answer: AgentTurn.Request, onAccepted: () -> Void = {}) async -> Refusal? {
-        let identity = pausedRuns.values.first(where: { $0.run.turn.id == turnID && $0.pendingQuestion != nil })
-            .map { answerIdentity($0, question: $0.pendingQuestion) }
-        return await self.answer(turnID: turnID, answer: answer, onAccepted: onAccepted).map { Refusal(reason: $0, answer: identity) }
+        await steer(request, onAccepted: onAccepted).map { Refusal(reason: $0) }
     }
 
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
@@ -1021,18 +1045,19 @@ public enum BillingRecency {
         if stamped.aim == nil, let open = openClipID { stamped.aim = .clip(open) }
         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
         if let target = steeringTarget(for: scope) {
-            target.pendingSteering.append(accepted(request))
+            // The steer's aimed row is recorded now, while the creator can still act on it (#114 V3).
+            target.pendingSteering.append(.init(request: accepted(request), row: Self.aimedChange(request.aim, in: project)))
             onAccepted()
             return nil
         }
         return await send(request, onAccepted: onAccepted)
     }
 
-    /// Whether a request that is running, checking or waiting on a question could still publish over this change's clips: the
-    /// change card acts on any other change while other clips' turns run (#110 under #112).
+    /// Whether a request that is running or checking could still publish over this change's clips: the change card acts on
+    /// any other change while other clips' turns run (#110 under #112).
     public func mayPublishOver(turnID: String, changeID: String) -> Bool {
         let scope = AgentChatScope.resolve(request: .init(text: "", aim: .change(turnID, change: changeID)), in: project)
-        return (scheduler.running + scheduler.paused).contains { $0.scope.overlaps(scope) }
+        return scheduler.running.contains { $0.scope.overlaps(scope) }
     }
 
     @discardableResult
@@ -1091,13 +1116,13 @@ public enum BillingRecency {
         return nil
     }
 
-    /// The composer's Stop (#112): one press reaches idle. Running and checking requests stop, open questions end, and
-    /// queued requests stay saved behind the queue header's Run on, so nothing more goes to the agent. A Stop with nothing
-    /// busy does nothing.
+    /// The composer's Stop (#112): one press reaches idle. Running and checking requests stop, and queued requests stay
+    /// saved behind the queue header's Run on, so nothing more goes to the agent. A question ended its turn, so Stop leaves
+    /// it open (#114). A Stop with nothing busy does nothing.
     ///
     /// Every owner transition happens in one step before anything notifies: the stop epoch moves on (so the gate refuses
     /// everything authorized before it, wherever it is between owners), the queue's hold is set, every run is marked
-    /// stopping and every check is caught. Then the stopped questions' rows are saved, and the chat notifies once.
+    /// stopping and every check is caught. Then the chat notifies once.
     public func stop() {
         guard isBusy else { return }
         stopEpoch &+= 1
@@ -1118,8 +1143,6 @@ public enum BillingRecency {
             live.harnessTask?.cancel()
             live.task?.cancel()
         }
-        let ended = pausedRuns.values.sorted(by: { $0.run.requestID < $1.run.requestID }).compactMap(endPaused)
-        for row in ended { _ = try? save(row) }
         clearApprovalIfIdle()
         refreshStatusAndNotify()
         finishIdleIfNeeded()
@@ -1138,7 +1161,6 @@ public enum BillingRecency {
             live.harnessTask?.cancel()
             live.task?.cancel()
         }
-        pausedRuns.removeAll()
         resumingRuns.removeAll()
         resumableRun = nil
         approvalStoppedRuns.removeAll()
@@ -1160,72 +1182,7 @@ public enum BillingRecency {
             live.harnessTask?.cancel()
             live.task?.cancel()
             refreshStatusAndNotify()
-            return
         }
-        if let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID }) { stopPaused(paused) }
-    }
-
-    /// Ends a turn paused on its question: it stops, keeps its transcript, and frees its slot for the next request.
-    private func stopPaused(_ paused: LiveRun) {
-        let row = endPaused(paused)
-        clearApprovalIfIdle()
-        let started = scheduler.schedule()
-        if let row { _ = try? save(row) }
-        // Each follower passes the gate at launch, so a Stop from the save above holds it.
-        launch(started)
-        refreshStatusAndNotify()
-        finishIdleIfNeeded()
-    }
-
-    /// A paused question's owner transition, with no save or notification (#112): the question ends, its answer and steers
-    /// come back in the quote, and its slot is freed. Returns the stopped row for the caller to save afterwards.
-    private func endPaused(_ paused: LiveRun) -> AgentTurn? {
-        pausedRuns.removeValue(forKey: paused.run.requestID)
-        let question = paused.pendingQuestion ?? paused.answeredQuestion
-        paused.pendingQuestion = nil
-        paused.answeredQuestion = nil
-        handBackAnswer(paused, reason: Self.stoppedBeforeSentReason, question: question)
-        handBackSteers(paused)
-        scheduler.stopWithoutScheduling(id: paused.run.requestID)
-        lastTerminalStatus = .stopped
-        guard var current = project.agentThread?.turns.first(where: { $0.id == paused.run.turn.id }), current.state == .running
-        else { return nil }
-        current.state = .stopped
-        return current
-    }
-
-    /// Answers an open question. Returns the reason when the answer is refused and nothing was sent; nil once it is accepted
-    /// and sent (#112). While the thread needs spending approval it is refused, so it comes back to the composer.
-    @discardableResult
-    /// `onAccepted` runs once the answer is taken, before its check can hand anything back (#112).
-    public func answer(turnID: String, answer: AgentTurn.Request, onAccepted: () -> Void = {}) async -> String? {
-        // A cancelled caller leaves the question open and sends nothing.
-        guard !Task.isCancelled else { return nil }
-        guard let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID && $0.pendingQuestion != nil }),
-              let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return Self.questionClosedReason }
-        paused.run.turn = current
-        // The thread needs spending approval: nothing is sent, and the answer comes back to the composer (#112).
-        if approvalNeeded != nil { return Self.answerAfterApprovalReason }
-        let shouldWait = !isRunning
-        pausedRuns.removeValue(forKey: paused.run.requestID)
-        paused.answeredQuestion = paused.pendingQuestion
-        paused.pendingQuestion = nil
-        paused.pendingAnswer = accepted(answer)
-        // The paused turn kept its slot, so the answer resumes at once and never queues. Its resume and check are
-        // registered before anyone hears of the acceptance, so a Stop from `onAccepted` finds and settles them (#112).
-        guard let resumed = scheduler.resume(id: paused.run.requestID) else { onAccepted(); return nil }
-        entryEpochs[resumed.id] = stopEpoch
-        resumingRuns[resumed.id] = paused
-        launch([resumed])
-        onAccepted()
-        refreshStatusAndNotify()
-        if shouldWait {
-            await waitForEntry(requestID: resumed.id, scope: resumed.scope)
-        } else if Task.isCancelled {
-            // As with a parallel send: its launched task can't run before this main-actor code returns.
-            stopEntry(id: resumed.id)
-        }
-        return nil
     }
 
     /// Answers the thread's spending approval (#112). Allow approves the thread for the agent the banner showed, resumes in
@@ -1272,12 +1229,9 @@ public enum BillingRecency {
         }
     }
 
-    public func resume(with answer: AgentTurn.Request? = nil) async {
-        if let paused = openQuestions.first {
-            guard let answer else { return }
-            await self.answer(turnID: paused.turnID, answer: answer)
-            return
-        }
+    /// Continue (#112): resumes the turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the
+    /// thread (#114 Z13). A question ended its turn, so there is nothing to continue after one.
+    public func resume() async {
         guard !isRunning, let live = resumableRun else { return }
         if approvalNeeded != nil {
             // Nothing starts while the thread needs spending approval: the banner stays and the turn stays resumable.
@@ -1300,14 +1254,9 @@ public enum BillingRecency {
             finishIdleIfNeeded()
             return
         }
-        if case .question = status, answer == nil {
-            finishIdleIfNeeded()
-            return
-        }
         resumableRun = nil
         approvalStoppedRuns.removeAll { $0 === live }
         live.run.turn = current
-        if let answer { live.pendingSteering.append(answer) }
         await resume(live: live)
     }
 
@@ -1380,13 +1329,6 @@ public enum BillingRecency {
         if started.contains(where: { $0.id == entry.id }) {
             await waitForEntry(requestID: entry.id, scope: entry.scope)
         }
-    }
-
-    private func matchingPausedQuestion(for scope: AgentChatScope) -> LiveRun? {
-        for entry in scheduler.paused {
-            if let paused = pausedRuns[entry.id], paused.pendingQuestion != nil, paused.run.scope == scope { return paused }
-        }
-        return nil
     }
 
     private func steeringTarget(for scope: AgentChatScope) -> LiveRun? {
@@ -1484,10 +1426,7 @@ public enum BillingRecency {
                 // The thread needs spending approval: nothing new starts until Allow (#112).
                 awaitApproval(approval)
                 shown = nil
-                if let answering = resumingRuns[entry.id], answering.answeredQuestion != nil {
-                    // An answer goes back to its open question, in the slot it kept, and the answer comes back.
-                    reopenQuestion(answering, id: entry.id, reason: Self.answerAfterApprovalReason)
-                } else if let resuming = resumingRuns.removeValue(forKey: entry.id) {
+                if let resuming = resumingRuns.removeValue(forKey: entry.id) {
                     // A Resume stays stopped and resumable, as main does, and Allow resumes it.
                     scheduler.stopWithoutScheduling(id: entry.id)
                     approvalStoppedRuns.append(resuming)
@@ -1503,9 +1442,6 @@ public enum BillingRecency {
                 }
                 clearApprovalIfIdle()
                 nextEntries = scheduler.schedule()
-            } else if let answering = resumingRuns[entry.id], answering.answeredQuestion != nil {
-                // The answer's check failed: the turn goes back to its open question and the answer comes back.
-                reopenQuestion(answering, id: entry.id, reason: Self.checkFailedReason)
             } else {
                 if approvalNeeded == nil && !awaitingResume {
                     nextEntries = scheduler.stop(id: entry.id)
@@ -1572,13 +1508,9 @@ public enum BillingRecency {
                     scheduler.stopWithoutScheduling(id: entry.id)
                     nextEntries = []
                 }
-                // An answer keeps its question's key and text (#112); a Continue hands back the request it resumed.
-                if resuming.pendingAnswer != nil {
-                    handBackAnswer(resuming, reason: Self.chatFullReason)
-                } else {
-                    refuse(resuming.run.turn.request, reason: Self.chatFullReason)
-                }
-                for steer in resuming.pendingSteering { refuseSteer(steer, from: resuming, reason: Self.chatFullReason) }
+                // A Continue hands back the request it resumed, and the steers it caught.
+                refuse(resuming.run.turn.request, reason: Self.chatFullReason)
+                for steer in resuming.pendingSteering { refuseSteer(steer.request, from: resuming, reason: Self.chatFullReason) }
                 resuming.pendingSteering.removeAll()
                 refreshStatusAndNotify()
                 if !nextEntries.isEmpty {
@@ -1590,21 +1522,20 @@ public enum BillingRecency {
             }
             resuming.stopping = false
             resuming.run.turn = saved
-            // The answer goes out first, ahead of anything steered in meanwhile, and stays an answer until it does (#112).
-            if let answer = resuming.pendingAnswer {
-                resuming.inFlightAnswer = (answer.acceptance, answerIdentity(resuming, question: resuming.answeredQuestion))
-                resuming.pendingSteering.insert(answer, at: 0)
-            }
-            resuming.pendingAnswer = nil
-            resuming.answeredQuestion = nil
             live = resuming
         } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
             let turnID = pending.turnID ?? allocateTurnID()
             let createdAt = pending.turnID.flatMap { id in project.agentThread?.turns.first(where: { $0.id == id })?.createdAt } ?? now()
             // A queued request re-checks its mark when it goes out, not when it was queued (ADR-R48).
-            let request = outgoing(pending.request)
+            let checked = outgoing(pending.request)
+            let request = checked.request
             let turn = AgentTurn(id: turnID, createdAt: createdAt, request: request,
                                  connector: connector.id.rawValue, model: model)
+            // An answer carries its question only while the question is open, read from the project before the running row
+            // is saved, and never closed by the answer's own row (#114 round 8, XM4).
+            let question = pending.answers.flatMap { asked in
+                openQuestions(ignoring: turnID).contains { $0.turn == asked.turn } ? asked.question.text : nil
+            }
             // The running row is recorded without notifying; the chat hears of it once the run is its owner (#112).
             if !admit(turn) {
                 // The chat can't save the running row: refuse the request into the quote before anything is sent, even
@@ -1618,9 +1549,15 @@ public enum BillingRecency {
                 finishIdleIfNeeded()
                 return
             }
-            let run = Run(requestID: entry.id, scope: entry.scope, turn: turn,
+            var run = Run(requestID: entry.id, scope: entry.scope, turn: turn,
                           range: AgentAimBounds.resolveRange(request.aim, project: project))
+            run.question = question
+            // A steer that waited keeps the row it took when it was accepted (#114 V3).
+            run.aimedChange = pending.steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
+            run.ownAim = pending.request.aim?.kind == .mark ? request.aim : nil
             live = LiveRun(run: run, startedAt: now())
+            // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
+            if let cut = checked.cut { live.provisional.append { [weak self] in self?.onMarkCut?(cut) } }
             live.task = runningTask
             live.unsentRequest = pending.request
             live.unsentSourceTurnID = pending.turnID
@@ -1656,7 +1593,8 @@ public enum BillingRecency {
         var usage: [LLMUsage?] = []
         lastRequestMetrics = nil
         var outcome: Status = .stopped
-        var pausedOnQuestion: Question? = nil
+        // The question the turn ended with (#114): its steers are quoted, never sent on.
+        var asked: Question? = nil
         var resumable = false
         var waitsForApproval = false
         var toolDiscoveryFailed = false
@@ -1697,26 +1635,15 @@ public enum BillingRecency {
             // The gate's fourth point (#112), asked after every save and notification above has returned, never from the
             // outcome chosen before them.
             let mayGoOn = passesGate(live.epoch, live: live)
-            var stoppedRow: AgentTurn?
-            if pausedOnQuestion != nil && !mayGoOn {
-                // Stop landed while the question was being saved: it never opens, and the turn ends stopped. Its row is
-                // saved after the owner transition below.
-                if var current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }), current.state == .running {
-                    current.state = .stopped
-                    stoppedRow = current
-                }
-                pausedOnQuestion = nil
+            // Notices about a request that never went out are dropped with it (#114 I4).
+            live.provisional.removeAll()
+            if asked != nil && !mayGoOn {
+                // Stop landed while the question was being saved: it never opens (#112), and its steers come back as stopped.
+                questions.removeValue(forKey: TurnKey(live.run.turn))
+                asked = nil
                 outcome = .stopped
             }
-            if let question = pausedOnQuestion {
-                live.questionOrdinal += 1
-                live.pendingQuestion = question
-                pausedRuns[live.run.requestID] = live
-                lastTerminalStatus = .question(question)
-                // It keeps its slot while the question is open, so nothing else starts here.
-                scheduler.pause(id: live.run.requestID)
-                refreshStatusAndNotify()
-            } else {
+            do {
                 if resumable && !saveFailed {
                     // Allow never revives a turn stopped after the authorizing action; Continue stays the creator's.
                     if waitsForApproval && mayGoOn { approvalStoppedRuns.append(live) }
@@ -1728,7 +1655,11 @@ public enum BillingRecency {
                 // The finishing run leaves the scheduler before any steer's save can notify (#112).
                 scheduler.stopWithoutScheduling(id: live.run.requestID)
                 var droppedSteering: [AgentTurn.Request] = []
-                if outcome == .stopped || !mayGoOn {
+                if asked != nil {
+                    // A turn that ends with a question sends none of its steers on: the question comes first (#114 I6).
+                    // Requests the creator queued stay and go out in order.
+                    for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.askedFirstReason) }
+                } else if outcome == .stopped || !mayGoOn {
                     // A stop hands back every steer and answer it caught before they went out, in the quote (#112), even
                     // when it landed after the turn finished: nothing goes to the agent after Stop. A fresh request stopped
                     // before it ever reached the connector comes back too: its row ends stopped and empty.
@@ -1737,26 +1668,22 @@ public enum BillingRecency {
                     }
                     live.unsentRequest = nil
                     live.unsentSourceTurnID = nil
-                    for req in undelivered { refuseSteer(req, from: live, reason: Self.stoppedBeforeSentReason) }
+                    for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.stoppedBeforeSentReason) }
                 } else {
                     var place = 0
-                    for (index, req) in undelivered.enumerated() {
-                        if let inFlight = live.inFlightAnswer, inFlight.acceptance == req.acceptance {
-                            live.inFlightAnswer = nil
-                            refuseAnswer(req, as: inFlight.identity, reason: Self.checkFailedReason)
-                            continue
-                        }
+                    for (index, steer) in undelivered.enumerated() {
                         // The gate before each steer: a Stop from the previous steer's save sends the rest to the quote, and
                         // the steers already saved stay held rows behind Run on.
                         guard passesGate(live.epoch, live: live) else {
-                            for rest in undelivered[index...] { refuseSteer(rest, from: live, reason: Self.stoppedBeforeSentReason) }
+                            for rest in undelivered[index...] { refuseSteer(rest.request, from: live, reason: Self.stoppedBeforeSentReason) }
                             break
                         }
-                        var stamped = req
+                        var stamped = steer.request
                         stamped.aim = stamped.aim ?? live.run.turn.request.aim ?? .clip(openClipID)
                         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
                         let reqID = allocateRequestID()
-                        pendingRequests[reqID] = (stamped, nil)
+                        // It keeps the row it aimed at when it was accepted (#114 V3), for as long as the session holds it.
+                        pendingRequests[reqID] = .init(request: stamped, turnID: nil, steer: steer)
                         // A steer turned into a request inherits its run's epoch.
                         entryEpochs[reqID] = live.epoch
                         scheduler.insertQueuedWithoutScheduling(.init(id: reqID, scope: scope), at: place)
@@ -1766,7 +1693,7 @@ public enum BillingRecency {
                             _ = scheduler.removeQueuedWithoutScheduling(id: reqID)
                             pendingRequests.removeValue(forKey: reqID)
                             entryEpochs.removeValue(forKey: reqID)
-                            droppedSteering.append(req)
+                            droppedSteering.append(steer.request)
                         }
                     }
                 }
@@ -1774,7 +1701,6 @@ public enum BillingRecency {
                 for req in droppedSteering { refuseSteer(req, from: live, reason: Self.chatFullReason) }
                 // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                 lastTerminalStatus = waitsForApproval ? .stopped : outcome
-                if let stoppedRow { _ = try? save(stoppedRow) }
                 let nextEntries = scheduler.schedule()
                 // Notify terminal state before starting the next turn so sequential announcements fire cleanly. Each
                 // follower passes the gate at launch.
@@ -1798,9 +1724,10 @@ public enum BillingRecency {
             while index < stepBudget || live.run.feedback != nil && live.run.didMatchRetry {
                 if live.stopping || Task.isCancelled { break }
                 let checked: Status? = index > 0 ? heldBlocker(await preflight()) : nil
-                // Stop is checked again after the check's await: a turn the creator stopped meanwhile ends stopped and never
-                // waits for approval (#112).
-                if live.stopping || Task.isCancelled { break }
+                // Stop is checked again after the check's await, through the gate: a turn the creator stopped meanwhile ends
+                // stopped, nothing more goes out even when the check said ready or asked for a key, and it never waits for
+                // approval (#112, #114 Y5, I8).
+                if !passesGate(live.epoch, live: live) || Task.isCancelled { break }
                 if let blocker = checked {
                     if case .approvalRequired(let approval) = blocker {
                         // The thread needs spending approval: the turn stops at this step boundary, as main stops it, and
@@ -1818,12 +1745,21 @@ public enum BillingRecency {
                     defer { live.run = runCopy }
                     try retarget(&runCopy)
                 }
-                let drained = live.pendingSteering
-                let steers = drained.map(outgoing)
+                // The steers are taken before any of them is said to have lost its mark, so one accepted meanwhile waits for
+                // the next request (#114 H4). One accepted while the retarget was saved is in this batch, so the run takes
+                // its aim too, without saving again (#114 I7).
+                let taken = live.pendingSteering
                 live.pendingSteering.removeAll()
-                live.undispatched += drained
-                live.run.steering += steers
-                live.run.outgoingMarks += steers.compactMap(\.aim).filter { $0.kind == .mark }
+                live.undispatched += taken
+                do {
+                    var runCopy = live.run
+                    defer { live.run = runCopy }
+                    try retarget(&runCopy, from: taken, publish: false)
+                }
+                let steers = taken.map { outgoing($0.request) }
+                live.run.steering += steers.map(\.request)
+                live.run.outgoingMarks += steers.compactMap(\.request.aim).filter { $0.kind == .mark }
+                if let cut = steers.lazy.compactMap(\.cut).first { live.provisional.append { [weak self] in self?.onMarkCut?(cut) } }
                 let activeStepNum = index + 1
                 live.progress = live.run.turn.summary
                 live.step = activeStepNum
@@ -1835,9 +1771,29 @@ public enum BillingRecency {
                     let raw: RawCompletion
                     if harness { raw = try await completeHarness(live) }
                     else {
-                        var marked = await newMarkImages(live)
+                        var pictures = await newMarkPictures(live)
                         guard !live.stopping, !Task.isCancelled else { break }
-                        raw = try await complete(in: live) { try await self.checkedRequest(live, pictures: &marked) }
+                        // The picture notices are told with the step's first request, and by a retry only when what it
+                        // carries changed (#114 PM1, PW2).
+                        var told: PictureCounts?
+                        raw = try await complete(in: live) {
+                            // Everything awaited comes first: the project digest, then the pictures. The marks are checked
+                            // against the live project after that, and the request is built from that check with nothing
+                            // awaited in between; a picture whose mark was cut leaves its slot to the next mark (#114 K2, K3).
+                            let projectDigest = await self.digest(for: live.run)
+                            #if DEBUG
+                            await self.preparingRequest?()
+                            #endif
+                            repeat { await self.fillPictures(&pictures, in: live) }
+                            while self.recheckMarks(live, pictures: &pictures) && pictures.hasMore && !live.stopping && !Task.isCancelled
+                            let counts = self.notePictures(live, pictures, told: told)
+                            var request = self.makeRequest(live.run, digest: projectDigest)
+                            if !pictures.images.isEmpty { request.images = pictures.images.map(\.image) }
+                            // Only a picture that goes out counts as sent; the gate right before the connector decides that.
+                            self.markSent(live, pictures)
+                            told = counts
+                            return request
+                        }
                     }
                     usage.append(raw.usage)
                     guard !live.stopping, !Task.isCancelled else { break }
@@ -1881,9 +1837,13 @@ public enum BillingRecency {
                     defer { live.run = runCopy }
                     try retarget(&runCopy)
                 }
-                if let question = reply.question, !live.run.asked, mode != .claude {
-                    live.run.asked = true
-                    pausedOnQuestion = question
+                // A question ends its turn, finalized like a finished one: its check refreshed if stale and its refusal said.
+                // The saved summary holds the question, so the transcript and the next request's history have it (#114 V1,
+                // V10). The turn's slot frees, so the clip's next queued request starts.
+                if let question = reply.question, mode != .claude {
+                    guard await finalizeChecks(live, refreshOnly: true) else { break }
+                    live.run.turn.summary = AgentChatPrompt.questionSummary(say: reply.say, question: question.text)
+                    asked = question
                     outcome = .question(question)
                     try finish(live, status: outcome)
                     return
@@ -1900,27 +1860,7 @@ public enum BillingRecency {
                     continue
                 }
                 next = reply.next
-                // Prefer the explicitly checked clip, then this turn's own clip scope, then the open clip.
-                let liveIDs = Set(project.edits.clips.map(\.id))
-                let checkedClip = (live.run.checkedInput?.clipID).flatMap { liveIDs.contains($0) ? $0 : nil }
-                let scopedClip = live.run.scope.clipID.flatMap { liveIDs.contains($0) ? $0 : nil }
-                let openClip = [openClipID, project.edits.activeClipId].compactMap { $0 }.first { liveIDs.contains($0) }
-                if let clip = checkedClip ?? scopedClip ?? openClip ?? project.edits.clips.first?.id {
-                    let explicitTargets = live.run.checkedInput?.targets ?? []
-                    let names = explicitTargets + TimelineCheck.namedPlatforms(in: live.run.turn.request.text)
-                        .filter { !explicitTargets.contains($0) }
-                    let input = CheckInput(project: project, clipID: clip, targets: names, turnID: live.run.turn.id)
-                    if live.run.turn.check == nil || live.run.checkedInput != input {
-                        let result = try? await check?(project, clip, names)
-                        if live.stopping || Task.isCancelled { break }
-                        live.run.turn.check = Self.readCheck(result
-                            ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL))
-                    }
-                } else {
-                    live.run.turn.check = nil
-                }
-                if let mismatch { appendCheck("Claude said it added \(mismatch), but nothing changed there.", to: &live.run.turn) }
-                if let refusal = live.run.refusal { appendCheck("Couldn't make this change: \(refusal)", to: &live.run.turn) }
+                guard await finalizeChecks(live, mismatch: mismatch) else { break }
                 if let learn = reply.learn { recordLearning(learn, turn: live.run.turn) }
                 outcome = .finished
                 try finish(live, status: .finished)
@@ -1951,6 +1891,35 @@ public enum BillingRecency {
         }
     }
 
+    /// The end of a turn that finishes or asks a question (#114 V10): the check card is run again when the checked input
+    /// changed (or, for a finished turn, when there is none yet), then a claimed change that didn't happen and a refused
+    /// change are said on the turn. False when the turn was stopped meanwhile.
+    private func finalizeChecks(_ live: LiveRun, mismatch: String? = nil, refreshOnly: Bool = false) async -> Bool {
+        // The explicitly checked clip, unless a later step removed it; then this turn's own clip scope, then the open clip.
+        let liveIDs = Set(project.edits.clips.map(\.id))
+        let checkedClip = (live.run.checkedInput?.clipID).flatMap { liveIDs.contains($0) ? $0 : nil }
+        let scopedClip = live.run.scope.clipID.flatMap { liveIDs.contains($0) ? $0 : nil }
+        let openClip = [openClipID, project.edits.activeClipId].compactMap { $0 }.first { liveIDs.contains($0) }
+        if let clip = checkedClip ?? scopedClip ?? openClip ?? project.edits.clips.first?.id {
+            let explicitTargets = live.run.checkedInput?.targets ?? []
+            let names = explicitTargets + TimelineCheck.namedPlatforms(in: live.run.turn.request.text)
+                .filter { !explicitTargets.contains($0) }
+            let input = CheckInput(project: project, clipID: clip, targets: names, turnID: live.run.turn.id)
+            let stale = live.run.turn.check != nil && live.run.checkedInput != input
+            if stale || !refreshOnly && live.run.turn.check == nil {
+                let result = try? await check?(project, clip, names)
+                if live.stopping || Task.isCancelled { return false }
+                live.run.turn.check = Self.readCheck(result
+                    ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL))
+            }
+        } else if !refreshOnly {
+            live.run.turn.check = nil
+        }
+        if let mismatch { appendCheck("Claude said it added \(mismatch), but nothing changed there.", to: &live.run.turn) }
+        if let refusal = live.run.refusal { appendCheck("Couldn't make this change: \(refusal)", to: &live.run.turn) }
+        return true
+    }
+
     private enum HarnessFailure: Error { case toolDiscovery }
 
     private final class HarnessState {
@@ -1960,7 +1929,7 @@ public enum BillingRecency {
     }
 
     private func completeHarness(_ live: LiveRun) async throws -> RawCompletion {
-        let pictures = await newMarkImages(live)
+        let pictures = await newMarkPictures(live)
         let state = HarnessState(project: project)
         let projectID = project.id
         let tools = try HarnessTool.mcpDefinitions(shared: shared)
@@ -2006,13 +1975,20 @@ public enum BillingRecency {
         }
         guard !live.stopping else { throw LLMError.cancelled }
         let task = Task {
-            // Built inside the task that sends it, on the actor and with no suspension before it goes out: an edit queued
-            // while the tools host started, or ahead of this task, is in the project it is built from (#112).
+            // Everything awaited comes first: the tool host, then the pictures. The marks are checked against the live
+            // project after that, and the request and the tools' view of the run come from that check with nothing awaited
+            // in between (#114 K2, K3). It is built inside the task that sends it, so an edit queued while the tools host
+            // started, or ahead of this task, is in the project it is built from (#112).
+            #if DEBUG
+            await self.preparingRequest?()
+            #endif
             var current = pictures
-            self.recheckMarks(&live.run, pictures: &current)
+            repeat { await self.fillPictures(&current, in: live) }
+            while self.recheckMarks(live, pictures: &current) && current.hasMore && !live.stopping && !Task.isCancelled
+            self.notePictures(live, current, told: nil)
             let aim = self.aimContext(live.run)
             var request = LLMRequest(feature: .agentChat, system: self.prompt.harnessSystem,
-                instruction: self.prompt.harnessInstruction(turn: live.run.turn, thread: self.history(excluding: live.run.turn.id),
+                instruction: self.prompt.harnessInstruction(turn: self.outgoingTurn(live.run), thread: self.history(excluding: live.run.turn.id),
                                                             aim: aim, steering: live.run.steering.map(AgentChatPrompt.json),
                                                             reviewLevel: self.reviewLevel, claude: self.mode == .claude,
                                                             recordingNotes: self.notesBlock(live.run.turn.request, aim: aim),
@@ -2021,7 +1997,8 @@ public enum BillingRecency {
                 timeout: .seconds(120), tag: "agent-chat-session-v1")
             request.agentChatKeyApproved = self.keyApproved
             request.harnessConnection = host.connection
-            if !current.isEmpty { request.images = current.map(\.image) }
+            if !current.images.isEmpty { request.images = current.images.map(\.image) }
+            self.markSent(live, current)
             return try await self.sendWithThoughts(request, in: live)
         }
         live.harnessTask = task
@@ -2073,14 +2050,14 @@ public enum BillingRecency {
         // stop, whatever was awaited while the request was built (#112).
         // The gate's third point (#112).
         guard passesGate(live.epoch, live: live), !Task.isCancelled else { throw LLMError.cancelled }
+        // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
         live.undispatched.removeAll()
         live.unsentRequest = nil
-        live.inFlightAnswer = nil
+        tellProvisional(live)
         return try await connector.send(request, model: model)
     }
 
     private func failure(_ error: Error, turn: AgentTurn) -> Status {
-        if let stale = error as? StaleBuild { return .failed(stale.carriesMarks ? Self.markCutReason : Self.staleBuildReason) }
         let hasPendingChanges = turn.wasKept != true && turn.changes.contains { $0.state == .applied }
         return switch error as? LLMError {
         case .network where hasPendingChanges, .timeout where hasPendingChanges, .cliNetworkUnreachable where hasPendingChanges:
@@ -2155,8 +2132,12 @@ public enum BillingRecency {
         case .finished:
             live.run.turn.completedAt = now()
             live.run.turn.state = mode == .claude || live.run.turn.changes.isEmpty && live.run.turn.offers.isEmpty ? .kept : .pending
-        case .question:
-            live.run.turn.state = live.run.turn.changes.isEmpty ? .running : .pending
+        case .question(let question):
+            // A question ends its turn: it is finished, and its rows wait for review as usual (#114 round 8). The card is
+            // recorded before the save, so whoever the save tells sees the open question.
+            live.run.turn.completedAt = now()
+            live.run.turn.state = live.run.turn.changes.isEmpty && live.run.turn.offers.isEmpty ? .kept : .pending
+            questions[TurnKey(live.run.turn)] = question
         case .failed, .modelUnavailable:
             live.run.turn.state = live.run.turn.changes.isEmpty ? .failed : .partial
         default:
@@ -2272,12 +2253,18 @@ public enum BillingRecency {
     }
 
     func retarget(_ run: inout Run, publish: Bool = true) throws {
-        let pending = activeRuns[run.requestID]?.pendingSteering ?? run.pendingSteering
-        guard let steered = pending.reversed().compactMap(\.aim).first else { return }
-        let aim = sendable(steered)
+        try retarget(&run, from: activeRuns[run.requestID]?.pendingSteering ?? [], publish: publish)
+    }
+
+    /// Points the run at the newest aim among `steers`, and saves it when `publish` is set.
+    private func retarget(_ run: inout Run, from steers: [Steer], publish: Bool) throws {
+        guard let steered = steers.last(where: { $0.request.aim != nil }), let requested = steered.request.aim else { return }
+        let aim = sendable(requested)
         guard aim != run.turn.request.aim else { return }
         run.turn.request.aim = aim
         run.range = AgentAimBounds.resolveRange(aim, project: project)
+        // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
+        run.aimedChange = steered.row
         if publish { try save(run.turn) }
     }
 
@@ -2289,13 +2276,13 @@ public enum BillingRecency {
     }
 
     /// A queued message or steer re-checks its mark when it goes out, not when it was queued: a mark whose frame was cut
-    /// meanwhile goes as the clip aim, with no image or coordinates, and the composer says so.
-    private func outgoing(_ request: AgentTurn.Request) -> AgentTurn.Request {
-        guard let aim = request.aim, aim.kind == .mark else { return request }
+    /// meanwhile goes as the clip aim, with no image or coordinates, returned as `cut` so the caller says so.
+    private func outgoing(_ request: AgentTurn.Request) -> (request: AgentTurn.Request, cut: AgentAim?) {
+        guard let aim = request.aim, aim.kind == .mark else { return (request, nil) }
         var request = request
-        request.aim = sendable(aim)
-        if request.aim?.kind != .mark { onMarkCut?() }
-        return request
+        let sent = sendable(aim)
+        request.aim = sent
+        return (request, sent.kind == .mark ? nil : sent)
     }
 
     private func aimContext(_ run: Run) -> JSONValue {
@@ -2304,19 +2291,28 @@ public enum BillingRecency {
 
     /// Every request checks the run's marks again as it goes out, retries included: the turn's own, each steer's and each
     /// picture's. A mark whose frame was cut since goes as its clip aim, with no picture or coordinates, and the composer
-    /// says so (ADR-R48).
-    private func recheckMarks(_ run: inout Run, pictures: inout [(aim: AgentAim, image: LLMImage)]) {
-        var cut = false
+    /// says so (ADR-R48). True when a picture was dropped because its mark was cut.
+    @discardableResult
+    private func recheckMarks(_ live: LiveRun, pictures: inout MarkPictures) -> Bool {
+        var run = live.run
+        defer { live.run = run }
+        var cut: AgentAim?
         func recheck(_ aim: inout AgentAim?) {
             guard let mark = aim, mark.kind == .mark else { return }
-            aim = sendable(mark)
-            if aim?.kind != .mark { cut = true }
+            let sent = sendable(mark)
+            aim = sent
+            if sent.kind != .mark, cut == nil { cut = sent }
         }
         recheck(&run.turn.request.aim)
+        recheck(&run.ownAim)
         for index in run.steering.indices { recheck(&run.steering[index].aim) }
-        let kept = pictures.filter { sendable($0.aim).kind == .mark }
-        if kept.count != pictures.count { cut = true; pictures = kept }
-        if cut { onMarkCut?() }
+        let dropped = pictures.images.map { sendable($0.aim) }.filter { $0.kind != .mark }
+        if !dropped.isEmpty { pictures.images.removeAll { sendable($0.aim).kind != .mark } }
+        // A mark cut at this check is retired for the step: its message now carries only the clip, so restoring the frame
+        // doesn't bring its picture back (#114 L3).
+        for aim in pictures.marks where sendable(aim).kind != .mark && !pictures.isRetired(aim) { pictures.retired.append(aim) }
+        if let cut = cut ?? dropped.first { live.provisional.append { [weak self] in self?.onMarkCut?(cut) } }
+        return !dropped.isEmpty
     }
 
     private var storedReviewLevel: AgentReviewLevel = .balanced
@@ -2329,24 +2325,94 @@ public enum BillingRecency {
 
     /// Each marked picture travels with the message that carried the mark: the first message or a steer, at any step, in
     /// order, at most `maxMarkPictures` per request. Each picture goes once per run. Without an image, the step's prompt still
-    /// carries the mark's time and coordinates; marks past the cap go that way and the composer says so.
-    /// Takes the run's live record, not an `inout Run`: a Stop can read the run while a marked frame is decoded.
-    private func newMarkImages(_ live: LiveRun) async -> [(aim: AgentAim, image: LLMImage)] {
+    /// carries the mark's time and coordinates; marks past the cap go that way and the composer says so. These are the
+    /// step's new marks; `fillPictures` takes their pictures. Takes the run's live record, not an `inout Run`: a Stop can
+    /// read the run while a marked frame is decoded.
+    private func newMarkPictures(_ live: LiveRun) async -> MarkPictures {
         var marks: [AgentAim] = []
         for aim in live.run.outgoingMarks
         where !live.run.sentMarks.contains(where: { aim.isSameMark($0) }) && !marks.contains(where: { aim.isSameMark($0) }) {
             marks.append(aim)
         }
         live.run.outgoingMarks = []
-        guard !marks.isEmpty else { return [] }
-        var images: [(aim: AgentAim, image: LLMImage)] = []
-        for aim in marks.prefix(Self.maxMarkPictures) where sendable(aim).kind == .mark {
-            if let image = await markImage(aim, in: live) { images.append((aim, image)) }
+        guard !marks.isEmpty else { return .init(marks: [], capturing: false) }
+        let supportsImages = await connector.supportsImages()
+        return .init(marks: marks, capturing: markedFrame != nil && supportsImages)
+    }
+
+    /// Takes pictures down the step's marks until `maxMarkPictures` are held. A picture whose mark was cut since is dropped
+    /// first, and a cut mark or a picture that can't be taken leaves its place to the next mark (#114 PW5, K3).
+    private func fillPictures(_ pictures: inout MarkPictures, in live: LiveRun) async {
+        while true {
+            pictures.images.removeAll { sendable($0.aim).kind != .mark }
+            guard pictures.images.count < Self.maxMarkPictures, pictures.hasMore, !live.stopping, !Task.isCancelled else { return }
+            let aim = pictures.marks[pictures.next]
+            pictures.next += 1
+            guard sendable(aim).kind == .mark, !pictures.isRetired(aim) else { continue }
+            if let image = await markImage(aim, in: live) { pictures.images.append((aim, image)) }
+            else if pictures.capturing, !live.stopping, !Task.isCancelled { pictures.unavailable.append(aim) }
         }
-        // Only a mark whose picture goes out counts as sent: one past the cap sends its picture when it is steered again.
-        live.run.sentMarks += images.map(\.aim)
-        if marks.count > Self.maxMarkPictures { onPicturesCapped?() }
-        return images
+    }
+
+    /// Only a picture that goes out counts as sent: one past the cap, or one whose mark was cut before the request was
+    /// ready, sends its picture when it is steered again (#114 K3).
+    private func markSent(_ live: LiveRun, _ pictures: MarkPictures) {
+        for picture in pictures.images where !live.run.sentMarks.contains(where: { picture.aim.isSameMark($0) }) {
+            live.run.sentMarks.append(picture.aim)
+        }
+    }
+
+    /// A step's pictures: its new marks in order, whether the connector takes pictures, the pictures held, the marks whose
+    /// picture couldn't be taken and how far down the marks the captures have gone. Each run keeps its own (#112), so one
+    /// run's cut mark never retires another run's picture.
+    private struct MarkPictures {
+        let marks: [AgentAim]
+        let capturing: Bool
+        var images: [(aim: AgentAim, image: LLMImage)] = []
+        var unavailable: [AgentAim] = []
+        var next = 0
+        /// The marks a check found cut: their messages carry only the clip for the rest of the step.
+        var retired: [AgentAim] = []
+        var hasMore: Bool { next < marks.count }
+        func isRetired(_ aim: AgentAim) -> Bool { retired.contains { aim.isSameMark($0) } }
+    }
+
+    /// What the request's pictures came to after the final check, counted from what it carries: a mark whose picture couldn't
+    /// be taken goes as its position, and past the limit the composer says how many pictures went and how many marks went as
+    /// positions. Both are told only if the request goes out (#114 I1, I4), and a retry tells each only if it says something
+    /// other than what was already `told` (#114 PM1, PW2).
+    @discardableResult
+    private func notePictures(_ live: LiveRun, _ pictures: MarkPictures, told: PictureCounts?) -> PictureCounts {
+        let run = live.run
+        let kept = pictures.images
+        // Only a mark whose place is in the request counts: whether it still resolves in the project says nothing about what
+        // went (#114 J3).
+        let carried = ([run.turn.request.aim, run.ownAim] + run.steering.map(\.aim)).compactMap { $0 }.filter { $0.kind == .mark }
+        func isCarried(_ aim: AgentAim) -> Bool { carried.contains { aim.isSameMark($0) } }
+        let counts = PictureCounts(missing: pictures.unavailable.first(where: isCarried), pictures: kept.count,
+                                   positions: pictures.marks.filter { aim in isCarried(aim) && !kept.contains { aim.isSameMark($0.aim) } }.count)
+        if let missing = counts.missing, missing != told?.missing {
+            live.provisional.append { [weak self] in self?.onPictureUnavailable?(missing) }
+        }
+        if pictures.capturing, pictures.marks.count > Self.maxMarkPictures, counts.positions > 0,
+           counts.pictures != told?.pictures || counts.positions != told?.positions {
+            live.provisional.append { [weak self] in self?.onPicturesCapped?(counts.pictures, counts.positions) }
+        }
+        return counts
+    }
+
+    /// What a request's picture notices said: the first mark without its picture, and how many pictures and positions went.
+    private struct PictureCounts {
+        let missing: AgentAim?
+        let pictures: Int
+        let positions: Int
+    }
+
+    /// The run's request is going out: its notices are told now (#114 I4).
+    private func tellProvisional(_ live: LiveRun) {
+        let notices = live.provisional
+        live.provisional.removeAll()
+        for notice in notices { notice() }
     }
 
     private func markImage(_ aim: AgentAim?, in live: LiveRun) async -> LLMImage? {
@@ -2398,34 +2464,19 @@ public enum BillingRecency {
         _ = try? learnings.add(offer, projectId: project.id, turnId: turn.id, connector: turn.connector, model: turn.model, at: now())
     }
 
-    /// Builds the step's request with its marks, pictures and steering checked against the live project. Building reads
-    /// the project across suspensions, so an edit made meanwhile (a cut marked frame) builds it again from the edited
-    /// project; it goes out only as built from the revision it was checked against.
-    private func checkedRequest(_ live: LiveRun, pictures: inout [(aim: AgentAim, image: LLMImage)]) async throws -> LLMRequest {
-        var request: LLMRequest
-        var attempts: [AgentStaleBuild.Attempt] = []
-        // Whether it went to build with a mark: a recheck can drop a mark whose frame was cut.
-        let carriesMarks: Bool = !pictures.isEmpty || !live.run.outgoingMarks.isEmpty || !live.run.sentMarks.isEmpty
-        building: while true {
-            let revision = projectRevision
-            recheckMarks(&live.run, pictures: &pictures)
-            request = await makeRequest(live.run)
-            attempts.append(.init(number: attempts.count + 1, before: revision, built: projectRevision))
-            // The shared rule decides: a still build goes out, a change rebuilds, the last allowed change refuses (Q6).
-            switch AgentStaleBuild.decide(attempts) {
-            case .send: break building
-            case .rebuild: continue building
-            case .refuse: throw StaleBuild(carriesMarks: carriesMarks)
-            }
-        }
-        if !pictures.isEmpty { request.images = pictures.map(\.image) }
-        return request
+    /// The turn as its request carries it: an answer goes with its question, and a message whose mark is no longer the run's
+    /// aim carries that mark itself (#114 round 8, J3). The transcript keeps the answer alone.
+    private func outgoingTurn(_ run: Run) -> AgentTurn {
+        var turn = run.turn
+        turn.request.aim = run.ownAim.flatMap { $0 != run.turn.request.aim ? $0 : nil }
+        if let question = run.question { turn.request.text = Self.answerMessage(question: question, answer: turn.request.text) }
+        return turn
     }
 
-    private func makeRequest(_ run: Run) async -> LLMRequest {
-        var message = run.turn.request
+    /// The step's request, built from the checked run with nothing awaited, so what it carries is what the check found.
+    private func makeRequest(_ run: Run, digest projectDigest: JSONValue) -> LLMRequest {
+        var message = outgoingTurn(run).request
         if message.styleKit == nil { message.styleKit = project.styleKit }
-        let projectDigest = await digest(for: run)
         let aim = aimContext(run)
         let instruction = prompt.instruction(digest: projectDigest, thread: history(excluding: run.turn.id),
                                              message: message, aim: aim, results: run.results,

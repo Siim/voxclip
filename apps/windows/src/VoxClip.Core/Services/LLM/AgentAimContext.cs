@@ -58,10 +58,21 @@ internal static class AgentAimContext
             result["changeId"] = aim.ChangeId;
             var change = project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == aim.TurnId)?.Changes
                 .FirstOrDefault(change => change.Id == aim.ChangeId);
-            if (change is not null) result["changes"] = new JsonArray(change.Patch.Select(edit => (JsonNode)new JsonObject
+            if (change is not null)
             {
-                ["path"] = edit.Path, ["before"] = JsonNode.Parse(edit.Before.GetRawText()), ["after"] = JsonNode.Parse(edit.After.GetRawText())
-            }).ToArray());
+                result["changes"] = new JsonArray(change.Patch.Select(edit => (JsonNode)new JsonObject
+                {
+                    ["path"] = edit.Path, ["before"] = JsonNode.Parse(edit.Before.GetRawText()), ["after"] = JsonNode.Parse(edit.After.GetRawText())
+                }).ToArray());
+                if (change.Alternates is { Count: > 1 } alternates)
+                {
+                    result["alternates"] = new JsonArray(alternates.Select(alt => (JsonNode)new JsonObject
+                    {
+                        ["id"] = alt.Id, ["label"] = alt.Label
+                    }).ToArray());
+                    if (change.ChosenAlternate is { } chosen) result["chosenAlternate"] = chosen;
+                }
+            }
         }
         return result;
     }

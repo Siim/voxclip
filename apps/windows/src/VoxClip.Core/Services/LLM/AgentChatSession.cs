@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.Logging;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
@@ -51,10 +52,129 @@ public sealed partial class AgentChatSession : IDisposable
         get { lock (gate) return SnapshotQueuedRequestsLocked(); }
     }
 
-    public IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions
+    /// <summary>The questions still open (#114, #112), derived from the project: a turn this session recorded a question for
+    /// ended with it, and no later turn other than a queued one overlaps its scope (its clip, or the full take). Another
+    /// clip's later turn leaves it open; a full-take turn closes every one. Queued and held rows never close one.</summary>
+    public IReadOnlyList<AgentChatActivity.OpenQuestion> OpenQuestions
     {
-        get { lock (gate) return SnapshotOpenQuestionsLocked(); }
+        get { lock (gate) return OpenQuestionsLocked(null); }
     }
+
+    /// <summary><see cref="OpenQuestions"/>, leaving out one turn: an answer's own row, so it never closes the question it
+    /// answers.</summary>
+    private List<AgentChatActivity.OpenQuestion> OpenQuestionsLocked(string? ignoredTurnId)
+    {
+        List<AgentChatActivity.OpenQuestion> open = [];
+        if (questions.Count == 0 || project.AgentThread?.Turns is not { } turns) return open;
+        for (var index = 0; index < turns.Count; index++)
+        {
+            var turn = turns[index];
+            var key = TurnKey.Of(turn);
+            if (!questions.TryGetValue(key, out var question) || !Ended(turn, question)) continue;
+            var scope = QuestionScopeLocked(turn);
+            var closed = false;
+            for (var later = index + 1; later < turns.Count && !closed; later++)
+                closed = turns[later].State != AgentTurnState.Queued && turns[later].Id != ignoredTurnId &&
+                    QuestionScopeLocked(turns[later]).Overlaps(scope);
+            if (!closed) open.Add(new(key, scope, question));
+        }
+        return open;
+    }
+
+    private AgentChatScope QuestionScopeLocked(AgentTurn turn) => AgentChatScope.Resolve(turn.Request, project, OpenClipIdLocked);
+
+    /// <summary>A turn instance: its ID and its creation time in whole milliseconds, rounded as a save writes it. A turn
+    /// that reuses an undone turn's ID is another turn (#114 V3).</summary>
+    public readonly record struct TurnKey(string Id, long CreatedAtMs)
+    {
+        public static TurnKey Of(AgentTurn turn) =>
+            new(turn.Id, (turn.CreatedAt.UtcTicks + TimeSpan.TicksPerMillisecond / 2) / TimeSpan.TicksPerMillisecond);
+    }
+
+    /// <summary>A question a turn ended with. The turn is finished: the answer is the next request, built from the project
+    /// as it is then and sent to the agent selected then (#114 round 8).</summary>
+    /// <param name="Turn">The turn that asked.</param>
+    /// <param name="Question">What it asked.</param>
+    public sealed record AskedQuestion(TurnKey Turn, Question Question);
+
+    /// <summary>An accepted steer, with its aimed row as it was then (#114 V3). The steered revision is checked against it: a
+    /// row kept, chosen or undone meanwhile makes the revision stale. Its acceptance number is the request's.</summary>
+    private sealed record Steer(AgentRequest Request, AgentChange? Row);
+
+    internal static AgentChange? AimedChange(AgentAim? aim, ClipProject project) =>
+        aim is { Kind: AgentAimKind.Change, TurnId: { } turnId, ChangeId: { } changeId }
+            ? project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == turnId)?.Changes.FirstOrDefault(change => change.Id == changeId)
+            : null;
+
+    /// <summary>A request waiting to go out (#112): the request and its saved queued row. Session only: the question it
+    /// answers, bound when it was accepted (#114 XM4), and for a steer turned into a request, its aimed row as it was when
+    /// the steer was accepted (#114 V3). A reload reopens a saved row as an ordinary request.</summary>
+    private sealed record PendingRequest(AgentRequest Request, string? TurnId, AskedQuestion? Answers = null, Steer? Steer = null);
+
+    /// <summary>The questions turns ended with in this session, by turn instance. The answer options live only here; each card
+    /// stays with its turn while it is open (#114 round 9, #112).</summary>
+    private readonly Dictionary<TurnKey, Question> questions = [];
+    public IReadOnlyDictionary<TurnKey, Question> Questions { get { lock (gate) return new Dictionary<TurnKey, Question>(questions); } }
+
+    /// <summary>Whether the project's copy of a turn is the one that ended with <paramref name="question"/>: finished (it has a
+    /// completion time and isn't running), with the question in its saved summary. Any review state counts, so a turn with
+    /// one row undone keeps its question. A restored snapshot from before the question, such as a stopped running copy, has
+    /// no completion time (#114 W5, A1). The cards only supply the answer options for a turn this confirms.</summary>
+    public static bool Ended(AgentTurn turn, Question question) =>
+        turn.CompletedAt is not null && turn.State != AgentTurnState.Running
+        && turn.Summary.Contains(string.Concat(question.Text.Trim().EnumerateRunes().Take(600)), StringComparison.Ordinal);
+
+    /// <summary>Whether a request that hasn't gone out yet overlaps <paramref name="scope"/> (#112, #114): one checking its
+    /// agent, promoted and not yet started, queued, or held for approval or behind Run on. The full take overlaps every
+    /// clip.</summary>
+    public bool HasWaitingRequests(AgentChatScope scope)
+    {
+        lock (gate) return HasWaitingRequestsLocked(scope);
+    }
+
+    private bool HasWaitingRequestsLocked(AgentChatScope scope) =>
+        scheduler.Running.Where(entry => !activeRuns.ContainsKey(entry.Id)).Concat(scheduler.Queued).Any(entry => entry.Scope.Overlaps(scope))
+        || approvalStoppedRuns.Any(item => item.Run.Scope.Overlaps(scope));
+
+    /// <summary>The aims of the requests being checked or worked on (#114 R8, #112): each running turn's as its steers
+    /// retarget it, and each request still checking its agent.</summary>
+    public IReadOnlyList<AgentAim> WorkingAims
+    {
+        get
+        {
+            lock (gate)
+                return [.. scheduler.Running.Select(entry =>
+                    activeRuns.TryGetValue(entry.Id, out var live) ? live.Run.Turn.Request.Aim
+                    : !preflightingIds.Contains(entry.Id) ? null
+                    : pendingRequests.TryGetValue(entry.Id, out var pending) ? pending.Request.Aim
+                    : resumingRuns.TryGetValue(entry.Id, out var resuming) ? resuming.Run.Turn.Request.Aim : null).OfType<AgentAim>()];
+        }
+    }
+
+    /// <summary>The turns a run owns right now (#112, #114 round 7): an Undo or Redo restore keeps only these running. A turn
+    /// stopped for approval or one Continue can resume is a stopped row, never kept running.</summary>
+    public IReadOnlySet<string> RunningTurnIds
+    {
+        get { lock (gate) return activeRuns.Values.Select(live => live.Run.Turn.Id).ToHashSet(StringComparer.Ordinal); }
+    }
+
+    /// <summary>The saved rows of the requests waiting to go out, queued or held, in the session's order (#112). A restored
+    /// snapshot's queued rows are replaced by these, so Undo never brings back a request that ran or was removed.</summary>
+    public IReadOnlyList<string> QueuedTurnIds
+    {
+        get
+        {
+            lock (gate)
+                return [.. scheduler.Queued.Select(entry => pendingRequests.TryGetValue(entry.Id, out var pending) ? pending.TurnId : null)
+                    .OfType<string>()];
+        }
+    }
+
+    /// <summary>The header of the quote of requests that weren't sent: “Not sent: “…””, quoting each in order (#114 X1).</summary>
+    public static string NotSentNotice(IEnumerable<string> texts) => "Not sent: " + string.Join(", ", texts.Select(text => $"“{text}”"));
+
+    /// <summary>The answer as it goes out: it carries the question it answers (#114 round 8).</summary>
+    internal static string AnswerMessage(string question, string answer) => $"You asked: “{question}” My answer: {answer}";
 
     public AgentChatActivity Activity => GetActivity(agentWorkers.Snapshot);
     public AgentChatActivity GetActivity(IReadOnlyList<AgentChatActivity.Worker> workers)
@@ -74,7 +194,7 @@ public sealed partial class AgentChatSession : IDisposable
             }
             var running = SnapshotRunningTurnsLocked();
             var queued = SnapshotQueuedRequestsLocked();
-            var questions = SnapshotOpenQuestionsLocked();
+            var questions = OpenQuestionsLocked(null);
             if (PrimaryLiveRunLocked() is { } primary)
             {
                 return new(status, primary.Run.Turn.Id, primary.StartedAt, null, primary.ActiveStep, primary.FinishedSteps, visible)
@@ -82,7 +202,7 @@ public sealed partial class AgentChatSession : IDisposable
                     ThoughtSummary = primary.ThoughtSummary,
                     RunningTurns = running,
                     QueuedTurns = queued,
-                    PausedQuestions = questions,
+                    OpenQuestions = questions,
                     StoppableRequestCount = StoppableRequestCountLocked,
                     ApprovalBanner = ApprovalBannerLocked,
                     NeededApproval = NeededApprovalLocked,
@@ -93,7 +213,7 @@ public sealed partial class AgentChatSession : IDisposable
                 ThoughtSummary = string.Empty,
                 RunningTurns = running,
                 QueuedTurns = queued,
-                PausedQuestions = questions,
+                OpenQuestions = questions,
                 StoppableRequestCount = StoppableRequestCountLocked,
                 ApprovalBanner = ApprovalBannerLocked,
                 NeededApproval = NeededApprovalLocked,
@@ -146,12 +266,27 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly string? cache;
     private readonly Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames;
     public Func<AgentAim, CancellationToken, Task<LlmImage?>>? MarkedFrame { get; set; }
-    /// <summary>Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile; the
-    /// composer then asks the creator to mark it again.</summary>
-    public Action? MarkCut { get; set; }
-    /// <summary>Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
-    /// positions, and the composer says so.</summary>
-    public Action? PicturesCapped { get; set; }
+    /// <summary>Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile,
+    /// with the aim it went out with instead: the mark's clip, or the full take. It is about that message, never the
+    /// composer's aim (#114 H1).</summary>
+    public Action<AgentAim>? MarkCut { get; set; }
+    /// <summary>Called when a request goes out with more marks than it carries pictures for, with how many pictures went and
+    /// how many marks went as their positions only, counted after the final check (#114 H1, I1). Never for a connector that
+    /// takes no images.</summary>
+    public Action<int, int>? PicturesCapped { get; set; }
+    /// <summary>Called when a mark's picture couldn't be taken for a request that goes out, with that mark: Claude gets its
+    /// position (#114 I4).</summary>
+    public Action<AgentAim>? PictureUnavailable { get; set; }
+    /// <summary>Where an observer's exception is logged. An observer never changes what the session does (#114 I3, I6).</summary>
+    public ILog? Log { get; set; }
+    /// <summary>A request the session accepted and never sent, with the number it was accepted under. The app quotes it
+    /// under that number, never by its text, so two requests with the same words are both quoted (#114 C5).</summary>
+    public sealed record UnsentRequest(int Order, AgentRequest Request);
+
+    /// <summary>Called with the accepted requests that never went out, in the order they were accepted: steers whose turn's
+    /// preflight failed, was stopped or ended with a question, and whatever was still queued when the session settled. They
+    /// are dropped, never sent with a later turn (#114 X1, V5, XM2, C1).</summary>
+    public Action<IReadOnlyList<UnsentRequest>>? Unsent { get; set; }
     /// <summary>The most marked pictures one request carries (ADR-R48).</summary>
     public const int MaxMarkPictures = 3;
     private readonly HarnessMusicLibrary? music;
@@ -257,7 +392,7 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly AgentChatScheduler scheduler;
     private int nextRequestOrdinal;
     private int nextTurnOrdinal;
-    private readonly Dictionary<string, (AgentRequest Request, string? TurnId)> pendingRequests = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PendingRequest> pendingRequests = new(StringComparer.Ordinal);
     private bool awaitingResumeValue;
     private bool awaitingResume
     {
@@ -266,7 +401,6 @@ public sealed partial class AgentChatSession : IDisposable
     }
     public bool NeedsResume { get { lock (gate) return awaitingResume && scheduler.Queued.Count > 0; } }
     private readonly Dictionary<string, LiveRun> activeRuns = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, LiveRun> pausedRuns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveRun> resumingRuns = new(StringComparer.Ordinal);
     private LiveRun? resumableRun;
     /// <summary>Turns a check stopped at a step boundary because the thread needed spending approval, in the order they
@@ -302,10 +436,9 @@ public sealed partial class AgentChatSession : IDisposable
 
     private void SyncPromotionHoldLocked() => scheduler.HoldsPromotion = approvalNeededValue is not null || awaitingResumeValue;
 
-    /// <summary>Whether any work waits for the thread's approval: a queued request, an open question, or a turn its check
-    /// stopped.</summary>
+    /// <summary>Whether any work waits for the thread's approval: a queued request or a turn its check stopped.</summary>
     // A turn that published its approval stop counts until it registers (#112), so no refresh meanwhile ends the hold.
-    private bool HasApprovalWaitersLocked => scheduler.Queued.Count > 0 || pausedRuns.Count > 0 || approvalStoppedRuns.Count > 0 ||
+    private bool HasApprovalWaitersLocked => scheduler.Queued.Count > 0 || approvalStoppedRuns.Count > 0 ||
         activeRuns.Values.Any(item => item.WaitsForApproval);
 
     private AgentChatApproval? NeededApprovalLocked =>
@@ -334,72 +467,15 @@ public sealed partial class AgentChatSession : IDisposable
         approvalNeeded = null;
     }
 
-    /// <summary>The answer's check failed or found the thread needs approval: the question opens again and the answer comes
-    /// back in the app's quote with <paramref name="reason"/> (#112), never kept where nothing shows it.</summary>
-    private void ReopenQuestionLocked(LiveRun live, string id, string reason)
-    {
-        resumingRuns.Remove(id);
-        if (!scheduler.Running.Any(entry => entry.Id == id)) return;
-        scheduler.Pause(id);
-        HandBackAnswerLocked(live, reason);
-        live.PendingQuestion = live.AnsweredQuestion;
-        live.AnsweredQuestion = null;
-        pausedRuns[id] = live;
-    }
-
-    /// <summary>Stop or cancellation during an answer's check (#112): the question ends with its turn, and the answer and any
-    /// steers come back in the quote. Returns what starts in its place.</summary>
-    private IReadOnlyList<AgentChatScheduler.Entry> EndAnsweringLocked(LiveRun live, string id)
-    {
-        resumingRuns.Remove(id);
-        HandBackAnswerLocked(live, StoppedBeforeSentReason);
-        HandBackSteersLocked(live);
-        live.AnsweredQuestion = null;
-        if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is { State: AgentTurnState.Running } current)
-        {
-            try { RecordLocked(current with { State = AgentTurnState.Stopped }); } catch (Exception) { }
-        }
-        lastTerminalStatus = new SessionStatus.Stopped();
-        if (approvalNeeded is null && !awaitingResume) return scheduler.Stop(id);
-        scheduler.StopWithoutScheduling(id);
-        return [];
-    }
-
-    /// <summary>An answer handed back is keyed by its question, carries that question, and keeps the asking turn's aim, whatever
-    /// clip was open when it was given (#112).</summary>
-    private void HandBackAnswerLocked(LiveRun live, string reason, Question? question = null)
-    {
-        if (live.PendingAnswer is { } answer)
-            RefuseAnswerLocked(answer, AnswerIdentityLocked(live, question ?? live.AnsweredQuestion ?? live.PendingQuestion), reason);
-        live.PendingAnswer = null;
-    }
-
-    /// <summary>Whose answer <paramref name="live"/>'s current question takes (#112): keyed by the turn and the question's
-    /// ordinal, with the asking turn's aim.</summary>
-    private static AnswerIdentity AnswerIdentityLocked(LiveRun live, Question? question) =>
-        new(live.Run.Turn.Id, AnswerKey(live.Run.Turn.Id, live.QuestionOrdinal), question?.Text ?? "", HandBackAim(live, null));
-
-    private void RefuseAnswerLocked(AgentRequest answer, AnswerIdentity identity, string reason) =>
-        RefuseLocked(answer with { Aim = identity.Aim }, reason, identity.Key, identity.TurnId,
-            identity.Question.Length == 0 ? null : identity.Question);
-
-    /// <summary>A steer handed back keeps its own aim, else the steered turn's (#112). The admitted answer that hasn't gone out
-    /// yet comes back as the answer it is, never as a steer.</summary>
-    private void RefuseSteerLocked(LiveRun live, AgentRequest item, string reason)
-    {
-        if (live.InFlightAnswer is { } inFlight && inFlight.Acceptance == item.Acceptance)
-        {
-            live.InFlightAnswer = null;
-            RefuseAnswerLocked(item, inFlight.Identity, reason);
-            return;
-        }
+    /// <summary>A steer handed back keeps its own aim, else the steered turn's (#112).</summary>
+    private void RefuseSteerLocked(LiveRun live, AgentRequest item, string reason) =>
         RefuseLocked(item with { Aim = HandBackAim(live, item.Aim) }, reason);
-    }
 
-    private void HandBackSteersLocked(LiveRun live)
+    /// <summary>Hands back every steer <paramref name="live"/> caught before it went out, in the order they were accepted, with
+    /// <paramref name="reason"/> (#112).</summary>
+    private void HandBackSteersLocked(LiveRun live, string reason = StoppedBeforeSentReason)
     {
-        foreach (var item in live.Undispatched.Concat(live.Run.PendingSteering))
-            RefuseSteerLocked(live, item, StoppedBeforeSentReason);
+        foreach (var item in live.Undispatched.Concat(live.Run.PendingSteering)) RefuseSteerLocked(live, item.Request, reason);
         live.Undispatched.Clear();
         live.Run.PendingSteering.Clear();
     }
@@ -418,8 +494,6 @@ public sealed partial class AgentChatSession : IDisposable
         cancelledRequestIds.Remove(id);
         preflightStoppingIds.Remove(id);
         entryCancellations.Remove(id);
-        if (resumingRuns.TryGetValue(id, out var answering) && answering.AnsweredQuestion is not null)
-            return EndAnsweringLocked(answering, id);
         if (heldByStop && !resumingRuns.ContainsKey(id) && pendingRequests.ContainsKey(id))
         {
             if (EpochOfLocked(id) == stopEpoch)
@@ -450,7 +524,13 @@ public sealed partial class AgentChatSession : IDisposable
         IReadOnlyList<AgentChatScheduler.Entry> next = [];
         if (approvalNeeded is null && !awaitingResume) next = scheduler.Stop(id);
         else scheduler.StopWithoutScheduling(id);
-        if (pendingRequests.Remove(id, out var pending)) removedTurnId = pending.TurnId;
+        // A caller's own cancellation touches only its request and sets no hold: it leaves with its saved row and comes back
+        // in the quote (#114 A6).
+        if (pendingRequests.Remove(id, out var pending))
+        {
+            removedTurnId = pending.TurnId;
+            RefuseLocked(pending.Request, StoppedBeforeSentReason);
+        }
         resumingRuns.Remove(id);
         ClearApprovalIfIdleLocked();
         return next;
@@ -510,8 +590,7 @@ public sealed partial class AgentChatSession : IDisposable
     private void DropHeldResumesLocked()
     {
         foreach (var entry in scheduler.Queued.ToArray())
-            if (entry.IsResume && resumingRuns.TryGetValue(entry.Id, out var held) && held.AnsweredQuestion is null &&
-                scheduler.RemoveQueuedResume(entry.Id))
+            if (entry.IsResume && resumingRuns.ContainsKey(entry.Id) && scheduler.RemoveQueuedResume(entry.Id))
                 resumingRuns.Remove(entry.Id);
     }
 
@@ -526,43 +605,11 @@ public sealed partial class AgentChatSession : IDisposable
         if (PersistQueuedLocked(id)) return !hadRow;
         scheduler.RemoveQueuedWithoutScheduling(id);
         pendingRequests.Remove(id);
-        RefuseLocked(pending.Request, StoppedBeforeSentReason);
+        if (pending is not null) RefuseLocked(pending.Request, StoppedBeforeSentReason);
         EndHoldIfNoVisibleRowsLocked();
         return false;
     }
 
-    /// <summary>Ends a turn paused on its question: it stops, keeps its transcript, and frees its slot for the next
-    /// request. Returns what starts in its place.</summary>
-    private IReadOnlyList<AgentChatScheduler.Entry> StopPausedLocked(LiveRun paused)
-    {
-        RecordStoppedLocked(EndPausedLocked(paused));
-        ClearApprovalIfIdleLocked();
-        return scheduler.Schedule();
-    }
-
-    /// <summary>A paused question's owner transition (#112): the question ends, its answer and steers come back in the quote,
-    /// and its slot is freed. Returns its turn's ID for the caller to save as stopped afterwards.</summary>
-    private string EndPausedLocked(LiveRun paused)
-    {
-        pausedRuns.Remove(paused.Run.RequestId);
-        var question = paused.PendingQuestion ?? paused.AnsweredQuestion;
-        paused.PendingQuestion = null;
-        paused.AnsweredQuestion = null;
-        // Steers sent while it was asking, and an answer kept for it, come back in the quote (#112).
-        HandBackAnswerLocked(paused, StoppedBeforeSentReason, question);
-        HandBackSteersLocked(paused);
-        scheduler.StopWithoutScheduling(paused.Run.RequestId);
-        lastTerminalStatus = new SessionStatus.Stopped();
-        return paused.Run.Turn.Id;
-    }
-
-    private void RecordStoppedLocked(string turnId)
-    {
-        if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is { State: AgentTurnState.Running } current)
-        {
-            try { RecordLocked(current with { State = AgentTurnState.Stopped }); } catch (Exception) { }
-        }
-    }
     private SessionStatus lastTerminalStatus = new SessionStatus.Idle();
     private sealed class EntryWaiter(string requestId, AgentChatScope scope, TaskCompletionSource completion)
     {
@@ -585,17 +632,25 @@ public sealed partial class AgentChatSession : IDisposable
         internal IReadOnlyList<LlmImage> Images = [];
         /// <summary>The steers that went out in this run, rendered into each request after their marks are checked again.</summary>
         internal List<AgentRequest> Steering { get; } = [];
-        internal List<AgentRequest> PendingSteering { get; } = [];
+        /// <summary>Steers accepted for this run that the next step hasn't taken yet, each with its aimed row (#112, #114 V3).</summary>
+        internal List<Steer> PendingSteering { get; } = [];
         internal string? Feedback;
         internal string? Refusal;
         internal string? RefusedTool;
         internal bool DidMatchRetry;
         internal List<string> Claims { get; } = [];
-        internal bool Asked;
         /// <summary>The marks whose pictures already went out in this run; a steer with a new mark sends its own (ADR-R48).</summary>
         internal List<AgentAim> SentMarks { get; } = [];
         /// <summary>The marks on the messages going out with the next request, in order: the turn's own, then each steer's.</summary>
         internal List<AgentAim> OutgoingMarks { get; } = [];
+        /// <summary>The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen
+        /// or undone since then is stale (#114 T4).</summary>
+        internal AgentChange? AimedChange;
+        /// <summary>The question this turn's request answers: it goes out with the answer (#114 round 8).</summary>
+        internal string? Question;
+        /// <summary>The message's own aim when it was a mark: the mark, or its clip once its frame is cut. It goes out with the
+        /// message whatever aim a steer moves the run to, so "this" still has its place (#114 J3).</summary>
+        internal AgentAim? OwnAim;
     }
 
     private sealed class LiveRun(Run run, DateTimeOffset startedAt)
@@ -620,20 +675,13 @@ public sealed partial class AgentChatSession : IDisposable
         internal HarnessHttp? ActiveHarness;
         internal CancellationTokenSource? HarnessCancellation;
         internal CancellationTokenSource? RunCancellation;
-        internal Question? PendingQuestion;
-        /// <summary>The answer going out as the turn resumes, and the question it answers (#112). A check that fails or
-        /// needs spending approval reopens the question; Stop ends it. Either way the answer comes back in the
-        /// quote.</summary>
-        internal AgentRequest? PendingAnswer;
-        /// <summary>How many questions this run has paused on; the latest names its answer's key (#112).</summary>
-        internal int QuestionOrdinal;
-        /// <summary>The admitted answer still waiting to go out, by its acceptance, and whose answer it is (#112). The send gate
-        /// consumes it; until then a Stop or refusal hands it back as an answer, never as a steer.</summary>
-        internal (long? Acceptance, AnswerIdentity Identity)? InFlightAnswer;
-        internal Question? AnsweredQuestion;
-        /// <summary>The steers (and an answer) taken for the next request that haven't reached the connector yet. A stop hands
-        /// them back to the composer with the pending ones (#112).</summary>
-        internal readonly List<AgentRequest> Undispatched = [];
+        /// <summary>The steers taken for the next request that haven't reached the connector yet. A stop hands them back to the
+        /// composer with the pending ones (#112); they count as sent only when that request goes out (#114 Y5).</summary>
+        internal readonly List<Steer> Undispatched = [];
+        /// <summary>The notices about this run's request being prepared: a cut mark, a picture that couldn't be taken, pictures
+        /// past the limit. They are told only when that request goes out, and dropped when it doesn't (#114 I4). Each run keeps
+        /// its own, so one run's Stop drops only its notices.</summary>
+        internal readonly List<Action> Provisional = [];
     }
 
     /// <summary>A session whose every busy period runs on one connector: the provider always gives this binding.</summary>
@@ -695,7 +743,7 @@ public sealed partial class AgentChatSession : IDisposable
         {
             var scope = AgentChatScope.Resolve(turn.Request, project, OpenClipIdLocked);
             // Saved requests take acceptance numbers in file order before any new send (#112); none are written back.
-            pendingRequests[turn.Id] = (AcceptedLocked(turn.Request), turn.Id);
+            pendingRequests[turn.Id] = new(AcceptedLocked(turn.Request), turn.Id);
             entryEpochs[turn.Id] = stopEpoch;
             scheduler.EnqueueWithoutScheduling(new(turn.Id, scope));
         }
@@ -733,16 +781,19 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// <summary>
-    /// Returns the reason when the request is refused inline and nothing was queued or sent. <paramref name="startsNewTurn"/>
-    /// (an edit sent from Notes) never answers a waiting question: it is its own request, like a skill.
-    /// <paramref name="onAccepted"/> runs once the request is admitted, queued or started.
+    /// Returns the reason when the request is refused inline and nothing was queued or sent. <paramref name="onAccepted"/> runs
+    /// once the request is admitted, queued or started.
     /// </summary>
-    public async Task<string?> SendAsync(AgentRequest request, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null)
+    /// <remarks>An answer is an ordinary request that carries its question (#114 round 8): <paramref name="answering"/> is a
+    /// question card's own turn, and the card's answer answers it while it is open. Without a card, a request answers only when
+    /// its scope overlaps exactly one open question and nothing waits on that question's scope. A skill, a style kit or a new
+    /// turn (<paramref name="startsNewTurn"/>, an edit sent from Notes) never answers: it is its own request.</remarks>
+    public async Task<string?> SendAsync(AgentRequest request, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null,
+        TurnKey? answering = null)
     {
         if (ct.IsCancellationRequested) return null;
         bool shouldWait;
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
-        string? answerTurnId = null;
         string? ownRequestId = null;
         AgentChatScope? ownScope = null;
         var queuedTurnSaved = false;
@@ -758,13 +809,10 @@ public sealed partial class AgentChatSession : IDisposable
             var stamped = AcceptedLocked(request) with { Aim = request.Aim ?? AgentAim.Clip(open) };
             var scope = AgentChatScope.Resolve(stamped, project, open);
 
-            if (!startsNewTurn && stamped.Skill is null && stamped.StyleKit is null && MatchingPausedQuestionLocked(scope) is { } paused)
-            {
-                answerTurnId = paused.Run.Turn.Id;
-                request = stamped;
-            }
+            // Bound now, while the creator sees the question (#114 XM4); whether it still carries it is decided as it goes out.
+            var answers = startsNewTurn || stamped.Skill is not null || stamped.StyleKit is not null ? null : QuestionAnsweredByLocked(scope, answering);
             // The idle → busy edge reads the provider; a send while the queue is held is saved without it (#112).
-            else if (approvalNeeded is null && !awaitingResume && AdmitBindingLocked() is { } refused)
+            if (approvalNeeded is null && !awaitingResume && AdmitBindingLocked() is { } refused)
             {
                 refusal = refused;
             }
@@ -773,7 +821,7 @@ public sealed partial class AgentChatSession : IDisposable
                 var requestId = AllocateRequestIdLocked();
                 ownRequestId = requestId;
                 ownScope = scope;
-                pendingRequests[requestId] = (stamped, null);
+                pendingRequests[requestId] = new(stamped, null, answers);
                 entryEpochs[requestId] = stopEpoch;
                 var entry = new AgentChatScheduler.Entry(requestId, scope);
                 if (approvalNeeded is not null || awaitingResume)
@@ -802,8 +850,6 @@ public sealed partial class AgentChatSession : IDisposable
             }
         }
 
-        // An answer it turned into keeps its refusal (#112), as when the question closed meanwhile.
-        if (answerTurnId is not null) return await AnswerAsync(answerTurnId, request, ct, onAccepted);
         if (refusal is not null)
         {
             Launch(started);
@@ -811,7 +857,7 @@ public sealed partial class AgentChatSession : IDisposable
             return refusal;
         }
 
-        if (queuedTurnSaved) OnChange?.Invoke();
+        if (queuedTurnSaved) Notify(OnChange);
         if (ownRequestId is not null) BindCancellation(ownRequestId, ct);
         // Before the launch: a started request runs on another thread and must not read what the app drops on acceptance
         // (a sent note). The app already holds the queued row, through OnChange above.
@@ -823,14 +869,24 @@ public sealed partial class AgentChatSession : IDisposable
         return null;
     }
 
-    /// <summary>Whether a request that is running, checking or waiting on a question could still publish over this change's clips:
-    /// the change card acts on any other change while other clips' turns run (#110 under #112).</summary>
+    /// <summary>The open question a request accepted now answers (#114 XM4, #112): the card's own while it is open; without a
+    /// card, the one open question the request's scope overlaps, when it is the only one and nothing waits on its scope.</summary>
+    private AskedQuestion? QuestionAnsweredByLocked(AgentChatScope scope, TurnKey? card)
+    {
+        var open = OpenQuestionsLocked(null);
+        if (card is { } key) return open.FirstOrDefault(item => item.Turn == key) is { } carded ? new(carded.Turn, carded.Question) : null;
+        var overlapping = open.Where(item => item.Scope.Overlaps(scope)).ToArray();
+        return overlapping is [var only] && !HasWaitingRequestsLocked(only.Scope) ? new(only.Turn, only.Question) : null;
+    }
+
+    /// <summary>Whether a request that is running or checking could still publish over this change's clips: the change card
+    /// acts on any other change while other clips' turns run (#110 under #112).</summary>
     public bool MayPublishOver(string turnId, string changeId)
     {
         lock (gate)
         {
             var scope = AgentChatScope.Resolve(new AgentRequest("", [], AgentAim.Change(turnId, changeId)), project);
-            return scheduler.Running.Concat(scheduler.Paused).Any(entry => entry.Scope.Overlaps(scope));
+            return scheduler.Running.Any(entry => entry.Scope.Overlaps(scope));
         }
     }
 
@@ -850,7 +906,8 @@ public sealed partial class AgentChatSession : IDisposable
             if (SteeringTargetLocked(scope) is { } target)
             {
                 if (ct.IsCancellationRequested) return Task.FromResult<string?>(null);
-                target.Run.PendingSteering.Add(AcceptedLocked(request));
+                // The steer's aimed row is recorded now, while the creator can still act on it (#114 V3).
+                target.Run.PendingSteering.Add(new(AcceptedLocked(request), AimedChange(request.Aim, project)));
                 steered = true;
             }
         }
@@ -930,17 +987,16 @@ public sealed partial class AgentChatSession : IDisposable
         return refusal;
     }
 
-    /// <summary>The composer's Stop (#112): one press reaches idle. Running and checking requests stop, open questions end,
-    /// and queued requests stay saved behind the queue header's Run on, so nothing more goes to the agent. A Stop with nothing
-    /// busy does nothing.</summary>
+    /// <summary>The composer's Stop (#112): one press reaches idle. Running and checking requests stop, and queued requests
+    /// stay saved behind the queue header's Run on, so nothing more goes to the agent. A question ended its turn, so Stop
+    /// leaves it open (#114). A Stop with nothing busy does nothing.</summary>
     /// <remarks>Every owner transition happens in one critical section before anything notifies: the stop epoch moves on (so
     /// the gate refuses everything authorized before it, wherever it is between owners), the queue's hold is set, every run
-    /// is marked stopping, every check is caught and every open question ends. Then the cancellations run and the chat
-    /// notifies once, at the end.</remarks>
+    /// is marked stopping and every check is caught. Then the cancellations run and the chat notifies once, at the
+    /// end.</remarks>
     public void Stop()
     {
         List<(HarnessHttp? Harness, CancellationTokenSource? HarnessCts, CancellationTokenSource? RunCts)> toCancel;
-        List<string> ended = [];
         // Under the gate only: a running turn stops at once, never behind another clip's save.
         lock (gate)
         {
@@ -953,14 +1009,6 @@ public sealed partial class AgentChatSession : IDisposable
             approvalStoppedRuns.Clear();
             if (scheduler.Queued.Count > 0) awaitingResume = true;
             toCancel = CollectStopLocked(cancelActiveStepTokens: false);
-            foreach (var question in pausedRuns.Values.ToArray()) ended.Add(EndPausedLocked(question));
-        }
-        // The ended questions' rows are saved after every owner transition, under the commit gate as every save is.
-        if (ended.Count > 0)
-        {
-            lock (commitGate)
-            lock (gate)
-                foreach (var turnId in ended) RecordStoppedLocked(turnId);
         }
         CancelStopped(toCancel);
         RefreshStatusAndNotify();
@@ -987,7 +1035,6 @@ public sealed partial class AgentChatSession : IDisposable
                 live.Stopping = true;
                 toCancel.Add((live.ActiveHarness, live.HarnessCancellation, live.RunCancellation));
             }
-            pausedRuns.Clear();
             resumingRuns.Clear();
             resumableRun = null;
             approvalStoppedRuns.Clear();
@@ -1055,9 +1102,7 @@ public sealed partial class AgentChatSession : IDisposable
     {
         HarnessHttp? harnessToDispose = null;
         CancellationTokenSource? harnessCts = null;
-        IReadOnlyList<AgentChatScheduler.Entry> started = [];
         var changed = false;
-        var paused = false;
 
         // A running turn stops at once, never behind another clip's save.
         lock (gate)
@@ -1069,72 +1114,12 @@ public sealed partial class AgentChatSession : IDisposable
                 harnessCts = live.HarnessCancellation;
                 changed = true;
             }
-            else paused = pausedRuns.Values.Any(item => item.Run.Turn.Id == turnId);
-        }
-        if (paused)
-        {
-            lock (commitGate)
-            lock (gate)
-            {
-                if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is { } question)
-                {
-                    started = StopPausedLocked(question);
-                    changed = true;
-                }
-            }
         }
 
         harnessToDispose?.Dispose();
         try { harnessCts?.Cancel(); } catch (ObjectDisposedException) { }
-        if (started.Count > 0) Launch(started);
         if (changed) RefreshStatusAndNotify();
         if (changed) FinishIdleIfNeeded();
-    }
-
-    /// <summary>Answers an open question. Returns the reason when the answer is refused and nothing was sent; null once it is
-    /// accepted and sent (#112). While the thread needs spending approval it is refused, so it comes back to the composer.</summary>
-    /// <remarks><paramref name="onAccepted"/> runs once the answer is taken, before its check can hand anything back.</remarks>
-    public async Task<string?> AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default, Action? onAccepted = null)
-    {
-        // A cancelled caller leaves the question open and sends nothing.
-        if (ct.IsCancellationRequested) return null;
-        var shouldWait = false;
-        AgentChatScheduler.Entry? resumed = null;
-        lock (commitGate)
-        lock (gate)
-        {
-            if (ct.IsCancellationRequested) return null;
-            if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId && item.PendingQuestion is not null) is not { } paused ||
-                project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is not { } current)
-                return QuestionClosedReason;
-            paused.Run.Turn = current;
-            // The thread needs spending approval: nothing is sent, and the answer comes back to the composer (#112).
-            if (approvalNeeded is not null) return AnswerAfterApprovalReason;
-            // The paused turn kept its slot, so the answer resumes at once and never queues.
-            if (scheduler.Resume(paused.Run.RequestId) is not { } entry) return null;
-            resumed = entry;
-            shouldWait = !IsRunningLocked;
-            pausedRuns.Remove(paused.Run.RequestId);
-            paused.AnsweredQuestion = paused.PendingQuestion;
-            paused.PendingQuestion = null;
-            paused.PendingAnswer = AcceptedLocked(answer);
-            resumingRuns[paused.Run.RequestId] = paused;
-            entryEpochs[entry.Id] = stopEpoch;
-            // Its check is registered with the resume, so a Stop from onAccepted finds and settles it (#112).
-            RegisterLaunchLocked([entry]);
-        }
-        if (resumed is null)
-        {
-            RefreshStatusAndNotify();
-            return null;
-        }
-        onAccepted?.Invoke();
-        // Its run is tied to the caller's cancellation the same way an ordinary send is.
-        BindCancellation(resumed.Id, ct);
-        Launch([resumed]);
-        RefreshStatusAndNotify();
-        if (shouldWait) await WaitForEntryAsync(resumed.Id, resumed.Scope, ct);
-        return null;
     }
 
     /// <summary>
@@ -1223,21 +1208,16 @@ public sealed partial class AgentChatSession : IDisposable
         }
     }
 
-    public async Task ResumeAsync(AgentRequest? answer = null, CancellationToken ct = default)
+    /// <summary>Continue (#112): resumes the turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in
+    /// the thread (#114 Z13). A question ended its turn, so there is nothing to continue after one.</summary>
+    public async Task ResumeAsync(CancellationToken ct = default)
     {
-        string? pausedTurnId = null;
         LiveRun? resumable = null;
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
         var refreshOnly = false;
         // One critical section (#112, W5): the edge, the checks and the enqueue happen together.
         lock (gate)
         {
-            if (SnapshotOpenQuestionsLocked().FirstOrDefault() is { } firstQuestion)
-            {
-                if (answer is null) return;
-                pausedTurnId = firstQuestion.TurnId;
-            }
-            else
             {
                 if (IsRunningLocked || resumableRun is not { } live) return;
                 if (approvalNeeded is not null)
@@ -1262,11 +1242,9 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 else
                 {
-                    if (status is SessionStatus.Waiting && answer is null) return;
                     resumableRun = null;
                     approvalStoppedRuns.Remove(live);
                     live.Run.Turn = current;
-                    if (answer is not null) live.Run.PendingSteering.Add(answer);
                     resumable = live;
                     resumingRuns[live.Run.RequestId] = live;
                     entryEpochs[live.Run.RequestId] = stopEpoch;
@@ -1281,7 +1259,6 @@ public sealed partial class AgentChatSession : IDisposable
             // A Continue that admitted a binding and then found nothing to start leaves no pin behind (#112).
             FinishIdleIfNeeded();
         }
-        else if (pausedTurnId is not null && answer is not null) await AnswerAsync(pausedTurnId, answer, ct);
         else if (resumable is not null)
         {
             Launch(started);
@@ -1403,10 +1380,10 @@ public sealed partial class AgentChatSession : IDisposable
     private bool IsRunningLocked => activeRuns.Count > 0 || preflightingIds.Count > 0;
 
     /// <summary>Busy (#112), the one derivation: work runs, checks its connector, was promoted and not yet launched, resumes,
-    /// waits unheld in the queue, or a question is open. Held work (waiting for approval or for Run on, a held resume
-    /// included) isn't busy and pins nothing.</summary>
-    private bool IsBusyLocked => scheduler.Running.Count > 0 || scheduler.Paused.Count > 0 || activeRuns.Count > 0
-        || preflightingIds.Count > 0 || pausedRuns.Count > 0 || (scheduler.Queued.Count > 0 && !scheduler.HoldsPromotion);
+    /// or waits unheld in the queue. A question ends its turn, so it keeps nothing busy (#114). Held work (waiting for
+    /// approval or for Run on, a held resume included) isn't busy and pins nothing.</summary>
+    private bool IsBusyLocked => scheduler.Running.Count > 0 || activeRuns.Count > 0
+        || preflightingIds.Count > 0 || (scheduler.Queued.Count > 0 && !scheduler.HoldsPromotion);
 
     /// <summary>Whether the session is busy; while it is, the pinned <see cref="Binding"/> stands (#112).</summary>
     public bool IsBusy { get { lock (gate) return IsBusyLocked; } }
@@ -1501,25 +1478,6 @@ public sealed partial class AgentChatSession : IDisposable
                 list.Add(new(item.Entry.Id, resuming.Run.Turn.Request, item.Entry.Scope, item.Placement));
         }
         return list;
-    }
-
-    private IReadOnlyList<AgentChatActivity.PausedQuestion> SnapshotOpenQuestionsLocked()
-    {
-        var list = new List<AgentChatActivity.PausedQuestion>();
-        foreach (var entry in scheduler.Paused)
-        {
-            if (pausedRuns.TryGetValue(entry.Id, out var paused) && paused.PendingQuestion is { } question)
-                list.Add(new(paused.Run.Turn.Id, paused.Run.RequestId, paused.Run.Scope, question,
-                    AnswerKey(paused.Run.Turn.Id, paused.QuestionOrdinal)));
-        }
-        return list;
-    }
-
-    private LiveRun? MatchingPausedQuestionLocked(AgentChatScope scope)
-    {
-        foreach (var entry in scheduler.Paused)
-            if (pausedRuns.TryGetValue(entry.Id, out var paused) && paused.PendingQuestion is not null && paused.Run.Scope == scope) return paused;
-        return null;
     }
 
     private LiveRun? SteeringTargetLocked(AgentChatScope scope)
@@ -1622,7 +1580,7 @@ public sealed partial class AgentChatSession : IDisposable
                     RegisterLaunchLocked(nextEntries);
                 }
                 if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
-                if (heldSaved) OnChange?.Invoke();
+                if (heldSaved) Notify(OnChange);
                 // Run on released it after the Stop that caught it (SM6): it starts again, so no Stopped is said over it.
                 if (!nextEntries.Any(item => item.Id == entry.Id)) SetPreflightStatus(new SessionStatus.Stopped());
                 if (nextEntries.Count > 0)
@@ -1674,11 +1632,6 @@ public sealed partial class AgentChatSession : IDisposable
                             nextEntries = HoldForApprovalLocked(entry.Id, approval.Approval);
                         }
                     }
-                    else if (resumingRuns.TryGetValue(entry.Id, out var answering) && answering.AnsweredQuestion is not null)
-                    {
-                        // The answer's check failed: the turn goes back to its open question and the answer comes back.
-                        ReopenQuestionLocked(answering, entry.Id, CheckFailedReason);
-                    }
                     else
                     {
                         if (approvalNeeded is null && !awaitingResume)
@@ -1700,7 +1653,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (!approvedMeanwhile)
                 {
                     if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
-                    if (requeuedSaved) OnChange?.Invoke();
+                    if (requeuedSaved) Notify(OnChange);
                     if (shown is not null) SetPreflightStatus(shown);
                     else RefreshStatusAndNotify();
                     if (nextEntries.Count > 0)
@@ -1714,7 +1667,6 @@ public sealed partial class AgentChatSession : IDisposable
             }
 
             LiveRun? live = null;
-            var markCut = false;
             IReadOnlyList<AgentChatScheduler.Entry> fallbackNext = [];
             var refusedAtStart = false;
             var staleResume = false;
@@ -1773,11 +1725,10 @@ public sealed partial class AgentChatSession : IDisposable
                         else
                             scheduler.StopWithoutScheduling(entry.Id);
                         ReleaseCancellationLocked(entry.Id, cts);
-                        // An answer keeps its question's key and text (#112); a Continue hands back the request it resumed.
-                        if (resuming.PendingAnswer is not null) HandBackAnswerLocked(resuming, ChatFullReason);
-                        else RefuseLocked(resuming.Run.Turn.Request, ChatFullReason);
+                        // A Continue hands back the request it resumed, and the steers it caught.
+                        RefuseLocked(resuming.Run.Turn.Request, ChatFullReason);
                         foreach (var steer in resuming.Run.PendingSteering)
-                            RefuseSteerLocked(resuming, steer, ChatFullReason);
+                            RefuseSteerLocked(resuming, steer.Request, ChatFullReason);
                         resuming.Run.PendingSteering.Clear();
                     }
                     else
@@ -1785,15 +1736,6 @@ public sealed partial class AgentChatSession : IDisposable
                         resuming.Stopping = false;
                         resuming.RunCancellation = cts;
                         resuming.Run.Turn = project.AgentThread!.Turns.First(item => item.Id == resuming.Run.Turn.Id);
-                        // The answer goes out first, ahead of anything steered in meanwhile, and stays an answer until it
-                        // does (#112).
-                        if (resuming.PendingAnswer is { } answer)
-                        {
-                            resuming.InFlightAnswer = (answer.Acceptance, AnswerIdentityLocked(resuming, resuming.AnsweredQuestion));
-                            resuming.Run.PendingSteering.Insert(0, answer);
-                        }
-                        resuming.PendingAnswer = null;
-                        resuming.AnsweredQuestion = null;
                         live = resuming;
                     }
                 }
@@ -1804,9 +1746,13 @@ public sealed partial class AgentChatSession : IDisposable
                         ? project.AgentThread?.Turns.FirstOrDefault(item => item.Id == persistedId)?.CreatedAt ?? now()
                         : now();
                     // A queued request re-checks its mark when it goes out, not when it was queued (ADR-R48).
-                    (var request, markCut) = RecheckMark(pending.Request);
+                    (var request, var cut) = Outgoing(pending.Request);
                     var turn = new AgentTurn(turnId, AgentTurnKind.Agent, createdAt, request,
                         LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Running, [], [], []);
+                    // An answer carries its question only while the question is open, read from the project before the running
+                    // row is saved, and never closed by the answer's own row (#114 round 8, XM4).
+                    var answered = pending.Answers is { } asked && OpenQuestionsLocked(turnId).Any(item => item.Turn == asked.Turn)
+                        ? asked.Question.Text : null;
                     if (!(reservedRow = AdmitRowLocked(turn)))
                     {
                         // The chat can't save the running row: refuse the request into the quote before anything is
@@ -1820,8 +1766,16 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                     else
                     {
-                        var run = new Run(turn, AgentAimBounds.ResolveRange(request.Aim, project), entry.Id, entry.Scope);
+                        var run = new Run(turn, AgentAimBounds.ResolveRange(request.Aim, project), entry.Id, entry.Scope)
+                        {
+                            Question = answered,
+                            // A steer that waited keeps the row it took when it was accepted (#114 V3).
+                            AimedChange = pending.Steer is { } steer ? steer.Row : AimedChange(request.Aim, project),
+                            OwnAim = pending.Request.Aim?.Kind == AgentAimKind.Mark ? request.Aim : null,
+                        };
                         live = new LiveRun(run, now()) { RunCancellation = cts, UnsentRequest = pending.Request };
+                        // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
+                        if (cut is { } cutAim) live.Provisional.Add(() => Notify(MarkCut, cutAim));
                     }
                 }
                 else
@@ -1842,8 +1796,7 @@ public sealed partial class AgentChatSession : IDisposable
                 RegisterLaunchLocked(fallbackNext);
             }
 
-            if (markCut) MarkCut?.Invoke();
-            if (reservedRow) OnChange?.Invoke();
+            if (reservedRow) Notify(OnChange);
             if (fullAtStart && refusedTurnId is not null) RemovePersistedQueuedTurn(refusedTurnId);
 
             if (refusedAtStart)
@@ -1852,7 +1805,7 @@ public sealed partial class AgentChatSession : IDisposable
                 // Relaunched by a Run on since the Stop (SM6): it starts again, so no Stopped is said over it.
                 if (!fallbackNext.Any(item => item.Id == entry.Id)) SetPreflightStatus(new SessionStatus.Stopped());
             }
-            if (heldAtStart || stopHeldSaved) OnChange?.Invoke();
+            if (heldAtStart || stopHeldSaved) Notify(OnChange);
             if (staleResume || fullAtStart || heldAtStart) RefreshStatusAndNotify();
 
             if (live is null)
@@ -1886,7 +1839,8 @@ public sealed partial class AgentChatSession : IDisposable
         LastRequestMetrics = null;
         Next = [];
         SessionStatus outcome = new SessionStatus.Stopped();
-        Question? pausedOnQuestion = null;
+        // The question the turn ended with (#114): its steers are quoted, never sent on.
+        Question? asked = null;
         var resumable = false;
         var waitsForApproval = false;
         var toolDiscoveryFailed = false;
@@ -1901,9 +1855,12 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 if (live.Stopping || ct.IsCancellationRequested) break;
                 var checkedBlocker = index > 0 ? HeldBlocker(await PreflightAsync(ct)) : null;
-                // Stop is checked again after the check's await: a turn the creator stopped meanwhile ends stopped and never
-                // waits for approval (#112).
-                if (live.Stopping || ct.IsCancellationRequested) break;
+                // Stop is checked again after the check's await, through the gate: a turn the creator stopped meanwhile ends
+                // stopped, nothing more goes out even when the check said ready or asked for a key, and it never waits for
+                // approval (#112, #114 Y5, I8).
+                bool mayGoOn;
+                lock (gate) mayGoOn = PassesGateLocked(live.Epoch, live);
+                if (!mayGoOn || ct.IsCancellationRequested) break;
                 if (checkedBlocker is { } blocker)
                 {
                     var approvedMeanwhile = false;
@@ -1935,21 +1892,28 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                 }
                 Retarget(live.Run);
-                AgentRequest[] pendingSteers;
+                // The steers are taken before any of them is said to have lost its mark, so one accepted meanwhile waits for
+                // the next request (#114 H4).
+                Steer[] taken;
                 lock (gate)
                 {
-                    pendingSteers = [.. live.Run.PendingSteering];
+                    taken = [.. live.Run.PendingSteering];
                     live.Run.PendingSteering.Clear();
-                    live.Undispatched.AddRange(pendingSteers);
+                    live.Undispatched.AddRange(taken);
                     live.Progress = live.Run.Turn.Summary;
                     live.Step = index + 1;
                 }
-                // Each steer re-checks its mark as it goes out; the composer hears about a cut mark outside the lock.
-                var steers = pendingSteers.Select(Outgoing).ToArray();
+                // One accepted while the retarget was saved is in this batch, so the run takes its aim too, without saving
+                // again (#114 I7).
+                Retarget(live.Run, taken, publish: false);
+                // Each steer re-checks its mark as it goes out; a cut mark is said when the request goes out (#114 I4).
+                var steers = taken.Select(steer => Outgoing(steer.Request)).ToArray();
                 lock (gate)
                 {
-                    live.Run.Steering.AddRange(steers);
-                    live.Run.OutgoingMarks.AddRange(steers.Select(addition => addition.Aim).OfType<AgentAim>().Where(aim => aim.Kind == AgentAimKind.Mark));
+                    live.Run.Steering.AddRange(steers.Select(item => item.Request));
+                    live.Run.OutgoingMarks.AddRange(steers.Select(item => item.Request.Aim).OfType<AgentAim>().Where(aim => aim.Kind == AgentAimKind.Mark));
+                    if (steers.Select(item => item.Cut).OfType<AgentAim>().FirstOrDefault() is { } cut)
+                        live.Provisional.Add(() => Notify(MarkCut, cut));
                 }
                 RefreshStatusAndNotify();
                 var expectedProposalInputs = Project;
@@ -1961,38 +1925,30 @@ public sealed partial class AgentChatSession : IDisposable
                     if (harness) raw = await CompleteHarnessAsync(live, ct);
                     else
                     {
-                        var marked = await NewMarkImagesAsync(live, ct);
-                        if (live.Stopping || ct.IsCancellationRequested) break;
-                        // Whether it went to build with a mark: a recheck can drop a mark whose frame was cut.
-                        var carriesMarks = CarriesMarks(live.Run, marked);
-                        var attempts = new List<AgentStaleBuild.Attempt>();
-                        raw = await CompleteAsync(async movedAt =>
+                        var pictures = NewMarkPictures(live.Run);
+                        // The picture notices are told with the step's first request, and by a retry only when what it carries
+                        // changed (#114 PM1, PW2).
+                        PictureCounts? told = null;
+                        raw = await CompleteAsync(async _ =>
                         {
-                            // Checked against the live project right before it goes out: an edit made while the request was
-                            // built (a cut marked frame), or after it was built and before the connector got it, builds it
-                            // again from the edited project. The shared rule decides (Q6); each network retry starts its
-                            // count again.
-                            if (movedAt is not { } dispatched) attempts.Clear();
-                            else
+                            // Everything awaited comes first: the project digest, then the pictures. The marks are checked
+                            // against the live project after that, and the request is built from that check with nothing
+                            // awaited in between; a picture whose mark was cut leaves its slot to the next mark (#114 K2, K3).
+                            // An edit after the build and before the connector gets it builds it again (#112).
+                            var digest = await DigestAsync(live.Run, ct);
+                            long revision;
+                            do
                             {
-                                attempts[^1] = attempts[^1] with { Dispatched = dispatched };
-                                if (AgentStaleBuild.Decide(attempts) == AgentStaleBuild.Decision.Refuse) throw new StaleBuildException(carriesMarks);
+                                await FillPicturesAsync(pictures, live, ct);
+                                revision = ProjectRevision;
                             }
-                            while (true)
-                            {
-                                var revision = ProjectRevision;
-                                marked = RecheckMarks(live.Run, marked);
-                                var request = await MakeRequestAsync(live.Run, ct);
-                                attempts.Add(new(attempts.Count + 1, revision, ProjectRevision));
-                                switch (AgentStaleBuild.Decide(attempts))
-                                {
-                                    case AgentStaleBuild.Decision.Send:
-                                        return (marked.Count > 0 ? request with { Images = marked.Select(picture => picture.Image).ToArray() } : request, revision);
-                                    case AgentStaleBuild.Decision.Refuse:
-                                        // Still changing after the last allowed rebuild (other turns saving): never sent stale.
-                                        throw new StaleBuildException(carriesMarks);
-                                }
-                            }
+                            while (RecheckMarks(live, pictures) && pictures.HasMore && !live.Stopping && !ct.IsCancellationRequested);
+                            var counts = NotePictures(live, pictures, told);
+                            var request = MakeRequest(live.Run, digest, pictures);
+                            // Only a picture that goes out counts as sent; the gate right before the connector decides that.
+                            MarkSent(live.Run, pictures);
+                            told = counts;
+                            return (request, revision);
                         }, live, ct);
                     }
                     usage.Add(raw.Usage);
@@ -2028,10 +1984,14 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 if (live.Stopping || ct.IsCancellationRequested) break;
                 Retarget(live.Run);
-                if (reply.Question is { } question && !live.Run.Asked && Mode != AgentMode.Claude)
+                // A question ends its turn, finalized like a finished one: its check refreshed if stale and its refusal said.
+                // The saved summary holds the question, so the transcript and the next request's history have it (#114 V1,
+                // V10). The turn's slot frees, so the clip's next queued request starts.
+                if (reply.Question is { } question && Mode != AgentMode.Claude)
                 {
-                    live.Run.Asked = true;
-                    pausedOnQuestion = question;
+                    FinalizeChecks(live.Run, ct, refreshOnly: true);
+                    live.Run.Turn = live.Run.Turn with { Summary = AgentChatPrompt.QuestionSummary(reply.Say, question.Text) };
+                    asked = question;
                     outcome = new SessionStatus.Waiting(question);
                     Finish(live, outcome);
                     return;
@@ -2052,32 +2012,8 @@ public sealed partial class AgentChatSession : IDisposable
                     continue;
                 }
                 Next = reply.Next;
-                var currentProject = Project;
-                var liveIds = currentProject.Edits.Clips.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
-                var prior = live.Run.Checked;
-                var checkedClip = prior?.ClipId is { } checkedId && liveIds.Contains(checkedId) ? checkedId : null;
-                var scopedClip = live.Run.Scope.TargetClipId is { } scopeId && liveIds.Contains(scopeId) ? scopeId : null;
-                var openClip = OpenClipId is { } openId && liveIds.Contains(openId) ? openId
-                    : currentProject.Edits.ActiveClipId is { } activeId && liveIds.Contains(activeId) ? activeId : null;
-                var clip = checkedClip ?? scopedClip ?? openClip ?? currentProject.Edits.Clips.FirstOrDefault()?.Id;
-                var explicitTargets = prior?.Targets ?? [];
-                var names = explicitTargets.Concat(TimelineCheck.NamedPlatforms(live.Run.Turn.Request.Text)
-                    .Except(explicitTargets, StringComparer.OrdinalIgnoreCase)).ToArray();
-                if (prior is null || prior.Value.Project != (currentProject with { AgentThread = null }) || explicitTargets.Count != names.Length)
-                    live.Run.Turn = live.Run.Turn with { Check = null };
-                if (live.Run.Turn.Check is null && clip is not null)
-                {
-                    try
-                    {
-                        var result = check is null ? HarnessTools.CheckTimeline(currentProject, clip, names, sharedRoot, projectPath)
-                            : JsonNode.Parse(check(currentProject, clip, names).GetRawText());
-                        if (live.Stopping || ct.IsCancellationRequested) break;
-                        live.Run.Turn = live.Run.Turn with { Check = ReadCheck(result) };
-                    }
-                    catch (Exception) when (!ct.IsCancellationRequested) { }
-                }
-                if (mismatch is not null) AppendCheck(live.Run, $"Claude said it added {mismatch}, but nothing changed there.");
-                if (live.Run.Refusal is not null) AppendCheck(live.Run, $"Couldn't make this change: {live.Run.Refusal}");
+                FinalizeChecks(live.Run, ct, mismatch);
+                if (live.Stopping || ct.IsCancellationRequested) break;
                 if (reply.Learn is not null) RecordLearning(reply.Learn, live.Run.Turn);
                 outcome = new SessionStatus.Finished();
                 Finish(live, outcome);
@@ -2156,24 +2092,16 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                 }
 
-                if (pausedOnQuestion is not null && !PassesGateLocked(live.Epoch, live))
+                // Notices about a request that never went out are dropped with it (#114 I4).
+                live.Provisional.Clear();
+                if (asked is not null && !PassesGateLocked(live.Epoch, live))
                 {
-                    // Stopped while its question was being saved (#112): the question ends with the turn, as Stop ends an
-                    // open one, and anything steered meanwhile comes back.
-                    live.WaitsForApproval = false;
-                    nextEntries = StopPausedLocked(live);
-                    shouldLaunchNext = nextEntries.Count > 0 && approvalNeeded is null;
+                    // Stop landed while the question was being saved: it never opens (#112), and its steers come back as
+                    // stopped.
+                    questions.Remove(TurnKey.Of(live.Run.Turn));
+                    asked = null;
+                    outcome = new SessionStatus.Stopped();
                 }
-                else if (pausedOnQuestion is not null)
-                {
-                    live.QuestionOrdinal++;
-                    live.PendingQuestion = pausedOnQuestion;
-                    pausedRuns[live.Run.RequestId] = live;
-                    lastTerminalStatus = outcome;
-                    // It keeps its slot while the question is open, so nothing else starts here.
-                    scheduler.Pause(live.Run.RequestId);
-                }
-                else
                 {
                     var selfResume = false;
                     if (resumable && !saveFailed)
@@ -2194,32 +2122,33 @@ public sealed partial class AgentChatSession : IDisposable
                     var droppedSteering = new List<AgentRequest>();
                     live.Undispatched.Clear();
                     live.Run.PendingSteering.Clear();
-                    // A stop hands back every steer and answer it caught before they went out, into the quote (#112),
-                    // even when it landed after the turn finished: nothing goes to the agent after Stop.
+                    // A stop hands back every steer it caught before they went out, into the quote (#112), even when it landed
+                    // after the turn finished: nothing goes to the agent after Stop.
                     var stopping = outcome is SessionStatus.Stopped || !PassesGateLocked(live.Epoch, live);
-                    if (stopping)
+                    if (asked is not null)
+                    {
+                        // A turn that ends with a question sends none of its steers on: the question comes first (#114 I6).
+                        // Requests the creator queued stay and go out in order.
+                        foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, AskedFirstReason);
+                    }
+                    else if (stopping)
                     {
                         // A fresh request stopped before it ever reached the connector comes back too: its row ends stopped.
                         if (live.UnsentRequest is { } unsent) RefuseLocked(unsent, StoppedBeforeSentReason);
                         live.UnsentRequest = null;
-                        foreach (var item in undelivered) RefuseSteerLocked(live, item, StoppedBeforeSentReason);
+                        foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, StoppedBeforeSentReason);
                     }
-                    if (undelivered.Length > 0 && !stopping)
+                    if (undelivered.Length > 0 && !stopping && asked is null)
                     {
                         for (var idx = undelivered.Length - 1; idx >= 0; idx--)
                         {
-                            // A turn that ends without sending its admitted answer hands it back as the answer (#112).
-                            if (live.InFlightAnswer is { } inFlight && inFlight.Acceptance == undelivered[idx].Acceptance)
-                            {
-                                live.InFlightAnswer = null;
-                                RefuseAnswerLocked(undelivered[idx], inFlight.Identity, CheckFailedReason);
-                                continue;
-                            }
                             var open = OpenClipIdLocked;
-                            var stamped = undelivered[idx] with { Aim = undelivered[idx].Aim ?? live.Run.Turn.Request.Aim ?? AgentAim.Clip(open) };
+                            var item = undelivered[idx];
+                            var stamped = item.Request with { Aim = item.Request.Aim ?? live.Run.Turn.Request.Aim ?? AgentAim.Clip(open) };
                             var scope = AgentChatScope.Resolve(stamped, project, open);
                             var reqId = AllocateRequestIdLocked();
-                            pendingRequests[reqId] = (stamped, null);
+                            // It keeps the row it aimed at when it was accepted (#114 V3), for as long as the session holds it.
+                            pendingRequests[reqId] = new(stamped, null, Steer: item);
                             // A steer turned into a request inherits its run's epoch.
                             entryEpochs[reqId] = live.Epoch;
                             scheduler.EnqueueFrontWithoutScheduling(new(reqId, scope));
@@ -2228,7 +2157,7 @@ public sealed partial class AgentChatSession : IDisposable
                             {
                                 scheduler.RemoveQueuedWithoutScheduling(reqId);
                                 pendingRequests.Remove(reqId);
-                                droppedSteering.Insert(0, undelivered[idx]);
+                                droppedSteering.Insert(0, item.Request);
                             }
                         }
                     }
@@ -2250,7 +2179,7 @@ public sealed partial class AgentChatSession : IDisposable
                 }
             }
 
-            if (steeringSaved) OnChange?.Invoke();
+            if (steeringSaved) Notify(OnChange);
             // Notify terminal state before launching the next queued turn so sequential announcements fire in order.
             RefreshStatusAndNotify();
             if (shouldLaunchNext)
@@ -2260,6 +2189,42 @@ public sealed partial class AgentChatSession : IDisposable
             }
             FinishIdleIfNeeded();
         }
+    }
+
+    /// <summary>The check a turn ends with. A finished turn checks the final clip unless its own check still matches; a turn
+    /// that ends with a question runs a stale check again and keeps none it didn't make. Both say why a change was refused
+    /// or claimed without being made (#114 V10).</summary>
+    private void FinalizeChecks(Run run, CancellationToken ct, string? mismatch = null, bool refreshOnly = false)
+    {
+        // The explicitly checked clip, unless a later step removed it; then this turn's own clip scope, then the open clip.
+        var currentProject = Project;
+        var liveIds = currentProject.Edits.Clips.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var prior = run.Checked;
+        var checkedClip = prior?.ClipId is { } checkedId && liveIds.Contains(checkedId) ? checkedId : null;
+        var scopedClip = run.Scope.TargetClipId is { } scopeId && liveIds.Contains(scopeId) ? scopeId : null;
+        var openClip = OpenClipId is { } openId && liveIds.Contains(openId) ? openId
+            : currentProject.Edits.ActiveClipId is { } activeId && liveIds.Contains(activeId) ? activeId : null;
+        var clip = checkedClip ?? scopedClip ?? openClip ?? currentProject.Edits.Clips.FirstOrDefault()?.Id;
+        var explicitTargets = prior?.Targets ?? [];
+        var names = explicitTargets.Concat(TimelineCheck.NamedPlatforms(run.Turn.Request.Text)
+            .Except(explicitTargets, StringComparer.OrdinalIgnoreCase)).ToArray();
+        var stale = prior is null || prior.Value.Project != (currentProject with { AgentThread = null }) || explicitTargets.Count != names.Length;
+        if (refreshOnly ? run.Turn.Check is not null && stale : stale || run.Turn.Check is null)
+        {
+            run.Turn = run.Turn with { Check = null };
+            if (clip is not null)
+            {
+                try
+                {
+                    var result = check is null ? HarnessTools.CheckTimeline(currentProject, clip, names, sharedRoot, projectPath)
+                        : JsonNode.Parse(check(currentProject, clip, names).GetRawText());
+                    run.Turn = run.Turn with { Check = ReadCheck(result) };
+                }
+                catch (Exception) when (!ct.IsCancellationRequested) { }
+            }
+        }
+        if (mismatch is not null) AppendCheck(run, $"Claude said it added {mismatch}, but nothing changed there.");
+        if (run.Refusal is not null) AppendCheck(run, $"Couldn't make this change: {run.Refusal}");
     }
 
     private sealed class HarnessToolDiscoveryException : Exception { }
@@ -2283,50 +2248,47 @@ public sealed partial class AgentChatSession : IDisposable
         }
         try
         {
-            var marked = await NewMarkImagesAsync(live, turnToken);
-            var attempts = new List<AgentStaleBuild.Attempt>();
-            // Whether it went to build with a mark: a recheck can drop a mark whose frame was cut.
-            var carriesMarks = CarriesMarks(live.Run, marked);
+            var pictures = NewMarkPictures(live.Run);
+            PictureCounts? told = null;
             RawCompletion answer;
             while (true)
             {
-                // Checked against the project the instruction is built from; an edit in between, or before the connector
-                // gets it, builds it again.
+                // Everything awaited comes first: the tool host, then the pictures. The marks are checked against the live
+                // project after that, and the request and the tools' view of the run come from that check with nothing
+                // awaited in between (#114 K2, K3). An edit after the build and before the connector gets it builds it
+                // again (#112).
+                long revision;
+                do
+                {
+                    await FillPicturesAsync(pictures, live, turnToken);
+                    revision = ProjectRevision;
+                }
+                while (RecheckMarks(live, pictures) && pictures.HasMore && !live.Stopping && !turnToken.IsCancellationRequested);
+                var counts = NotePictures(live, pictures, told);
+                var learnings = LearningsBlock(live.Run.Turn);
                 bool keyApproved;
                 string instruction;
-                long revision;
-                while (true)
+                lock (gate)
                 {
-                    revision = ProjectRevision;
-                    marked = RecheckMarks(live.Run, marked);
-                    var learnings = LearningsBlock(live.Run.Turn);
-                    lock (gate)
-                    {
-                        keyApproved = KeyApprovedLocked;
-                        var aim = AimContext(live.Run);
-                        instruction = prompt.HarnessInstruction(live.Run.Turn, History(live.Run.Turn.Id), aim, SteeringJson(live.Run),
-                            ReviewLevel, ModeLocked == AgentMode.Claude, NotesBlock(live.Run.Turn.Request, aim), project.StyleKit, learnings);
-                        // The shared rule decides (Q6): still changing after the last allowed rebuild is refused, never sent
-                        // from a stale project.
-                        attempts.Add(new(attempts.Count + 1, revision, projectRevision));
-                        var decision = AgentStaleBuild.Decide(attempts);
-                        if (decision == AgentStaleBuild.Decision.Send) break;
-                        if (decision == AgentStaleBuild.Decision.Refuse) throw new StaleBuildException(carriesMarks);
-                    }
+                    keyApproved = KeyApprovedLocked;
+                    var aim = AimContext(live.Run);
+                    instruction = prompt.HarnessInstruction(OutgoingTurn(live.Run), History(live.Run.Turn.Id), aim, SteeringJson(live.Run),
+                        ReviewLevel, ModeLocked == AgentMode.Claude, NotesBlock(live.Run.Turn.Request, aim), project.StyleKit, learnings);
                 }
                 var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                     prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                     { AgentChatKeyApproved = keyApproved, HarnessConnection = host.Connection };
-                if (marked.Count > 0) request = request with { Images = marked.Select(picture => picture.Image).ToArray() };
+                if (pictures.Images.Count > 0) request = request with { Images = pictures.Images.Select(picture => picture.Image).ToArray() };
+                MarkSent(live.Run, pictures);
+                told = counts;
                 try
                 {
                     answer = await SendWithThoughtsAsync(request, live, turnToken, revision);
                     break;
                 }
-                catch (ProjectMovedException moved)
+                catch (ProjectMovedException)
                 {
-                    attempts[^1] = attempts[^1] with { Dispatched = moved.Revision };
-                    if (AgentStaleBuild.Decide(attempts) == AgentStaleBuild.Decision.Refuse) throw new StaleBuildException(carriesMarks);
+                    // Built again from the edited project, never refused (#112).
                 }
             }
             if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
@@ -2421,8 +2383,9 @@ public sealed partial class AgentChatSession : IDisposable
         return await SendBuiltAsync(build, live, ct);
     }
 
-    /// <summary>Builds the request and hands it to the connector. When the project moved after the build and before the
-    /// handoff, it builds again from the edited project (#112).</summary>
+    /// <summary>Builds the request and hands it to the connector. The hand-off awaits after the build, so when the project
+    /// moved after the build and before the connector got it, it builds again from the edited project, never refusing it
+    /// (#112).</summary>
     private async Task<RawCompletion> SendBuiltAsync(Func<long?, Task<(LlmRequest Request, long Revision)>> build, LiveRun live,
         CancellationToken ct)
     {
@@ -2444,6 +2407,7 @@ public sealed partial class AgentChatSession : IDisposable
         try
         {
             Task<RawCompletion> sending;
+            Action[] notices;
             lock (gate)
             {
                 // Stop and cancellation are checked again right before the request goes out: nothing reaches the connector
@@ -2451,12 +2415,15 @@ public sealed partial class AgentChatSession : IDisposable
                 // The gate's third point (#112).
                 if (!PassesGateLocked(live.Epoch, live) || ct.IsCancellationRequested) throw new OperationCanceledException(ct);
                 if (projectRevision != builtAt) throw new ProjectMovedException(projectRevision);
+                // The request goes out: its steers count as sent, and its notices are told now, outside the lock (#114 Y5, I4).
                 live.Undispatched.Clear();
                 live.UnsentRequest = null;
-                live.InFlightAnswer = null;
+                notices = [.. live.Provisional];
+                live.Provisional.Clear();
                 live.ThoughtAttempt = attempt;
                 sending = connector.SendAsync(request with { OnThought = PublishAsync }, model, ct);
             }
+            foreach (var notice in notices) notice();
             return await sending;
         }
         finally
@@ -2499,9 +2466,7 @@ public sealed partial class AgentChatSession : IDisposable
         }
     }
 
-    private SessionStatus Failure(Exception error, AgentTurn turn) => error is StaleBuildException stale
-        ? new SessionStatus.Failed(stale.CarriesMarks ? MarkCutReason : StaleBuildReason)
-        : (error as LlmException)?.Error.Kind switch
+    private SessionStatus Failure(Exception error, AgentTurn turn) => (error as LlmException)?.Error.Kind switch
     {
         LlmErrorKind.ModelNotFound => new SessionStatus.ModelUnavailable(((LlmException)error).Error.Model ?? model),
         LlmErrorKind.InvalidOutput => new SessionStatus.Failed(connector.Id == ConnectorId.Codex
@@ -2514,19 +2479,13 @@ public sealed partial class AgentChatSession : IDisposable
         _ => new SessionStatus.Failed("The chat step failed. The project and paid output are intact.")
     };
 
-    /// <summary>The thread needs spending approval (#112): nothing new starts until Allow. An answer's question opens again
-    /// and the answer comes back in the quote, a Resume stays stopped for Allow to resume, and a request is
-    /// requeued at the front and saved as an ordinary queued row, or refused when the chat can't hold it. Returns what
-    /// starts instead.</summary>
+    /// <summary>The thread needs spending approval (#112): nothing new starts until Allow. A Resume stays stopped for Allow
+    /// to resume, and a request is requeued at the front and saved as an ordinary queued row (an answer keeps its question),
+    /// or refused when the chat can't hold it. Returns what starts instead.</summary>
     private IReadOnlyList<AgentChatScheduler.Entry> HoldForApprovalLocked(string entryId, AgentChatApproval approval)
     {
         AwaitApprovalLocked(approval);
-        if (resumingRuns.TryGetValue(entryId, out var answering) && answering.AnsweredQuestion is not null)
-        {
-            // The question opens again in the slot it kept, and the answer comes back in the quote.
-            ReopenQuestionLocked(answering, entryId, AnswerAfterApprovalReason);
-        }
-        else if (resumingRuns.Remove(entryId, out var resuming))
+        if (resumingRuns.Remove(entryId, out var resuming))
         {
             // A Resume stays stopped and resumable, as main does, and Allow resumes it.
             scheduler.StopWithoutScheduling(entryId);
@@ -2595,40 +2554,34 @@ public sealed partial class AgentChatSession : IDisposable
         var state = outcome switch
         {
             SessionStatus.Finished => currentMode == AgentMode.Claude || (live.Run.Turn.Changes.Count == 0 && live.Run.Turn.Offers.Count == 0) ? AgentTurnState.Kept : AgentTurnState.Pending,
-            SessionStatus.Waiting => live.Run.Turn.Changes.Count == 0 ? AgentTurnState.Running : AgentTurnState.Pending,
+            // A question ends its turn: it is finished, and its rows wait for review as usual (#114 round 8).
+            SessionStatus.Waiting => live.Run.Turn.Changes.Count == 0 && live.Run.Turn.Offers.Count == 0 ? AgentTurnState.Kept : AgentTurnState.Pending,
             SessionStatus.Failed or SessionStatus.ModelUnavailable => live.Run.Turn.Changes.Count == 0 ? AgentTurnState.Failed : AgentTurnState.Partial,
             _ => AgentTurnState.Stopped
         };
-        live.Run.Turn = live.Run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
+        live.Run.Turn = live.Run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished or SessionStatus.Waiting ? now() : null };
+        // The card is recorded before the save, so whoever the save tells sees the open question.
+        if (outcome is SessionStatus.Waiting waiting) lock (gate) questions[TurnKey.Of(live.Run.Turn)] = waiting.Question;
         Save(live.Run.Turn);
     }
 
     public const string ChatFullReason = "This chat is full. Start a new chat or remove queued requests.";
-    /// <summary>A steer or answer a stop caught before it went out comes back with this (#112).</summary>
+    /// <summary>A request or steer a stop (or its caller's cancellation) caught before it went out comes back with this
+    /// (#112).</summary>
     public const string StoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again.";
-    /// <summary>An answer to a question that is no longer open (#112).</summary>
-    public const string QuestionClosedReason = "This question is no longer open, so nothing was sent.";
 
-    /// <summary>A request or answer whose connector check failed comes back with this in the quote (#112).</summary>
+    /// <summary>A request whose connector check failed comes back with this in the quote (#112).</summary>
     public const string CheckFailedReason = "The agent couldn't take this, so nothing was sent. Send it again.";
 
-    /// <summary>An answer sent while the thread needs spending approval comes back with this (#112).</summary>
-    public const string AnswerAfterApprovalReason = "Answer the key approval first, then send this again.";
-    public const string MarkCutReason = "The marked frame was cut. Mark it again.";
-    public const string StaleBuildReason = "The project kept changing while this request was prepared, so nothing was sent. Try again.";
+    /// <summary>A steer its turn left when it ended with a question (#114 I6): the question comes first.</summary>
+    public const string AskedFirstReason = "Not sent: the agent asked a question first. Answer it, or send this again.";
 
-    /// <summary>A request the project kept changing under, even after the last allowed rebuild: it is refused, never sent
-    /// stale (#112).</summary>
     /// <summary>The project moved after the request was built and before the connector got it, to
-    /// <paramref name="revision"/>: it is built again, as the shared rule decides.</summary>
+    /// <paramref name="revision"/>: the request is built again from the edited project, never refused (#112). The hand-off
+    /// awaits between the build and the connector, so an update can land there.</summary>
     private sealed class ProjectMovedException(long revision) : Exception("The project changed before the request went out.")
     {
         public long Revision { get; } = revision;
-    }
-
-    private sealed class StaleBuildException(bool carriesMarks) : Exception("The project kept changing while the request was built.")
-    {
-        internal bool CarriesMarks { get; } = carriesMarks;
     }
     public const string StaleResumeReason = "This request is no longer in the chat history, so it can't resume. Send it again to start over.";
 
@@ -2637,14 +2590,9 @@ public sealed partial class AgentChatSession : IDisposable
     /// No request is both refused here and kept as a saved row.</summary>
     /// <param name="Request">The request as the creator sent it.</param>
     /// <param name="Reason">Why it didn't go out, in the composer's words.</param>
-    /// <param name="Key">Names the request for as long as the app shows it: an answer by its question, so a retry replaces
-    /// it (#112).</param>
+    /// <param name="Key">Names the request for as long as the app shows it (#112).</param>
     /// <param name="Sequence">The order the chat accepted it in (#112).</param>
-    /// <param name="QuestionTurnId">For an answer, the turn whose question it answered; null for anything else (#112).</param>
-    /// <param name="Question">For an answer, that question's text, so the app can send it again as a request that carries
-    /// the question once the question has ended (#112).</param>
-    public sealed record RefusedRequest(AgentRequest Request, string Reason, string Key, long Sequence, string? QuestionTurnId = null,
-        string? Question = null);
+    public sealed record RefusedRequest(AgentRequest Request, string Reason, string Key, long Sequence);
 
     private readonly List<RefusedRequest> refusedRequests = [];
     private long acceptanceClock;
@@ -2655,72 +2603,27 @@ public sealed partial class AgentChatSession : IDisposable
 
     private AgentRequest AcceptedLocked(AgentRequest request) => request.Acceptance is null ? request with { Acceptance = NextSequence() } : request;
 
-    /// <summary>The key the app shows an unsent answer to <paramref name="turnId"/>'s question under.</summary>
-    public static string AnswerKey(string turnId, int ordinal) =>
-        "answer-" + turnId + "-" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>A refusal returned before the chat accepted the request (#112).</summary>
+    public sealed record Refusal(string Reason);
 
-    /// <summary>An answer's identity (#112), from acceptance until the send gate consumes it: the asking turn, its question's
-    /// key and text, and the asking turn's aim. An answer refused or stopped before it went out comes back with it.</summary>
-    public sealed record AnswerIdentity(string TurnId, string Key, string Question, AgentAim? Aim);
-
-    /// <summary>A refusal returned before the chat accepted the request (#112): its reason and, when the chat took the request
-    /// as an answer, the question it answered.</summary>
-    public sealed record Refusal(string Reason, AnswerIdentity? Answer);
-
-    /// <summary><see cref="SendAsync"/> with the whole refusal (#112): when the chat takes the request as the answer to an open
-    /// question, a returned refusal names that question, so the app keeps it an answer.</summary>
+    /// <summary><see cref="SendAsync"/> with the whole refusal (#112).</summary>
     public async Task<Refusal?> SubmitAsync(AgentRequest request, CancellationToken ct = default, bool startsNewTurn = false,
-        Action? onAccepted = null)
-    {
-        if (ct.IsCancellationRequested) return null;
-        string? turnId = null;
-        AgentRequest aimed;
-        lock (gate)
-        {
-            var open = OpenClipIdLocked;
-            aimed = request with { Aim = request.Aim ?? AgentAim.Clip(open) };
-            if (!startsNewTurn && aimed.Skill is null && aimed.StyleKit is null &&
-                MatchingPausedQuestionLocked(AgentChatScope.Resolve(aimed, project, open)) is { } paused)
-                turnId = paused.Run.Turn.Id;
-        }
-        if (turnId is not null) return await SubmitAnswerAsync(turnId, aimed, ct, onAccepted);
-        return await SendAsync(request, ct, startsNewTurn, onAccepted) is { } reason ? new(reason, null) : null;
-    }
+        Action? onAccepted = null, TurnKey? answering = null) =>
+        await SendAsync(request, ct, startsNewTurn, onAccepted, answering) is { } reason ? new(reason) : null;
 
     /// <summary><see cref="SteerAsync"/> with the whole refusal (#112); a steer with no running turn to steer is sent, possibly
     /// as an answer.</summary>
-    public async Task<Refusal?> SubmitSteerAsync(AgentRequest request, CancellationToken ct = default, Action? onAccepted = null)
-    {
-        bool steers;
-        lock (gate)
-        {
-            var open = OpenClipIdLocked;
-            var stamped = request.Aim is null && open is not null ? request with { Aim = AgentAim.Clip(open) } : request;
-            steers = SteeringTargetLocked(AgentChatScope.Resolve(stamped, project, open)) is not null;
-        }
-        if (!steers) return await SubmitAsync(request, ct, onAccepted: onAccepted);
-        return await SteerAsync(request, ct, onAccepted) is { } reason ? new(reason, null) : null;
-    }
+    public async Task<Refusal?> SubmitSteerAsync(AgentRequest request, CancellationToken ct = default, Action? onAccepted = null) =>
+        await SteerAsync(request, ct, onAccepted) is { } reason ? new(reason) : null;
 
-    /// <summary><see cref="AnswerAsync"/> with the whole refusal (#112): it names the question while that question is open.</summary>
-    public async Task<Refusal?> SubmitAnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default, Action? onAccepted = null)
-    {
-        AnswerIdentity? identity;
-        lock (gate)
-            identity = pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId && item.PendingQuestion is not null) is { } paused
-                ? AnswerIdentityLocked(paused, paused.PendingQuestion) : null;
-        return await AnswerAsync(turnId, answer, ct, onAccepted) is { } reason ? new(reason, identity) : null;
-    }
-
-    private void RefuseLocked(AgentRequest request, string reason, string? key = null, string? questionTurnId = null, string? question = null)
+    private void RefuseLocked(AgentRequest request, string reason)
     {
         var sequence = request.Acceptance ?? NextSequence();
-        refusedRequests.Add(new(request, reason, key ?? "request-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), sequence,
-            questionTurnId, question));
+        refusedRequests.Add(new(request, reason, "request-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), sequence));
     }
 
-    /// <summary>The aim a steer or an answer handed back from <paramref name="live"/> keeps (#112): its own, otherwise the
-    /// steered or asking turn's, so Edit sends it to the same clip whatever is open then.</summary>
+    /// <summary>The aim a steer handed back from <paramref name="live"/> keeps (#112): its own, otherwise the steered turn's,
+    /// so Edit sends it to the same clip whatever is open then.</summary>
     private static AgentAim? HandBackAim(LiveRun live, AgentAim? own) =>
         own ?? live.Run.Turn.Request.Aim ?? (live.Run.Scope.TargetClipId is { } clip ? AgentAim.Clip(clip) : null);
 
@@ -2749,7 +2652,7 @@ public sealed partial class AgentChatSession : IDisposable
             .FirstOrDefault(id => id is not null);
         try { RecordLocked(queuedTurn, before); }
         catch (Exception) { return false; }
-        pendingRequests[requestId] = (pending.Request, turnId);
+        pendingRequests[requestId] = pending with { TurnId = turnId };
         return true;
     }
 
@@ -2808,7 +2711,7 @@ public sealed partial class AgentChatSession : IDisposable
             }
             catch (Exception) { }
         }
-        if (settled) OnChange?.Invoke();
+        if (settled) Notify(OnChange);
     }
 
     private void RecordLocked(AgentTurn turn, string? queuedBefore = null)
@@ -2868,7 +2771,7 @@ public sealed partial class AgentChatSession : IDisposable
                 saved = checkpoint;
             }
         }
-        OnChange?.Invoke();
+        Notify(OnChange);
         return saved;
     }
 
@@ -2905,12 +2808,10 @@ public sealed partial class AgentChatSession : IDisposable
                 status = new SessionStatus.Running(primary.Progress, primary.Step);
             else if (ApprovalBannerLocked is { } banner)
                 status = new SessionStatus.ApprovalRequired(banner);
-            else if (SnapshotOpenQuestionsLocked().FirstOrDefault() is { } firstQuestion)
-                status = new SessionStatus.Waiting(firstQuestion.Question);
             else
                 status = lastTerminalStatus;
         }
-        OnChange?.Invoke();
+        Notify(OnChange);
     }
 
     private void FinishIdleIfNeeded()
@@ -2981,17 +2882,30 @@ public sealed partial class AgentChatSession : IDisposable
 
     private void Retarget(Run run, bool publish = true)
     {
+        Steer[] pending;
+        lock (gate) pending = [.. run.PendingSteering];
+        Retarget(run, pending, publish);
+    }
+
+    /// <summary>Points the run at the newest aim among <paramref name="steers"/>, and saves it when <paramref name="publish"/>
+    /// is set.</summary>
+    private void Retarget(Run run, IReadOnlyList<Steer> steers, bool publish)
+    {
         AgentAim? aim;
         ClipProject snapshot;
+        Steer steered;
         lock (gate)
         {
-            if (run.PendingSteering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } steered) return;
-            aim = Sendable(steered);
+            if (steers.LastOrDefault(steer => steer.Request.Aim is not null) is not { Request.Aim: { } requested } last) return;
+            steered = last;
+            aim = Sendable(requested);
             if (aim == run.Turn.Request.Aim) return;
             snapshot = project;
         }
         run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
         run.Range = AgentAimBounds.ResolveRange(aim, snapshot);
+        // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
+        run.AimedChange = steered.Row;
         if (publish) Save(run.Turn);
     }
 
@@ -3001,21 +2915,13 @@ public sealed partial class AgentChatSession : IDisposable
         aim.Kind != AgentAimKind.Mark ? aim : aim.ResolvingMark(Project) ?? AgentAim.Clip(aim.ClipId);
 
     /// <summary>A queued message or steer re-checks its mark when it goes out, not when it was queued: a mark whose frame was cut
-    /// meanwhile goes as the clip aim, with no image or coordinates, and the composer says so.</summary>
-    private AgentRequest Outgoing(AgentRequest request)
+    /// meanwhile goes as the clip aim, with no image or coordinates, returned as <c>Cut</c> so the caller says so.</summary>
+    /// Raises nothing, so it can run under the session's lock.
+    private (AgentRequest Request, AgentAim? Cut) Outgoing(AgentRequest request)
     {
-        var (outgoing, cut) = RecheckMark(request);
-        if (cut) MarkCut?.Invoke();
-        return outgoing;
-    }
-
-    /// <summary>The request as it goes out, and whether its mark's frame was cut since. Raises nothing, so it can run under
-    /// the session's lock.</summary>
-    private (AgentRequest Request, bool Cut) RecheckMark(AgentRequest request)
-    {
-        if (request.Aim is not { Kind: AgentAimKind.Mark } aim) return (request, false);
+        if (request.Aim is not { Kind: AgentAimKind.Mark } aim) return (request, null);
         var sendable = Sendable(aim);
-        return (request with { Aim = sendable }, sendable.Kind != AgentAimKind.Mark);
+        return (request with { Aim = sendable }, sendable.Kind == AgentAimKind.Mark ? null : sendable);
     }
 
     private JsonNode AimContext(Run run) =>
@@ -3026,28 +2932,32 @@ public sealed partial class AgentChatSession : IDisposable
 
     /// <summary>Every request checks the run's marks again as it goes out, retries included: the turn's own, each steer's and
     /// each picture's. A mark whose frame was cut since goes as its clip aim, with no picture or coordinates, and the composer
-    /// says so (ADR-R48).</summary>
-    private static bool CarriesMarks(Run run, IReadOnlyList<(AgentAim Aim, LlmImage Image)> pictures) =>
-        pictures.Count > 0 || run.OutgoingMarks.Count > 0 || run.SentMarks.Count > 0;
-
-    private IReadOnlyList<(AgentAim Aim, LlmImage Image)> RecheckMarks(Run run, IReadOnlyList<(AgentAim Aim, LlmImage Image)> pictures)
+    /// says so (ADR-R48). True when a picture was dropped because its mark was cut.</summary>
+    private bool RecheckMarks(LiveRun live, MarkPictures pictures)
     {
-        var cut = false;
+        var run = live.Run;
+        AgentAim? cut = null;
         AgentAim? Recheck(AgentAim? aim)
         {
             if (aim is not { Kind: AgentAimKind.Mark } mark) return aim;
             var sendable = Sendable(mark);
-            cut |= sendable.Kind != AgentAimKind.Mark;
+            if (sendable.Kind != AgentAimKind.Mark) cut ??= sendable;
             return sendable;
         }
         if (Recheck(run.Turn.Request.Aim) is var own && own != run.Turn.Request.Aim)
             run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = own } };
+        if (Recheck(run.OwnAim) is var message && message != run.OwnAim) run.OwnAim = message;
         for (var index = 0; index < run.Steering.Count; index++)
             if (Recheck(run.Steering[index].Aim) is var aim && aim != run.Steering[index].Aim) run.Steering[index] = run.Steering[index] with { Aim = aim };
-        var kept = pictures.Where(picture => Sendable(picture.Aim).Kind == AgentAimKind.Mark).ToArray();
-        cut |= kept.Length != pictures.Count;
-        if (cut) MarkCut?.Invoke();
-        return kept;
+        var dropped = pictures.Images.Select(picture => Sendable(picture.Aim)).FirstOrDefault(aim => aim.Kind != AgentAimKind.Mark);
+        pictures.Images.RemoveAll(picture => Sendable(picture.Aim).Kind != AgentAimKind.Mark);
+        // A mark cut at this check is retired for the step: its message now carries only the clip, so restoring the frame
+        // doesn't bring its picture back (#114 L3).
+        foreach (var aim in pictures.Marks)
+            if (Sendable(aim).Kind != AgentAimKind.Mark && !pictures.IsRetired(aim)) pictures.Retired.Add(aim);
+        cut ??= dropped;
+        if (cut is { } cutAim) lock (gate) live.Provisional.Add(() => Notify(MarkCut, cutAim));
+        return dropped is not null;
     }
 
     private AgentReviewLevel reviewLevel = AgentReviewLevel.Balanced;
@@ -3062,23 +2972,85 @@ public sealed partial class AgentChatSession : IDisposable
 
     /// <summary>Each marked picture travels with the message that carried the mark: the first message or a steer, at any step,
     /// in order, at most <see cref="MaxMarkPictures"/> per request. Each picture goes once per run. Without an image, the step's prompt
-    /// still carries the mark's time and coordinates; marks past the cap go that way and the composer says so.</summary>
-    private async Task<IReadOnlyList<(AgentAim Aim, LlmImage Image)>> NewMarkImagesAsync(LiveRun live, CancellationToken ct)
+    /// still carries the mark's time and coordinates; marks past the cap go that way and the composer says so. These are the
+    /// step's new marks; <see cref="FillPicturesAsync"/> takes their pictures.</summary>
+    private MarkPictures NewMarkPictures(Run run)
     {
-        var run = live.Run;
         var marks = new List<AgentAim>();
         foreach (var aim in run.OutgoingMarks)
             if (!run.SentMarks.Any(aim.IsSameMark) && !marks.Any(aim.IsSameMark)) marks.Add(aim);
         run.OutgoingMarks.Clear();
-        if (marks.Count == 0) return [];
-        var images = new List<(AgentAim Aim, LlmImage Image)>();
-        foreach (var aim in marks.Take(MaxMarkPictures))
-            if (Sendable(aim).Kind == AgentAimKind.Mark && await MarkImageAsync(aim, live, ct) is { } image) images.Add((aim, image));
-        // Only a mark whose picture goes out counts as sent: one past the cap sends its picture when it is steered again.
-        run.SentMarks.AddRange(images.Select(picture => picture.Aim));
-        if (marks.Count > MaxMarkPictures) PicturesCapped?.Invoke();
-        return images;
+        return new(marks, connector.SupportsImages && MarkedFrame is not null);
     }
+
+    /// <summary>Takes pictures down the step's marks until <see cref="MaxMarkPictures"/> are held. A picture whose mark was cut
+    /// since is dropped first, and a cut mark or a picture that can't be taken leaves its place to the next mark (#114 PW5,
+    /// K3).</summary>
+    private async Task FillPicturesAsync(MarkPictures pictures, LiveRun live, CancellationToken ct)
+    {
+        while (true)
+        {
+            pictures.Images.RemoveAll(picture => Sendable(picture.Aim).Kind != AgentAimKind.Mark);
+            if (pictures.Images.Count >= MaxMarkPictures || !pictures.HasMore || live.Stopping || ct.IsCancellationRequested) return;
+            var aim = pictures.Marks[pictures.Next++];
+            if (Sendable(aim).Kind != AgentAimKind.Mark || pictures.IsRetired(aim)) continue;
+            if (await MarkImageAsync(aim, live, ct) is { } image) pictures.Images.Add((aim, image));
+            else if (pictures.Capturing && !live.Stopping && !ct.IsCancellationRequested) pictures.Unavailable.Add(aim);
+        }
+    }
+
+    /// <summary>Only a picture that goes out counts as sent: one past the cap, or one whose mark was cut before the request was
+    /// ready, sends its picture when it is steered again (#114 K3).</summary>
+    private static void MarkSent(Run run, MarkPictures pictures)
+    {
+        foreach (var (aim, _) in pictures.Images)
+            if (!run.SentMarks.Any(aim.IsSameMark)) run.SentMarks.Add(aim);
+    }
+
+    /// <summary>A step's pictures: its new marks in order, whether the connector takes pictures, the pictures held, the marks
+    /// whose picture couldn't be taken and how far down the marks the captures have gone. Each run keeps its own (#112), so
+    /// one run's cut mark never retires another run's picture.</summary>
+    private sealed class MarkPictures(IReadOnlyList<AgentAim> marks, bool capturing)
+    {
+        public IReadOnlyList<AgentAim> Marks { get; } = marks;
+        public bool Capturing { get; } = capturing;
+        public List<(AgentAim Aim, LlmImage Image)> Images { get; } = [];
+        public List<AgentAim> Unavailable { get; } = [];
+        public int Next { get; set; }
+        /// <summary>The marks a check found cut: their messages carry only the clip for the rest of the step.</summary>
+        public List<AgentAim> Retired { get; } = [];
+        public bool HasMore => Next < Marks.Count;
+        public bool IsRetired(AgentAim aim) => Retired.Any(aim.IsSameMark);
+    }
+
+    /// <summary>What the request's pictures came to after the final check, counted from what it carries: a mark whose
+    /// picture couldn't be taken goes as its position, and past the limit the composer says how many pictures went and how
+    /// many marks went as positions. Both are told only if the request goes out (#114 I1, I4), and a retry tells each only if
+    /// it says something other than what was already <paramref name="told"/> (#114 PM1, PW2).</summary>
+    private PictureCounts NotePictures(LiveRun live, MarkPictures pictures, PictureCounts? told)
+    {
+        var run = live.Run;
+        var kept = pictures.Images;
+        // Only a mark whose place is in the request counts: whether it still resolves in the project says nothing about
+        // what went (#114 J3).
+        var carried = new[] { run.Turn.Request.Aim, run.OwnAim }.Concat(run.Steering.Select(steer => steer.Aim)).OfType<AgentAim>()
+            .Where(aim => aim.Kind == AgentAimKind.Mark).ToArray();
+        bool Carried(AgentAim aim) => carried.Any(aim.IsSameMark);
+        var counts = new PictureCounts(pictures.Unavailable.FirstOrDefault(Carried), kept.Count,
+            pictures.Marks.Count(aim => Carried(aim) && !kept.Any(picture => picture.Aim.IsSameMark(aim))));
+        lock (gate)
+        {
+            if (counts.Missing is { } missing && missing != told?.Missing) live.Provisional.Add(() => Notify(PictureUnavailable, missing));
+            if (pictures.Capturing && pictures.Marks.Count > MaxMarkPictures && counts.Positions > 0 &&
+                (counts.Pictures, counts.Positions) != (told?.Pictures, told?.Positions))
+                live.Provisional.Add(() => Notify(PicturesCapped, counts.Pictures, counts.Positions));
+        }
+        return counts;
+    }
+
+    /// <summary>What a request's picture notices said: the first mark without its picture, and how many pictures and
+    /// positions went.</summary>
+    private sealed record PictureCounts(AgentAim? Missing, int Pictures, int Positions);
 
     private async Task<LlmImage?> MarkImageAsync(AgentAim? aim, LiveRun live, CancellationToken ct)
     {
@@ -3127,11 +3099,22 @@ public sealed partial class AgentChatSession : IDisposable
         catch (UnauthorizedAccessException) { }
     }
 
-    private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
+    /// <summary>The turn as its request carries it: an answer goes with the question it answers, while the transcript keeps
+    /// the answer alone (#114 round 8), and a message whose mark is no longer the run's aim carries that mark itself (#114 J3).
+    /// </summary>
+    private static AgentTurn OutgoingTurn(Run run)
     {
-        var snapshot = Project;
-        var message = run.Turn.Request with { StyleKit = run.Turn.Request.StyleKit ?? snapshot.StyleKit };
-        var digest = await DigestAsync(run, ct);
+        var request = run.Turn.Request with { Aim = run.OwnAim is { } own && own != run.Turn.Request.Aim ? own : null };
+        if (run.Question is { } question) request = request with { Text = AnswerMessage(question, request.Text) };
+        return run.Turn with { Request = request };
+    }
+
+    /// <summary>The step's request, built from the checked run and its pictures with nothing awaited, so what it carries is
+    /// what the check found.</summary>
+    private LlmRequest MakeRequest(Run run, JsonObject digest, MarkPictures pictures)
+    {
+        var outgoing = OutgoingTurn(run).Request;
+        var message = outgoing with { StyleKit = outgoing.StyleKit ?? Project.StyleKit };
         bool keyApproved;
         lock (gate) keyApproved = KeyApprovedLocked;
         var aim = AimContext(run);
@@ -3139,6 +3122,43 @@ public sealed partial class AgentChatSession : IDisposable
             aim, run.Results, SteeringJson(run), run.Feedback, ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim),
             LearningsBlock(run.Turn));
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
-            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApproved };
+            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3")
+        {
+            Images = pictures.Images.Count > 0 ? pictures.Images.Select(picture => picture.Image).ToArray() : run.Images,
+            AgentChatKeyApproved = keyApproved,
+        };
+    }
+
+    /// <summary>Tells one observer. An observer's exception is logged, and asserted in DEBUG builds, and never reaches the
+    /// session: it can't fail a connector step, skip a cleanup or change what happens to a batch (#114 I3, I6). Every
+    /// notification of the session goes through it (#112).</summary>
+    private void Notify(Action? observer)
+    {
+        if (observer is null) return;
+        try { observer(); }
+        catch (Exception error) { ReportObserverFailure(error); }
+    }
+
+    /// <summary>Off in test hosts, which record a failing observer instead of failing fast on a DEBUG assert (#114 PW4).</summary>
+    internal static bool AssertsObserverFailures { get; set; } = true;
+
+    /// <summary>Best effort: a log that fails too is contained, so nothing escapes <see cref="Notify(Action?)"/> (#114 J2).
+    /// Only the failure's kind is logged; its message can quote project text, so only the DEBUG assert shows it (#114 PW3).
+    /// </summary>
+    private void ReportObserverFailure(Exception error)
+    {
+        try { Log?.Write(LogLevel.Error, "agent-chat", "A chat observer failed: " + Logging.Log.FailureKind(error)); }
+        catch (Exception) { }
+        if (AssertsObserverFailures) System.Diagnostics.Debug.Fail($"A chat observer failed: {error}");
+    }
+
+    private void Notify<T>(Action<T>? observer, T value)
+    {
+        if (observer is not null) Notify(() => observer(value));
+    }
+
+    private void Notify<T1, T2>(Action<T1, T2>? observer, T1 first, T2 second)
+    {
+        if (observer is not null) Notify(() => observer(first, second));
     }
 }

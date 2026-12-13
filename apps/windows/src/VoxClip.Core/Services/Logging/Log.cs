@@ -48,6 +48,22 @@ public sealed class Log : ILog
     private int disposed;
     private sealed record PendingWrite(string? Line, TaskCompletionSource? Completion);
 
+    /// <summary>What a failure is, for the log: its type and, for VoxClip's own errors, their case. Never its message, which
+    /// can quote project or transcript text.</summary>
+    public static string FailureKind(Exception exception) => "type=" + exception.GetType().Name + (exception switch
+    {
+        VoxClipException known => " case=" + known.WireCode,
+        LLM.LlmException llm => " case=" + llm.Error.Kind,
+        Domain.VoiceLab.VoiceLabProjectException project => " case=" + project.Code,
+        Domain.VoiceLab.VoiceLabGeometryException geometry => " case=" + geometry.Code,
+        Domain.VoiceLab.VoiceLabWordDiffException diff => " case=" + diff.Code,
+        Domain.VoiceLab.VoiceLabLengthBudgetException budget => " case=" + budget.Code,
+        Domain.VoiceLab.VoiceLabAudioMathException audio => " case=" + audio.Code,
+        Domain.VoiceLab.VoiceLabException voiceLab => " case=" + voiceLab.Kind,
+        Domain.VoiceLab.VoiceConsentException consent => " case=" + consent.Kind,
+        _ => $" hresult=0x{exception.HResult:X8}"
+    });
+
     /// <summary>Use the per-user Logs directory by default. stderr is opt-in for CLI hosts only.</summary>
     public Log(string? directory = null, TextWriter? standardError = null)
     {

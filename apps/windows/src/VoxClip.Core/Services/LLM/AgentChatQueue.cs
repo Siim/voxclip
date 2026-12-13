@@ -37,7 +37,8 @@ public abstract record AgentChatScope
         var clipIds = new HashSet<string>(StringComparer.Ordinal);
         if (change is not null)
         {
-            foreach (var patch in change.Patch)
+            // A change's scope covers every version of it (#114): choosing another version edits those paths too.
+            foreach (var patch in change.Patch.Concat(change.Alternates?.SelectMany(alternate => alternate.Patch) ?? []))
             {
                 var tokens = AgentPatchPath.Tokens(patch.Path);
                 if (tokens is null || tokens.Length == 0 || tokens[0].Member) return new WholeProject();
@@ -117,7 +118,6 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     private readonly int maxConcurrent = Math.Max(1, maxConcurrent);
     private readonly List<Entry> running = [];
-    private readonly List<Entry> paused = [];
     private readonly List<Entry> queued = [];
     // The order each entry was first queued in, so a check sent back to the queue returns to its own place.
     private readonly Dictionary<string, int> arrival = new(StringComparer.Ordinal);
@@ -128,22 +128,21 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     public bool HoldsPromotion { get; set; }
 
     public IReadOnlyList<Entry> Running => running;
-    public IReadOnlyList<Entry> Paused => paused;
     public IReadOnlyList<Entry> Queued => queued;
 
     public IReadOnlyList<string> ActiveClips(string excludingId)
     {
         var result = new List<string>();
-        foreach (var entry in running.Concat(paused))
+        foreach (var entry in running)
             if (entry.Id != excludingId && entry.Scope is AgentChatScope.Clip clip && !result.Contains(clip.ClipId, StringComparer.Ordinal))
                 result.Add(clip.ClipId);
         return result;
     }
 
-    public bool HasOtherActive(string excludingId) => running.Concat(paused).Any(entry => entry.Id != excludingId);
+    public bool HasOtherActive(string excludingId) => running.Any(entry => entry.Id != excludingId);
 
     public Entry? ActiveOwner(string clipId, string excludingId) =>
-        running.Concat(paused).FirstOrDefault(entry => entry.Id != excludingId && entry.Scope is AgentChatScope.Clip clip && clip.ClipId == clipId);
+        running.FirstOrDefault(entry => entry.Id != excludingId && entry.Scope is AgentChatScope.Clip clip && clip.ClipId == clipId);
 
     public IReadOnlyList<Entry> Enqueue(Entry entry)
     {
@@ -176,14 +175,6 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         {
             var entry = running[index];
             running.RemoveAt(index);
-            queued.Insert(RequeuePlace(id), entry);
-            return;
-        }
-        var pausedIndex = paused.FindIndex(entry => entry.Id == id);
-        if (pausedIndex >= 0)
-        {
-            var entry = paused[pausedIndex];
-            paused.RemoveAt(pausedIndex);
             queued.Insert(RequeuePlace(id), entry);
         }
     }
@@ -238,27 +229,6 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         queued[index] = queued[index] with { Scope = scope };
     }
 
-    /// Pauses a running entry on a question. It keeps its slot until it is answered or stopped.
-    public void Pause(string id)
-    {
-        var index = running.FindIndex(entry => entry.Id == id);
-        if (index < 0) return;
-        var entry = running[index];
-        running.RemoveAt(index);
-        paused.Add(entry);
-    }
-
-    /// Resumes a paused entry at once in the slot it kept; an answer never queues.
-    public Entry? Resume(string id)
-    {
-        var index = paused.FindIndex(entry => entry.Id == id);
-        if (index < 0) return null;
-        var entry = paused[index] with { IsResume = true };
-        paused.RemoveAt(index);
-        running.Add(entry);
-        return entry;
-    }
-
     public IReadOnlyList<Entry> Finish(string id)
     {
         RemoveActive(id);
@@ -276,7 +246,6 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     public void Close()
     {
         running.Clear();
-        paused.Clear();
         queued.Clear();
         arrival.Clear();
     }
@@ -289,10 +258,9 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         while (progressed)
         {
             progressed = false;
-            // A turn paused on a question keeps its slot.
-            if (running.Count + paused.Count >= maxConcurrent) break;
-            if (running.Any(entry => entry.Scope is AgentChatScope.WholeProject) || paused.Any(entry => entry.Scope is AgentChatScope.WholeProject))
-                break;
+            // A question ends its turn, so it holds no slot (#114).
+            if (running.Count >= maxConcurrent) break;
+            if (running.Any(entry => entry.Scope is AgentChatScope.WholeProject)) break;
             var seenClips = new HashSet<string>(StringComparer.Ordinal);
             var candidateIndex = -1;
             for (var index = 0; index < queued.Count; index++)
@@ -300,14 +268,13 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
                 var entry = queued[index];
                 if (entry.Scope is AgentChatScope.WholeProject)
                 {
-                    if (running.Count == 0 && paused.Count == 0 && index == 0)
+                    if (running.Count == 0 && index == 0)
                         candidateIndex = index;
                     break;
                 }
                 if (entry.Scope is AgentChatScope.Clip clip)
                 {
                     var blocked = running.Any(item => item.Scope is AgentChatScope.Clip c && c.ClipId == clip.ClipId)
-                        || paused.Any(item => item.Scope is AgentChatScope.Clip c && c.ClipId == clip.ClipId)
                         || seenClips.Contains(clip.ClipId);
                     seenClips.Add(clip.ClipId);
                     if (!blocked)
@@ -336,8 +303,6 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     {
         arrival.Remove(id);
         var index = running.FindIndex(entry => entry.Id == id);
-        if (index >= 0) { running.RemoveAt(index); return; }
-        index = paused.FindIndex(entry => entry.Id == id);
-        if (index >= 0) paused.RemoveAt(index);
+        if (index >= 0) running.RemoveAt(index);
     }
 }

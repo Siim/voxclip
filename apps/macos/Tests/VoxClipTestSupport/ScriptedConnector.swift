@@ -37,8 +37,10 @@ package actor ScriptedConnector: LLMConnector {
 
     package func status() async -> ConnectorStatus { await availability() }
     package func knownCLIAuthMethod() -> String? { signInOverride ?? authMethod }
-    /// Changes how the fake CLI reports its sign-in, as when the creator switches it to an API key.
+    /// Changes how the fake CLI reports its sign-in, as when the creator switches it to an API key or billing changes outside
+    /// the app.
     package func setAuthMethod(_ value: String?) { signInOverride = .some(value) }
+    package func setSignIn(_ method: String?) { setAuthMethod(method) }
     package func models(refresh: Bool) -> [LLMModel] { [] }
     package func contextTokens(model: String) -> Int? { contextSize }
 

@@ -34,7 +34,8 @@ public enum AgentChatScope: Hashable, Sendable, Codable {
         let change = changeID.flatMap { id in turn.changes.first(where: { $0.id == id }) }
         var clipIDs: Set<String> = []
         if let change {
-            for patch in change.patch {
+            // A change's scope covers every version of it (#114): choosing another version edits those paths too.
+            for patch in change.patch + (change.alternates?.flatMap(\.patch) ?? []) {
                 guard let tokens = AgentPatchPath.tokens(patch.path), let first = tokens.first else { return .wholeProject }
                 switch first {
                 case .key("clipStyle"):
@@ -107,7 +108,6 @@ public struct AgentChatScheduler {
 
     public let maxConcurrent: Int
     public private(set) var running: [Entry] = []
-    public private(set) var paused: [Entry] = []
     public private(set) var queued: [Entry] = []
     /// While set, nothing is promoted: the session can't launch an entry yet (spending approval pending, or a queue
     /// waiting for explicit Resume).
@@ -122,18 +122,18 @@ public struct AgentChatScheduler {
 
     public func activeClips(excluding id: String) -> [String] {
         var result: [String] = []
-        for entry in running + paused where entry.id != id {
+        for entry in running where entry.id != id {
             if case .clip(let clip) = entry.scope, !result.contains(clip) { result.append(clip) }
         }
         return result
     }
 
     public func hasOtherActive(excluding id: String) -> Bool {
-        (running + paused).contains { $0.id != id }
+        running.contains { $0.id != id }
     }
 
     public func activeOwner(for clipID: String, excluding id: String) -> Entry? {
-        (running + paused).first { $0.id != id && $0.scope == .clip(clipID) }
+        running.first { $0.id != id && $0.scope == .clip(clipID) }
     }
 
     @discardableResult
@@ -215,22 +215,6 @@ public struct AgentChatScheduler {
         queued[index] = Entry(id: existing.id, scope: scope, isResume: existing.isResume)
     }
 
-    /// Pauses a running entry on a question. It keeps its slot until it is answered or stopped.
-    public mutating func pause(id: String) {
-        guard let index = running.firstIndex(where: { $0.id == id }) else { return }
-        let entry = running.remove(at: index)
-        paused.append(entry)
-    }
-
-    /// Resumes a paused entry at once in the slot it kept; an answer never queues.
-    public mutating func resume(id: String) -> Entry? {
-        guard let index = paused.firstIndex(where: { $0.id == id }) else { return nil }
-        let entry = paused.remove(at: index)
-        let resumed = Entry(id: entry.id, scope: entry.scope, isResume: true)
-        running.append(resumed)
-        return resumed
-    }
-
     @discardableResult
     public mutating func finish(id: String) -> [Entry] {
         removeActive(id: id)
@@ -249,7 +233,6 @@ public struct AgentChatScheduler {
 
     public mutating func close() {
         running.removeAll()
-        paused.removeAll()
         queued.removeAll()
         arrival.removeAll()
     }
@@ -261,26 +244,22 @@ public struct AgentChatScheduler {
         var progressed = true
         while progressed {
             progressed = false
-            // A turn paused on a question keeps its slot.
-            guard running.count + paused.count < maxConcurrent else { break }
-            if running.contains(where: { $0.scope == .wholeProject }) || paused.contains(where: { $0.scope == .wholeProject }) {
-                break
-            }
+            // A question ends its turn, so it holds no slot (#114).
+            guard running.count < maxConcurrent else { break }
+            if running.contains(where: { $0.scope == .wholeProject }) { break }
             var seenClips: Set<String> = []
             var candidateIndex: Int?
             for index in queued.indices {
                 let entry = queued[index]
                 switch entry.scope {
                 case .wholeProject:
-                    if running.isEmpty && paused.isEmpty && index == 0 {
+                    if running.isEmpty && index == 0 {
                         candidateIndex = index
                     }
                     // Whole-project is a barrier: later items must wait for it.
                     break
                 case .clip(let clipID):
-                    let blockedByClip = running.contains { $0.scope == .clip(clipID) }
-                        || paused.contains { $0.scope == .clip(clipID) }
-                        || seenClips.contains(clipID)
+                    let blockedByClip = running.contains { $0.scope == .clip(clipID) } || seenClips.contains(clipID)
                     seenClips.insert(clipID)
                     if !blockedByClip {
                         candidateIndex = index
@@ -308,10 +287,6 @@ public struct AgentChatScheduler {
 
     private mutating func removeActive(id: String) {
         arrival[id] = nil
-        if let index = running.firstIndex(where: { $0.id == id }) {
-            running.remove(at: index)
-        } else if let index = paused.firstIndex(where: { $0.id == id }) {
-            paused.remove(at: index)
-        }
+        if let index = running.firstIndex(where: { $0.id == id }) { running.remove(at: index) }
     }
 }

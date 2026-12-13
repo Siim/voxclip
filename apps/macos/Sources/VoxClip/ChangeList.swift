@@ -373,7 +373,7 @@ extension RewriteSession {
                 editor.announce("Left Claude's new words out. Bring them back from Rewrite on \(scope).")
             }
         },
-                              detail: "You can bring them back from Rewrite on \(scope)."))
+                              liveDetail: { "You can bring them back from Rewrite on \(scope)." }))
     }
 
     /// A change's row: its words (a cut's removed words; otherwise the words it would leave), its state, and the line

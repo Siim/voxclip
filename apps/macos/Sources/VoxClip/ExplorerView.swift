@@ -571,10 +571,12 @@ extension EditorModel {
                 .accessibilityHint(editor.recordingRenderReason(for: .clip(clip.id)) ?? "")
             if suggested {
                 Button("Keep") { editor.keep(clip.id) }.disabled(!editor.capabilities.edit)
-                Button("Dismiss") { editor.dismiss(clip.id) }.disabled(!editor.capabilities.edit)
+                Button("Dismiss") { editor.dismiss(clip.id) }.disabled(!editor.capabilities.edit || editor.chatDecisionReason(clip.id) != nil)
+                    .help(editor.chatDecisionReason(clip.id) ?? "")
             } else {
                 Button("Rename") { shell.beginRename(clip.id) }.disabled(!editor.capabilities.edit)
-                Button("Remove") { editor.removeClip(clip.id) }.disabled(!editor.capabilities.edit)
+                Button("Remove") { editor.removeClip(clip.id) }.disabled(!editor.capabilities.edit || editor.chatDecisionReason(clip.id) != nil)
+                    .help(editor.chatDecisionReason(clip.id) ?? "")
                 if exportStatus == .failed {
                     Button("Retry export") { editor.retryExport(clip.id) }.disabled(!shell.canExportExplorerClip(clip.id))
                 }
@@ -630,7 +632,8 @@ extension EditorModel {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Button("Keep") { editor.keep(clip.id) }.buttonStyle(.borderedProminent).disabled(!editor.capabilities.edit)
-                Button("Dismiss") { editor.dismiss(clip.id) }.disabled(!editor.capabilities.edit)
+                Button("Dismiss") { editor.dismiss(clip.id) }.disabled(!editor.capabilities.edit || editor.chatDecisionReason(clip.id) != nil)
+                    .help(editor.chatDecisionReason(clip.id) ?? "")
             }
             Button(editor.makeItTitle(clipID: clip.id)) { editor.makeItPostable(clip.id) }
                 .disabled(!editor.canMakeItPostable(clip.id))
@@ -707,7 +710,8 @@ extension EditorModel {
         let keepReason = editor.workspaceClipKeepReason(clip.id)
         Button("Keep Clip") { editor.keep(clip.id) }.disabled(keepReason != nil).help(keepReason ?? "")
         if suggested {
-            Button("Dismiss") { editor.dismiss(clip.id) }.disabled(!editor.capabilities.edit)
+            Button("Dismiss") { editor.dismiss(clip.id) }.disabled(!editor.capabilities.edit || editor.chatDecisionReason(clip.id) != nil)
+                .help(editor.chatDecisionReason(clip.id) ?? "")
         } else {
             if editor.exportRowStatus(clip.id) == .failed {
                 Button("Retry export") { editor.retryExport(clip.id) }.disabled(!shell.canExportExplorerClip(clip.id))
@@ -716,7 +720,8 @@ extension EditorModel {
             Button("Rename…") { shell.beginRename(clip.id) }.disabled(!editor.capabilities.edit)
             Button("Copy Text") { copyText(clipText) }
             Divider()
-            Button("Remove Clip") { editor.removeClip(clip.id) }.disabled(!editor.capabilities.edit)
+            Button("Remove Clip") { editor.removeClip(clip.id) }.disabled(!editor.capabilities.edit || editor.chatDecisionReason(clip.id) != nil)
+                .help(editor.chatDecisionReason(clip.id) ?? "")
         }
     }
     private var clipText: String {

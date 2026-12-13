@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Services.LLM;
 
@@ -11,6 +12,7 @@ internal sealed class ScriptedConnector : ILlmConnector
     private readonly List<LlmRequest> requests = [];
     private readonly Func<int, LlmRequest, string, CancellationToken, Task<RawCompletion>> respond;
     public ConnectorId Id { get; }
+    /// <summary>The sign-in the connector reports now; a test changes it to model billing changed outside the app.</summary>
     internal string? AuthMethod { get; set; }
     public string? KnownCliAuthMethod => AuthMethod;
     public bool SupportsImages { get; init; }
@@ -53,4 +55,12 @@ internal sealed class ScriptedConnector : ILlmConnector
         }
         return await respond(index, request, model, ct);
     }
+}
+
+/// <summary>Test hosts record a failing chat observer instead of failing fast on the session's DEBUG assert, so the
+/// throwing-observer tests pass in a Debug build too (#114 PW4). Linked into the UI tests with the connector.</summary>
+internal static class ObserverFailures
+{
+    [ModuleInitializer]
+    internal static void Initialize() => AgentChatSession.AssertsObserverFailures = false;
 }

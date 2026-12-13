@@ -64,12 +64,9 @@ public sealed partial class AgentChatView
         ReviewPanel.Children.Add(ReviewHeading("Needs you", count));
         if (count == 0) ReviewPanel.Children.Add(Line("Nothing waits on you."));
         foreach (var row in waiting) ReviewPanel.Children.Add(RenderReviewRow(row));
-        if (model.OpenQuestions.Count > 0)
-        {
-            foreach (var paused in model.OpenQuestions)
-                RenderReviewQuestion(ReviewPanel, paused.Question, true, paused.TurnId, model.ScopeLabel(paused.Scope));
-        }
-        else if (model.Question is { } question) RenderReviewQuestion(ReviewPanel, question, true);
+        // One card per open question, in clip-tab order; each answers its own question on its own clip (#114, #112).
+        foreach (var open in model.OpenQuestions)
+            RenderReviewQuestion(ReviewPanel, new(open.Turn, open.Question, model.QuestionReason(open.Turn), open.Scope), true);
         ReviewPanel.Children.Add(new Border { Height = 1, Background = Ui.ThemeBrush(this, "VcTextSecondaryBrush"), Opacity = 0.25 });
         var safeHeader = new Grid();
         safeHeader.Children.Add(ReviewHeading("Safe · Applied", safe.Length));
@@ -107,7 +104,11 @@ public sealed partial class AgentChatView
         expander.Collapsed += (_, _) => model.ReviewDoneOpen = false;
         ReviewPanel.Children.Add(expander);
         if (focusedId is not null && inboxButtons.TryGetValue(focusedId, out var focus)) focus.Focus(FocusState.Programmatic);
+        // A focused answer whose card has left the inbox hands focus to the composer (#114 A5).
+        else if (focusedId?.StartsWith(InboxQuestionPrefix, StringComparison.Ordinal) == true) Composer.Focus(FocusState.Programmatic);
     }
+
+    private const string InboxQuestionPrefix = "Chat.InboxQuestion.";
 
     private static TextBlock WorkingReviewLabel(string text)
     {
@@ -298,28 +299,33 @@ public sealed partial class AgentChatView
         return box;
     }
 
-    private void RenderReviewQuestion(Panel panel, AgentChatSession.Question question, bool inbox, string? turnId = null, string? scopeLabel = null)
+    /// <summary>One question card: its clip label, always shown and spoken, so two clips' questions are told apart, and its
+    /// options. An option answers this card's own question (#114 R2, V4, V7; #112); the card's reason disables it.</summary>
+    private void RenderReviewQuestion(Panel panel, AgentChatQuestionCard card, bool inbox)
     {
-        var presented = AgentChatViewModel.PresentQuestion(question, inbox, scopeLabel);
+        var scopeLabel = card.Scope is { } scope ? model.ScopeLabel(scope) : "All";
+        var presented = AgentChatViewModel.PresentQuestion(card.Question, inbox, scopeLabel);
         var heading = Line(presented.HeaderText, strong: true);
         AutomationProperties.SetName(heading, presented.SpokenHeader);
         panel.Children.Add(heading);
-        var waitReason = model.QuestionWaitReason(turnId);
-        var disabledReason = model.SendReason ?? waitReason;
+        var waitReason = model.QuestionWaitReason(card.Turn.Id);
+        var disabledReason = card.Reason ?? waitReason;
         for (var index = 0; index < presented.Answers.Count; index++)
         {
             var option = presented.Answers[index];
-            var actionId = turnId is not null ? $"Chat.Question.{turnId}.{index}" : null;
-            panel.Children.Add(ActionRow(option.Label, disabledReason, () =>
+            // Each button is keyed by its card's turn and its answer, and stays focusable while disabled, so focus survives the
+            // card rendering again with a new reason (#114 XR5).
+            var actionId = $"{(inbox ? InboxQuestionPrefix : "Chat.Question.")}{card.Turn.Id}.{card.Turn.CreatedAtMs}.{index}";
+            var row = ActionRow(option.Label, disabledReason, () => _ = answerQuestion(card.Turn, option.Answer),
+                actionId: actionId, accessibleName: option.SpokenName);
+            if (row.Children[0] is Button button)
             {
-                if (turnId is not null) _ = answerQuestion(turnId, option.Answer);
-                else _ = send(new(option.Answer, []), false);
-            }, actionId: actionId, accessibleName: option.SpokenName));
+                button.AllowFocusWhenDisabled = true;
+                // The inbox keeps focus on its answer when it renders again, as for its change rows (#114 A5).
+                if (inbox) inboxButtons[actionId] = button;
+            }
+            panel.Children.Add(row);
         }
-        // A creator who won't answer can end the turn and free its slot; the transcript stays.
-        if (turnId is not null)
-            panel.Children.Add(ActionRow("Stop", null, () => model.StopQuestion(turnId, scopeLabel ?? "All"),
-                actionId: $"Chat.Question.{turnId}.stop", accessibleName: $"Stop {scopeLabel ?? "All"}"));
         if (waitReason is not null) panel.Children.Add(DetailLine(waitReason, warning: true));
     }
 }

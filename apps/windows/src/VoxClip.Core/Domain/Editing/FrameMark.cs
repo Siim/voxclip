@@ -25,6 +25,28 @@ public sealed record FrameMark(
     public const double MinimumBoxEdge = 0.01;
     public const int MaximumPoints = 256;
 
+    /// <summary>Two marks are the same when their kind, numbers and scribble points are, point by point in order, as on Mac:
+    /// a scribble decoded again equals the one it was saved from (#114 K1).</summary>
+    public bool Equals(FrameMark? other) => other is not null && Kind == other.Kind && X == other.X && Y == other.Y &&
+        W == other.W && H == other.H && X1 == other.X1 && Y1 == other.Y1 && X2 == other.X2 && Y2 == other.Y2 &&
+        (Points is null ? other.Points is null : other.Points is not null && Points.SequenceEqual(other.Points));
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Kind);
+        hash.Add(X);
+        hash.Add(Y);
+        hash.Add(W);
+        hash.Add(H);
+        hash.Add(X1);
+        hash.Add(Y1);
+        hash.Add(X2);
+        hash.Add(Y2);
+        foreach (var point in Points ?? []) hash.Add(point);
+        return hash.ToHashCode();
+    }
+
     public static FrameMark Box(ClipEffectRect rect) => new(FrameMarkKind.Box, rect.X, rect.Y, rect.Width, rect.Height);
     public static FrameMark Arrow(FrameMarkPoint start, FrameMarkPoint end) =>
         new(FrameMarkKind.Arrow, X1: start.X, Y1: start.Y, X2: end.X, Y2: end.Y);

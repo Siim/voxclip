@@ -122,7 +122,7 @@ extension AgentChatViewModel {
                      binding: binding.key)
     }
 
-    var openQuestions: [AgentChatActivity.PausedQuestion] { inClipTabOrder(activity.pausedQuestions, scope: \.scope) }
+    var openQuestions: [AgentChatActivity.OpenQuestion] { inClipTabOrder(activity.openQuestions, scope: \.scope) }
 
     var activeWorkerClipIDs: Set<String> {
         var ids = Set(activity.workers.lazy.filter { $0.endedAt == nil }.map(\.id))

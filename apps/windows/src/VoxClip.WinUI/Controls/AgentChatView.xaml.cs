@@ -24,7 +24,7 @@ public sealed partial class AgentChatView : UserControl
     private readonly CancellationToken lifetime;
     private readonly Action<AgentLink> follow;
     private readonly Func<AgentRequest, bool, Task> send;
-    private readonly Func<string, string, Task> answerQuestion;
+    private readonly Func<AgentChatSession.TurnKey, string, Task> answerQuestion;
     private readonly Func<string, Task> act;
     private readonly Func<string?, Task> runQueue;
     private readonly Func<AgentChatApproval, bool, Task> respond;
@@ -36,7 +36,7 @@ public sealed partial class AgentChatView : UserControl
     internal ObservableCollection<object> ThreadItems { get; } = [];
 
     internal AgentChatView(AgentChatViewModel model, CancellationToken lifetime, Action<AgentLink> follow,
-        Func<AgentRequest, bool, Task> send, Func<string, string, Task> answerQuestion, Func<string, Task> act, Func<AgentChatApproval, bool, Task> respond,
+        Func<AgentRequest, bool, Task> send, Func<AgentChatSession.TurnKey, string, Task> answerQuestion, Func<string, Task> act, Func<AgentChatApproval, bool, Task> respond,
         Func<IReadOnlyList<(string Label, Func<Task> Action)>> fixes, Action<AgentMode> chooseMode, Func<ConnectorId, Task> chooseAgent,
         Func<string?, Task> runQueue)
     {
@@ -72,17 +72,19 @@ public sealed partial class AgentChatView : UserControl
         List<object> next = [.. model.Turns];
         if (next.Count == 0 && model.Notice is null && model.QuoteRows.Count == 0 && model.QueuedBubbles.Count == 0)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
+        // Each open question sits under the turn that asked it, one card per question; the card carries its reason, so its row
+        // renders again when that changes (#114 round 8, V2, V6; #112).
+        for (var at = next.Count - 1; at >= 0; at--)
+            if (next[at] is AgentChatTurnRow turnRow && model.QuestionCard(turnRow.Turn) is { } card) next.Insert(at + 1, card);
         foreach (var queued in model.QueuedBubbles) next.Add(queued);
-        if (model.OpenQuestions.Count > 0)
-        {
-            foreach (var paused in model.OpenQuestions) next.Add(paused);
-        }
-        else if (model.Question is { } question) next.Add(question);
         // What wasn't sent has a row per request, apart from the transient notice, so neither hides the other (#112).
         foreach (var quoted in model.QuoteRows) next.Add(quoted);
         if (model.Notice is { } notice) next.Add(notice);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
+        // A focused question card button keeps focus when its card renders again, and focus goes to the composer when the
+        // card is gone (#114 XR5).
+        var cardFocus = focused is null ? null : FocusedCard(focused);
         while (ThreadItems.Count > next.Count) ThreadItems.RemoveAt(ThreadItems.Count - 1);
         for (var index = 0; index < next.Count; index++)
         {
@@ -100,6 +102,7 @@ public sealed partial class AgentChatView : UserControl
                 if (matchingRow is not null) RestoreActionFocus(index, matchingRow, actionId!, focusState);
             }
         }
+        if (cardFocus is { } held) RestoreCardFocus(held.Turn, held.ActionId, held.State);
         if (stickToBottom && Visibility == Visibility.Visible)
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true));
     }
@@ -234,11 +237,8 @@ public sealed partial class AgentChatView : UserControl
             case AgentQueuedBubble queued:
                 RenderQueuedBubble(panel, queued);
                 break;
-            case AgentChatActivity.PausedQuestion paused:
-                RenderReviewQuestion(panel, paused.Question, false, paused.TurnId, model.ScopeLabel(paused.Scope));
-                break;
-            case AgentChatSession.Question question:
-                RenderReviewQuestion(panel, question, false);
+            case AgentChatQuestionCard card:
+                RenderReviewQuestion(panel, card, false);
                 break;
             case AgentChatViewModel.AgentQuoteRow quoted:
                 RenderQuoteRow(panel, quoted);
@@ -251,6 +251,42 @@ public sealed partial class AgentChatView : UserControl
                 if (notice.Action is { } action) panel.Children.Add(ActionRow(action, null, () => _ = act(action)));
                 break;
         }
+    }
+
+    /// <summary>The question card holding the focused button, with the button's automation ID and focus state.</summary>
+    private (AgentChatSession.TurnKey Turn, string ActionId, FocusState State)? FocusedCard(Button focused)
+    {
+        for (var index = 0; index < ThreadItems.Count; index++)
+            if (ThreadItems[index] is AgentChatQuestionCard card && ThreadRows.TryGetElement(index) is { } element && ContainsElement(element, focused))
+                return (card.Turn, AutomationProperties.GetAutomationId(focused), focused.FocusState);
+        return null;
+    }
+
+    /// <summary>Puts focus back on the card's button once the card has rendered again, enabled or not, or on the composer
+    /// when the card is gone, unless focus moved elsewhere meanwhile (#114 XR5).</summary>
+    private void RestoreCardFocus(AgentChatSession.TurnKey turn, string actionId, FocusState state)
+    {
+        if (ThreadRows.XamlRoot is not { } root) return;
+        var fallbackFocus = FocusManager.GetFocusedElement(root);
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (!ReferenceEquals(ThreadRows.XamlRoot, root) || !ReferenceEquals(FocusManager.GetFocusedElement(root), fallbackFocus)) return;
+            var focus = state == FocusState.Unfocused ? FocusState.Programmatic : state;
+            Button? button = null;
+            for (var index = 0; index < ThreadItems.Count && button is null; index++)
+                if (ThreadItems[index] is AgentChatQuestionCard card && card.Turn == turn && ThreadRows.TryGetElement(index) is { } panel)
+                    button = FindButton(panel, actionId);
+            if (button is not null) button.Focus(focus);
+            else Composer.Focus(focus);
+        });
+    }
+
+    private static Button? FindButton(DependencyObject element, string actionId)
+    {
+        if (element is Button button && AutomationProperties.GetAutomationId(button) == actionId) return button;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+            if (FindButton(VisualTreeHelper.GetChild(element, index), actionId) is { } child) return child;
+        return null;
     }
 
     private static bool ContainsElement(DependencyObject container, DependencyObject element)
@@ -503,7 +539,8 @@ public sealed partial class AgentChatView : UserControl
             card.Children.Add(DetailLine($"{row.Agent} offered this. It runs only if you click it."));
         var actions = Ui.Stack(4);
         if (turn.Changes.Count > 0) actions.Children.Add(ActionRow("▶ Play", row.TurnPlaybackReason, () => model.PlayTurn(turn), actionId: IdFor("play")));
-        actions.Children.Add(ActionRow("Keep", row.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."), () => model.Keep(turn.Id), actionId: IdFor("keep")));
+        actions.Children.Add(ActionRow("Keep", row.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."),
+            () => model.Keep(turn.Id), actionId: IdFor("keep")));
         var undo = row.UndoActions[0];
         actions.Children.Add(ActionRow(undo.Label, undo.Reason, () => { if (undo.Plan is { } plan) model.UndoReviewed(plan); }, undo.Explanation, IdFor("undo")));
         card.Children.Add(actions);

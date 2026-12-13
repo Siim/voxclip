@@ -46,16 +46,12 @@ extension AgentChatViewModel {
     var waitingReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .needsYou } }
     var doneReviewRows: [ReviewRow] { reviewRows.filter { $0.state != .needsYou && ($0.state != .applied || $0.change.check != nil) } }
     var visibleReviewRows: [ReviewRow] { waitingReviewRows + safeReviewRows + (reviewDoneOpen ? doneReviewRows : []) }
-    var reviewQuestion: AgentChatSession.Question? {
-        if let first = openQuestions.first { return first.question }
-        if case .question(let question) = status { return question }
-        return nil
+    /// The inbox counts each question the creator can answer now, beside the rows waiting for review (#114 V7, #112).
+    var needsYouCount: Int { waitingReviewRows.count + answerableQuestions.count }
+    /// Why the creator can't keep, undo or choose now: a turn that can still publish, or a project that can't be edited.
+    var reviewEditReason: String? {
+        publishReason(to: "change this proposal") ?? (editor.capabilities.edit ? nil : "This project can't be edited.")
     }
-    var needsYouCount: Int {
-        let questionCount = openQuestions.isEmpty ? (reviewQuestion == nil ? 0 : 1) : openQuestions.count
-        return waitingReviewRows.count + questionCount
-    }
-    var reviewEditReason: String? { isRunning ? Self.runningEditReason : editor.capabilities.edit ? nil : "This project can't be edited." }
 
     func openReviewRow(_ row: ReviewRow) {
         openChangeCard(row, from: .changes)
@@ -69,12 +65,16 @@ extension AgentChatViewModel {
 
     func reviewMarker(_ row: ReviewRow) -> String {
         switch row.displayState {
-        case .kept: return row.keptLabel
+        case .kept:
+            let others = row.change.otherVersionCount
+            if others > 0 { return others == 1 ? "1 other version" : "\(others) other versions" }
+            return row.keptLabel
         case .undone: return "Undone"
         case .revising: return "Revising…"
         case .needsYou, .applied: break
         }
         let change = row.change
+        if change.hasAlternates, let count = change.alternates?.count { return "\(count) versions" }
         if change.reviewVersion > 1 { return "v\(change.reviewVersion)" }
         if change.touches("/motionCues") { return "Zoom" }
         if change.touches("/music") { return "Music" }
@@ -136,13 +136,8 @@ extension AgentChatViewModel {
                     Text("Nothing waits on you.").font(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(chat.waitingReviewRows) { row($0) }
-                if !chat.openQuestions.isEmpty {
-                    ForEach(chat.openQuestions) { paused in
-                        AgentChatQuestion(chat: chat, question: paused.question, inbox: true,
-                                          turnID: paused.turnID, scopeLabel: chat.scopeLabel(paused.scope))
-                    }
-                } else if let question = chat.reviewQuestion {
-                    AgentChatQuestion(chat: chat, question: question, inbox: true)
+                ForEach(chat.openQuestions) { card in
+                    AgentChatQuestion(chat: chat, card: card, inbox: true, scopeLabel: chat.scopeLabel(card.scope))
                 }
                 Divider()
                 HStack {
@@ -330,33 +325,24 @@ extension AgentChatViewModel {
 
 @MainActor struct AgentChatQuestion: View {
     let chat: AgentChatViewModel
-    let question: AgentChatSession.Question
+    /// The open question this card answers: each card answers its own question, on its own clip (#114, #112).
+    let card: AgentChatActivity.OpenQuestion
     var inbox = false
-    var turnID: String? = nil
     var scopeLabel: String = "All"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                if inbox || turnID != nil {
-                    Text(scopeLabel).font(.caption.monospacedDigit()).foregroundStyle(.orange)
-                }
-                Text(question.text).font(.callout.weight(.medium))
+                // The clip label always shows, so two clips' questions are told apart (#112).
+                Text(scopeLabel).font(.caption.monospacedDigit()).foregroundStyle(.orange)
+                Text(card.question.text).font(.callout.weight(.medium))
                 if inbox { Spacer(); Text("Needs your answer").font(.caption).foregroundStyle(.orange) }
-                if let turnID {
-                    if !inbox { Spacer(minLength: 4) }
-                    // A creator who won't answer can end the turn and free its slot; the transcript stays.
-                    Button("Stop") { chat.stopQuestion(turnID: turnID, scopeLabel: scopeLabel) }
-                        .controlSize(.small)
-                        .accessibilityLabel("Stop \(scopeLabel)")
-                }
             }
-            ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
-                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.disabledReason) {
-                    Task {
-                        if let turnID { await chat.answerQuestion(turnID: turnID, answer: answer) }
-                        else { await chat.send(answer) }
-                    }
+            ForEach(Array(card.question.answers.enumerated()), id: \.offset) { index, answer in
+                // An answer is an ordinary request that carries its question; the card answers only while its question is open
+                // and nothing waits on its scope (#114 R2, round 8; #112).
+                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.questionReason(for: card)) {
+                    Task { await chat.answer(answer, to: card.turn) }
                 }
             }
         }

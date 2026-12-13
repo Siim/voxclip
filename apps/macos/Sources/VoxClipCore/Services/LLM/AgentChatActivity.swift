@@ -72,22 +72,20 @@ public struct AgentChatActivity: Equatable, Sendable {
         }
     }
 
-    public struct PausedQuestion: Equatable, Sendable, Identifiable {
+    /// A question a finished turn ended with that is still open (#114, #112): no later turn other than a queued one overlaps
+    /// its scope (its clip, or the full take). Derived from the project.
+    public struct OpenQuestion: Equatable, Sendable, Identifiable {
         public var id: String { turnID }
+        public let turn: AgentChatSession.TurnKey
         public let turnID: String
-        public let requestID: String
         public let scope: AgentChatScope
         public let question: AgentChatSession.Question
-        /// The key an unsent answer to this question is quoted under (#112): the turn and the question's ordinal.
-        public let answerKey: String
 
-        public init(turnID: String, requestID: String, scope: AgentChatScope, question: AgentChatSession.Question,
-                    answerKey: String = "") {
-            self.turnID = turnID
-            self.requestID = requestID
+        public init(turn: AgentChatSession.TurnKey, scope: AgentChatScope, question: AgentChatSession.Question) {
+            self.turn = turn
+            self.turnID = turn.id
             self.scope = scope
             self.question = question
-            self.answerKey = answerKey
         }
     }
 
@@ -101,7 +99,7 @@ public struct AgentChatActivity: Equatable, Sendable {
     public private(set) var thoughtSummary = ""
     public let runningTurns: [RunningTurn]
     public let queuedTurns: [QueuedTurn]
-    public let pausedQuestions: [PausedQuestion]
+    public let openQuestions: [OpenQuestion]
     /// Requests Stop all cancels: the running turns and those still checking their connector (spec/agent-chat-activity.md).
     public let stoppableRequestCount: Int
     /// The inline spending-approval banner (#112): a check found metered billing on this unapproved thread, work waits for
@@ -113,7 +111,7 @@ public struct AgentChatActivity: Equatable, Sendable {
 
     init(state: AgentChatSession.Status, turnID: String?, startedAt: Date?, endedAt: Date?, activeStep: Step?,
          finishedSteps: [FinishedStep], workers: [Worker], thoughtSummary: String = "",
-         runningTurns: [RunningTurn] = [], queuedTurns: [QueuedTurn] = [], pausedQuestions: [PausedQuestion] = [],
+         runningTurns: [RunningTurn] = [], queuedTurns: [QueuedTurn] = [], openQuestions: [OpenQuestion] = [],
          stoppableRequestCount: Int = 0, approvalBanner: AgentChatApproval? = nil, neededApproval: AgentChatApproval? = nil) {
         self.approvalBanner = approvalBanner
         self.neededApproval = neededApproval
@@ -127,7 +125,7 @@ public struct AgentChatActivity: Equatable, Sendable {
         self.thoughtSummary = thoughtSummary
         self.runningTurns = runningTurns
         self.queuedTurns = queuedTurns
-        self.pausedQuestions = pausedQuestions
+        self.openQuestions = openQuestions
         self.stoppableRequestCount = max(stoppableRequestCount, runningTurns.count)
     }
 

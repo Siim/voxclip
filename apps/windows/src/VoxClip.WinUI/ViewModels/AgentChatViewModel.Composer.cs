@@ -20,6 +20,7 @@ internal sealed partial class AgentChatViewModel
     private readonly List<AgentContext> attachments = [];
     private readonly HashSet<AgentContext> selectionAttachments = [];
     private readonly HashSet<(string Turn, string Offer)> announcedOffers = [];
+    private readonly HashSet<AgentChatSession.TurnKey> announcedQuestions = [];
     private Status? announcedStatus;
     private (string Turn, int Step)? announcedProgress;
     private (string Turn, int Step)? announcedActivityStep;
@@ -61,13 +62,12 @@ internal sealed partial class AgentChatViewModel
 
     /// <summary>While the chat is busy its agent is pinned (#112): the picker and every action that changes the agent wait.</summary>
     internal const string AgentRunningReason = "Stop or finish the running requests to change the agent.";
-    internal const string AgentQuestionReason = "Answer or stop the open question to change the agent.";
     /// <summary>Whether the session is busy; held work (waiting for approval or for Run on) isn't.</summary>
     internal bool Busy => session?.IsBusy == true;
     /// <summary>The binding the session pinned for this busy period, or null while idle.</summary>
     internal AgentChatBinding? PinnedBinding => session is { IsBusy: true } active ? active.Binding : null;
     /// <summary>Why the agent can't change now: the picker and the fixes that change the agent wait while the chat is busy.</summary>
-    internal string? AgentChangeReason => !Busy ? null : OpenQuestions.Count > 0 ? AgentQuestionReason : AgentRunningReason;
+    internal string? AgentChangeReason => Busy ? AgentRunningReason : null;
     /// <summary>The binding the app shows and gates on (#112), its one owner: the session's pinned binding while busy, the
     /// provider's while idle. Labels, billing, the Run on header, the mark disclosure, and approval for learnings and skill
     /// drafts read it.</summary>
@@ -265,11 +265,32 @@ internal sealed partial class AgentChatViewModel
         || (PinnedBinding is { } pinned ? checkedBinding.Key == pinned.Key : CurrentBinding()?.Binding.Key == checkedBinding.Key);
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
-    private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
-    internal const string MarkCutNotice = AgentChatSession.MarkCutReason;
-    internal const string PictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position.";
-    internal const string PicturesCappedNotice = "Only 3 pictures go at once, so Claude gets the other marks’ positions.";
-    internal AgentAim? Aim { get; private set; }
+    /// <summary>The composer's words are gone, so it aims at the clip, or at the full take when no clip is open (#114 H5).</summary>
+    internal static string MissingWordsNotice(string? clip) =>
+        "The words you pointed at are gone. Aiming at " + (clip is null ? "the full take." : "the clip.");
+    internal const string MarkCutNotice = "The marked frame was cut. Mark it again.";
+    internal const string PictureUnavailableNotice = "Picture not available for that message, so Claude gets the mark’s position.";
+    /// <summary>A message's marked frame was cut, so it went out with <paramref name="fallback"/>: its clip, or the full take.
+    /// The message may be a queued one, a steer or the turn's own on a later step or a retry (#114 H1, QW1).</summary>
+    internal static string MarkCutRequestNotice(AgentAim fallback) =>
+        "A message’s marked frame was cut, so it went out with " + (fallback.ClipId is null ? "the full take." : "its clip.");
+    /// <summary>What a request with more marks than pictures carried: <paramref name="pictures"/> pictures went and
+    /// <paramref name="positions"/> marks went as positions only (#114 I1).</summary>
+    internal static string PicturesCappedNotice(int pictures, int positions) =>
+        (pictures == 0 ? "No pictures" : pictures == 1 ? "1 picture" : $"{pictures} pictures") + " went with those messages, so Claude gets the "
+        + (pictures == 0 ? "" : "other ") + (positions == 1 ? "mark’s position." : $"{positions} marks’ positions.");
+    /// <summary>The composer's aim; null aims at the open clip, or the full take. Every change moves the aim generation on
+    /// when the effective aim changes (#114 ZM1).</summary>
+    internal AgentAim? Aim
+    {
+        get => composerAim;
+        private set
+        {
+            composerAim = value;
+            NoteAim();
+        }
+    }
+    private AgentAim? composerAim;
     internal Action? UndoPictureMark { get; set; }
     internal AgentAim CurrentAim => Aim ?? AgentAim.Clip(project().Edits.ActiveClipId);
     internal IReadOnlyList<AgentContext> Attachments => attachments;
@@ -418,11 +439,12 @@ internal sealed partial class AgentChatViewModel
     internal string? DraftReason => SendReason ?? (SkillPickerOpen ? "Choose a skill or enter a message." :
         ChosenSkill is null && ChosenStyleKit is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
-        dispatching ? "Stop the running turn to change this setting." : editReason();
+        PublishReason("change this setting") ?? editReason();
     /// <summary>Why the agent can't change now: the busy period's agent is pinned until it ends (#112); held work doesn't lock
     /// the picker.</summary>
     internal string? ProviderReason => AgentChangeReason ?? editReason();
-    /// <summary>The composer's Stop is there whenever the chat is busy (#112), an open question alone included.</summary>
+    /// <summary>The composer's Stop is there whenever the chat is busy (#112). A question ends its turn, so it keeps nothing
+    /// busy.</summary>
     internal bool StopAvailable => IsRunning || Busy;
     internal bool CanStop => StopAvailable && !stopRequested;
     internal AgentChatActivity Activity => session?.GetActivity(workerActivity) ??
@@ -518,9 +540,14 @@ internal sealed partial class AgentChatViewModel
     internal bool SetMode(AgentMode mode)
     {
         if (OptionReason is not null || Mode == mode || mode == AgentMode.AskFirst) return false;
-        var current = project();
-        if (current.AgentThread is { } thread && !replaceProject(current with { AgentThread = thread with { Mode = mode } }, "Change chat mode")) return false;
-        chosenMode = mode;
+        // A chat setting is a decision: the line from before it goes once the mode changes (#114 J4).
+        if (!Decide(() =>
+        {
+            var current = project();
+            if (current.AgentThread is { } thread && !replaceProject(current with { AgentThread = thread with { Mode = mode } }, "Change chat mode")) return false;
+            chosenMode = mode;
+            return true;
+        })) return false;
         session?.UpdateProject(project());
         Refresh();
         Announced?.Invoke(this, new($"Mode: {ModeTitle(mode)}.", "chat.mode"));
@@ -575,7 +602,7 @@ internal sealed partial class AgentChatViewModel
             }
         }
         if (DraftReason is not null) return null;
-        ValidateAim();
+        ValidateAimForSend();
         var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :
             string.IsNullOrWhiteSpace(Draft) && ChosenStyleKit is { } kit ? $"Apply @{kit.MentionName()}." :
             SkillQuery is not null ? Draft : Draft.Trim();
@@ -590,11 +617,41 @@ internal sealed partial class AgentChatViewModel
     }
 
     // Requests the composer's Stop cancels: running turns and those still checking their connector.
-    internal int StopAllCount => Math.Max(Activity.StoppableRequestCount, WorkingRows.Count) + OpenQuestions.Count;
+    internal int StopAllCount => Math.Max(Activity.StoppableRequestCount, WorkingRows.Count);
     internal string ComposerStopLabel => StopAllCount > 1 ? $"Stop all ({StopAllCount})" : "Stop";
     internal string ComposerStopHelp => StopAllCount > 1
         ? $"Stop all {StopAllCount} running requests at the next safe point"
         : "Stop at the next safe point";
+
+    /// <summary>A card's answer (#114 V4, XW1; #112): an ordinary request with the option's text that answers its own card. It
+    /// keeps the composer's chip and attached context only when the chip (its stored aim, never the open clip it falls back
+    /// to) resolves inside the asking turn's scope; otherwise it aims at that scope, its clip or the full take. The draft stays
+    /// as typed. Null when the card can't answer now.</summary>
+    internal AgentRequest? TakeAnswer(AgentChatSession.TurnKey turn, string answer)
+    {
+        if (OpenQuestions.FirstOrDefault(card => card.Turn == turn) is not { } open || QuestionReason(turn) is not null) return null;
+        if (!ChipResolvesInside(open.Scope))
+        {
+            Refresh();
+            return new AgentRequest(answer.Trim(), [], AgentAim.Clip(open.Scope.TargetClipId));
+        }
+        ValidateAimForSend();
+        var request = new AgentRequest(answer.Trim(), attachments.ToArray(), CurrentAim);
+        attachments.Clear();
+        selectionAttachments.Clear();
+        Refresh();
+        return request;
+    }
+
+    /// <summary>Whether the composer's own chip resolves inside <paramref name="scope"/>: a mark, range or words on that clip,
+    /// or any chip for a full-take question (#114 V4, #112).</summary>
+    private bool ChipResolvesInside(AgentChatScope scope)
+    {
+        if (Aim is not { } chip) return false;
+        if (scope.TargetClipId is not { } clip) return true;
+        if (chip.Kind == AgentAimKind.Change) return AgentChatScope.Resolve(new AgentRequest("", [], chip), project()) == scope;
+        return chip.ClipId == clip;
+    }
 
     internal void Stop()
     {
@@ -663,7 +720,6 @@ internal sealed partial class AgentChatViewModel
     {
         if (Aim == aim) return;
         Aim = aim;
-        aimResetNotice = null;
         ValidateAim();
         Refresh();
     }
@@ -679,13 +735,13 @@ internal sealed partial class AgentChatViewModel
                 return;
             }
             Aim = null;
-            aimResetNotice = MarkCutNotice;
+            PostReset(MarkCutNotice);
             return;
         }
         if (Aim is not { Kind: AgentAimKind.Words } aim) return;
         if (WordAim(aim.WordIds ?? []) is { } available && available.RecordingKey == aim.RecordingKey) return;
         Aim = null;
-        aimResetNotice = MissingWordsNotice;
+        PostReset(MissingWordsNotice(project().Edits.ActiveClipId));
     }
 
     /// <summary>The chat's one session (#112), made when the chat attaches. <paramref name="provider"/> is read only at each
@@ -734,11 +790,7 @@ internal sealed partial class AgentChatViewModel
             try { image = await recapture(aim, ct); }
             catch (Exception error) when (error is InvalidOperationException or VoxClip.Core.Domain.Shared.VoxClipException) { }
         }
-        if (image is null && !ct.IsCancellationRequested)
-        {
-            localNotice = new(PictureUnavailableNotice);
-            Refresh();
-        }
+        // The session says when a picture couldn't be taken, once the request goes out (#114 I4).
         return image;
     }
 
@@ -877,6 +929,15 @@ internal sealed partial class AgentChatViewModel
             if (session is { IsRunning: true } active) await active.WaitUntilIdleAsync();
         }
         finally { dispatching = false; stopRequested = false; Refresh(); ReleaseChatLeaseIfIdle(); }
+    }
+
+    /// <summary>Says the latest question once, when its card first can answer: after the request that asked it, and anything
+    /// queued behind it, settle. A question a later request superseded at once is never said, and a session taking the cards
+    /// over says nothing new (#114 V8, W4).</summary>
+    private void AnnounceAnswerableQuestion()
+    {
+        if (ReviewQuestion is not { } card || !announcedQuestions.Add(card.Turn) || Turns.LastOrDefault() is not { } row) return;
+        Announced?.Invoke(this, new($"{row.Agent} asks: {card.Question.Text}", "chat.progress"));
     }
 
     private void AnnounceSessionChange(AgentChatSession current)

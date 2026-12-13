@@ -38,26 +38,27 @@ extension AgentChatViewModel {
                 let excerpt = words[start...min(end, start + 7)].map(\.text).joined(separator: " ")
                 return "Part \(offset + 1) · \(durationLabel(words[start].start))–\(durationLabel(words[end].end)) · \(part.takeReason ?? excerpt)"
             }
-            let editReason = isRunning ? Self.runningEditReason : editor.capabilities.edit ? nil : "This project can't be edited."
+            let editReason: String? = publishReason(to: "change this proposal") ?? (editor.capabilities.edit ? nil : "This project can't be edited.")
             return .init(id: clip.id, title: title, meta: "\(durationLabel(duration)) · \(aspect) · \(parts) · \(state)",
                          verdict: verdict, outline: outline,
                          spokenLabel: "Clip \(number), \(clip.title ?? "Untitled clip"), \(SidebarStyle.spokenDuration(duration)), \(aspect), \(parts), \(state), \(verdict)",
-                         actionReason: nil, keepReason: editor.workspaceClipKeepReason(clip.id),
+                         actionReason: nil, keepReason: editor.chatDecisionReason(clip.id, fromChatCard: true) ?? editor.workspaceClipKeepReason(clip.id),
                          undoReason: editReason,
                          playReason: editor.recordingRenderReason(for: .clip(clip.id)) ?? editor.playbackRecordingHold ??
                             (editor.capabilities.media ? nil : "Locate the recording to play this clip."))
         }
     }
 
+    /// Keep and Undo on any clip card are the chat's decisions, made through the editor's one decision (#114 J4, K4, OM1).
     func keepClip(_ card: AgentChatClipCard) {
         guard card.keepReason == nil else { return }
-        editor.keep(card.id)
+        editor.keep(card.id, fromChatCard: true)
     }
 
     func undoClip(_ card: AgentChatClipCard) {
-        guard card.undoReason == nil, !isRunning, editor.capabilities.edit,
+        guard card.undoReason == nil, !turnCanPublish, editor.capabilities.edit,
               editor.project.edits.clips.contains(where: { $0.id == card.id }) else { return }
-        if editor.isSuggestion(card.id) { editor.dismiss(card.id) } else { editor.removeClip(card.id) }
+        if editor.isSuggestion(card.id) { editor.dismiss(card.id, fromChatCard: true) } else { editor.removeClip(card.id, fromChatCard: true) }
     }
 
     func askAboutClip(_ id: String) {

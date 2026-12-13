@@ -55,6 +55,28 @@ class V10FieldsSchemaTests(unittest.TestCase):
                 with self.subTest(case=case["name"], version=version):
                     self.assertTrue(list(self.validator.iter_errors(variant(case, version, noncanonical))))
 
+    def test_malformed_version_sets_are_outside_the_schema(self):
+        # The set is modelled whole (#114 S7): A, B, then C in order, and a chosen version from the set, both or neither.
+        malformed = CASES["malformed"]
+        for case in malformed["cases"]:
+            with self.subTest(case=case["name"]):
+                project = json.loads((ROOT / "shared/fixtures" / malformed["project"]).read_text())
+                for pointer in case["remove"]:
+                    parent, key = locate(project, pointer)
+                    del parent[key]
+                for pointer, value in case["set"].items():
+                    parent, key = locate(project, pointer)
+                    parent[key] = value
+                self.assertTrue(list(self.validator.iter_errors(project)))
+
+
+def locate(project, pointer):
+    keys = pointer.split("/")[1:]
+    parent = project
+    for key in keys[:-1]:
+        parent = parent[int(key)] if isinstance(parent, list) else parent[key]
+    return parent, int(keys[-1]) if isinstance(parent, list) else keys[-1]
+
 
 if __name__ == "__main__":
     unittest.main()
