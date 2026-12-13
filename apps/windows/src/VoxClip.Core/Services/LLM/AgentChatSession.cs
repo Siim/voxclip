@@ -177,9 +177,32 @@ public sealed partial class AgentChatSession : IDisposable
     /// (#112). Its billing is <see cref="LastCheckedBilling"/>'s.</summary>
     public AgentChatBinding? LastBinding { get { lock (gate) return lastBinding; } }
 
-    /// <summary>What the latest check found a binding's billing to be (#112): its connector and key, the label, and a sequence
-    /// that grows with every check, so the app can tell a check newer than its own probe. Billing isn't part of the key.</summary>
-    public sealed record CheckedBilling(ConnectorId Connector, string Key, string Label, long Sequence);
+    /// <summary>What the latest check found a binding's billing to be (#112): its connector, key and CLI path, the label, and
+    /// its number on <see cref="NextBillingRecency"/>, so the app can tell whether it is newer than its own probe of that
+    /// connector and CLI path. Billing isn't part of the key.</summary>
+    public sealed record CheckedBilling(ConnectorId Connector, string Key, string Label, long Sequence, string CliPath = "");
+
+    private long billingRecency;
+
+    /// <summary>The one recency counter for billing (#112): every check here and every completed sign-in probe the app records
+    /// takes the next number, so the newer of the two decides what a connector and CLI path bill to.</summary>
+    public long NextBillingRecency() => Interlocked.Increment(ref billingRecency);
+
+    private readonly Dictionary<string, long> neededApprovals = new(StringComparer.Ordinal);
+
+    /// <summary>A priced prepare found <paramref name="binding"/> billed to a key that this thread hasn't allowed (#112). The
+    /// app's lookup offers Allow for that exact binding until a newer probe or check says otherwise.</summary>
+    public void NoteNeedsApproval(AgentChatBinding binding)
+    {
+        var at = NextBillingRecency();
+        lock (gate) neededApprovals[binding.Key] = at;
+    }
+
+    /// <summary>When a priced prepare last found the binding with <paramref name="key"/> needs approval, or null.</summary>
+    public long? NeedsApprovalRecency(string key)
+    {
+        lock (gate) return neededApprovals.TryGetValue(key, out var at) ? at : null;
+    }
 
     /// <summary>The latest <see cref="CheckedBilling"/>, or null before any check classified a sign-in.</summary>
     public CheckedBilling? LastCheckedBilling { get { lock (gate) return checkedBilling; } }
@@ -2503,7 +2526,7 @@ public sealed partial class AgentChatSession : IDisposable
             var label = AgentChatBinding.BillingLabel(connector.Id, usesKey);
             if (binding is { } pinned && pinned.ConnectorId == connector.Id) binding = pinned with { Billing = label };
             if ((binding ?? lastBinding) is { } checkedBinding && checkedBinding.ConnectorId == connector.Id)
-                checkedBilling = new(connector.Id, checkedBinding.Key, label, (checkedBilling?.Sequence ?? 0) + 1);
+                checkedBilling = new(connector.Id, checkedBinding.Key, label, NextBillingRecency(), checkedBinding.CliPath);
             if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
             return usesKey == true && !KeyApprovedLocked
                 ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadIdLocked, lastBinding?.Key ?? ""))
