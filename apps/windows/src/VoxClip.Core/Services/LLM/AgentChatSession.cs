@@ -177,10 +177,11 @@ public sealed partial class AgentChatSession : IDisposable
     /// (#112). Its billing is <see cref="LastCheckedBilling"/>'s.</summary>
     public AgentChatBinding? LastBinding { get { lock (gate) return lastBinding; } }
 
-    /// <summary>What the latest check found a binding's billing to be (#112): its connector, key and CLI path, the label, and
-    /// its number on <see cref="NextBillingRecency"/>, so the app can tell whether it is newer than its own probe of that
-    /// connector and CLI path. Billing isn't part of the key.</summary>
-    public sealed record CheckedBilling(ConnectorId Connector, string Key, string Label, long Sequence, string CliPath = "");
+    /// <summary>What the latest check found a binding's billing to be (#112): its connector, key and CLI path, the label, its
+    /// number on <see cref="NextBillingRecency"/>, and whether it bills to a key (null when the check couldn't tell), so the
+    /// app can weigh it against its own probe of that connector and CLI path and a priced prepare's finding. Billing isn't
+    /// part of the key.</summary>
+    public sealed record CheckedBilling(ConnectorId Connector, string Key, string Label, long Sequence, string CliPath = "", bool? UsesKey = null);
 
     private long billingRecency;
 
@@ -2567,7 +2568,7 @@ public sealed partial class AgentChatSession : IDisposable
             var label = AgentChatBinding.BillingLabel(connector.Id, usesKey);
             if (binding is { } pinned && pinned.ConnectorId == connector.Id) binding = pinned with { Billing = label };
             if ((binding ?? lastBinding) is { } checkedBinding && checkedBinding.ConnectorId == connector.Id)
-                checkedBilling = new(connector.Id, checkedBinding.Key, label, NextBillingRecency(), checkedBinding.CliPath);
+                checkedBilling = new(connector.Id, checkedBinding.Key, label, NextBillingRecency(), checkedBinding.CliPath, usesKey);
             if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
             return usesKey == true && !KeyApprovedLocked
                 ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadIdLocked, lastBinding?.Key ?? ""))
