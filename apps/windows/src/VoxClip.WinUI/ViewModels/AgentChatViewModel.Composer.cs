@@ -941,7 +941,8 @@ internal sealed partial class AgentChatViewModel
         {
             if (!announcedQuestions.Add(card.Turn)) continue;
             var agent = Turns.FirstOrDefault(row => AgentChatSession.TurnKey.Of(row.Turn) == card.Turn)?.Agent ?? "Claude";
-            Announced?.Invoke(this, new($"{agent} asks about {ScopeLabel(card.Scope)}: {card.Question.Text}", "chat.progress"));
+            // #114's words; each card's own header names its clip.
+            Announced?.Invoke(this, new($"{agent} asks: {card.Question.Text}", "chat.progress"));
         }
     }
 

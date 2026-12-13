@@ -283,11 +283,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return null;
     }
 
-    /// <summary>The card under a turn that ended with a question still open, with why it can't answer now. The reason is part
-    /// of the card, so its row renders again when the reason changes (#114 V2).</summary>
+    /// <summary>The card under a turn that ended with a question in this chat, with why it can't answer now; disabled once a
+    /// later turn on its scope came after it (#114 W5). The reason is part of the card, so its row renders again when the
+    /// reason changes (#114 V2).</summary>
     internal AgentChatQuestionCard? QuestionCard(AgentTurn turn) =>
-        OpenQuestions.FirstOrDefault(card => card.Turn == AgentChatSession.TurnKey.Of(turn)) is { } open
-            ? new(open.Turn, open.Question, QuestionReason(open.Turn), open.Scope) : null;
+        session?.AskedCard(turn) is { } asked ? new(asked.Turn, asked.Question, QuestionReason(asked.Turn), asked.Scope) : null;
 
     /// <summary>The questions the creator can answer now, in clip-tab order (#114 V7, #112).</summary>
     internal IReadOnlyList<AgentChatActivity.OpenQuestion> AnswerableQuestions => [.. OpenQuestions.Where(card => QuestionReason(card.Turn) is null)];
@@ -329,7 +329,6 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.MarkCut = null;
             session.PicturesCapped = null;
             session.PictureUnavailable = null;
-            session.Unsent = null;
         }
         session = next;
         // The session reads these at each admission and step, never what the last send set (#112).
@@ -516,7 +515,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return false;
     }
 
-    // The quote (#112, #114's Unsent with the whole request, its reason, and its own Edit and Dismiss). Invariant: every
+    // The quote (#112, with #114's notice text: the whole request, its reason, and its own Edit and Dismiss). Invariant: every
     // request the chat didn't send and the composer didn't take back has exactly one entry, in the order the chat accepted
     // it. An entry leaves only through its own Edit, which moves the request whole into the composer, or its own Dismiss.
     // Memory only: nothing here is saved, and it takes none of the thread's capacity.
