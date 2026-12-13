@@ -157,6 +157,7 @@ internal sealed partial class AgentChatViewModel
             if (value.StartsWith('/') && !draft.StartsWith('/')) skillLibrary = LoadSkills();
             if (!value.StartsWith('/')) skillsDismissed = false;
             draft = value;
+            ReleaseTakenIfCleared();
             skillIndex = 0;
             styleKitIndex = 0;
             mentionsDismissed = false;
@@ -225,7 +226,11 @@ internal sealed partial class AgentChatViewModel
         if (Draft.LastIndexOf('@') is var at && at >= 0) Draft = Draft[..at];
     }
 
-    internal void RemoveStyleKit() => ChosenStyleKit = null;
+    internal void RemoveStyleKit()
+    {
+        ChosenStyleKit = null;
+        ReleaseTakenIfCleared();
+    }
     private string? SkillQuery => Draft.StartsWith('/') && !Draft.Contains('\r') && !Draft.Contains('\n') ? Draft[1..] : null;
     internal bool SkillPickerOpen => SkillQuery is not null && !skillsDismissed;
     internal IReadOnlyList<SkillLibrary.Entry> SkillMatches => SkillPickerOpen ? skillLibrary.Matching(SkillQuery ?? "") : [];
@@ -253,7 +258,11 @@ internal sealed partial class AgentChatViewModel
         Draft = "";
     }
     internal void DismissSkills() => skillsDismissed = true;
-    internal void RemoveSkill() => ChosenSkill = null;
+    internal void RemoveSkill()
+    {
+        ChosenSkill = null;
+        ReleaseTakenIfCleared();
+    }
 
     internal void RefreshSkillLibrary()
     {
@@ -413,6 +422,7 @@ internal sealed partial class AgentChatViewModel
     {
         selectionAttachments.Remove(context);
         if (!attachments.Remove(context)) return;
+        ReleaseTakenIfCleared();
         Refresh();
         Announced?.Invoke(this, new($"Removed {AttachmentLabel(context)}.", "chat.context"));
     }
@@ -436,12 +446,14 @@ internal sealed partial class AgentChatViewModel
             SkillQuery is not null ? Draft : Draft.Trim();
         var request = new AgentRequest(text, attachments.ToArray(), CurrentAim, ChosenSkill, ChosenStyleKit);
         // Sending the request the composer took back: accepted, it leaves the notice; refused, it replaces its own entry.
-        takenHandBack = RestoredKey is { } key ? (request, key) : null;
+        takenHandBack = taken is { } entry ? (request, entry) : null;
         ChosenSkill = null;
         ChosenStyleKit = null;
         Draft = "";
         attachments.Clear();
         selectionAttachments.Clear();
+        // The composer gave the draft away: the send carries the entry it took from here (#112).
+        taken = null;
         Refresh();
         return request;
     }

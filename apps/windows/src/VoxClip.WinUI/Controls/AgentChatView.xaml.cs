@@ -70,7 +70,7 @@ public sealed partial class AgentChatView : UserControl
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
         HideStepsItem.IsChecked = model.Steps == AgentChatSteps.Hide;
         List<object> next = [.. model.Turns];
-        if (next.Count == 0 && model.Notice is null && model.QueuedBubbles.Count == 0)
+        if (next.Count == 0 && model.Notice is null && model.NotSentNotice is null && model.QueuedBubbles.Count == 0)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
         foreach (var queued in model.QueuedBubbles) next.Add(queued);
         if (model.OpenQuestions.Count > 0)
@@ -78,6 +78,8 @@ public sealed partial class AgentChatView : UserControl
             foreach (var paused in model.OpenQuestions) next.Add(paused);
         }
         else if (model.Question is { } question) next.Add(question);
+        // What wasn't sent has its own row, apart from the transient notice, so neither hides the other (#112).
+        if (model.NotSentNotice is { } notSent) next.Add(notSent);
         if (model.Notice is { } notice) next.Add(notice);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;

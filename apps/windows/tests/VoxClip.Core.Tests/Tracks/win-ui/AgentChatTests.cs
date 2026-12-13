@@ -1297,9 +1297,9 @@ public sealed class AgentChatTests
             chat.SetAim(AgentAim.Clip("fq-clip-2"));
             chat.Draft = "Tighten Clip 2";
             await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-            for (var attempt = 0; attempt < 500 && chat.Notice is null; attempt++) await Task.Delay(10, ct);
+            for (var attempt = 0; attempt < 500 && chat.NotSentNotice is null; attempt++) await Task.Delay(10, ct);
             // The composer holds only the Clip 2 aim the request itself kept, so the whole request comes back (#112).
-            Assert.Equal(Refusal, chat.Notice?.Text);
+            Assert.Equal(Refusal, chat.NotSentNotice?.Text);
             Assert.Equal(Refusal, announcements[^1]);
             Assert.Equal("Tighten Clip 2", chat.Draft);
         }
@@ -1307,7 +1307,7 @@ public sealed class AgentChatTests
         await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
         await chat.WaitUntilIdleAsync(ct);
         // Clip 1's finish doesn't overwrite the refusal.
-        Assert.Equal(Refusal, chat.Notice?.Text);
+        Assert.Equal(Refusal, chat.NotSentNotice?.Text);
         lock (calls) Assert.DoesNotContain(calls, call => call.Contains("Tighten Clip 2", StringComparison.Ordinal));
         Assert.DoesNotContain(project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten Clip 2");
     }
@@ -1356,7 +1356,7 @@ public sealed class AgentChatTests
         var aim = chat.CurrentAim;
         await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
 
-        Assert.Equal(AgentChatSession.ChatFullReason, chat.Notice?.Text);
+        Assert.Equal(AgentChatSession.ChatFullReason, chat.NotSentNotice?.Text);
         Assert.Equal("Tighten the open clip", chat.Draft);
         Assert.Equal([captions], chat.Attachments);
         Assert.Equal(aim, chat.Aim);
@@ -1374,9 +1374,9 @@ public sealed class AgentChatTests
         chat.Attach(captions);
         var aim = chat.CurrentAim;
         await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        for (var attempt = 0; attempt < 500 && chat.Notice is null; attempt++) await Task.Delay(10, ct);
+        for (var attempt = 0; attempt < 500 && chat.NotSentNotice is null; attempt++) await Task.Delay(10, ct);
 
-        Assert.Equal(AgentChatSession.ChatFullReason, chat.Notice?.Text);
+        Assert.Equal(AgentChatSession.ChatFullReason, chat.NotSentNotice?.Text);
         Assert.Equal("Tighten the open clip", chat.Draft);
         Assert.Equal([captions], chat.Attachments);
         Assert.Equal(aim, chat.Aim);
@@ -1683,7 +1683,7 @@ public sealed class AgentChatTests
         await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
         Assert.Equal("A new idea", chat.Draft);
-        Assert.Equal($"{AgentChatSession.StoppedBeforeSentReason} Your requests: “Keep the music low” · “And trim the pause”", chat.Notice?.Text);
+        Assert.Equal($"{AgentChatSession.StoppedBeforeSentReason} Your requests: “Keep the music low” · “And trim the pause”", chat.NotSentNotice?.Text);
         Assert.Single(connector.Requests);
     }
 
@@ -1730,7 +1730,7 @@ public sealed class AgentChatTests
             await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
             Assert.Equal("Keep the music low", chat.Draft);
             Assert.Equal([captions], chat.Attachments);
-            Assert.Equal($"{AgentChatSession.StoppedBeforeSentReason} Your request: “Crisp”", chat.Notice?.Text);
+            Assert.Equal($"{AgentChatSession.StoppedBeforeSentReason} Your request: “Crisp”", chat.NotSentNotice?.Text);
             Assert.Single(connector.Requests);
         }
         finally { reply.TrySetResult(); check.TrySetResult(); }
@@ -1758,12 +1758,296 @@ public sealed class AgentChatTests
             await chat.AnswerQuestionAsync(turnId, "Crisp", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         }
-        var notice = Assert.IsType<AgentChatNotice>(chat.Notice).Text;
+        var notice = Assert.IsType<AgentChatNotice>(chat.NotSentNotice).Text;
         Assert.Equal("Crisp", chat.Draft);
         Assert.DoesNotContain("“Crisp”", notice);
         Assert.Single(announced, text => text == notice);
         Assert.Single(chat.OpenQuestions);
         Assert.Single(connector.Requests);
+    }
+
+    public enum HandBackExit { Stop, RefusedCheck, Unavailable, FaultAfterStop, RetryFailsAgain, AcceptedResend, EditedResend, Dismiss, KeepUnrelated }
+
+    /// <summary>The hand-back owner's invariant (#112), walked through every exit: each request handed back has exactly one
+    /// entry, in acceptance order, and leaves only through an accepted send that carries it, or Dismiss.</summary>
+    [Theory]
+    [InlineData(HandBackExit.Stop)]
+    [InlineData(HandBackExit.RefusedCheck)]
+    [InlineData(HandBackExit.Unavailable)]
+    [InlineData(HandBackExit.FaultAfterStop)]
+    [InlineData(HandBackExit.RetryFailsAgain)]
+    [InlineData(HandBackExit.AcceptedResend)]
+    [InlineData(HandBackExit.EditedResend)]
+    [InlineData(HandBackExit.Dismiss)]
+    [InlineData(HandBackExit.KeepUnrelated)]
+    public async Task TheHandBackOwnerKeepsOneEntryPerRequestThroughEveryExit(HandBackExit exit)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1) await release.Task.WaitAsync(token);
+            return Completion(model);
+        })
+        {
+            StatusProbe = async (n, _) =>
+            {
+                if (exit == HandBackExit.FaultAfterStop)
+                {
+                    await checking.Task;
+                    throw new InvalidOperationException("The model list had a malformed id.");
+                }
+                return exit == HandBackExit.Unavailable && n == 2 ? new ConnectorStatus.Unavailable("Down for a moment.") : new ConnectorStatus.Ready();
+            },
+        };
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var spoken = new List<string>();
+        chat.Announced += (_, message) => spoken.Add(message.Text);
+        var captions = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+        var stopped = AgentChatSession.StoppedBeforeSentReason;
+        IDisposable? otherJob = null;
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            switch (exit)
+            {
+                case HandBackExit.RefusedCheck:
+                {
+                    // Another AI job holds the project: the send is refused at once and comes back whole.
+                    otherJob = editor.LlmRuns.TryAcquire();
+                    chat.Attach(captions);
+                    chat.Draft = "Tighten Clip 1";
+                    var refused = Assert.IsType<AgentRequest>(chat.TakeDraft());
+                    Assert.False(chat.TryBeginSend(refused));
+                    Assert.Equal("Tighten Clip 1", chat.Draft);
+                    Assert.Equal([captions], chat.Attachments);
+                    Assert.Equal(AgentChatViewModel.LeaseBusyReason, chat.NotSentNotice?.Text);
+                    break;
+                }
+                case HandBackExit.Unavailable:
+                {
+                    // A follower's own check finds the agent down: it comes back whole, once.
+                    var running = chat.SendAsync(new AgentRequest("Tighten Clip 1", [], chat.CurrentAim), ct: ct);
+                    await WaitUntilAsync(() => connector.Requests.Count == 1, ct);
+                    await chat.SendAsync(new AgentRequest("Then trim Clip 1", [], chat.CurrentAim), ct: ct);
+                    release.TrySetResult();
+                    await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                    await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+                    Assert.Equal("Then trim Clip 1", chat.Draft);
+                    Assert.Equal(AgentChatSession.CheckFailedReason, chat.NotSentNotice?.Text);
+                    break;
+                }
+                case HandBackExit.FaultAfterStop:
+                {
+                    // Stop lands during a fresh request's check, which then faults: it is held behind Run on, so nothing is
+                    // handed back or lost.
+                    var sending = chat.SendAsync(new AgentRequest("Tighten Clip 1", [], chat.CurrentAim), ct: ct);
+                    await WaitUntilAsync(() => connector.StatusCalls >= 1, ct);
+                    chat.StopFromComposer();
+                    checking.TrySetResult();
+                    await sending.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                    await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+                    Assert.Null(chat.NotSentNotice);
+                    Assert.Equal(["Tighten Clip 1"], chat.QueuedBubbles.Select(bubble => bubble.Text));
+                    Assert.Empty(connector.Requests);
+                    return;
+                }
+                default:
+                {
+                    var running = chat.SendAsync(new AgentRequest("Tighten Clip 1", [], chat.CurrentAim), ct: ct);
+                    await WaitUntilAsync(() => connector.Requests.Count == 1, ct);
+                    await chat.SendAsync(new AgentRequest("Keep the music low", [captions], chat.CurrentAim), steer: true, ct: ct);
+                    await chat.SendAsync(new AgentRequest("And trim the pause", [], chat.CurrentAim), steer: true, ct: ct);
+                    chat.SetAim(null);
+                    chat.StopFromComposer();
+                    release.TrySetResult();
+                    await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                    await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+                    Assert.Equal("Keep the music low", chat.Draft);
+                    Assert.Equal([captions], chat.Attachments);
+                    Assert.Equal($"{stopped} Your request: “And trim the pause”", chat.NotSentNotice?.Text);
+                    break;
+                }
+            }
+
+            switch (exit)
+            {
+                case HandBackExit.RetryFailsAgain:
+                    // Another AI job holds the project: each resend fails again and replaces its own entry, back in the
+                    // composer whole; the other steer stays quoted once, and the same refusal isn't announced twice.
+                    otherJob = editor.LlmRuns.TryAcquire();
+                    for (var attempt = 0; attempt < 2; attempt++)
+                    {
+                        var resend = Assert.IsType<AgentRequest>(chat.TakeDraft());
+                        Assert.False(chat.TryBeginSend(resend));
+                        Assert.Equal("Keep the music low", chat.Draft);
+                        Assert.Equal([captions], chat.Attachments);
+                    }
+                    Assert.Equal($"{stopped} {AgentChatViewModel.LeaseBusyReason} Your request: “And trim the pause”", chat.NotSentNotice?.Text);
+                    Assert.Single(spoken, line => line.Contains(AgentChatViewModel.LeaseBusyReason, StringComparison.Ordinal));
+                    break;
+                case HandBackExit.AcceptedResend:
+                case HandBackExit.EditedResend:
+                {
+                    if (exit == HandBackExit.EditedResend) chat.Draft = "Keep the music low, please";
+                    var resend = Assert.IsType<AgentRequest>(chat.TakeDraft());
+                    Assert.True(chat.TryBeginSend(resend));
+                    try { await chat.SendAsync(resend, ct: ct).WaitAsync(TimeSpan.FromSeconds(10), ct); }
+                    finally { chat.EndChatLeaseUse(); }
+                    // Accepted: it leaves, and the empty composer takes the other steer back whole (#112).
+                    Assert.Equal("And trim the pause", chat.Draft);
+                    Assert.Empty(chat.Attachments);
+                    Assert.Equal(stopped, chat.NotSentNotice?.Text);
+                    var next = Assert.IsType<AgentRequest>(chat.TakeDraft());
+                    Assert.True(chat.TryBeginSend(next));
+                    try { await chat.SendAsync(next, ct: ct).WaitAsync(TimeSpan.FromSeconds(10), ct); }
+                    finally { chat.EndChatLeaseUse(); }
+                    await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+                    Assert.Null(chat.NotSentNotice);
+                    break;
+                }
+                case HandBackExit.Dismiss:
+                    chat.DismissNotSent();
+                    Assert.Null(chat.NotSentNotice);
+                    Assert.Equal("Keep the music low", chat.Draft);
+                    break;
+                case HandBackExit.KeepUnrelated:
+                    // Keep or Discard elsewhere sets only the transient line: what wasn't sent stays, with its Dismiss.
+                    chat.KeepAll();
+                    Assert.Equal($"{stopped} Your request: “And trim the pause”", chat.NotSentNotice?.Text);
+                    Assert.Equal(AgentChatViewModel.DismissAction, chat.NotSentNotice?.Action);
+                    Assert.Equal("Keep the music low", chat.Draft);
+                    break;
+            }
+            // Each entry was announced once for what it said.
+            var told = spoken.Where(line => line.StartsWith(stopped, StringComparison.Ordinal)).ToArray();
+            Assert.Equal(told.Distinct().Count(), told.Length);
+        }
+        finally { release.TrySetResult(); checking.TrySetResult(); otherJob?.Dispose(); }
+    }
+
+    [Fact]
+    public async Task AnAnswerResentFromTheComposerWhoseCheckFailsAgainStaysWithItsAttachment()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var connector = new ScriptedConnector([JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")])
+        {
+            // The send's check passes; every answer's check finds the agent down.
+            StatusProbe = (n, _) => Task.FromResult<ConnectorStatus>(n > 1 ? new ConnectorStatus.Unavailable("Down for a moment.") : new ConnectorStatus.Ready()),
+        };
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotEmpty(chat.OpenQuestions);
+        var captions = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+        chat.Attach(captions);
+        chat.Draft = "Crisp, and keep it short";
+        await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal("Crisp, and keep it short", chat.Draft);
+        Assert.NotNull(chat.NotSentNotice);
+
+        // Sent again from the untouched composer while the agent is still down (#112): the second hand-back arrives before
+        // the send returns, and survives it, text, attachment and notice.
+        await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal("Crisp, and keep it short", chat.Draft);
+        Assert.Equal([captions], chat.Attachments);
+        Assert.True(chat.ShowsNotSent);
+        Assert.Single(connector.Requests);
+    }
+
+    [Fact]
+    public async Task AResendBringsTheNextStoppedSteerBackWithItsAttachment()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1) await release.Task.WaitAsync(token);
+            return Completion(model);
+        });
+        var project = FiveQuestions();
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        try
+        {
+            var captions = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+            var running = chat.SendAsync(new AgentRequest("Tighten the open clip", [], chat.CurrentAim), ct: ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 1, ct);
+            await chat.SendAsync(new AgentRequest("Keep the music low", [], chat.CurrentAim), steer: true, ct: ct);
+            await chat.SendAsync(new AgentRequest("And trim the pause", [captions], chat.CurrentAim), steer: true, ct: ct);
+            chat.StopFromComposer();
+            release.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.Equal("Keep the music low", chat.Draft);
+
+            // Resending the first leaves the composer empty: the second comes back whole, attachment and all (#112), and it
+            // leaves the notice when it is sent itself.
+            await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.Equal("And trim the pause", chat.Draft);
+            Assert.Equal([captions], chat.Attachments);
+            Assert.True(chat.ShowsNotSent);
+            await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.False(chat.ShowsNotSent);
+            Assert.Equal(3, connector.Requests.Count);
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task ASecondStopAfterAnAcceptedResendIsAnnouncedAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            var call = Interlocked.Increment(ref calls);
+            await (call == 1 ? first : second).Task.WaitAsync(token);
+            return Completion(model);
+        });
+        var project = FiveQuestions();
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var spoken = new List<string>();
+        chat.Announced += (_, message) => spoken.Add(message.Text);
+        try
+        {
+            var running = chat.SendAsync(new AgentRequest("Tighten the open clip", [], chat.CurrentAim), ct: ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 1, ct);
+            await chat.SendAsync(new AgentRequest("Keep the music low", [], chat.CurrentAim), steer: true, ct: ct);
+            chat.StopFromComposer();
+            first.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.Equal(AgentChatSession.StoppedBeforeSentReason, chat.NotSentNotice?.Text);
+
+            // The resend is accepted and runs; a different steer is then stopped the same way (#112): it is new, so it is told.
+            var resent = chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 2, ct);
+            Assert.Null(chat.NotSentNotice);
+            await chat.SendAsync(new AgentRequest("Add a title", [], chat.CurrentAim), steer: true, ct: ct);
+            chat.StopFromComposer();
+            second.TrySetResult();
+            await resent.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.Equal("Add a title", chat.Draft);
+            Assert.Equal(2, spoken.Count(line => line == AgentChatSession.StoppedBeforeSentReason));
+        }
+        finally { first.TrySetResult(); second.TrySetResult(); }
     }
 
     [Theory]
@@ -1797,9 +2081,9 @@ public sealed class AgentChatTests
             await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
             await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
             Assert.Equal("Keep the music low", chat.Draft);
-            Assert.EndsWith("Your request: “And trim the pause”", chat.Notice?.Text);
+            Assert.EndsWith("Your request: “And trim the pause”", chat.NotSentNotice?.Text);
 
-            // Resending the restored steer (#112): accepted or refused, the other steer's quote stays until it is sent.
+            // Resending the restored steer (#112): the other steer never leaves the notice until it is sent itself.
             var resend = Assert.IsType<AgentRequest>(chat.TakeDraft());
             if (accepted)
             {
@@ -1807,23 +2091,26 @@ public sealed class AgentChatTests
                 try { await chat.SendAsync(resend, ct: ct).WaitAsync(TimeSpan.FromSeconds(10), ct); }
                 finally { chat.EndChatLeaseUse(); }
                 await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+                // The composer is empty again, so the other steer comes back into it whole and is no longer quoted.
+                Assert.Equal("And trim the pause", chat.Draft);
+                Assert.DoesNotContain("“", chat.NotSentNotice?.Text);
             }
             else
             {
                 otherJob = editor.LlmRuns.TryAcquire();
                 Assert.NotNull(otherJob);
                 Assert.False(chat.TryBeginSend(resend));
-                Assert.Contains(AgentChatViewModel.LeaseBusyReason, chat.Notice?.Text);
+                Assert.Contains(AgentChatViewModel.LeaseBusyReason, chat.NotSentNotice?.Text);
                 Assert.Equal("Keep the music low", chat.Draft);
+                Assert.Contains("“And trim the pause”", chat.NotSentNotice?.Text);
+                Assert.DoesNotContain("“Keep the music low”", chat.NotSentNotice?.Text);
             }
-            Assert.Contains("“And trim the pause”", chat.Notice?.Text);
-            Assert.DoesNotContain("“Keep the music low”", chat.Notice?.Text);
             Assert.Equal(accepted ? 2 : 1, connector.Requests.Count);
             Assert.True(chat.ShowsNotSent);
-            Assert.Equal(AgentChatViewModel.DismissAction, chat.Notice?.Action);
+            Assert.Equal(AgentChatViewModel.DismissAction, chat.NotSentNotice?.Action);
             chat.DismissNotSent();
             Assert.False(chat.ShowsNotSent);
-            Assert.DoesNotContain("“", chat.Notice?.Text ?? "");
+            Assert.DoesNotContain("“", chat.NotSentNotice?.Text ?? "");
         }
         finally { release.TrySetResult(); otherJob?.Dispose(); }
     }
@@ -1920,7 +2207,7 @@ public sealed class AgentChatTests
 
         // Another AI job holds the project (#112): the send is refused and the whole request comes back.
         Assert.False(chat.TryBeginSend(request));
-        Assert.Equal(AgentChatViewModel.LeaseBusyReason, chat.Notice?.Text);
+        Assert.Equal(AgentChatViewModel.LeaseBusyReason, chat.NotSentNotice?.Text);
         Assert.Equal("Tighten the open clip", chat.Draft);
         Assert.Equal([captions], chat.Attachments);
     }
@@ -2151,7 +2438,7 @@ public sealed class AgentChatTests
 
         // The question closed before the answer arrived (#112): nothing is sent and the answer comes back with why.
         await chat.AnswerQuestionAsync(question.TurnId, "Crisp", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        Assert.Equal(AgentChatSession.QuestionClosedReason, chat.Notice?.Text);
+        Assert.Equal(AgentChatSession.QuestionClosedReason, chat.NotSentNotice?.Text);
         Assert.Equal("Crisp", chat.Draft);
         Assert.Single(connector.Requests);
     }
@@ -2204,7 +2491,7 @@ public sealed class AgentChatTests
         provision = new AgentChatProvision.Refused(none);
         chat.Draft = "Tighten the open clip";
         await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        Assert.Equal(none, chat.Notice?.Text);
+        Assert.Equal(none, chat.NotSentNotice?.Text);
         Assert.Equal("Tighten the open clip", chat.Draft);
         Assert.Empty(connector.Requests);
         Assert.Null(project.AgentThread?.Turns.FirstOrDefault(turn => turn.Request.Text == "Tighten the open clip"));
@@ -2245,9 +2532,9 @@ public sealed class AgentChatTests
         chat.Attach(captions);
         var aim = chat.CurrentAim;
         await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        for (var attempt = 0; attempt < 500 && chat.Notice is null; attempt++) await Task.Delay(10, ct);
+        for (var attempt = 0; attempt < 500 && chat.NotSentNotice is null; attempt++) await Task.Delay(10, ct);
 
-        Assert.Equal(AgentChatSession.ChatFullReason, chat.Notice?.Text);
+        Assert.Equal(AgentChatSession.ChatFullReason, chat.NotSentNotice?.Text);
         Assert.Equal("Tighten the open clip", chat.Draft);
         Assert.Equal([captions], chat.Attachments);
         Assert.Equal(aim, chat.Aim);
@@ -2272,12 +2559,12 @@ public sealed class AgentChatTests
         }
         finally { release.TrySetResult(); }
         await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
-        for (var attempt = 0; attempt < 500 && chat.Notice is null; attempt++) await Task.Delay(10, ct);
+        for (var attempt = 0; attempt < 500 && chat.NotSentNotice is null; attempt++) await Task.Delay(10, ct);
 
         Assert.Equal("", chat.Draft);
         Assert.Equal([music], chat.Attachments);
-        Assert.StartsWith(AgentChatSession.ChatFullReason, chat.Notice?.Text);
-        Assert.Contains("Tighten the open clip", chat.Notice?.Text);
+        Assert.StartsWith(AgentChatSession.ChatFullReason, chat.NotSentNotice?.Text);
+        Assert.Contains("Tighten the open clip", chat.NotSentNotice?.Text);
         lock (calls) Assert.Empty(calls);
     }
 
@@ -2308,7 +2595,7 @@ public sealed class AgentChatTests
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
             await chat.SendAsync("Follow-up", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-            Assert.Equal("This chat is full. Start a new chat or remove queued requests.", chat.Notice?.Text);
+            Assert.Equal("This chat is full. Start a new chat or remove queued requests.", chat.NotSentNotice?.Text);
             Assert.Equal("This chat is full. Start a new chat or remove queued requests.", announcements[^1]);
             Assert.DoesNotContain("Message queued.", announcements);
         }
