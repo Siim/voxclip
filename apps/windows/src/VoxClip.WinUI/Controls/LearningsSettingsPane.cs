@@ -221,6 +221,8 @@ internal sealed class LearningsSettingsPane : UserControl
                 ? pane.model.ConfirmDraftAsync(learning.Id, rule.Text, pane.lifetime)
                 : pane.model.ApproveDraftAsync(learning.Id, rule.Text, pane.lifetime))),
             "notNow" => Button("Not now", () => { pane.model.CancelQuote(); pane.Refresh(); }),
+            // The rule's own binding asks first, on its line (#112); Approve then shows the price.
+            "allow" => Button("", () => _ = pane.Run(pane.model.AllowAsync(learning.Id, pane.lifetime))),
             _ => Button("Decline", () => { pane.model.Decline(learning.Id); pane.Refresh(); })
         };
 
@@ -235,6 +237,10 @@ internal sealed class LearningsSettingsPane : UserControl
                     button.IsEnabled = state.Reason is null;
                     AutomationProperties.SetName(button, $"{verb} the rule for {learning.Skill}{price}");
                     AutomationProperties.SetHelpText(button, state.Reason ?? "");
+                    break;
+                case "allow":
+                    button.Content = $"Allow {state.Allow} for This Thread";
+                    AutomationProperties.SetName(button, $"Allow {state.Allow} for this thread");
                     break;
                 case "decline":
                     AutomationProperties.SetName(button, $"Decline the rule for {learning.Skill}");

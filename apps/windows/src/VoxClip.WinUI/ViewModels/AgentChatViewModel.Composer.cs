@@ -116,6 +116,56 @@ internal sealed partial class AgentChatViewModel
         GateBinding is { } gate && Enum.TryParse<ConnectorId>(wireId.Replace("-", ""), true, out var id) && id == gate.ConnectorId
             ? gate with { Model = model, EstimatedUSD = Estimate(model) } : null;
 
+    /// <summary>The binding a learning or a skill draft on another connector than the chat's sends to (#112): that connector
+    /// with the turn's model, or null when the app can't name it. The page supplies one with the connector's own settings.</summary>
+    internal Func<ConnectorId, string, AgentChatBinding?> ConnectorBinding { get; set; } = (id, model) => new(id, model);
+
+    /// <summary>The chat agent the app offers for <paramref name="id"/>: a picker entry, the provider, or the one the chat
+    /// would start on.</summary>
+    private (string Name, bool? UsesApiKey)? OfferedAgent(ConnectorId id) =>
+        (Agents.FirstOrDefault(agent => agent.Id == id) ?? (Provider?.Id == id ? Provider : null)) is { } agent ? (agent.Name, agent.UsesApiKey)
+        : CurrentBinding() is { } current && current.Binding.ConnectorId == id ? (current.Name, null)
+        : PinnedBinding?.ConnectorId == id ? (id.ToString(), null) : null;
+
+    /// <summary>The one lookup for a learning or a skill draft from a turn on <paramref name="wireId"/> and
+    /// <paramref name="model"/> (#112): exactly one of ready, needing this thread's Allow for that exact binding, or
+    /// unavailable with a reason that names the connector and model.</summary>
+    internal PricedBinding PricedBindingFor(string wireId, string model)
+    {
+        var label = PricedLabel(wireId, model);
+        if (!Enum.TryParse<ConnectorId>(wireId.Replace("-", ""), true, out var id) || OfferedAgent(id) is not { } offered ||
+            (RequestBinding(wireId, model) ?? ConnectorBinding(id, model)) is not { } binding)
+            return new PricedBinding.Unavailable($"{label} isn’t available now.");
+        bool? usesKey = id switch
+        {
+            // A CLI's sign-in: the chat's last check of it, else what its picker entry knows.
+            ConnectorId.ClaudeCode or ConnectorId.Codex => cliUsesApiKey.GetValueOrDefault(id) ?? offered.UsesApiKey,
+            ConnectorId.Ollama or ConnectorId.LmStudio or ConnectorId.AppleFoundation => false,
+            _ => true,
+        };
+        if (usesKey is null) return new PricedBinding.Unavailable($"Select {label} in the chat to check how it’s signed in.");
+        return usesKey == false || KeyApproved(binding) ? new PricedBinding.Ready(binding) : new PricedBinding.NeedsApproval(binding);
+    }
+
+    /// <summary>The name a binding's Allow and reasons use: its connector and model.</summary>
+    internal string PricedLabel(string wireId, string model)
+    {
+        var name = Enum.TryParse<ConnectorId>(wireId.Replace("-", ""), true, out var id) ? OfferedAgent(id)?.Name ?? wireId : wireId;
+        return $"{name} · {model}";
+    }
+
+    /// <summary>The binding a priced action prepares its quote for: only one that is ready (#112).</summary>
+    internal AgentChatBinding? ReadyBinding(string wireId, string model) =>
+        PricedBindingFor(wireId, model) is PricedBinding.Ready ready ? ready.Binding : null;
+
+    /// <summary>The inline Allow on a priced action's own row (#112): this thread allows that exact binding, and nothing else.</summary>
+    internal async Task AllowPricedAsync(string wireId, string model, CancellationToken ct = default)
+    {
+        if (PricedBindingFor(wireId, model) is not PricedBinding.NeedsApproval needed || session is not { } active) return;
+        await active.AllowAsync(needed.Binding, ct);
+        Refresh();
+    }
+
     /// <summary>The per-reply estimate a binding on <paramref name="model"/> carries.</summary>
     internal static (decimal Minimum, decimal Maximum)? Estimate(string model) => model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
 

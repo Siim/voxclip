@@ -4,7 +4,18 @@ using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.App.ViewModels;
 
-internal sealed record AgentSkillDraftRow(string? Reason, decimal? Price, string? PriceReason, bool Busy, string? Error);
+internal sealed record AgentSkillDraftRow(string? Reason, decimal? Price, string? PriceReason, bool Busy, string? Error, string? Allow = null);
+
+/// <summary>What a priced action can do with the binding it really sends to (#112): exactly one of these.</summary>
+internal abstract record PricedBinding
+{
+    /// <summary>Free to send, or already allowed in this thread: the price can be shown.</summary>
+    internal sealed record Ready(AgentChatBinding Binding) : PricedBinding;
+    /// <summary>Key-billed and not yet allowed: the action's own row offers Allow for this exact binding first.</summary>
+    internal sealed record NeedsApproval(AgentChatBinding Binding) : PricedBinding;
+    /// <summary>The connector or its sign-in can't be used now; the reason names it and what to do.</summary>
+    internal sealed record Unavailable(string Reason) : PricedBinding;
+}
 
 internal sealed partial class AgentChatViewModel
 {
@@ -29,9 +40,11 @@ internal sealed partial class AgentChatViewModel
     {
         if (turn.Kind != AgentTurnKind.Agent) return null;
         var reason = SkillReasonFor(turn);
+        // The draft's own binding asks first, on its row (#112); Save as skill then shows the price.
+        var allow = PricedBindingFor(turn.Connector, turn.Model) is PricedBinding.NeedsApproval ? PricedLabel(turn.Connector, turn.Model) : null;
         return turn.Id == skillDraftTurn
-            ? new(reason, skillDraftQuote?.MaximumUsd, SkillPriceReason, skillDraftBusy, skillDraftError)
-            : new(reason, null, null, false, null);
+            ? new(reason, skillDraftQuote?.MaximumUsd, SkillPriceReason, skillDraftBusy, skillDraftError, allow)
+            : new(reason, null, null, false, null, allow);
     }
 
     private string? SkillReasonFor(AgentTurn turn)
@@ -39,16 +52,12 @@ internal sealed partial class AgentChatViewModel
         if (!AgentSkillDraft.CanDraft(turn)) return "Only finished turns can be saved as a skill.";
         if (!Enum.TryParse<ConnectorId>(turn.Connector.Replace("-", ""), true, out var connector))
             return "The connector that ran this turn is unavailable.";
-        if (Approval?.Connector == connector) return AgentSkillDraft.KeyApprovalReason;
-        bool? usesKey = connector switch
+        return PricedBindingFor(turn.Connector, turn.Model) switch
         {
-            ConnectorId.ClaudeCode or ConnectorId.Codex => cliUsesApiKey.GetValueOrDefault(connector),
-            ConnectorId.Ollama or ConnectorId.LmStudio or ConnectorId.AppleFoundation => false,
-            _ => true,
+            PricedBinding.NeedsApproval => AgentSkillDraft.KeyApprovalReason,
+            PricedBinding.Unavailable unavailable => unavailable.Reason,
+            _ => SkillReason,
         };
-        if (usesKey is null) return "Select this agent to check how it’s signed in.";
-        if (usesKey == true && !KeyApproved(RequestBinding(turn.Connector, turn.Model))) return AgentSkillDraft.KeyApprovalReason;
-        return SkillReason;
     }
 
     internal async Task PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)

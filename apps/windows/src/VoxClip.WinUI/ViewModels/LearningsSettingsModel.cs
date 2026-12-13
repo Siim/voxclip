@@ -8,7 +8,8 @@ namespace VoxClip.App.ViewModels;
 
 /// <summary>The quiet line under an agent turn: "💡 Learned for music-bed: “…”" with Review and Decline, or "Declined." with Undo.</summary>
 internal sealed record LearningRowState(string Id, string Skill, LearningState State, DateTimeOffset CreatedAt, string? Status,
-    string? Error, bool Busy, decimal? Price, string? Reason, bool Focused, EvidenceKinds Evidence, bool ProjectOpen, bool Checking);
+    string? Error, bool Busy, decimal? Price, string? Reason, bool Focused, EvidenceKinds Evidence, bool ProjectOpen, bool Checking,
+    string? Allow = null);
 
 /// <summary>
 /// The kinds of a learning's evidence records, in order. A row's evidence parts are keyed by each record's index and kind, never by its
@@ -39,6 +40,16 @@ internal interface ILearningsChat
     /// <summary>The binding a learning on <paramref name="connector"/> and <paramref name="model"/> sends to, or null when it
     /// isn't the chat's agent (#112).</summary>
     AgentChatBinding? RequestBinding(string connector, string model) => null;
+    /// <summary>The one priced-binding lookup for a learning on <paramref name="connector"/> and <paramref name="model"/>
+    /// (#112): ready, needing this thread's Allow, or unavailable with what to do.</summary>
+    PricedBinding Priced(string connector, string model) =>
+        RequestBinding(connector, model) is { } binding
+            ? KeyApproved(binding) ? new PricedBinding.Ready(binding) : new PricedBinding.NeedsApproval(binding)
+            : new PricedBinding.Unavailable($"{connector} · {model} isn’t available now.");
+    /// <summary>The name the learning line's Allow uses: the binding's connector and model.</summary>
+    string PricedLabel(string connector, string model) => $"{connector} · {model}";
+    /// <summary>The learning line's own Allow: this thread allows that exact binding (#112).</summary>
+    Task AllowPricedAsync(string connector, string model, CancellationToken ct) => Task.CompletedTask;
     /// <summary>A priced learning's edit: the Core sends it only when this thread approved its own binding (#112).</summary>
     Task<JsonObject> SendEditAsync(AgentSkillDraft.Prepared prepared, AgentSkillDraft.Dispatch dispatch, CancellationToken ct);
     MakeItBudget? Cap { get; }
@@ -53,7 +64,7 @@ internal interface ILearningsChat
 /// <summary>The creator's learnings (#113): the line under an agent turn and Settings → Learnings.</summary>
 internal sealed class LearningsSettingsModel(LearningsStore store, string? sharedRoot)
 {
-    internal const string OpenProjectReason = "Open the project this rule came from to approve it with an API key.";
+    internal const string OpenProjectReason = "Open the project this rule came from to draft this skill.";
     private readonly Dictionary<string, WeakReference<ILearningsChat>> chats = [];
     private readonly Dictionary<string, string> rowErrors = [];
     private readonly HashSet<string> declinedHere = [];
@@ -169,7 +180,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         Quote is { } quote && quote.Id == learning.Id ? quote.Prepared.MaximumUsd : null,
         Quote?.Id == learning.Id ? PriceReason(learning) : ApproveReason(learning), Focused == learning.Id,
         new([.. learning.Evidence.Select(evidence => evidence.Kind)]),
-        OpenChat(learning.ProjectId) is not null, CheckingReason(learning) is not null);
+        OpenChat(learning.ProjectId) is not null, CheckingReason(learning) is not null, NeededApproval(learning));
 
     /// <summary>
     /// The keyed parts under a row's rule box and skill picker, in order: evidence, error, status, then the actions while the rule can
@@ -194,7 +205,8 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
 
     /// <summary>The action buttons: Approve (or Try again) with Decline, or with Not now while a price is shown.</summary>
     internal static IReadOnlyList<string> ButtonKeys(LearningRowState state) =>
-        state.Price is not null ? ["approve", "notNow"] : state.State == LearningState.Declined ? ["approve"] : ["approve", "decline"];
+        state.Price is not null ? ["approve", "notNow"] : state.Allow is not null ? ["allow", "approve", "decline"]
+            : state.State == LearningState.Declined ? ["approve"] : ["approve", "decline"];
 
     internal void Retarget(string id, string skill)
     {
@@ -263,8 +275,26 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         };
         if (usesKey is null) return "Select this agent in the chat to check how it’s signed in.";
         if (usesKey == false) return null;
+        // A priced rule is drafted only on a binding its own project's chat can name and allow (#112).
         if (OpenChat(learning.ProjectId) is not { } chat) return OpenProjectReason;
-        return chat.KeyApproved(chat.RequestBinding(learning.Connector, learning.Model)) ? null : AgentSkillDraft.KeyApprovalReason;
+        return chat.Priced(learning.Connector, learning.Model) switch
+        {
+            PricedBinding.NeedsApproval => AgentSkillDraft.KeyApprovalReason,
+            PricedBinding.Unavailable unavailable => unavailable.Reason,
+            _ => null,
+        };
+    }
+
+    /// <summary>The binding a priced rule still needs this thread to allow, named, or null (#112): its line then shows Allow.</summary>
+    internal string? NeededApproval(Learning learning) =>
+        learning.State != LearningState.Approved && Quote is null && Busy is null && OpenChat(learning.ProjectId) is { } chat &&
+        chat.Priced(learning.Connector, learning.Model) is PricedBinding.NeedsApproval ? chat.PricedLabel(learning.Connector, learning.Model) : null;
+
+    /// <summary>The learning line's own Allow (#112): its project's chat allows that exact binding; Approve then prices it.</summary>
+    internal async Task AllowAsync(string id, CancellationToken ct = default)
+    {
+        if (Learnings.FirstOrDefault(item => item.Id == id) is not { } learning || OpenChat(learning.ProjectId) is not { } chat) return;
+        await chat.AllowPricedAsync(learning.Connector, learning.Model, ct);
     }
 
     /// <summary>
@@ -337,7 +367,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             try
             {
                 prepared = await AgentSkillDraft.PrepareLearningAsync(learning, skills, sharedRoot, through, cancellation.Token,
-                    chat?.RequestBinding(learning.Connector, learning.Model));
+                    chat?.Priced(learning.Connector, learning.Model) is PricedBinding.Ready ready ? ready.Binding : null);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
             catch (Exception error) when (error is not OperationCanceledException)
@@ -348,6 +378,12 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             cancellation.Token.ThrowIfCancellationRequested();
             if (prepared.MaximumUsd is not null)
             {
+                // A priced quote is kept only for a binding this thread allowed; otherwise the line says what to do.
+                if (prepared.Binding is null || chat?.KeyApproved(prepared.Binding) != true)
+                {
+                    rowErrors[learning.Id] = chat is null ? OpenProjectReason : AgentSkillDraft.KeyApprovalReason;
+                    return;
+                }
                 Quote = (learning.Id, learning.Rule, learning.Skill, prepared);
                 return;
             }

@@ -357,6 +357,9 @@ public sealed class AgentChatTests
             var chat = new AgentChatViewModel(() => project, (_, _) => false)
             {
                 Provider = new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false),
+                // The picker offers both, as the page's does: a turn's draft is about its own connector (#112).
+                Agents = [new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false),
+                    new(ConnectorId.Codex, "Codex", "billed to your key", UsesApiKey: true)],
                 PrepareSkill = (turn, ct) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, ct),
                 OpenSkill = settings.OpenDraft,
             };
@@ -2335,6 +2338,63 @@ public sealed class AgentChatTests
         var refused = await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => learnings.SendEditAsync(quote, new(), ct));
         Assert.Equal(AgentSkillDraft.KeyApprovalReason, refused.Message);
         Assert.Single(keyed.Requests);
+    }
+
+    /// <summary>Decision 1 (#112): a turn on X in a thread that allowed Y. Save as skill on the X turn's row offers Allow for X
+    /// first, then shows the price, then sends to X once.</summary>
+    [Fact]
+    public async Task APricedDraftFromAnotherModelsTurnAllowsThatModelOnItsRowThenPricesAndSendsOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var recipe = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/save-as-skill.json"))!["recipe"]!.GetValue<string>();
+        var models = new List<string>();
+        Task<RawCompletion> Reply(JsonNode reply, string model)
+        {
+            lock (models) models.Add(model);
+            return Task.FromResult(new RawCompletion(null, reply, model, new StopKind.Complete(), null, null));
+        }
+        var keyed = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Reply(JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!, model),
+            (_, model, _) => Reply(new JsonObject { ["markdown"] = recipe }, model),
+        }, ConnectorId.Anthropic);
+        var budget = new MakeItBudget(2m);
+        string? opened = null;
+        AgentChatViewModel? chatRef = null;
+        var chat = chatRef = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; }, cap: () => budget)
+        {
+            // As the page does: the quote is prepared only for a ready binding.
+            PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, keyed, token,
+                chatRef!.ReadyBinding(turn.Connector, turn.Model)),
+            OpenSkill = markdown => opened = markdown,
+        };
+        new Choice(keyed, "Anthropic") { Model = "model-y" }.Wire(chat, () => project);
+        await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.RespondAsync(Assert.IsType<AgentChatApproval>(chat.Approval), true, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var thread = project.AgentThread!;
+        var onX = thread.Turns[^1] with { Id = "turn-on-x", Model = "model-x", Request = new AgentRequest("Tighten on X", []) };
+        project = project with { AgentThread = thread with { Turns = [.. thread.Turns, onX] } };
+        chat.UpdateProject();
+        AgentSkillDraftRow Row() => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == "turn-on-x").SkillDraft);
+
+        // The X turn's own row asks for X; Save as skill waits, with no price and nothing sent.
+        Assert.Equal("Anthropic · model-x", Row().Allow);
+        Assert.Equal(AgentSkillDraft.KeyApprovalReason, Row().Reason);
+        await chat.PrepareSkillAsync(onX, ct);
+        Assert.Null(Row().Price);
+        Assert.Equal(["model-y"], models);
+
+        await chat.AllowPricedAsync(onX.Connector, onX.Model, ct);
+        Assert.Null(Row().Allow);
+        Assert.Null(Row().Reason);
+        await chat.PrepareSkillAsync(onX, ct);
+        Assert.NotNull(Row().Price);
+        Assert.Equal(["model-y"], models);
+        await chat.ConfirmSkillAsync(ct);
+        Assert.Equal(recipe, opened);
+        Assert.Equal(["model-y", "model-x"], models);
     }
 
     [Fact]

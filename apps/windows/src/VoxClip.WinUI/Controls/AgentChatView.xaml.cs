@@ -835,6 +835,9 @@ public sealed partial class AgentChatView : UserControl
     {
         var panel = new StackPanel { Spacing = 5 };
         var prefix = $"Chat.{turn.Id}.skill";
+        if (skill.Allow is { } allow)
+            panel.Children.Add(ActionButton($"Allow {allow} for This Thread", null, () => _ = model.AllowPricedAsync(turn.Connector, turn.Model, lifetime),
+                actionId: $"{prefix}-allow"));
         panel.Children.Add(ActionRow("Save as skill", skill.Reason, () => _ = model.PrepareSkillAsync(turn, lifetime), actionId: prefix));
         if (skill.Busy) panel.Children.Add(Line("Drafting skill…", small: true));
         if (skill.Price is { } price)

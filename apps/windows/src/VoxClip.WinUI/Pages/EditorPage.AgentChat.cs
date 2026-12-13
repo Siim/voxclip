@@ -59,6 +59,7 @@ public sealed partial class EditorPage
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
         chat.CurrentBinding = () => ResolveChatBinding().Bound is { } bound ? (bound.Binding, bound.Provider.ShortName) : null;
+        chat.ConnectorBinding = ChatConnectorBinding;
         chat.ReadLiveContext = () => new(ViewModel.Project.Edits.ActiveClipId, ViewModel.SourceTime, CapLeft: ViewModel.VideoSpendBudget.Remaining);
         // The chat's one session (#112): made here, never replaced, closed only when the page goes. The provider is read at
         // each idle → busy edge.
@@ -153,6 +154,15 @@ public sealed partial class EditorPage
             App.Services.Get("llm.baseUrl." + provider.WireId, ""), Effort.High, estimate, billing, agentChat?.Mode ?? AgentMode.Propose);
         return ((binding, provider), null);
     }
+
+    /// <summary>The binding a learning or a skill draft on another connector than the chat's sends to (#112): that connector's
+    /// own settings with the turn's model, or null when the app no longer offers it for chat.</summary>
+    private AgentChatBinding? ChatConnectorBinding(ConnectorId id, string model) =>
+        chatProviders.FirstOrDefault(entry => entry.Id == id) is { } provider && SupportsChat(provider) && RemoteChatServerReason(provider) is null
+            ? new AgentChatBinding(provider.Id, model, App.Services.Get("llm.cliPath." + provider.WireId, ""),
+                App.Services.Get("llm.baseUrl." + provider.WireId, ""), Effort.High, AgentChatViewModel.Estimate(model),
+                PresentChatAgent(provider).Billing, agentChat?.Mode ?? AgentMode.Propose)
+            : null;
 
     /// <summary>The session's provider (#112), read only at its idle → busy edge.</summary>
     private AgentChatProvision ChatProvision() => ResolveChatBinding() switch
@@ -305,7 +315,8 @@ public sealed partial class EditorPage
             throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The connector that ran this turn is unavailable.");
         // It sends on the agent its approval is checked for (#112).
         var through = agentChat?.RequestConnector(turn.Connector) ?? App.Services.Connector(connector);
-        return AgentSkillDraft.PrepareAsync(turn, shared, through, cancellationToken, agentChat?.RequestBinding(turn.Connector, turn.Model));
+        // Priced only for the binding it really sends to, once that is ready (#112).
+        return AgentSkillDraft.PrepareAsync(turn, shared, through, cancellationToken, agentChat?.ReadyBinding(turn.Connector, turn.Model));
     }
 
     private static void OpenSkillDraft(string markdown)
