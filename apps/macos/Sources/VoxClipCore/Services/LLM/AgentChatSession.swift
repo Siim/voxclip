@@ -170,8 +170,17 @@ import Foundation
     private let provider: @MainActor () -> AgentChatProvision
     /// The binding pinned for the current busy period; nil while idle (#112). While busy the app shows it.
     public private(set) var binding: AgentChatBinding?
-    /// The binding of the latest busy period, nil until the first one: what the last check's status and billing were about.
+    /// The binding of the latest busy period, nil until the first one: what the last check's status was about.
     public private(set) var lastBinding: AgentChatBinding?
+    /// What the latest check found a binding's billing to be (#112): its key, the label, and a sequence that grows with every
+    /// check, so the app can tell a check newer than its own probe. Billing isn't part of the key.
+    public struct CheckedBilling: Equatable, Sendable {
+        public let connector: ConnectorID
+        public let key: String
+        public let label: String
+        public let sequence: Int
+    }
+    public private(set) var checkedBilling: CheckedBilling?
 
     /// Spending approval (#112), its one owner: whether this thread allowed metered billing for this binding. The chat's
     /// checks pass the pinned binding; the app passes the binding it shows for a learning or a skill draft.
@@ -1733,19 +1742,20 @@ import Foundation
         let availability = await connector.status()
         guard availability == .ready else { return .unavailable(availability) }
         if connector.id.isLocalServer { return nil }
-        let signIn: CLISignIn
+        let signIn: CLISignIn?
         switch connector.id {
-        case .claudeCode, .codex:
-            guard let billing = CLISignIn.agentChatBilling(await connector.knownCLIAuthMethod(), connector: connector.id) else {
-                return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in."))
-            }
-            signIn = billing
+        case .claudeCode, .codex: signIn = CLISignIn.agentChatBilling(await connector.knownCLIAuthMethod(), connector: connector.id)
         default: signIn = .apiKey
         }
-        // The billing line follows what this check found, never the app's earlier probe (#112).
+        // The billing line follows what this check found, never the app's earlier probe (#112). It is set before any refusal,
+        // so a sign-in the check can't classify shows "billing unknown", never the plan an earlier probe saw.
         let label = AgentChatBinding.billingLabel(connector.id, signIn: signIn)
         if binding?.connectorID == connector.id { binding?.billing = label }
-        if lastBinding?.connectorID == connector.id { lastBinding?.billing = label }
+        if let checked = binding ?? lastBinding, checked.connectorID == connector.id {
+            checkedBilling = .init(connector: connector.id, key: checked.key, label: label,
+                                   sequence: (checkedBilling?.sequence ?? 0) + 1)
+        }
+        guard let signIn else { return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in.")) }
         guard signIn == .apiKey, !keyApproved else { return nil }
         return .approvalRequired(.init(connector: connector.id, model: model, estimatedUSD: estimatedUSD, threadID: threadID,
                                        bindingKey: lastBinding?.key ?? ""))

@@ -165,16 +165,24 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>The app's provider, read only at the idle → busy edge, under <c>gate</c> (#112).</summary>
     private readonly Func<AgentChatProvision> provider;
     private AgentChatBinding? binding;
-    /// <summary>The binding of the latest busy period, null until the first one: what the last check's status and billing
-    /// were about (#112).</summary>
+    /// <summary>The binding of the latest busy period, null until the first one: what the last check's status was about
+    /// (#112).</summary>
     private AgentChatBinding? lastBinding;
+    private CheckedBilling? checkedBilling;
 
     /// <summary>The binding pinned for the current busy period; null while idle (#112). While busy the app shows it.</summary>
     public AgentChatBinding? Binding { get { lock (gate) return binding; } }
 
-    /// <summary>The binding of the latest busy period, null until the first one: what the last check's status and billing
-    /// were about (#112).</summary>
+    /// <summary>The binding of the latest busy period, null until the first one: what the last check's status was about
+    /// (#112). Its billing is <see cref="LastCheckedBilling"/>'s.</summary>
     public AgentChatBinding? LastBinding { get { lock (gate) return lastBinding; } }
+
+    /// <summary>What the latest check found a binding's billing to be (#112): its connector and key, the label, and a sequence
+    /// that grows with every check, so the app can tell a check newer than its own probe. Billing isn't part of the key.</summary>
+    public sealed record CheckedBilling(ConnectorId Connector, string Key, string Label, long Sequence);
+
+    /// <summary>The latest <see cref="CheckedBilling"/>, or null before any check classified a sign-in.</summary>
+    public CheckedBilling? LastCheckedBilling { get { lock (gate) return checkedBilling; } }
 
     private AgentRequest? failedRequest;
     /// <summary>The request whose run produced the failure the status shows, for Try Again (#112); null without one.</summary>
@@ -2314,13 +2322,15 @@ public sealed partial class AgentChatSession : IDisposable
         if (availability is not ConnectorStatus.Ready) return new SessionStatus.Unavailable(availability);
         if (connector.Id.IsLocalServer()) return null;
         var usesKey = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : true;
-        if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
         lock (gate)
         {
-            // The billing line follows what this check found, never the app's earlier probe (#112).
+            // The billing line follows what this check found, never the app's earlier probe (#112). It is set before any
+            // refusal, so a sign-in the check can't classify shows "billing unknown", never the plan an earlier probe saw.
             var label = AgentChatBinding.BillingLabel(connector.Id, usesKey);
             if (binding is { } pinned && pinned.ConnectorId == connector.Id) binding = pinned with { Billing = label };
-            if (lastBinding is { } last && last.ConnectorId == connector.Id) lastBinding = last with { Billing = label };
+            if ((binding ?? lastBinding) is { } checkedBinding && checkedBinding.ConnectorId == connector.Id)
+                checkedBilling = new(connector.Id, checkedBinding.Key, label, (checkedBilling?.Sequence ?? 0) + 1);
+            if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
             return usesKey == true && !KeyApprovedLocked
                 ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadIdLocked, lastBinding?.Key ?? ""))
                 : null;
