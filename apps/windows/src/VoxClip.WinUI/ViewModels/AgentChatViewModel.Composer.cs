@@ -59,15 +59,15 @@ internal sealed partial class AgentChatViewModel
         "The words you pointed at are gone. Aiming at " + (clip is null ? "the full take." : "the clip.");
     internal const string MarkCutNotice = "The marked frame was cut. Mark it again.";
     internal const string PictureUnavailableNotice = "Picture not available for that message, so Claude gets the mark’s position.";
-    /// <summary>A queued message's marked frame was cut, so it went out with <paramref name="fallback"/>: its clip, or the
-    /// full take (#114 H1).</summary>
-    internal static string QueuedMarkCutNotice(AgentAim fallback) =>
-        "A queued message’s marked frame was cut, so it went out with " + (fallback.ClipId is null ? "the full take." : "its clip.");
-    /// <summary>More marks went out than one request has pictures for; <paramref name="past"/> of them went as positions only
-    /// (#114 H1).</summary>
-    internal static string PicturesCappedNotice(int past) =>
-        $"Only {AgentChatSession.MaxMarkPictures} pictures went with those messages, so Claude gets the other "
-        + (past == 1 ? "mark’s position." : $"{past} marks’ positions.");
+    /// <summary>A message's marked frame was cut, so it went out with <paramref name="fallback"/>: its clip, or the full take.
+    /// The message may be a queued one, a steer or the turn's own on a later step or a retry (#114 H1, QW1).</summary>
+    internal static string MarkCutRequestNotice(AgentAim fallback) =>
+        "A message’s marked frame was cut, so it went out with " + (fallback.ClipId is null ? "the full take." : "its clip.");
+    /// <summary>What a request with more marks than pictures carried: <paramref name="pictures"/> pictures went and
+    /// <paramref name="positions"/> marks went as positions only (#114 I1).</summary>
+    internal static string PicturesCappedNotice(int pictures, int positions) =>
+        (pictures == 0 ? "No pictures" : pictures == 1 ? "1 picture" : $"{pictures} pictures") + " went with those messages, so Claude gets the "
+        + (pictures == 0 ? "" : "other ") + (positions == 1 ? "mark’s position." : $"{positions} marks’ positions.");
     /// <summary>The composer's aim; null aims at the open clip, or the full take. Every change moves the aim generation on
     /// when the effective aim changes (#114 ZM1).</summary>
     internal AgentAim? Aim
@@ -528,11 +528,7 @@ internal sealed partial class AgentChatViewModel
             try { image = await recapture(aim, ct); }
             catch (Exception error) when (error is InvalidOperationException or VoxClip.Core.Domain.Shared.VoxClipException) { }
         }
-        if (image is null && !ct.IsCancellationRequested)
-        {
-            PostNotice(PictureUnavailableNotice);
-            Refresh();
-        }
+        // The session says when a picture couldn't be taken, once the request goes out (#114 I4).
         return image;
     }
 

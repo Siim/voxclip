@@ -165,8 +165,8 @@ public sealed class AgentChatTests
         Assert.Equal(3, connector.Requests.Count);
         var surviving = Assert.IsType<AgentAim>(chat.Aim);
         Assert.False(surviving.IsSameMark(mark));
-        var said = AgentChatViewModel.QueuedMarkCutNotice(AgentAim.Clip(clipId));
-        Assert.Equal("A queued message’s marked frame was cut, so it went out with its clip.", said);
+        var said = AgentChatViewModel.MarkCutRequestNotice(AgentAim.Clip(clipId));
+        Assert.Equal("A message’s marked frame was cut, so it went out with its clip.", said);
         Assert.Equal(said, chat.Notice?.Text);
         chat.SetAim(null);
         Assert.Equal(said, chat.Notice?.Text);
@@ -214,8 +214,8 @@ public sealed class AgentChatTests
         finally { release.SetResult(); }
         await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Equal(AgentChatSession.MaxMarkPictures, connector.Requests[^1].Images.Count);
-        Assert.Equal(AgentChatViewModel.PicturesCappedNotice(1), chat.Notice?.Text);
-        Assert.Equal("Only 3 pictures went with those messages, so Claude gets the other mark’s position.", chat.Notice?.Text);
+        Assert.Equal(AgentChatViewModel.PicturesCappedNotice(3, 1), chat.Notice?.Text);
+        Assert.Equal("3 pictures went with those messages, so Claude gets the other mark’s position.", chat.Notice?.Text);
     }
 
     [Fact]
@@ -236,10 +236,10 @@ public sealed class AgentChatTests
         // Ask again on a mark from another clip: the viewer shows the active clip, so Claude gets the mark's position. The
         // recording's raw frame would skip the clip's crop, blur and look, so it is never read (ADR-R48).
         var offClip = Assert.IsType<AgentAim>(AgentAim.Mark(other, 1, shape, project));
-        // The warning is about the message that went out, whatever the composer aims at now (#114 ZW1).
+        // The session says so once the request goes out, not while the picture is taken (#114 ZW1, I4).
         Assert.Null(await Send(offClip));
         Assert.Empty(calls);
-        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+        Assert.Null(chat.Notice);
         // On the mark's clip while playing, or while Before shows: text too.
         var onClip = Assert.IsType<AgentAim>(AgentAim.Mark(clip, 1, shape, project));
         Assert.Null(await Send(onClip, paused: false));
@@ -248,6 +248,92 @@ public sealed class AgentChatTests
         // Paused on the mark's clip in the After state: the viewer's still at the mapped edited time.
         Assert.Same(image, await Send(onClip));
         Assert.Equal($"viewer {onClip.FrameTime(project)!.Value.Edited:0.###}", Assert.Single(calls));
+    }
+
+    /// <summary>#114 QW1: the running turn's own mark, cut between its steps, goes out with its clip on the next step, and the
+    /// line says a message went with its clip without calling it queued.</summary>
+    [Fact]
+    public async Task ATurnsOwnMarkCutBetweenStepsSaysAMessageWentWithItsClip()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject Step(string say, bool done) => new() { ["say"] = say, ["done"] = done, ["calls"] = done ? new JsonArray()
+            : new JsonArray(new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }) };
+        var connector = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector(new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Step("Reading the clip.", false), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Step("Blurred it.", true), model)),
+        });
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, _ => connector, ConnectorId.ClaudeCode, "fixture");
+        chat.AttachSession(session);
+        var clipId = project.Edits.ActiveClipId!;
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        var cancellation = TestContext.Current.CancellationToken;
+        var sending = session.SendAsync(new("Blur this.", [], mark), cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            var later = project.Transcript!.Words.First(word => word.Start > mark.SourceSeconds!.Value + 0.5);
+            project = project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = later.Id } : clip).ToArray() } };
+            chat.UpdateProject();
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Equal("A message’s marked frame was cut, so it went out with its clip.", chat.Notice?.Text);
+    }
+
+    public enum Decision { ClipKeep, KeepAll, KeepAllAndExport, TurnKeep }
+
+    /// <summary>#114 I5: every successful decision retires the request notice posted before it: a clip card's Keep, Keep All,
+    /// Keep All and Export, and a turn's Keep.</summary>
+    [Theory]
+    [InlineData(Decision.ClipKeep)]
+    [InlineData(Decision.KeepAll)]
+    [InlineData(Decision.KeepAllAndExport)]
+    [InlineData(Decision.TurnKeep)]
+    public async Task EveryDecisionRetiresTheRequestNoticeBeforeIt(Decision decision)
+    {
+        var editor = new EditorViewModel(Basis());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.Chat = chat;
+        editor.Changed += (_, _) => chat.UpdateProject();
+        static JsonObject Proposal(string title, int start) => new() { ["tool"] = "propose_timeline",
+            ["args"] = new JsonObject { ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = title },
+                ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = start + 2 }), ["reason"] = title } };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(new RawCompletion(null,
+            new JsonObject { ["say"] = "Two clips", ["done"] = true, ["calls"] = new JsonArray(Proposal("Copper", 14), Proposal("Lantern", 9)) },
+            model, new StopKind.Complete(), null, null)));
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        chat.AttachSession(session);
+        await chat.SendAsync("Make two clips", TestContext.Current.CancellationToken);
+        var turn = Assert.Single(chat.Turns);
+        Assert.True(turn.Turn.IsPending);
+        // A message with a position-only mark went out before the decision.
+        session.PictureUnavailable!(AgentAim.Clip(editor.Project.Edits.ActiveClipId));
+        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+        switch (decision)
+        {
+            case Decision.ClipKeep:
+                chat.KeepClip(turn.ClipCards[0].Id);
+                Assert.EndsWith("Kept", Assert.Single(chat.Turns).ClipCards[0].Meta);
+                break;
+            case Decision.KeepAll: chat.KeepAll(); break;
+            case Decision.TurnKeep: chat.Keep(turn.Turn.Id); break;
+            default:
+                Assert.True(await editor.TryStartVideoExportAsync([new ExportTarget.FullEdit()], [ExportAspect.Landscape], () => Task.CompletedTask));
+                break;
+        }
+        if (decision != Decision.ClipKeep) Assert.False(Assert.Single(chat.Turns).Turn.IsPending);
+        Assert.Null(chat.Notice);
     }
 
     [Fact]
@@ -280,6 +366,9 @@ public sealed class AgentChatTests
         Assert.Null(await chat.MarkedImageAsync(restored, composer, (_, _) => { recaptures++; return Task.FromResult<LlmImage?>(null); },
             TestContext.Current.CancellationToken));
         Assert.Equal(2, recaptures);
+        Assert.Null(chat.Notice);
+        // The session says so when that request goes out (#114 I4).
+        chat.PictureUnavailable(restored);
         Assert.Equal("Picture not available for that message, so Claude gets the mark’s position.", chat.Notice?.Text);
         Assert.True(chat.UndoMark(composer));
         Assert.Equal(AgentAimKind.Clip, chat.CurrentAim.Kind);
@@ -3800,6 +3889,7 @@ public sealed class AgentChatTests
         var mark = Assert.IsType<AgentAim>(AgentAim.Mark(other, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
         chat.SetAim(mark);
         Assert.Null(await chat.MarkedImageAsync(mark, new FrameMarkComposer(), null, TestContext.Current.CancellationToken));
+        chat.PictureUnavailable(mark);
         Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
         var clip = project.Edits.Clips.First(entry => entry.Id == project.Edits.ActiveClipId);
         var ids = project.Transcript!.Words.Select(word => word.Id).ToList();
@@ -3973,6 +4063,7 @@ public sealed class AgentChatTests
         var mark = Assert.IsType<AgentAim>(AgentAim.Mark(other.Id, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
         chat.SetAim(mark);
         Assert.Null(await chat.MarkedImageAsync(mark, new FrameMarkComposer(), null, TestContext.Current.CancellationToken));
+        chat.PictureUnavailable(mark);
         Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
         var ids = project.Transcript!.Words.Select(word => word.Id).ToList();
         var before = ids[ids.IndexOf(other.StartWordId) + 1];

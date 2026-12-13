@@ -301,6 +301,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.SaveProposal = null;
             session.MarkCut = null;
             session.PicturesCapped = null;
+            session.PictureUnavailable = null;
             session.Unsent = null;
         }
         session = next;
@@ -313,6 +314,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session.OnChange = SessionChanged;
         session.MarkCut = QueuedMarkCut;
         session.PicturesCapped = PicturesCapped;
+        session.PictureUnavailable = PictureUnavailable;
+        session.Log ??= UiError.FailureLog;
         var serial = ++sessionSerial;
         session.Unsent = items => QuoteUnsent(items, serial);
         stepLabels = LoadStepLabels(activitySharedRoot);
@@ -335,20 +338,43 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    /// <summary>A queued message or steer went out with <paramref name="fallback"/>, not its mark, because the marked frame
-    /// was cut meanwhile (ADR-R48). The line is about that message, not the composer's aim (#114 H1).</summary>
+    /// <summary>A message went out with <paramref name="fallback"/>, not its mark, because the marked frame was cut
+    /// (ADR-R48). The line is about that message, not the composer's aim (#114 H1, QW1).</summary>
     private void QueuedMarkCut(AgentAim fallback)
     {
-        PostNotice(QueuedMarkCutNotice(fallback));
+        PostNotice(MarkCutRequestNotice(fallback));
         Refresh();
     }
 
-    /// <summary>More marked messages went out in one request than it carries pictures for; <paramref name="past"/> marks
-    /// went as positions only (ADR-R48, #114 H1).</summary>
-    private void PicturesCapped(int past)
+    /// <summary>A request went out with more marks than it carries pictures for: <paramref name="pictures"/> pictures went and
+    /// <paramref name="positions"/> marks went as positions only (ADR-R48, #114 I1).</summary>
+    private void PicturesCapped(int pictures, int positions)
     {
-        PostNotice(PicturesCappedNotice(past));
+        PostNotice(PicturesCappedNotice(pictures, positions));
         Refresh();
+    }
+
+    /// <summary>A request went out with a mark whose picture couldn't be taken, so Claude gets its position (ADR-R48, #114 I4).</summary>
+    internal void PictureUnavailable(AgentAim _)
+    {
+        PostNotice(PictureUnavailableNotice);
+        Refresh();
+    }
+
+    /// <summary>A decision made outside the turn's own Keep and Undo, such as a clip card's Keep or Keep All and Export: the
+    /// passing line from before it goes when it succeeds, and a reset its own edit posts stays. The quote stays (#114 I5,
+    /// YW1).</summary>
+    internal bool Decide(Func<bool> decision)
+    {
+        var (line, generation) = (localNotice, noticeGeneration);
+        ClearNotice();
+        if (decision())
+        {
+            Refresh();
+            return true;
+        }
+        if (localNotice is null) (localNotice, noticeGeneration) = (line, generation);
+        return false;
     }
 
     /// <summary>Steers and messages that never went out were dropped; the quote holds each request once under its own key, in

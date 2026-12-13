@@ -64,7 +64,7 @@ internal sealed partial class AgentChatViewModel
     internal void KeepClip(string id)
     {
         if (LiveClipCard(id) is not { KeepReason: null } || WorkspaceEditor is not { } editor) return;
-        if (editor.Keep(id)) UpdateProject();
+        if (Decide(() => editor.Keep(id))) UpdateProject();
     }
 
     internal void UndoClip(string id)
