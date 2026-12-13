@@ -84,12 +84,24 @@ import VoxClipTestSupport
         #expect(timelines(read) == 2)
         let branches = proposal[ai: "oneOf"].aiArray
         try #require(branches.count == 2)
+        let shape = try HarnessTool.alternateShape(shared: shared)
         for timeline in [branches[0], branches[1][ai: "properties"][ai: "timelines"][ai: "items"]] {
             let alternates = timeline[ai: "properties"][ai: "alternates"]
             #expect(alternates[ai: "maxItems"] == .number(2))
-            #expect(alternates[ai: "items"][ai: "description"].aiString == HarnessTool.alternateShape)
+            #expect(alternates[ai: "items"][ai: "description"].aiString == shape)
             #expect(alternates[ai: "items"][ai: "properties"] == .null)
         }
+        // #114 D1: the description names every key the schema file lets the holding timeline carry and a version can't, so a
+        // later schema change can't widen the gap unnoticed.
+        let full = try JSONDecoder().decode(JSONValue.self, from: Data(file.utf8))[ai: "$defs"][ai: "propose_timeline"][ai: "oneOf"].aiArray
+        try #require(full.count == 2)
+        func keys(_ node: JSONValue) -> Set<String> { Set(node[ai: "properties"].aiObject?.keys.map { $0 } ?? []) }
+        var excluded = Set<String>()
+        for parent in [full[0], full[1][ai: "properties"][ai: "timelines"][ai: "items"]] {
+            excluded.formUnion(keys(parent).subtracting(keys(parent[ai: "properties"][ai: "alternates"][ai: "items"])))
+        }
+        #expect(excluded.contains("alternates") && excluded.contains("revises"), "\(excluded.sorted())")
+        for key in excluded.sorted() { #expect(shape.contains(key), "\(key)") }
     }
 
     @Test func alternatesValidationVectors() async throws {

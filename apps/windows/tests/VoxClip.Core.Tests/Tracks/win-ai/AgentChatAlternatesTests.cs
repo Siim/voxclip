@@ -23,13 +23,24 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal(4, Timelines(file));
         Assert.Equal(2, Timelines(proposal.ToJsonString()));
         var branches = proposal["oneOf"]!.AsArray();
+        var shape = HarnessToolDefinition.AlternateShape(FixtureLoader.SharedRoot);
         foreach (var timeline in new[] { branches[0]!, branches[1]!["properties"]!["timelines"]!["items"]! })
         {
             var alternates = timeline["properties"]!["alternates"]!;
             Assert.Equal(2, alternates["maxItems"]!.GetValue<int>());
-            Assert.Equal(HarnessToolDefinition.AlternateShape, alternates["items"]!["description"]!.GetValue<string>());
+            Assert.Equal(shape, alternates["items"]!["description"]!.GetValue<string>());
             Assert.Null(alternates["items"]!["properties"]);
         }
+        // #114 D1: the description names every key the schema file lets the holding timeline carry and a version can't, so a
+        // later schema change can't widen the gap unnoticed.
+        var full = JsonNode.Parse(file)!["$defs"]!["propose_timeline"]!["oneOf"]!.AsArray();
+        static HashSet<string> Keys(JsonNode node) => [.. node["properties"]!.AsObject().Select(pair => pair.Key)];
+        var excluded = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var parent in new[] { full[0]!, full[1]!["properties"]!["timelines"]!["items"]! })
+            excluded.UnionWith(Keys(parent).Except(Keys(parent["properties"]!["alternates"]!["items"]!)));
+        Assert.Contains("alternates", excluded);
+        Assert.Contains("revises", excluded);
+        foreach (var key in excluded) Assert.Contains(key, shape, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1529,6 +1540,31 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal(2, connector.Requests.Count);
         Assert.False(session.HasWaitingRequests);
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+    }
+
+    /// <summary>#114 D2: a decline is committed before anything hears of it. A notification that throws as the session goes
+    /// idle can't leave the declined request queued, so a later send and Allow send only that later request.</summary>
+    [Fact]
+    public async Task ADeclinedRequestStaysDeclinedWhenTheIdleNotificationThrows()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var connector = new ScriptedConnector(Replies(Done("Shorter now."))) { AuthMethod = "api_key" };
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
+        session.OnChange = () =>
+        {
+            if (session.Status is AgentChatSession.SessionStatus.Idle) throw new InvalidOperationException("The notification failed.");
+        };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.RespondAsync(approval, allow: false, cancellation));
+        session.OnChange = null;
+        Assert.False(session.HasWaitingRequests);
+        await session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
+        var next = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
+        await session.RespondAsync(next, allow: true, cancellation);
+        var sent = Assert.Single(connector.Requests);
+        Assert.Contains("Make it shorter.", sent.Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("Tighten the opening.", sent.Instruction, StringComparison.Ordinal);
     }
 
     private static ScriptedConnector.Reply[] Replies(params JsonNode[] replies) =>

@@ -4,10 +4,11 @@ extension HarnessTool {
     package static func agentDefinitions(shared: SharedResources) throws -> [JSONValue] {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("schemas/agent-tools.schema.json"))
         let definitions = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "$defs"]
+        let shape = try alternateShape(shared: shared)
         return try allCases.map { tool in
             let name = tool.rawValue
             guard let schema = definitions[ai: name].aiObject else { return try tool.definition(shared: shared) }
-            var definition: [String: JSONValue] = ["name": .string(name), "inputSchema": withoutRepeatedAlternates(.object(schema))]
+            var definition: [String: JSONValue] = ["name": .string(name), "inputSchema": withoutRepeatedAlternates(.object(schema), shape: shape)]
             if tool == .proposeTimeline {
                 let fonts = try ClipAutopilotFonts.load(shared: shared).keys.map { "\($0.family) (\($0.weight))" }.sorted()
                 definition["description"] = .string(
@@ -18,25 +19,32 @@ extension HarnessTool {
         }
     }
 
-    /// The wording that stands in for an alternate's schema in what the model reads.
-    package static let alternateShape = "One complete version: the same object shape as the timeline that holds it (label, reason, parts, cuts and the rest), with no alternates of its own."
+    /// The wording that stands in for an alternate's schema in what the model reads. It names every key a version can't
+    /// carry, and lives with the prompt text both platforms share (#114 D1).
+    package static func alternateShape(shared: SharedResources) throws -> String {
+        let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
+        guard let shape = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "request"][ai: "alternateShape"].aiString else {
+            throw HarnessError.invalid("The agent chat prompt has no alternate shape.")
+        }
+        return shape
+    }
 
     /// An alternate is a whole timeline, so the schema file repeats the timeline inside every `alternates` list and doubles
     /// the tool list in every chat prompt; a 32K local model then has no room left. What the model reads names that shape
     /// once. Dispatch still checks every alternate in full.
-    private static func withoutRepeatedAlternates(_ value: JSONValue) -> JSONValue {
+    private static func withoutRepeatedAlternates(_ value: JSONValue, shape: String) -> JSONValue {
         switch value {
         case .object(var object):
-            for (key, child) in object { object[key] = withoutRepeatedAlternates(child) }
+            for (key, child) in object { object[key] = withoutRepeatedAlternates(child, shape: shape) }
             if case .object(var properties)? = object["properties"], case .object(var alternates)? = properties["alternates"],
                alternates["items"] != nil {
-                alternates["items"] = .object(["type": .string("object"), "description": .string(alternateShape)])
+                alternates["items"] = .object(["type": .string("object"), "description": .string(shape)])
                 properties["alternates"] = .object(alternates)
                 object["properties"] = .object(properties)
             }
             return .object(object)
         case .array(let items):
-            return .array(items.map(withoutRepeatedAlternates))
+            return .array(items.map { withoutRepeatedAlternates($0, shape: shape) })
         default:
             return value
         }

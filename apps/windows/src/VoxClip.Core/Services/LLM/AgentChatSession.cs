@@ -333,16 +333,26 @@ public sealed partial class AgentChatSession
     public async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
     {
         if (active || Status is not SessionStatus.ApprovalRequired pending || pending.Approval != approval || approval.ThreadId != ThreadId) return;
-        SetStatus(new SessionStatus.Idle());
         if (!allow)
         {
+            // The decline is committed before anything hears of it, so a notification that throws can't leave the declined
+            // request queued in an idle session (#114 D2).
             var waiting = TakeWaitingSteers();
             queue.Clear();
-            DropUnsent(waiting);
             suspended = null;
+            try { SetStatus(new SessionStatus.Idle()); }
+            finally { DropUnsent(waiting); }
             return;
         }
         keyApprovedThreads.Add(approval.ThreadId);
+        try { SetStatus(new SessionStatus.Idle()); }
+        catch
+        {
+            // Allow never reached the queue: it settles, so an idle session holds nothing (#114 D2).
+            suspended = null;
+            Settle();
+            throw;
+        }
         if (suspended is not null) await ResumeAsync(ct);
         else await DrainAsync(ct);
     }
