@@ -830,6 +830,81 @@ public sealed class AgentChatSessionTests
         Assert.Equal(["B", "C", "D"], connector.Requests[2].Images.Select(image => image.Label));
     }
 
+    /// <summary>#114 L3: a mark a check found cut stays clip-only for the rest of the step. Five marks A–E: A, B and C go
+    /// with the first request, which fails on the network. D's frame is cut during the wait, so the retry's check turns D's
+    /// message into its clip; that retry fails too. D is restored and A cut during the next wait: the last retry sends B, C
+    /// and E, and D still goes as its clip. Steered again, D sends its picture in the next step.</summary>
+    [Fact]
+    public async Task AMarkCutAtACheckGetsNoPictureUntilItIsSteeredAgain()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark-steers.json"))!;
+        var cut = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!["cut"]!;
+        var clipId = cut["clipId"]!.GetValue<string>();
+        var steers = replay["steers"]!.AsArray().Select(steer => steer.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!).ToList();
+        // A sits on the frame a later start removes, D on one a sooner end removes; B, C and E are in between.
+        steers.Add(steers[3] with { Text = "And this one (5).", Aim = steers[3].Aim! with { Shape = FrameMark.Box(new(0.5, 0.125, 0.2, 0.25)) } });
+        AgentRequest[] marks = [.. steers.Select((steer, index) => index == 0 ? steer
+            : steer with { Aim = steer.Aim! with { SourceSeconds = index == 3 ? 8.3 : 7.5 } })];
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        LlmException Offline() => new(new(LlmErrorKind.Network, VoxClipErrorCode.Offline, "You're offline. Your edits are saved."));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, _, _) => throw Offline(),
+            (_, _, _) => throw Offline(),
+            async (_, model, cancellationToken) =>
+            {
+                reading.SetResult();
+                await read.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked parts."), model)),
+        }) { SupportsImages = true };
+        AgentChatSession? session = null;
+        var end = "";
+        var waits = 0;
+        void Edit(Func<ClipRange, ClipRange> change)
+        {
+            var project = session!.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId ? change(clip) : clip).ToArray() } });
+        }
+        Task Wait(TimeSpan _, CancellationToken __)
+        {
+            if (++waits == 1) Edit(clip => clip with { EndWordId = "w15" });
+            else Edit(clip => clip with { EndWordId = end, StartWordId = cut["startWordId"]!.GetValue<string>() });
+            return Task.CompletedTask;
+        }
+        session = SyntheticSession(connector, Wait);
+        end = session.Project.Edits.Clips.First(clip => clip.Id == clipId).EndWordId;
+        session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(new("ABCDE"[Array.FindIndex(marks, steer => aim.IsSameMark(steer.Aim))].ToString(),
+            "image/jpeg", [255, 216, 255, 217], 320, 180));
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { foreach (var steer in marks) await session.SteerAsync(steer, Cancellation); }
+        finally { release.SetResult(); }
+        await reading.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { await session.SteerAsync(marks[3] with { Text = "And this one again." }, Cancellation); }
+        finally { read.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(5, connector.Requests.Count);
+        string[] Labels(int index) => [.. connector.Requests[index].Images.Select(image => image.Label)];
+        Assert.Equal(["A", "B", "C"], Labels(1));
+        Assert.Equal(["A", "B", "C"], Labels(2));
+        Assert.Equal(["B", "C", "E"], Labels(3));
+        // Only B, C and E still carry their marks' places; A and D go as their clip.
+        Assert.Equal(3, connector.Requests[3].Instruction.Split("\"sourceSeconds\"").Length - 1);
+        Assert.Equal(["D"], Labels(4));
+    }
+
     /// <summary>#114 J3: a message's own mark goes with it when a steer taken before the first request points elsewhere. The
     /// mark's picture can't be taken (its clip isn't in the viewer), so the message carries the mark's shape and source time,
     /// and "Claude gets the mark's position" is true.</summary>

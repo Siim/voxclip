@@ -820,6 +820,8 @@ import Foundation
         #endif
         repeat { await fillPictures(&pictures) }
         while recheckMarks(&run, pictures: &pictures) && pictures.hasMore && !stopping && !Task.isCancelled
+        // A Stop from here saves the checked run, not the one from before the check (#114 NM4).
+        state.run = run
         notePictures(run, pictures, told: nil)
         guard !stopping else { throw LLMError.cancelled }
         let aim = aimContext(run)
@@ -1082,6 +1084,9 @@ import Foundation
         for index in run.steering.indices { recheck(&run.steering[index].aim) }
         let dropped = pictures.images.map { sendable($0.aim) }.filter { $0.kind != .mark }
         if !dropped.isEmpty { pictures.images.removeAll { sendable($0.aim).kind != .mark } }
+        // A mark cut at this check is retired for the step: its message now carries only the clip, so restoring the frame
+        // doesn't bring its picture back (#114 L3).
+        for aim in pictures.marks where sendable(aim).kind != .mark && !pictures.isRetired(aim) { pictures.retired.append(aim) }
         if let cut = cut ?? dropped.first { provisional.append { [weak self] in self?.onMarkCut?(cut) } }
         return !dropped.isEmpty
     }
@@ -1111,7 +1116,7 @@ import Foundation
             guard pictures.images.count < Self.maxMarkPictures, pictures.hasMore, !stopping, !Task.isCancelled else { return }
             let aim = pictures.marks[pictures.next]
             pictures.next += 1
-            guard sendable(aim).kind == .mark else { continue }
+            guard sendable(aim).kind == .mark, !pictures.isRetired(aim) else { continue }
             if let image = await markImage(aim) { pictures.images.append((aim, image)) }
             else if pictures.capturing, !stopping, !Task.isCancelled { pictures.unavailable.append(aim) }
         }
@@ -1133,7 +1138,10 @@ import Foundation
         var images: [(aim: AgentAim, image: LLMImage)] = []
         var unavailable: [AgentAim] = []
         var next = 0
+        /// The marks a check found cut: their messages carry only the clip for the rest of the step.
+        var retired: [AgentAim] = []
         var hasMore: Bool { next < marks.count }
+        func isRetired(_ aim: AgentAim) -> Bool { retired.contains { aim.isSameMark($0) } }
     }
 
     /// What the request's pictures came to after the final check, counted from what it carries: a mark whose picture couldn't

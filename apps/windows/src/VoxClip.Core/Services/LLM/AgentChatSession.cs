@@ -1162,6 +1162,10 @@ public sealed partial class AgentChatSession
             if (Recheck(run.Steering[index].Aim) is var aim && aim != run.Steering[index].Aim) run.Steering[index] = run.Steering[index] with { Aim = aim };
         var dropped = pictures.Images.Select(picture => Sendable(picture.Aim)).FirstOrDefault(aim => aim.Kind != AgentAimKind.Mark);
         pictures.Images.RemoveAll(picture => Sendable(picture.Aim).Kind != AgentAimKind.Mark);
+        // A mark cut at this check is retired for the step: its message now carries only the clip, so restoring the frame
+        // doesn't bring its picture back (#114 L3).
+        foreach (var aim in pictures.Marks)
+            if (Sendable(aim).Kind != AgentAimKind.Mark && !pictures.IsRetired(aim)) pictures.Retired.Add(aim);
         cut ??= dropped;
         if (cut is not null) Provisional(() => Notify(MarkCut, cut));
         return dropped is not null;
@@ -1192,7 +1196,7 @@ public sealed partial class AgentChatSession
             pictures.Images.RemoveAll(picture => Sendable(picture.Aim).Kind != AgentAimKind.Mark);
             if (pictures.Images.Count >= MaxMarkPictures || !pictures.HasMore || stopping || ct.IsCancellationRequested) return;
             var aim = pictures.Marks[pictures.Next++];
-            if (Sendable(aim).Kind != AgentAimKind.Mark) continue;
+            if (Sendable(aim).Kind != AgentAimKind.Mark || pictures.IsRetired(aim)) continue;
             if (await MarkImageAsync(aim, ct) is { } image) pictures.Images.Add((aim, image));
             else if (pictures.Capturing && !stopping && !ct.IsCancellationRequested) pictures.Unavailable.Add(aim);
         }
@@ -1215,7 +1219,10 @@ public sealed partial class AgentChatSession
         public List<(AgentAim Aim, LlmImage Image)> Images { get; } = [];
         public List<AgentAim> Unavailable { get; } = [];
         public int Next { get; set; }
+        /// <summary>The marks a check found cut: their messages carry only the clip for the rest of the step.</summary>
+        public List<AgentAim> Retired { get; } = [];
         public bool HasMore => Next < Marks.Count;
+        public bool IsRetired(AgentAim aim) => Retired.Any(aim.IsSameMark);
     }
 
     /// <summary>What the request's pictures came to after the final check, counted from what it carries: a mark whose
