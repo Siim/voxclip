@@ -1626,13 +1626,16 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == "A message’s marked frame was cut, so it went out with its clip.")
     }
 
-    enum ChatDecision: Sendable, CaseIterable { case clipKeep, keepAll, turnKeep, sidebarKeep, clipUndo, dismiss, rowAction, mode }
+    enum ChatDecision: Sendable, CaseIterable {
+        case clipKeep, keepAll, turnKeep, sidebarKeep, clipUndo, dismiss, rowAction, mode, keptClipUndo, findClipsKeep
+    }
 
     /// #114 I5, J4: every successful chat decision retires the request notice posted before it: a clip card's Keep and Undo,
     /// Keep All, a turn's Keep, Keep and Dismiss on the chat clip from the sidebar, the Clip menu or the clip bar (all
     /// `EditorModel.keep` and `dismiss`), and a mode change. Keep All and Export is in ExportJobTests. A row's Rewrite,
     /// Export or Make it postable keeps only a suggestion first; a chat clip is already a kept row, so a row action on it
-    /// decides nothing and the line stays.
+    /// decides nothing and the line stays. #114 K4, OM1: a clip card's Undo on a clip already kept, and Keep on a Find Clips
+    /// card in the chat, are decisions too. Every decision keeps the quote.
     @Test(arguments: ChatDecision.allCases)
     func everyDecisionRetiresTheRequestNoticeBeforeIt(_ decision: ChatDecision) async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]), syntheticWords: true)
@@ -1641,13 +1644,26 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("Make two clips")
         let turn = try #require(chat.turns.last)
         let card = try #require(chat.clipCards(for: turn).first)
-        if [.clipKeep, .sidebarKeep].contains(decision) {
+        if [.clipKeep, .sidebarKeep, .keptClipUndo].contains(decision) {
             #expect(editor.apply([.setClipSelected(id: card.id, selected: false)], name: "Set up a pending clip"))
         }
         #expect(chat.pendingCount == 1)
-        // A message with a position-only mark went out before the decision.
+        if decision == .keptClipUndo {
+            chat.keepClip(try #require(chat.clipCards(for: turn).first))
+            #expect(chat.clipCards(for: turn).first?.meta.hasSuffix("Kept") == true)
+        }
+        if decision == .findClipsKeep {
+            var next = editor.project
+            next.edits.clips.append(ClipRange(id: "found", startWordId: editor.words[1].id, endWordId: editor.words[3].id,
+                                              title: "Found", origin: .ai, selected: false))
+            #expect(editor.replace(next, name: "Find clips") != nil)
+        }
+        // A message with a position-only mark went out before the decision, and an earlier message wasn't sent.
         chat.pictureUnavailable(.clip(editor.renderedActiveClipID))
+        chat.session?.onUnsent?([.init(order: 99, request: .init(text: "Make it shorter."))])
+        let quoted = AgentChatSession.notSentNotice(["Make it shorter."])
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+        #expect(chat.quote == quoted)
         switch decision {
         case .clipKeep: chat.keepClip(try #require(chat.clipCards(for: turn).first))
         case .sidebarKeep: editor.keep(card.id)
@@ -1658,6 +1674,20 @@ private struct ChatTestKeys: ProviderKeyStore {
             #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
             return
         case .mode: chat.setMode(.claude)
+        case .keptClipUndo:
+            let undo = UndoManager()
+            editor.undoManager = undo
+            chat.undoClip(try #require(chat.clipCards(for: turn).first))
+            #expect(!editor.project.edits.clips.contains { $0.id == card.id })
+            #expect(chat.notice == nil)
+            #expect(chat.quote == quoted)
+            // One undo step: undoing it brings the kept clip back.
+            undo.undo()
+            #expect(editor.project.edits.clips.contains { $0.id == card.id })
+            undo.redo()
+        case .findClipsKeep:
+            let found = try #require(chat.turns.flatMap { chat.clipCards(for: $0) }.first { $0.id == "found" })
+            chat.keepClip(found)
         case .keepAll: chat.keepAll()
         case .turnKeep: chat.keep(turn.id)
         }
@@ -1665,9 +1695,75 @@ private struct ChatTestKeys: ProviderKeyStore {
         case .clipKeep, .sidebarKeep: #expect(chat.clipCards(for: turn).first?.meta.hasSuffix("Kept") == true)
         case .clipUndo, .dismiss: #expect(!editor.project.edits.clips.contains { $0.id == card.id })
         case .mode: #expect(chat.mode == .claude)
+        case .keptClipUndo: #expect(!editor.project.edits.clips.contains { $0.id == card.id })
+        case .findClipsKeep: #expect(editor.project.edits.clips.contains { $0.id == "found" && $0.selected })
         default: #expect(chat.pendingCount == 0)
         }
         #expect(chat.notice == nil)
+        #expect(chat.quote == quoted)
+    }
+
+    /// #114 K5: Remove and Dismiss on a clip the chat still proposes are the chat's decisions, so they wait while a turn can
+    /// publish: refused with the reason during the next request's check and while it runs, the clip stays. Once the turn
+    /// ends they work, and retire the line from before them.
+    @Test func removingAPendingChatClipWaitsForTheTurn() async throws {
+        let (checking, checkStarted) = AsyncStream<Void>.makeStream()
+        let (checked, finishCheck) = AsyncStream<Void>.makeStream()
+        let (running, runStarted) = AsyncStream<Void>.makeStream()
+        let (ran, finishRun) = AsyncStream<Void>.makeStream()
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+        }
+        let checks = Count()
+        let proposals = reply([proposal("First", word: 14), proposal("Second", word: 9)])
+        let editor = try open(ScriptedConnector(script: [
+            { _, model in RawCompletion(object: proposals, model: model, stop: .complete) },
+            { _, model in
+                runStarted.yield(())
+                for await _ in ran { break }
+                return RawCompletion(object: Self.doneReply, model: model, stop: .complete)
+            }
+        ], availability: {
+            guard checks.next() == 2 else { return .ready }
+            checkStarted.yield(())
+            for await _ in checked { break }
+            return .ready
+        }), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make two clips")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.clipCards(for: turn)
+        let first = try #require(cards.first?.id)
+        let second = try #require(cards.last?.id)
+        #expect(first != second)
+        func refused() {
+            #expect(editor.chatDecisionReason(first) == "Stop the running turn to change this proposal.")
+            editor.removeClip(first)
+            editor.dismiss(second)
+            #expect(editor.project.edits.clips.contains { $0.id == first })
+            #expect(editor.project.edits.clips.contains { $0.id == second })
+        }
+        let sending = Task { await chat.send("Read the clips") }
+        for await _ in checking { break }
+        refused()
+        finishCheck.yield(())
+        finishCheck.finish()
+        for await _ in running { break }
+        refused()
+        finishRun.yield(())
+        finishRun.finish()
+        await sending.value
+        #expect(editor.chatDecisionReason(first) == nil)
+        chat.pictureUnavailable(.clip(editor.renderedActiveClipID))
+        editor.removeClip(first)
+        #expect(chat.notice == nil)
+        chat.pictureUnavailable(.clip(editor.renderedActiveClipID))
+        editor.dismiss(second)
+        #expect(chat.notice == nil)
+        #expect(!editor.project.edits.clips.contains { $0.id == first || $0.id == second })
     }
 
     @Test func clipCardsFollowProposedClipsInThreadOrder() async throws {

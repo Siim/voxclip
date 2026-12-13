@@ -252,7 +252,7 @@ import VoxClipMedia
     private var allowedTopUps: [String: Decimal] = [:]
     private var musicOffer: AgentTurn.Offer?
     private(set) var hasMusicKey: Bool?
-    @ObservationIgnored private var session: AgentChatSession?
+    @ObservationIgnored private(set) var session: AgentChatSession?
     @ObservationIgnored private var sessionKey: String?
 
     init(editor: EditorModel) {

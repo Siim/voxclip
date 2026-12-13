@@ -1767,17 +1767,28 @@ struct EditorRenderSnapshot {
         let position = sortedClips.firstIndex { $0.id == activeClip?.id } ?? (direction > 0 ? -1 : sortedClips.count)
         activate(sortedClips[min(sortedClips.count - 1, max(0, position + direction))])
     }
-    func removeClip(_ id: String) {
-        guard !asksBeforeRemoving(id, suggestion: false, then: { [weak self] in self?.removeClip(id) }) else { return }
-        decidingChatClip(id) {
+    func removeClip(_ id: String, fromChatCard: Bool = false) {
+        guard chatDecisionReason(id, fromChatCard: fromChatCard) == nil else { return }
+        guard !asksBeforeRemoving(id, suggestion: false, then: { [weak self] in self?.removeClip(id, fromChatCard: fromChatCard) }) else { return }
+        decidingChatClip(id, fromChatCard: fromChatCard) {
             rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Remove clip", announcing: clipNumber(id).map { "Clip \($0) removed." } ?? "Clip removed.")
         }
     }
-    /// Keep, Dismiss or Remove on a clip the chat proposed is a decision on that proposal, wherever it is made: the chat's line
-    /// from before it goes when it succeeds, and a reset its own edit posts stays (#114 I5, J4). Other clips decide as they
-    /// always did. A row action keeps only a suggestion first, never a chat clip, which is already a kept row.
-    @discardableResult private func decidingChatClip(_ id: String, _ decision: () -> Bool) -> Bool {
-        project.isPendingAgentClip(id) ? agentChat.decide(decision) : decision()
+    /// Why a decision on this clip has to wait, or nil. A clip action is the chat's decision when it comes from a chat clip
+    /// card, whatever its clip, or acts on a clip the chat still proposes, wherever it is made (the sidebar, the Clip menu or
+    /// the clip bar). The chat's decisions wait while a turn can publish (#114 K5). Hand edits and ordinary Find Clips rows
+    /// never wait.
+    func chatDecisionReason(_ id: String, fromChatCard: Bool = false) -> String? {
+        guard fromChatCard || project.isPendingAgentClip(id) else { return nil }
+        return agentChat.publishReason(to: "change this proposal")
+    }
+    /// The chat's decision on a clip, the one place it is made: it waits while a turn can publish, and when it succeeds the
+    /// chat's line from before it goes while a reset its own edit posts stays (#114 I5, J4, K4, K5, OM1). Other clip actions
+    /// decide as they always did. A row action keeps only a suggestion first, never a chat clip, which is already a kept row.
+    @discardableResult private func decidingChatClip(_ id: String, fromChatCard: Bool, _ decision: () -> Bool) -> Bool {
+        guard fromChatCard || project.isPendingAgentClip(id) else { return decision() }
+        guard chatDecisionReason(id, fromChatCard: fromChatCard) == nil else { return false }
+        return agentChat.decide(decision)
     }
     /// Remove or Dismiss on the open Rewrite's own clip (its tab, or the clip it rewrites) while it holds unused or running
     /// paid work: asks first, inline in that Rewrite on its tab ("Remove this clip and discard 3 paid takes (≈ $0.12)?",
@@ -1823,7 +1834,7 @@ struct EditorRenderSnapshot {
     func workspaceClipKeepReason(_ id: String) -> String? {
         // A turn that can still publish holds only the chat's proposals; other suggestions stay keepable (Rewrite and Export
         // keep first) (#114).
-        if project.isPendingAgentClip(id), let reason = agentChat.publishReason(to: "change this proposal") { return reason }
+        if let reason = chatDecisionReason(id) { return reason }
         guard capabilities.edit else { return "This project can't be edited." }
         return workspaceClipIsPending(id) ? nil : "This clip is already kept."
     }
@@ -1847,14 +1858,17 @@ struct EditorRenderSnapshot {
         if project.edits.activeClipId != active { seekToActiveClip() }
         return true
     }
-    func keep(_ id: String) {
-        guard workspaceClipKeepReason(id) == nil else { return }
+    func keep(_ id: String, fromChatCard: Bool = false) {
+        guard workspaceClipKeepReason(id) == nil, chatDecisionReason(id, fromChatCard: fromChatCard) == nil else { return }
         if let next = project.keepingPendingAgentClip(id) {
             let message = keptAnnouncement(id)
-            if decidingChatClip(id, { replace(next, name: "Keep clip", fromAgentChat: true) != nil }) { announce(message) }
+            if decidingChatClip(id, fromChatCard: fromChatCard, { replace(next, name: "Keep clip", fromAgentChat: true) != nil }) { announce(message) }
             return
         }
-        rowAction([.setClipSelected(id: id, selected: true)] + focusNext(after: id), name: "Keep clip", announcing: keptAnnouncement(id))
+        let message = keptAnnouncement(id)
+        decidingChatClip(id, fromChatCard: fromChatCard) {
+            rowAction([.setClipSelected(id: id, selected: true)] + focusNext(after: id), name: "Keep clip", announcing: message)
+        }
     }
     /// A suggestion row's Rewrite or Export (design §3.4): keeps the suggestion as one "Keep clip" undo step, with no
     /// prompt, and leaves the selection on it so the action that follows opens on that clip. False when it is not a
@@ -1877,9 +1891,12 @@ struct EditorRenderSnapshot {
         guard !ids.isEmpty, apply(ids.map { .setClipSelected(id: $0, selected: true) }, name: "Keep all suggestions") else { return }
         announce(ids.count == 1 ? "Clip \(keptClips.count) kept." : "\(ids.count) clips kept.")
     }
-    func dismiss(_ id: String) {
-        guard !asksBeforeRemoving(id, suggestion: true, then: { [weak self] in self?.dismiss(id) }) else { return }
-        decidingChatClip(id) { rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Dismiss suggestion", announcing: "Suggestion dismissed.") }
+    func dismiss(_ id: String, fromChatCard: Bool = false) {
+        guard chatDecisionReason(id, fromChatCard: fromChatCard) == nil else { return }
+        guard !asksBeforeRemoving(id, suggestion: true, then: { [weak self] in self?.dismiss(id, fromChatCard: fromChatCard) }) else { return }
+        decidingChatClip(id, fromChatCard: fromChatCard) {
+            rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Dismiss suggestion", announcing: "Suggestion dismissed.")
+        }
     }
     /// Return on the focused suggestion keeps it, ⌫ dismisses it, and focus moves to the
     /// next suggestion (design §6.2). False when no suggestion has focus.
