@@ -158,6 +158,15 @@ public sealed partial class AgentChatSession : IDisposable
         get { lock (gate) return activeRuns.Values.Select(live => live.Run.Turn.Id).ToHashSet(StringComparer.Ordinal); }
     }
 
+    /// <summary>Whether an answer to <paramref name="turn"/>'s question waits to go out: queued, checking or held (#112). A held
+    /// one keeps its card closed until Run on sends it or its row is removed.</summary>
+    public bool IsAnswerWaiting(TurnKey turn)
+    {
+        lock (gate)
+            return pendingRequests.Any(pair => pair.Value.Answers?.Turn == turn &&
+                (scheduler.Queued.Any(entry => entry.Id == pair.Key) || preflightingIds.Contains(pair.Key)));
+    }
+
     /// <summary>The saved rows of the requests waiting to go out, queued or held, in the session's order (#112). A restored
     /// snapshot's queued rows are replaced by these, so Undo never brings back a request that ran or was removed.</summary>
     public IReadOnlyList<string> QueuedTurnIds
