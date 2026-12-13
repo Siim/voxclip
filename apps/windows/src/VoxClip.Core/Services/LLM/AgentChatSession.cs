@@ -1614,7 +1614,8 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
                 if (heldSaved) OnChange?.Invoke();
-                SetPreflightStatus(new SessionStatus.Stopped());
+                // Run on released it after the Stop that caught it (SM6): it starts again, so no Stopped is said over it.
+                if (!nextEntries.Any(item => item.Id == entry.Id)) SetPreflightStatus(new SessionStatus.Stopped());
                 if (nextEntries.Count > 0)
                 {
                     Launch(nextEntries);
@@ -1647,7 +1648,8 @@ public sealed partial class AgentChatSession : IDisposable
                         // keep it to resume or reopen its question.
                         nextEntries = SettleStoppedLocked(entry.Id, out removedTurnId, out var heldSaved);
                         if (heldSaved) requeuedSaved = true;
-                        shown = new SessionStatus.Stopped();
+                        // Relaunched by a Run on since the Stop (SM6): it starts again, so no Stopped is said over it.
+                        shown = nextEntries.Any(item => item.Id == entry.Id) ? null : new SessionStatus.Stopped();
                     }
                     else if (blocker is SessionStatus.ApprovalRequired approval)
                     {
