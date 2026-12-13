@@ -61,10 +61,12 @@ internal sealed partial class AgentChatViewModel
 
     private AgentChatClipCard? LiveClipCard(string id) => Turns.SelectMany(row => row.ClipCards).FirstOrDefault(card => card.Id == id);
 
+    /// <summary>Keep and Undo decide through the editor, which retires the chat's line for any decision on a chat clip
+    /// (#114 J4).</summary>
     internal void KeepClip(string id)
     {
         if (LiveClipCard(id) is not { KeepReason: null } || WorkspaceEditor is not { } editor) return;
-        if (Decide(() => editor.Keep(id))) UpdateProject();
+        if (editor.Keep(id)) UpdateProject();
     }
 
     internal void UndoClip(string id)

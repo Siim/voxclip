@@ -721,7 +721,7 @@ public sealed partial class EditorViewModel : ObservableObject
     {
         if (project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is not { } target || WorkspaceClipKeepReason(target) is not null) return false;
         if (AgentClipReference.KeepingPendingClip(project, id) is { } kept)
-            return Announce(ReplaceChatProject(kept, "Keep clip"), () => $"Clip {Number(id)} kept.");
+            return DecidingChatClip(id, () => Announce(ReplaceChatProject(kept, "Keep clip"), () => $"Clip {Number(id)} kept."));
         if (HasSeveralRecordings && state is { } current && current.Clips.Any(clip => clip.Id == id && !clip.Selected))
         {
             var next = reduce(current, new EditOperation.SetClipSelected(id, true));
@@ -740,12 +740,18 @@ public sealed partial class EditorViewModel : ObservableObject
         return Announce(ApplyBatch(SuggestedClips.Select(clip => (EditOperation)new EditOperation.SetClipSelected(clip.Id, true)).ToArray()), () => count == 1 ? "1 clip kept." : $"{count} clips kept.");
     }
     /// <summary>Dismiss a suggestion; its AI result stays cached in the project.</summary>
-    public bool Dismiss(string id) => Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => "Suggestion dismissed.");
+    public bool Dismiss(string id) => DecidingChatClip(id, () => Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => "Suggestion dismissed."));
     public bool Remove(string id)
     {
         var number = Number(id);
-        return Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => $"Clip {number} removed.");
+        return DecidingChatClip(id, () => Announce(ApplyBatch([new EditOperation.RemoveClip(id)]), () => $"Clip {number} removed."));
     }
+    /// <summary>Keep, Dismiss or Remove on a clip the chat proposed is a decision on that proposal, wherever it is made: the
+    /// chat's line from before it goes when it succeeds, and a reset its own edit posts stays (#114 I5, J4). Other clips
+    /// decide as they always did. A row action keeps only a suggestion first, never a chat clip, which is already a kept
+    /// row.</summary>
+    private bool DecidingChatClip(string id, Func<bool> decision) =>
+        Chat is { } chat && AgentClipReference.IsPendingChatClip(project, id) ? chat.Decide(decision) : decision();
     public bool Rename(string id, string? title) => ApplyBatch([new EditOperation.RenameClip(id, string.IsNullOrWhiteSpace(title) ? null : title.Trim())]);
     /// <summary>Why <see cref="Rename"/> can't take this title, or null: a title is at most 120 code points once trimmed
     /// (project.schema.json), and the reducer would drop a longer one. The rename dialog shows it inline.</summary>

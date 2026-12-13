@@ -291,15 +291,22 @@ public sealed class AgentChatTests
         Assert.Equal("A message’s marked frame was cut, so it went out with its clip.", chat.Notice?.Text);
     }
 
-    public enum Decision { ClipKeep, KeepAll, KeepAllAndExport, TurnKeep }
+    public enum Decision { ClipKeep, KeepAll, KeepAllAndExport, TurnKeep, SidebarKeep, ClipUndo, Dismiss, RowAction, Mode }
 
-    /// <summary>#114 I5: every successful decision retires the request notice posted before it: a clip card's Keep, Keep All,
-    /// Keep All and Export, and a turn's Keep.</summary>
+    /// <summary>#114 I5, J4: every successful decision retires the request notice posted before it: a clip card's Keep and
+    /// Undo, Keep All, Keep All and Export, a turn's Keep, the sidebar's Keep and Dismiss on the chat clip, and a mode change.
+    /// A row's Rewrite, Export or Make it postable keeps only a Find Clips suggestion first; a chat clip is already a kept
+    /// row, so a row action on it decides nothing and the line stays.</summary>
     [Theory]
     [InlineData(Decision.ClipKeep)]
     [InlineData(Decision.KeepAll)]
     [InlineData(Decision.KeepAllAndExport)]
     [InlineData(Decision.TurnKeep)]
+    [InlineData(Decision.SidebarKeep)]
+    [InlineData(Decision.ClipUndo)]
+    [InlineData(Decision.Dismiss)]
+    [InlineData(Decision.RowAction)]
+    [InlineData(Decision.Mode)]
     public async Task EveryDecisionRetiresTheRequestNoticeBeforeIt(Decision decision)
     {
         var editor = new EditorViewModel(Basis());
@@ -320,19 +327,30 @@ public sealed class AgentChatTests
         // A message with a position-only mark went out before the decision.
         session.PictureUnavailable!(AgentAim.Clip(editor.Project.Edits.ActiveClipId));
         Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+        var clip = turn.ClipCards[0].Id;
         switch (decision)
         {
-            case Decision.ClipKeep:
-                chat.KeepClip(turn.ClipCards[0].Id);
-                Assert.EndsWith("Kept", Assert.Single(chat.Turns).ClipCards[0].Meta);
-                break;
+            case Decision.ClipKeep: chat.KeepClip(clip); break;
+            case Decision.SidebarKeep: Assert.True(editor.Keep(clip)); break;
+            case Decision.RowAction:
+                Assert.True(editor.KeepForRowAction(clip));
+                Assert.EndsWith("Pending", Assert.Single(chat.Turns).ClipCards[0].Meta);
+                Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+                return;
+            case Decision.ClipUndo: chat.UndoClip(clip); break;
+            case Decision.Dismiss: Assert.True(editor.Dismiss(clip)); break;
+            case Decision.Mode: Assert.True(chat.SetMode(AgentMode.Claude)); break;
             case Decision.KeepAll: chat.KeepAll(); break;
             case Decision.TurnKeep: chat.Keep(turn.Turn.Id); break;
             default:
                 Assert.True(await editor.TryStartVideoExportAsync([new ExportTarget.FullEdit()], [ExportAspect.Landscape], () => Task.CompletedTask));
                 break;
         }
-        if (decision != Decision.ClipKeep) Assert.False(Assert.Single(chat.Turns).Turn.IsPending);
+        if (decision is Decision.ClipKeep or Decision.SidebarKeep)
+            Assert.EndsWith("Kept", Assert.Single(chat.Turns).ClipCards[0].Meta);
+        else if (decision is Decision.ClipUndo or Decision.Dismiss) Assert.DoesNotContain(editor.Project.Edits.Clips, item => item.Id == clip);
+        else if (decision == Decision.Mode) Assert.Equal(AgentMode.Claude, chat.Mode);
+        else Assert.False(Assert.Single(chat.Turns).Turn.IsPending);
         Assert.Null(chat.Notice);
     }
 

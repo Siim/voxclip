@@ -361,9 +361,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    /// <summary>A decision made outside the turn's own Keep and Undo, such as a clip card's Keep or Keep All and Export: the
-    /// passing line from before it goes when it succeeds, and a reset its own edit posts stays. The quote stays (#114 I5,
-    /// YW1).</summary>
+    /// <summary>A decision made outside the turn's own Keep and Undo, such as Keep, Dismiss or Undo on a chat clip wherever it
+    /// is made, Keep All and Export or a mode change: the passing line from before it goes when it succeeds, and a reset its
+    /// own edit posts stays. The quote stays (#114 I5, J4, YW1).</summary>
     internal bool Decide(Func<bool> decision)
     {
         var (line, generation) = (localNotice, noticeGeneration);

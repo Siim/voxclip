@@ -318,9 +318,14 @@ internal sealed partial class AgentChatViewModel
     internal bool SetMode(AgentMode mode)
     {
         if (OptionReason is not null || Mode == mode || mode == AgentMode.AskFirst) return false;
-        var current = project();
-        if (current.AgentThread is { } thread && !replaceProject(current with { AgentThread = thread with { Mode = mode } }, "Change chat mode")) return false;
-        chosenMode = mode;
+        // A chat setting is a decision: the line from before it goes once the mode changes (#114 J4).
+        if (!Decide(() =>
+        {
+            var current = project();
+            if (current.AgentThread is { } thread && !replaceProject(current with { AgentThread = thread with { Mode = mode } }, "Change chat mode")) return false;
+            chosenMode = mode;
+            return true;
+        })) return false;
         session?.UpdateProject(project());
         Refresh();
         Announced?.Invoke(this, new($"Mode: {ModeTitle(mode)}.", "chat.mode"));
