@@ -779,8 +779,14 @@ import VoxClipMedia
             if Task.isCancelled || closed { return }
             let result = await app.connectorStatus(provider)
             guard !closed else { return }
-            if result == .ready, provider.id == self.provider?.id, case .unavailable = status { status = .idle }
+            providerProbed(provider, result: result)
         }
+    }
+
+    /// A probe of `provider` finished: a ready answer about the chat's own agent supersedes the last check's Unavailable, so
+    /// Send and Run on come back (#112).
+    func providerProbed(_ provider: ProviderChoice, result: ConnectorStatus?) {
+        if result == .ready, provider.id == self.provider?.id, case .unavailable = status { status = .idle }
     }
 
     var disabledReason: String? {
@@ -981,6 +987,10 @@ import VoxClipMedia
     func resetOnReload() {
         // The reloaded file's saved queue replaces the one in memory, matched by ID (#112).
         session?.reloadProject(editor.project)
+        // The file wins: a saved row it brings back as held replaces the quoted refusal of that same row, matched by the
+        // row's ID and never by text, so the request is not both quoted and runnable.
+        let held = Set((editor.project.agentThread?.turns ?? []).filter { $0.state == .queued }.map(\.id))
+        quote.removeAll { $0.sourceTurnID.map(held.contains) == true }
         endEffectAdjustment()
         effectEditRedo = nil
         retargetedEffectKeys.removeAll()
@@ -1041,6 +1051,8 @@ import VoxClipMedia
         let sequence: UInt64
         var questionTurnID: String? = nil
         var question: String? = nil
+        /// The saved queued row this request was refused from, so a reload that brings that row back replaces it (#112).
+        var sourceTurnID: String? = nil
         var id: String { key }
     }
 
@@ -1079,7 +1091,7 @@ import VoxClipMedia
         var said: [String] = []
         for item in items {
             let entry = QuoteEntry(key: item.key, request: item.request, reason: item.reason, sequence: item.sequence,
-                                   questionTurnID: item.questionTurnID, question: item.question)
+                                   questionTurnID: item.questionTurnID, question: item.question, sourceTurnID: item.sourceTurnID)
             place(entry)
             if announcedQuote.insert(entry.key).inserted || entry.questionTurnID != nil { said.append(Self.quoteAnnouncement(entry)) }
         }

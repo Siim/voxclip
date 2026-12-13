@@ -3227,6 +3227,59 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await a.requests.count == 1)
     }
 
+    /// M3 (#112): a saved row refused into the quote, then Revert to the version that still has it. The file wins: one held
+    /// row, no quote entry for it, and Run on sends it once.
+    @Test(.timeLimit(.minutes(1))) func revertingToAVersionWithAQuotedRowKeepsOneHeldCopy() async throws {
+        actor Agent {
+            var checks = 0
+            var down = false
+            func check() -> (Int, Bool) { checks += 1; return (checks, down) }
+            func set(down: Bool) { self.down = down }
+        }
+        let agent = Agent()
+        let checking = ParallelGate()
+        let done = reply([])
+        let connector = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            let (n, down) = await agent.check()
+            if n == 1 { await checking.wait() }
+            return down ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close(); checking.open() }
+        let chat = editor.agentChat
+        // Stop lands during the request's check: it is saved behind Run on.
+        let sending = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await agent.checks >= 1 })
+        chat.stop()
+        checking.open()
+        await sending.value
+        await chat.waitUntilIdle()
+        try #require(chat.queuedBubbles.map(\.text) == ["Tighten Clip 1"])
+        let saved = editor.project
+
+        // The agent goes down before Run on: the check fails, so the row is gone and the request is quoted.
+        await agent.set(down: true)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        try #require(chat.quote.map(\.request.text) == ["Tighten Clip 1"] && chat.queuedBubbles.isEmpty)
+
+        // Revert to the version that still has the row: it comes back held, and its quote entry goes.
+        editor.document.replaceProject(saved)
+        editor.reloadFromDocument(previousProjectID: saved.id)
+        #expect(chat.queuedBubbles.map(\.text) == ["Tighten Clip 1"])
+        #expect(chat.quote.isEmpty)
+
+        // The agent is back, and the picker's probe says so.
+        await agent.set(down: false)
+        chat.providerProbed(try #require(chat.provider), result: .ready)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+        #expect(chat.quote.isEmpty && chat.queuedBubbles.isEmpty)
+    }
+
     /// M1's Mac twin (#112): Run on while the composer's Stop is still unwinding a request it caught in its check. The first
     /// click reaches the chat: the caught request starts again once, the one queued behind it runs once.
     @Test(.timeLimit(.minutes(1))) func runOnWhileAStoppedCheckUnwindsReachesTheChatOnTheFirstClick() async throws {
