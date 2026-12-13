@@ -186,6 +186,22 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
     }
 
+    /// #114 D3: the picture warning belongs to the aim it was about. Picking new words clears it.
+    @Test func aStalePictureWarningGoesWhenNewWordsArePicked() async throws {
+        let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
+        await connector.setImageSupport(true)
+        let recording = try SharedResources.locate().root.appendingPathComponent("fixtures/media/fillers-chirp.mp4")
+        let editor = try open(connector, recording: recording)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let other = try #require(editor.project.edits.clips.first { $0.id != editor.renderedActiveClipID })
+        chat.aim = try #require(AgentAim.mark(other.id, seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
+        await chat.send("Blur this.")
+        #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+        chat.aim = try #require(editor.chatWordAim(["w12"]))
+        #expect(chat.notice == nil)
+    }
+
     #if DEBUG
     @Test(.timeLimit(.minutes(2))) func restoredMarkOnThePausedActiveClipSendsTheViewersPicture() async throws {
         let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])

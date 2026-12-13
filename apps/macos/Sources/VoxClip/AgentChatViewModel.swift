@@ -50,7 +50,9 @@ import VoxClipMedia
     static let markCutNotice = "The marked frame was cut. Mark it again."
     static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
     static let picturesCappedNotice = "Only \(AgentChatSession.maxMarkPictures) pictures go at once, so Claude gets the other marks’ positions."
-    private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
+    /// The passing line belongs to the aim: a missing-words, mark-cut or picture notice. An aim change replaces it with the
+    /// new aim's notice or clears it (#114 D3).
+    private var aimNotice = false
 
     /// A request the chat didn't send, keyed by the session that accepted it and its acceptance number (#114 C5).
     private struct Unsent: Equatable {
@@ -68,7 +70,16 @@ import VoxClipMedia
 
     /// The one passing line beside the quote: an error, a refusal, a fallback, an aim or a picture notice. A new line replaces
     /// it; a successful decision, an aim change or a new send removes it, and the quote stays (#114 C3, XT1, XT2).
-    private func postNotice(_ text: String) { notice = text }
+    private func postNotice(_ text: String, aim: Bool = false) {
+        notice = text
+        aimNotice = aim
+    }
+
+    /// Clears the passing line after a decision, an aim change or a new send; the quote stays (#114 C3, D3).
+    private func clearNotice() {
+        notice = nil
+        aimNotice = false
+    }
 
     /// Quotes what a session didn't send, each request once under its own key, and says so (#114 X1, C5).
     private func quoteUnsent(_ items: [AgentChatSession.UnsentRequest], session serial: Int) {
@@ -83,7 +94,7 @@ import VoxClipMedia
     func dismissQuote() { unsent.removeAll() }
     var aim: AgentAim? {
         didSet {
-            if aim != oldValue, aimNotice { notice = nil }
+            if aim != oldValue, aimNotice { clearNotice() }
         }
     }
     var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
@@ -132,7 +143,7 @@ import VoxClipMedia
         // A mark whose frame was cut gets no picture; the session sends it as the clip aim and says so.
         guard let placed = shown?.aim ?? aim.resolvingMark(in: editor.project) else { return nil }
         if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
-        postNotice(Self.pictureUnavailableNotice)
+        postNotice(Self.pictureUnavailableNotice, aim: true)
         return nil
     }
     var draftSelection: NSRange?
@@ -769,7 +780,7 @@ import VoxClipMedia
         guard let aim, aim.kind == .words else { return }
         if let available = editor.chatWordAim(aim.wordIds ?? []), available.recordingKey == aim.recordingKey { return }
         self.aim = nil
-        postNotice(Self.missingWordsNotice)
+        postNotice(Self.missingWordsNotice, aim: true)
     }
 
     /// A mark follows its source frame on the clip clock; a trim or delete that cuts the frame drops it (ADR-R48).
@@ -780,7 +791,7 @@ import VoxClipMedia
             return
         }
         self.aim = nil
-        postNotice(Self.markCutNotice)
+        postNotice(Self.markCutNotice, aim: true)
     }
 
     func resetOnReload() {
@@ -798,9 +809,10 @@ import VoxClipMedia
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         session.reviewLevel = editor.app.agentReviewLevel
+        // A send starts from a fresh passing line; the aim check below can post its own, which stays (#114 D3).
+        clearNotice()
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
-        if !aimNotice { notice = nil }
         let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
         sending += 1
         if steer { await session.steer(request) }
@@ -1050,8 +1062,8 @@ import VoxClipMedia
             session.adopt(questions)
             session.learnings = editor.app.learnings.store
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
-            session.onMarkCut = { [weak self] in self?.postNotice(Self.markCutNotice) }
-            session.onPicturesCapped = { [weak self] in self?.postNotice(Self.picturesCappedNotice) }
+            session.onMarkCut = { [weak self] in self?.postNotice(Self.markCutNotice, aim: true) }
+            session.onPicturesCapped = { [weak self] in self?.postNotice(Self.picturesCappedNotice, aim: true) }
             sessionSerial += 1
             let serial = sessionSerial
             session.onUnsent = { [weak self] items in self?.quoteUnsent(items, session: serial) }
@@ -1220,7 +1232,7 @@ import VoxClipMedia
         do {
             let project = try apply(editor.project)
             if resolvesProposal { editor.resetAgentPreviewMode() }
-            notice = nil
+            clearNotice()
             guard project != editor.project else { return false }
             update(project, name: name)
             return true
