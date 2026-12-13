@@ -1,0 +1,532 @@
+#pragma warning disable CS1591
+using System.Reflection;
+using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinAi;
+
+/// <summary>Stop's ownership (#112, round 13): one stop epoch and one gate at a short list of points, and every
+/// notification after its owner's transition. Each table case presses the composer's Stop once from inside one
+/// notification the notify-site audit lists. The Mac runs the same cases.</summary>
+[Trait("Track", "win-ai")]
+public sealed class AgentChatStopOwnershipTests
+{
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
+    private static JsonObject Done() => new() { ["say"] = "Done.", ["calls"] = new JsonArray(), ["done"] = true };
+    private static JsonObject Reading() => new() { ["say"] = "Reading the clip.", ["calls"] = new JsonArray(), ["done"] = false };
+    private static JsonObject Asking() => new()
+    {
+        ["say"] = "Which tone?", ["calls"] = new JsonArray(), ["done"] = false,
+        ["question"] = new JsonObject { ["text"] = "Pick a tone", ["answers"] = new JsonArray("Crisp", "Warm") },
+    };
+
+    private static RawCompletion Completion(JsonNode reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);
+    private static ScriptedConnector.Reply Reply(Func<JsonObject> reply) => (_, model, _) => Task.FromResult(Completion(reply(), model));
+    private static ScriptedConnector.Reply Gated(TaskCompletionSource gate, Func<JsonObject> reply) =>
+        async (_, model, ct) => { await gate.Task.WaitAsync(ct); return Completion(reply(), model); };
+
+    private static (Project Project, string Clip1, string Clip2) Clips()
+    {
+        var clips = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        return (ProjectSerialization.Deserialize(FixtureLoader.ReadText(clips["project"]!.GetValue<string>())),
+            clips["clip1"]!.GetValue<string>(), clips["clip2"]!.GetValue<string>());
+    }
+
+    private static AgentRequest Ask(string text, string clip) => new(text, [], AgentAim.Clip(clip));
+
+    private static async Task UntilAsync(string what, Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
+        Assert.True(condition(), $"Timed out waiting for {what}");
+    }
+
+    private static T Field<T>(AgentChatSession session, string name) =>
+        (T)typeof(AgentChatSession).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(session)!;
+
+    private static int ApprovalStopped(AgentChatSession session) => Field<System.Collections.ICollection>(session, "approvalStoppedRuns").Count;
+
+    private static bool Resumable(AgentChatSession session) =>
+        typeof(AgentChatSession).GetField("resumableRun", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(session) is not null;
+
+    private static string[][] Refused(AgentChatSession session) =>
+        session.TakeRefusedRequests().Select(item => new[] { item.Request.Text, item.Reason }).ToArray();
+
+    private static AgentTurn? Row(AgentChatSession session, string text) =>
+        session.Project.AgentThread?.Turns.FirstOrDefault(turn => turn.Request.Text == text);
+
+    /// <summary>What every case holds once the chat settles: no pause and no approval stop registered, no phantom queue entry
+    /// (Run on is offered only over a row the creator can see), and the chat idle with its agent unpinned.</summary>
+    private static void AssertSettled(AgentChatSession session)
+    {
+        Assert.Empty(session.OpenQuestions);
+        Assert.Equal(0, ApprovalStopped(session));
+        Assert.True(!session.NeedsResume || session.QueuedRequests.Count > 0, "Run on is offered over no row");
+        Assert.False(session.IsBusy);
+        Assert.Null(session.Binding);
+        Assert.DoesNotContain(session.Project.AgentThread?.Turns ?? [], turn => turn.State == AgentTurnState.Running);
+    }
+
+    public enum NotifySite { AnswerAccepted, AdmissionSave, SteerConversionSave, ApprovalStopSave, Resume, RunOn, StopPausedSave, SendQueuedRowSave, EndAnsweringSave }
+
+    public static TheoryData<NotifySite> Sites => [.. Enum.GetValues<NotifySite>()];
+
+    /// <summary>The notify-site table (#112): the composer's Stop, pressed once from inside each notification. Nothing reaches
+    /// the connector after it, no pause or approval stop registers, no phantom queue entry is left, nothing is lost (a request
+    /// that hadn't started is a held row, any other input is in the quote), and the chat ends idle and unlocked.</summary>
+    [Theory]
+    [MemberData(nameof(Sites))]
+    public async Task AStopFromEveryNotifySiteStartsNothingAndLosesNothing(NotifySite site)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        ScriptedConnector.Reply[] script = site switch
+        {
+            NotifySite.AnswerAccepted or NotifySite.EndAnsweringSave or NotifySite.StopPausedSave => [Reply(Asking), Reply(Done), Reply(Done)],
+            NotifySite.AdmissionSave => [Reply(Done)],
+            NotifySite.SteerConversionSave => [Gated(release, Done), Reply(Done), Reply(Done)],
+            NotifySite.ApprovalStopSave => [Gated(release, Reading), Reply(Done)],
+            NotifySite.Resume => [Reply(Reading), Reply(Done)],
+            _ => [Gated(release, Done), Reply(Done)],
+        };
+        var a = new ScriptedConnector(script)
+        {
+            StatusProbe = async (_, ct) =>
+            {
+                // A check is asynchronous, as a real one is, so each notification below lands where the table says.
+                await Task.Yield();
+                // In these cases the second check (the answer's, or the follower's) waits until the test has stopped it, so
+                // the notification the case names lands while it is still checking.
+                if (Interlocked.Increment(ref checks) == 2 && site is NotifySite.EndAnsweringSave or NotifySite.RunOn or NotifySite.StopPausedSave)
+                    await checking.Task.WaitAsync(ct);
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var budget = site switch { NotifySite.SteerConversionSave or NotifySite.Resume => 1, NotifySite.ApprovalStopSave => 2, _ => 8 };
+        var (project, clip1, _) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture", stepBudget: budget);
+        var stops = 0;
+        var armed = false;
+        void StopOnce()
+        {
+            if (Interlocked.Exchange(ref stops, 1) == 0) session.Stop();
+        }
+
+        switch (site)
+        {
+            case NotifySite.AnswerAccepted:
+            {
+                Assert.Null(await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation));
+                var question = Assert.Single(session.OpenQuestions);
+                Assert.Null(await session.AnswerAsync(question.TurnId, Ask("Crisp", clip1), Cancellation, StopOnce).WaitAsync(Bound, Cancellation));
+                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+                Assert.Single(a.Requests);
+                Assert.Equal([["Crisp", AgentChatSession.StoppedBeforeSentReason]], Refused(session));
+                break;
+            }
+            case NotifySite.AdmissionSave:
+                session.OnChange = () => { if (Row(session, "Tighten clip one")?.State == AgentTurnState.Running) StopOnce(); };
+                await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+                // Started means admitted: its row ends stopped, and its request comes back in the quote (R4).
+                Assert.Empty(a.Requests);
+                Assert.Equal(AgentTurnState.Stopped, Row(session, "Tighten clip one")?.State);
+                Assert.Equal([["Tighten clip one", AgentChatSession.StoppedBeforeSentReason]], Refused(session));
+                break;
+            case NotifySite.SteerConversionSave:
+            {
+                session.OnChange = () => { if (Row(session, "Keep the music low")?.State == AgentTurnState.Queued) StopOnce(); };
+                var running = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+                await UntilAsync("the request", () => a.Requests.Count == 1);
+                Assert.Null(await session.SteerAsync(Ask("Keep the music low", clip1), Cancellation));
+                Assert.Null(await session.SteerAsync(Ask("And trim the pause", clip1), Cancellation));
+                release.SetResult();
+                await running.WaitAsync(Bound, Cancellation);
+                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+                // Both steers were saved in one critical section before the notification, so both stay held rows (R5).
+                Assert.Single(a.Requests);
+                Assert.Equal(["And trim the pause", "Keep the music low"], session.QueuedRequests.Select(item => item.Request.Text).Order());
+                Assert.True(session.NeedsResume);
+                Assert.Empty(Refused(session));
+                break;
+            }
+            case NotifySite.ApprovalStopSave:
+            {
+                // The step boundary's check finds key billing: the turn stops for approval, and Stop lands in that save (G9).
+                session.OnChange = () => { if (Row(session, "Tighten clip one")?.State == AgentTurnState.Stopped) StopOnce(); };
+                var running = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+                await UntilAsync("the request", () => a.Requests.Count == 1);
+                a.AuthMethod = "api_key";
+                release.SetResult();
+                await running.WaitAsync(Bound, Cancellation);
+                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+                Assert.Single(a.Requests);
+                Assert.Null(session.ApprovalBanner);
+                // Continue survives: it is the creator's own later action (CW14).
+                Assert.True(Resumable(session));
+                break;
+            }
+            case NotifySite.Resume:
+                await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+                session.OnChange = () => { if (Volatile.Read(ref armed)) StopOnce(); };
+                Volatile.Write(ref armed, true);
+                await session.ResumeAsync(ct: Cancellation).WaitAsync(Bound, Cancellation);
+                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+                Assert.Single(a.Requests);
+                break;
+            case NotifySite.RunOn:
+            {
+                var running = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+                await UntilAsync("the request", () => a.Requests.Count == 1);
+                Assert.Null(await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation));
+                session.Stop();
+                release.SetResult();
+                await running.WaitAsync(Bound, Cancellation);
+                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+                session.OnChange = () => { if (Volatile.Read(ref armed)) StopOnce(); };
+                Volatile.Write(ref armed, true);
+                Assert.Null(session.ResumeQueued());
+                await UntilAsync("the settle", () => !session.IsBusy);
+                Assert.Single(a.Requests);
+                Assert.Equal(["Then trim clip one"], session.QueuedRequests.Select(item => item.Request.Text));
+                Assert.True(session.NeedsResume);
+                break;
+            }
+            case NotifySite.StopPausedSave:
+            {
+                await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+                var question = Assert.Single(session.OpenQuestions);
+                Assert.Null(await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation, startsNewTurn: true));
+                session.OnChange = () => { if (Row(session, "Tighten clip one")?.State == AgentTurnState.Stopped) StopOnce(); };
+                session.Stop(question.TurnId);
+                await UntilAsync("the settle", () => !session.IsBusy);
+                Assert.Single(a.Requests);
+                Assert.Equal(["Then trim clip one"], session.QueuedRequests.Select(item => item.Request.Text));
+                Assert.True(session.NeedsResume);
+                break;
+            }
+            case NotifySite.SendQueuedRowSave:
+            {
+                session.OnChange = () => { if (Row(session, "Then trim clip one")?.State == AgentTurnState.Queued) StopOnce(); };
+                var running = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+                await UntilAsync("the request", () => a.Requests.Count == 1);
+                Assert.Null(await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation));
+                release.SetResult();
+                await running.WaitAsync(Bound, Cancellation);
+                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+                Assert.Single(a.Requests);
+                Assert.Equal(["Then trim clip one"], session.QueuedRequests.Select(item => item.Request.Text));
+                Assert.True(session.NeedsResume);
+                break;
+            }
+            case NotifySite.EndAnsweringSave:
+            {
+                Assert.Null(await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation));
+                var question = Assert.Single(session.OpenQuestions);
+                var answering = session.AnswerAsync(question.TurnId, Ask("Crisp", clip1), Cancellation);
+                await UntilAsync("the answer's check", () => Volatile.Read(ref checks) >= 2);
+                // The first Stop catches the answer's check; a second lands from the notification that ends its question.
+                session.OnChange = () => { if (Row(session, "Tighten clip one")?.State == AgentTurnState.Stopped) StopOnce(); };
+                session.Stop();
+                checking.TrySetResult();
+                await answering.WaitAsync(Bound, Cancellation);
+                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+                Assert.Single(a.Requests);
+                Assert.Equal([["Crisp", AgentChatSession.StoppedBeforeSentReason]], Refused(session));
+                break;
+            }
+        }
+        Assert.Equal(1, Volatile.Read(ref stops));
+        AssertSettled(session);
+    }
+
+    /// <summary>A row Stop is the run's own flag, never the epoch (CM4): from the terminal save of a turn with a steer waiting,
+    /// or of one asking a question, it ends that turn, hands the steer back, and frees its slot for the next request.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARowStopFromTheTerminalSaveStopsOnlyThatTurn(bool asks)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector([Gated(release, asks ? Asking : Done), Reply(Done)]);
+        var (project, clip1, clip2) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture", stepBudget: 1);
+        var stops = 0;
+        session.OnChange = () =>
+        {
+            if (Row(session, "Tighten clip one") is not { } row) return;
+            var ended = row.State is not (AgentTurnState.Running or AgentTurnState.Queued);
+            if ((ended || asks && row.Summary.Contains("Which tone?", StringComparison.Ordinal)) && Interlocked.Exchange(ref stops, 1) == 0)
+                session.Stop(row.Id);
+        };
+        var running = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await UntilAsync("the request", () => a.Requests.Count == 1);
+        Assert.Null(await session.SteerAsync(Ask("Keep the music low", clip1), Cancellation));
+        Assert.Null(await session.SendAsync(Ask("Cut clip two", clip2), Cancellation));
+        await UntilAsync("the other clip's request", () => a.Requests.Count == 2);
+        release.SetResult();
+        await running.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(1, stops);
+        Assert.Equal([["Keep the music low", AgentChatSession.StoppedBeforeSentReason]], Refused(session));
+        // The other clip's request still ran: a row Stop holds nothing.
+        Assert.Equal(2, a.Requests.Count);
+        AssertSettled(session);
+    }
+
+    /// <summary>G8: a check restarted from the held row's notification keeps its own cancellation source, so a second Stop
+    /// still reaches it and the chat settles.</summary>
+    [Fact]
+    public async Task ARestartedCheckKeepsItsCancellationSource()
+    {
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var a = new ScriptedConnector([Reply(Done)])
+        {
+            StatusProbe = async (_, ct) =>
+            {
+                if (Interlocked.Increment(ref checks) == 1) await first.Task;
+                else await Task.Delay(Timeout.Infinite, ct);
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (project, clip1, _) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        var resumed = 0;
+        session.OnChange = () =>
+        {
+            if (Row(session, "Tighten clip one")?.State == AgentTurnState.Queued && Interlocked.Exchange(ref resumed, 1) == 0)
+                session.ResumeQueued();
+        };
+        var sending = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await UntilAsync("the first check", () => Volatile.Read(ref checks) >= 1);
+        session.Stop();
+        first.SetResult();
+        await UntilAsync("the restarted check", () => Volatile.Read(ref checks) >= 2);
+        session.Stop();
+        await UntilAsync("the chat to settle", () => !session.IsBusy);
+        await sending.WaitAsync(Bound, Cancellation);
+        Assert.Empty(a.Requests);
+        Assert.Equal(["Tighten clip one"], session.QueuedRequests.Select(item => item.Request.Text));
+        Assert.True(session.NeedsResume);
+    }
+
+    /// <summary>G13: Stop at acceptance in a chat too full to save the request's queued row. It comes back in the quote with
+    /// the stopped-before-sent reason, as any request Stop caught.</summary>
+    [Fact]
+    public async Task AStopAtAcceptanceInAFullChatHandsTheRequestBackAsStopped()
+    {
+        var (project, clip1, _) = Clips();
+        var thread = project.AgentThread ?? new AgentThread($"agent-{project.Id}", AgentMode.Propose, []);
+        var earlier = Enumerable.Range(0, 200).Select(index => new AgentTurn($"earlier-{index}", AgentTurnKind.Agent,
+            DateTimeOffset.FromUnixTimeSeconds(1_795_790_000), new AgentRequest($"Earlier {index}", []), "claude-code", "fixture", "", [],
+            AgentTurnState.Pending, [], [], []));
+        project = project with { AgentThread = thread with { Turns = [.. thread.Turns, .. earlier] } };
+        var a = new ScriptedConnector([Reply(Done)]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        Assert.Null(await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation, onAccepted: session.Stop).WaitAsync(Bound, Cancellation));
+        await UntilAsync("the settle", () => !session.IsBusy);
+        Assert.Equal([["Tighten clip one", AgentChatSession.StoppedBeforeSentReason]], Refused(session));
+        Assert.Empty(a.Requests);
+    }
+
+    /// <summary>SM6: Run on pressed while a check Stop caught is still unwinding. That request runs once, nothing is dropped,
+    /// and no second Run on is needed.</summary>
+    [Fact]
+    public async Task ARunOnDuringAStopCaughtCheckStartsItOnceWithoutASecondRunOn()
+    {
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var a = new ScriptedConnector([Reply(Done), Reply(Done)])
+        {
+            StatusProbe = async (_, _) =>
+            {
+                if (Interlocked.Increment(ref checks) == 1) await checking.Task;
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (project, clip1, _) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        var sending = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await UntilAsync("the first check", () => Volatile.Read(ref checks) >= 1);
+        Assert.Null(await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation));
+        session.Stop();
+        Assert.True(session.NeedsResume);
+        Assert.Null(session.ResumeQueued());
+        checking.SetResult();
+        await sending.WaitAsync(Bound, Cancellation);
+        await UntilAsync("both requests", () => a.Requests.Count == 2);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.False(session.NeedsResume);
+        Assert.Empty(session.QueuedRequests);
+        Assert.Empty(session.TakeRefusedRequests());
+    }
+
+    /// <summary>R11: Run on is offered only over a row the creator can remove. Removing the last one ends the hold, and a
+    /// Continue held behind it is dropped, as Stop drops one: its turn stays stopped and never reaches the connector. (A
+    /// Continue can be held only while nothing runs, when Stop is a no-op, so this is how a held Continue ends; CW5.)</summary>
+    [Fact]
+    public async Task RemovingTheLastRowEndsTheHoldAndDropsAHeldContinue()
+    {
+        var a = new ScriptedConnector([Reply(Reading), Reply(Done), Reply(Done)]);
+        var (project, clip1, _) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture", stepBudget: 1);
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        // Key billing: the next request waits for approval, and Not Now holds it behind Run on.
+        a.AuthMethod = "api_key";
+        await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+        await UntilAsync("the approval banner", () => session.ApprovalBanner is not null);
+        Assert.Null(await session.RespondAsync(session.ApprovalBanner!, false, Cancellation));
+        await session.ResumeAsync(ct: Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.True(session.NeedsResume);
+        var row = session.QueuedRequests.Single(item => item.Request.Text == "Then trim clip one");
+        Assert.True(session.RemoveQueued(row.Id));
+        Assert.False(session.NeedsResume);
+        Assert.False(session.IsBusy);
+        a.AuthMethod = "plan";
+        Assert.Null(session.ResumeQueued());
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Single(a.Requests);
+        Assert.Equal(AgentTurnState.Stopped, Row(session, "Tighten clip one")?.State);
+    }
+
+    /// <summary>G9, the second timing: Stop one tick after a turn stopped for approval, while another clip keeps the chat busy.
+    /// A later Allow revives neither, and Continue still resumes the approval-stopped turn.</summary>
+    [Fact]
+    public async Task AStopAfterAnApprovalStopKeepsAllowFromRevivingIt()
+    {
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var other = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector([Gated(first, Reading), Gated(other, Done), Reply(Done), Reply(Done)]);
+        var (project, clip1, clip2) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture", stepBudget: 2);
+        var tighten = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await UntilAsync("the first request", () => a.Requests.Count == 1);
+        var busy = session.SendAsync(Ask("Cut clip two", clip2), Cancellation);
+        await UntilAsync("the other clip's request", () => a.Requests.Count == 2);
+        a.AuthMethod = "api_key";
+        first.SetResult();
+        await tighten.WaitAsync(Bound, Cancellation);
+        await UntilAsync("the approval stop", () => ApprovalStopped(session) == 1);
+        session.Stop();
+        other.SetResult();
+        await busy.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(0, ApprovalStopped(session));
+        Assert.True(Resumable(session));
+
+        // A later request asks for approval; Allow runs it and nothing from before the Stop.
+        Assert.Null(await session.SendAsync(Ask("Trim clip two", clip2), Cancellation).WaitAsync(Bound, Cancellation));
+        await UntilAsync("the approval banner", () => session.ApprovalBanner is not null);
+        Assert.Null(await session.RespondAsync(session.ApprovalBanner!, true, Cancellation).WaitAsync(Bound, Cancellation));
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(3, a.Requests.Count);
+        // Continue is the creator's own action: it still resumes the turn.
+        await session.ResumeAsync(ct: Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(4, a.Requests.Count);
+    }
+
+    /// <summary>G10: an approval hold and a Stop hold at once. A row's Allow for the held binding releases the approval only;
+    /// what Stop held waits for Run on.</summary>
+    [Fact]
+    public async Task ARowAllowDuringAStopHoldRunsNothingStopHeld()
+    {
+        var firstCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var a = new ScriptedConnector([Reply(Done), Reply(Done)], authMethod: "api_key")
+        {
+            StatusProbe = async (_, _) =>
+            {
+                if (Interlocked.Increment(ref checks) == 1) await firstCheck.Task;
+                else await secondCheck.Task;
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (project, clip1, clip2) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        var one = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        var two = session.SendAsync(Ask("Cut clip two", clip2), Cancellation);
+        await UntilAsync("both checks", () => Volatile.Read(ref checks) >= 2);
+        firstCheck.SetResult();
+        await UntilAsync("the approval hold", () => session.NeededApproval is not null);
+        session.Stop();
+        secondCheck.SetResult();
+        await Task.WhenAll(one, two).WaitAsync(Bound, Cancellation);
+        await UntilAsync("the settle", () => !session.IsBusy && session.QueuedRequests.Count == 2);
+        var approval = Assert.IsType<AgentChatApproval>(session.ApprovalBanner);
+        var binding = new AgentChatBinding(ConnectorId.ClaudeCode, "fixture");
+        Assert.Equal(approval.BindingKey, binding.Key);
+
+        Assert.Null(session.Allow(binding));
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.True(session.IsApproved(binding));
+        Assert.Null(session.ApprovalBanner);
+        Assert.Empty(a.Requests);
+        Assert.True(session.NeedsResume);
+        Assert.Equal(2, session.QueuedRequests.Count);
+    }
+
+    /// <summary>CW3 with R1: the thread is held for X, the picker moved to Y, and X's row is allowed. The hold ends as Not Now
+    /// ends it, the reason comes back for the row, X's own key is approved for its price, and nothing is stranded.</summary>
+    [Fact]
+    public async Task ARowAllowAfterTheAgentChangedEndsTheHoldAndApprovesItsOwnKey()
+    {
+        var a = new ScriptedConnector([Reply(Done)], authMethod: "api_key");
+        var b = new ScriptedConnector([Reply(Done)], ConnectorId.Codex);
+        var x = new AgentChatBinding(a.Id, "model-a");
+        var y = new AgentChatBinding(b.Id, "model-b");
+        AgentChatProvision current = new AgentChatProvision.Bound(x, a);
+        var (project, clip1, _) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, () => current);
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+        await UntilAsync("the approval banner", () => session.ApprovalBanner is not null);
+        Assert.Equal(x.Key, session.ApprovalBanner!.BindingKey);
+        current = new AgentChatProvision.Bound(y, b);
+
+        Assert.Equal(AgentChatSession.AgentChangedReason, session.Allow(x));
+        Assert.Null(session.ApprovalBanner);
+        Assert.Null(session.NeededApproval);
+        Assert.True(session.IsApproved(x));
+        Assert.True(session.NeedsResume);
+        Assert.Equal(["Tighten clip one"], session.QueuedRequests.Select(item => item.Request.Text));
+        Assert.Null(session.ResumeQueued(y.Key));
+        await UntilAsync("the request on Y", () => b.Requests.Count == 1);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Empty(a.Requests);
+    }
+
+    /// <summary>CW14: Continue survives a Stop that lands in the terminal save of a turn that ran out of steps.</summary>
+    [Fact]
+    public async Task AContinueSurvivesAStopInTheTerminalSave()
+    {
+        var a = new ScriptedConnector([Reply(Reading), Reply(Done)]);
+        var (project, clip1, _) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture", stepBudget: 1);
+        var stops = 0;
+        session.OnChange = () =>
+        {
+            if (Row(session, "Tighten clip one") is { State: not (AgentTurnState.Running or AgentTurnState.Queued) } &&
+                Interlocked.Exchange(ref stops, 1) == 0)
+                session.Stop();
+        };
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(1, stops);
+        Assert.True(Resumable(session));
+        await session.ResumeAsync(ct: Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(2, a.Requests.Count);
+    }
+}

@@ -212,6 +212,16 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         return (true, Schedule());
     }
 
+    /// <summary>Removes a queued resume (a held Continue), which <see cref="RemoveQueued"/> never touches.</summary>
+    public bool RemoveQueuedResume(string id)
+    {
+        var index = queued.FindIndex(entry => entry.Id == id && entry.IsResume);
+        if (index < 0) return false;
+        arrival.Remove(queued[index].Id);
+        queued.RemoveAt(index);
+        return true;
+    }
+
     public bool RemoveQueuedWithoutScheduling(string id)
     {
         var index = queued.FindIndex(entry => entry.Id == id && !entry.IsResume);

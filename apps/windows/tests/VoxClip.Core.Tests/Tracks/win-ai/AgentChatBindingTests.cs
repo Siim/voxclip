@@ -92,7 +92,7 @@ public sealed class AgentChatBindingTests
     }
 
     [Fact]
-    public async Task AllowWhileTheQueueIsHeldRunsTheResumeAndTheQueueThenGoesIdle()
+    public async Task AllowAfterAStopReleasesOnlyTheApprovalAndRunOnRunsTheQueue()
     {
         var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -122,15 +122,23 @@ public sealed class AgentChatBindingTests
         first.SetResult();
         await Until(() => session.ApprovalBanner is not null);
         var approval = session.ApprovalBanner!;
-        // Stop holds the follower and stops clip two; then Allow is the release edge for both holds (#112).
+        // Stop holds the follower, stops clip two, and makes the turn stopped for approval an ordinary stopped row (#112,
+        // G9). Allow then releases only the approval: what Stop held waits for Run on, and Continue still resumes clip one.
         session.Stop();
         second.SetResult();
         await Until(() => session.Project.AgentThread?.Turns.FirstOrDefault(turn => turn.Request.Text == "Tighten clip two")?.State == AgentTurnState.Stopped);
-        var allowed = session.RespondAsync(approval, true, Cancellation);
+        Assert.Null(await session.RespondAsync(approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation));
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        await Task.WhenAll(one, two).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        Assert.Equal(2, a.Requests.Count);
+        Assert.Null(session.ApprovalBanner);
+        Assert.True(session.NeedsResume);
+        Assert.Null(session.ResumeQueued());
+        await Until(() => a.Requests.Count == 3);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        await session.ResumeAsync(ct: Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
         await Until(() => a.Requests.Count == 4);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
-        Assert.Null(await allowed.WaitAsync(TimeSpan.FromSeconds(10), Cancellation));
-        await Task.WhenAll(one, two).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
         Assert.False(session.IsBusy);
         Assert.Null(session.ApprovalBanner);
         Assert.False(session.NeedsResume);
