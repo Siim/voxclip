@@ -426,6 +426,51 @@ import VoxClipTestSupport
         #expect(hasClip, "one undo step brings the clip back")
     }
 
+    /// #114 RM3, P1: the reason under the question is read live. A chat send's check holds the answer; once the check is
+    /// stopped nothing runs and the project is unchanged, so the same question stays, without the reason, and confirming it
+    /// removes the clip.
+    @Test(.timeLimit(.minutes(2))) func theWaitingLineGoesWhenTheCheckIsStopped() async throws {
+        let fixture = try await fixture(.takes, clip: "fq-clip-1", range: 12...21)
+        defer { fixture.close() }
+        let editor = fixture.editor, session = fixture.session
+        let (checking, checkStarted) = AsyncStream<Void>.makeStream()
+        let (checked, finishCheck) = AsyncStream<Void>.makeStream()
+        final class Armed: @unchecked Sendable {
+            private let lock = NSLock()
+            private var armed = false
+            func arm() { lock.lock(); armed = true; lock.unlock() }
+            func take() -> Bool { lock.lock(); defer { lock.unlock() }; let was = armed; armed = false; return was }
+        }
+        let armed = Armed()
+        let connector = ScriptedConnector(script: [], availability: {
+            guard armed.take() else { return .ready }
+            checkStarted.yield(())
+            for await _ in checked { break }
+            return .ready
+        })
+        editor.app.providerKeyStoreOverride = ChatTestKeys()
+        editor.app.connectorOverride = { _ in connector }
+        editor.app.settings.values["llm.connector"] = .string(connector.id.rawValue)
+        editor.removeClip("fq-clip-1", fromChatCard: true)
+        asks(fixture, "Remove this clip and discard ")
+        armed.arm()
+        let sending = Task { await editor.agentChat.send("Read the clips") }
+        for await _ in checking { break }
+        session.task.confirm?.confirm.perform()
+        #expect(session.task.confirm?.detail == "Stop the running turn to change this proposal.")
+        #expect(session.task.footerDisabledReason != nil)
+        editor.agentChat.stop()
+        finishCheck.yield(())
+        finishCheck.finish()
+        await sending.value
+        #expect(editor.chatDecisionReason("fq-clip-1", fromChatCard: true) == nil)
+        asks(fixture, "Remove this clip and discard ")
+        #expect(session.task.confirm?.detail == nil, "the line goes with the wait")
+        #expect(session.task.footerDisabledReason == nil)
+        session.task.confirm?.confirm.perform()
+        #expect(!session.isOpen && !editor.project.edits.clips.contains { $0.id == "fq-clip-1" })
+    }
+
     /// A clip gone without Remove (an Undo, a run's own edit) leaves its Rewrite on no tab where it could ask: it closes, the
     /// status bar says what went with it, and a Rewrite of Full Take or Make it postable's next Rewrite is never held up by a
     /// question nobody can see.

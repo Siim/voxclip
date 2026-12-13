@@ -157,7 +157,8 @@ extension RewriteSession {
     /// stays and comes forward instead, and the close waits on the creator. `waiting` runs once that question is answered
     /// (a revert the file's change on disk started, which no one would start again): it asks again then. `waitsFor` says
     /// why the action has to wait right now, checked when the creator confirms and before anything is discarded: the
-    /// question then stays with that reason under it, and the draft and its takes stay too (#114 L2).
+    /// question then stays with that reason under it, read live so it goes when the wait ends (RM3), and the draft and its
+    /// takes stay too (#114 L2).
     func confirmDiscardPaidWork(_ reason: CloseReason, keep: (@MainActor () -> Void)? = nil, waiting: (@MainActor () -> Void)? = nil,
                                 waitsFor: (@MainActor () -> String?)? = nil, perform: @escaping @MainActor () -> Void) {
         if reason == .close || reason == .revert, let shown = task.confirm, shown.confirm.id != "discardPaidWork" {
@@ -190,7 +191,7 @@ extension RewriteSession {
             confirm: PanelAction(id: "discardPaidWork", title: title) { [weak self] in
                 guard let self, isOpen, let shown = task.confirm, shown.confirm.id == "discardPaidWork" else { return }
                 if let wait = waitsFor?() {
-                    task.ask(PanelConfirm(question: shown.question, cancel: shown.cancel, confirm: shown.confirm, owner: shown.owner, detail: wait))
+                    task.ask(PanelConfirm(question: shown.question, cancel: shown.cancel, confirm: shown.confirm, owner: shown.owner, liveDetail: waitsFor))
                     editor.announce(wait)
                     return
                 }
