@@ -2949,8 +2949,14 @@ private struct ChatTestKeys: ProviderKeyStore {
         case .refusedAtOnce, .refusedAtOnceOverADraft, .unavailable, .faultAfterStop, .stop:
             break
         case .editThenSend:
+            let focusBefore = chat.focusRevision
             #expect(chat.editQuoted(key: first.key))
             #expect(chat.draft == "Keep the music low" && chat.aim == clip1 && chat.attachments == [captions])
+            // The move is said and focus follows it into the composer (TW3).
+            #expect(chat.focusRevision > focusBefore)
+            #if DEBUG
+            #expect(editor.announcements.last == AgentChatViewModel.editedAnnouncement("Keep the music low"))
+            #endif
             // The composer holds a draft now: the other entry's Edit is disabled, with its reason.
             #expect(chat.quote.count == 1 && chat.quoteEditReason == AgentChatViewModel.editBlockedReason)
             other.open()
@@ -2979,6 +2985,14 @@ private struct ChatTestKeys: ProviderKeyStore {
         case .dismiss:
             #expect(chat.dismissQuoted(key: first.key))
             #expect(chat.quote.map(\.request.text) == ["And trim the pause"] && chat.draft.isEmpty)
+            // The dismissal is said, and focus goes to the next entry's Edit; after the last one, to the composer (TW3).
+            #expect(chat.quoteFocusKey == chat.quote.first?.key)
+            #if DEBUG
+            #expect(editor.announcements.last == AgentChatViewModel.dismissedAnnouncement("Keep the music low"))
+            #endif
+            let focusBefore = chat.focusRevision
+            #expect(chat.dismissQuoted(key: try #require(chat.quote.first).key))
+            #expect(chat.quoteFocusKey == nil && chat.focusRevision > focusBefore)
         case .keepUnrelated:
             // Keep or Discard elsewhere sets only the transient line: the quote stays.
             chat.keepAll()
@@ -3303,6 +3317,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("Then trim Clip 1")
         chat.stop()
         let runOn = try #require(chat.queueRunOn)
+        #if DEBUG
+        let before = editor.announcements.count
+        #endif
         chat.resumeQueued(binding: runOn.binding)
         checking.open()
         await sending.value
@@ -3310,6 +3327,10 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.waitUntilIdle()
         #expect(chat.queueRunOn == nil && chat.quote.isEmpty)
         #expect(await connector.requests.count == 2)
+        #if DEBUG
+        // Nothing says the caught request stopped once Run on has started it again (TW4).
+        #expect(!editor.announcements.dropFirst(before).contains { $0.hasSuffix(" stopped.") })
+        #endif
     }
 
     @Test func aNewerCheckThatFindsTheKeyKeepsTheRowsAllow() async throws {

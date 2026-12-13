@@ -1132,18 +1132,39 @@ import VoxClipMedia
         guard quoteEditReason == nil, let index = quote.firstIndex(where: { $0.key == key }) else { return false }
         let entry = quote.remove(at: index)
         announcedQuote.remove(entry.key)
-        putInComposer(editedRequest(entry))
+        let moved = editedRequest(entry)
+        putInComposer(moved)
+        // Focus goes to the composer with it, and the move is said (#112).
+        focusComposer(includeSelection: false)
+        editor.announce(Self.editedAnnouncement(moved.text))
         return true
     }
 
-    /// Removes one entry from the quote; the others and the composer stay as they are (#112).
+    /// Removes one entry from the quote; the others and the composer stay as they are (#112). Focus goes to the next entry's
+    /// Edit (`quoteFocusKey`), or to the composer after the last one, and the dismissal is said.
     @discardableResult
     func dismissQuoted(key: String) -> Bool {
         guard let index = quote.firstIndex(where: { $0.key == key }) else { return false }
-        quote.remove(at: index)
+        let entry = quote.remove(at: index)
         announcedQuote.remove(key)
+        if index < quote.count {
+            quoteFocusKey = quote[index].key
+            quoteFocusRevision &+= 1
+        } else {
+            quoteFocusKey = nil
+            focusComposer(includeSelection: false)
+        }
+        editor.announce(Self.dismissedAnnouncement(entry.request.text))
         return true
     }
+
+    /// The quote entry whose Edit takes focus after the last Dismiss, or nil for the composer, and a revision so the same
+    /// entry can take it again (#112).
+    private(set) var quoteFocusKey: String?
+    private(set) var quoteFocusRevision = 0
+
+    static func editedAnnouncement(_ text: String) -> String { "Moved to the composer: “\(text)”." }
+    static func dismissedAnnouncement(_ text: String) -> String { "Dismissed: “\(text)”." }
 
     /// A refusal the chat returned rather than recorded (#112): the request goes back into the composer when it holds
     /// nothing but, at most, the request's own aim, and into the quote otherwise; either way its reason shows on the line

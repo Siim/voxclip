@@ -479,6 +479,9 @@ func contextLabel(_ context: AgentTurn.Context) -> String {
 struct AgentQuoteRow: View {
     let chat: AgentChatViewModel
     let entry: AgentChatViewModel.QuoteEntry
+    private enum Action: Hashable { case edit, dismiss }
+    @FocusState private var focusedAction: Action?
+    @AccessibilityFocusState private var spokenAction: Action?
 
     var body: some View {
         let editReason = chat.quoteEditReason
@@ -490,8 +493,19 @@ struct AgentQuoteRow: View {
                     .disabled(editReason != nil)
                     .help(editReason ?? "Put this request back in the composer")
                     .accessibilityLabel("Edit: \(entry.request.text)")
+                    .focused($focusedAction, equals: .edit)
+                    .accessibilityFocused($spokenAction, equals: .edit)
                 Button("Dismiss") { chat.dismissQuoted(key: entry.key) }
                     .accessibilityLabel("Dismiss: \(entry.request.text)")
+                    .focused($focusedAction, equals: .dismiss)
+                    .accessibilityFocused($spokenAction, equals: .dismiss)
+            }
+            // The entry before this one was dismissed (#112): its Edit takes focus, or its Dismiss while Edit waits.
+            .onChange(of: chat.quoteFocusRevision) { _, _ in
+                guard chat.quoteFocusKey == entry.key else { return }
+                let action: Action = editReason == nil ? .edit : .dismiss
+                focusedAction = action
+                spokenAction = action
             }
             .buttonStyle(.link)
             .font(.caption)
