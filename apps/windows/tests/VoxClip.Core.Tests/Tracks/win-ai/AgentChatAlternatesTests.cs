@@ -38,9 +38,14 @@ public sealed class AgentChatAlternatesTests
         var excluded = new HashSet<string>(StringComparer.Ordinal);
         foreach (var parent in new[] { full[0]!, full[1]!["properties"]!["timelines"]!["items"]! })
             excluded.UnionWith(Keys(parent).Except(Keys(parent["properties"]!["alternates"]!["items"]!)));
-        Assert.Contains("alternates", excluded);
-        Assert.Contains("revises", excluded);
-        foreach (var key in excluded) Assert.Contains(key, shape, StringComparison.Ordinal);
+        // #114 F1: the "with no … of its own" clause names exactly those keys, no more and no fewer.
+        var opening = shape.IndexOf("with no ", StringComparison.Ordinal);
+        Assert.True(opening >= 0, shape);
+        var start = opening + "with no ".Length;
+        var end = shape.IndexOf(" of its own", start, StringComparison.Ordinal);
+        Assert.True(end > start, shape);
+        var named = shape[start..end].Split(", ").SelectMany(part => part.Split(" or ")).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(excluded.Order(StringComparer.Ordinal), named.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -1565,6 +1570,89 @@ public sealed class AgentChatAlternatesTests
         var sent = Assert.Single(connector.Requests);
         Assert.Contains("Make it shorter.", sent.Instruction, StringComparison.Ordinal);
         Assert.DoesNotContain("Tighten the opening.", sent.Instruction, StringComparison.Ordinal);
+    }
+
+    /// <summary>#114 F2: an Allow whose Idle notification starts another request and throws leaves the queue to the drain that
+    /// request started: nothing is quoted, and that drain sends A and B once without faulting.</summary>
+    [Fact]
+    public async Task AnAllowWhoseNotificationStartsARequestLeavesTheQueueToItsDrain()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var (connector, entered, gate) = GatedOnSecondCheck(Done("Tightened."), Done("Shorter now."));
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new List<string>();
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        await session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
+        Task? started = null;
+        session.OnChange = () =>
+        {
+            session.OnChange = null;
+            started = session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
+            throw new InvalidOperationException("The notification failed.");
+        };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.RespondAsync(approval, allow: true, cancellation));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Empty(notices);
+        gate.TrySetResult();
+        await started!.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Empty(notices);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.False(session.HasWaitingRequests);
+    }
+
+    /// <summary>#114 F2: a decline whose Idle notification starts another request and steers it quotes only what it declined;
+    /// the new request keeps its steer.</summary>
+    [Fact]
+    public async Task ADeclineWhoseNotificationStartsARequestLeavesItItsSteer()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var (connector, entered, gate) = GatedOnSecondCheck(Done("Shorter now."));
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new List<string>();
+        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        await session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
+        Task? started = null;
+        session.OnChange = () =>
+        {
+            session.OnChange = null;
+            // Signed in without a key now, so the new request needs no approval.
+            connector.AuthMethod = "plan";
+            started = session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
+            _ = session.SteerAsync(new AgentRequest("Keep the joke.", []), cancellation);
+        };
+        await session.RespondAsync(approval, allow: false, cancellation);
+        Assert.Empty(notices);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        gate.TrySetResult();
+        await started!.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Empty(notices);
+        var sent = Assert.Single(connector.Requests);
+        Assert.Contains("Make it shorter.", sent.Instruction, StringComparison.Ordinal);
+        Assert.Contains("Keep the joke.", sent.Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("Tighten the opening.", sent.Instruction, StringComparison.Ordinal);
+    }
+
+    /// <summary>A key connector whose second status check waits for the gate.</summary>
+    private static (ScriptedConnector Connector, TaskCompletionSource Entered, TaskCompletionSource Gate) GatedOnSecondCheck(params JsonNode[] replies)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(Replies(replies))
+        {
+            AuthMethod = "api_key",
+            StatusProbe = async (count, token) =>
+            {
+                if (count == 2)
+                {
+                    entered.TrySetResult();
+                    await gate.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        return (connector, entered, gate);
     }
 
     private static ScriptedConnector.Reply[] Replies(params JsonNode[] replies) =>

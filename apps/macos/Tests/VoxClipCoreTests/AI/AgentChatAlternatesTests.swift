@@ -100,8 +100,11 @@ import VoxClipTestSupport
         for parent in [full[0], full[1][ai: "properties"][ai: "timelines"][ai: "items"]] {
             excluded.formUnion(keys(parent).subtracting(keys(parent[ai: "properties"][ai: "alternates"][ai: "items"])))
         }
-        #expect(excluded.contains("alternates") && excluded.contains("revises"), "\(excluded.sorted())")
-        for key in excluded.sorted() { #expect(shape.contains(key), "\(key)") }
+        // #114 F1: the "with no … of its own" clause names exactly those keys, no more and no fewer.
+        let opening = try #require(shape.range(of: "with no "))
+        let closing = try #require(shape.range(of: " of its own", range: opening.upperBound..<shape.endIndex))
+        let named = Set(shape[opening.upperBound..<closing.lowerBound].components(separatedBy: ", ").flatMap { $0.components(separatedBy: " or ") })
+        #expect(named == excluded, "\(named.sorted()) vs \(excluded.sorted())")
     }
 
     @Test func alternatesValidationVectors() async throws {

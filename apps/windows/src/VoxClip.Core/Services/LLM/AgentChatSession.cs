@@ -309,10 +309,22 @@ public sealed partial class AgentChatSession
     /// never go out with a later turn (#114 X1, W2, W3).</summary>
     private void DropUnsent(IEnumerable<(int Order, AgentRequest Request)>? waiting = null)
     {
-        var unsent = (waiting ?? []).Concat(preparing.Concat(steering).Select(steer => (steer.Order, steer.Request)))
-            .OrderBy(item => item.Order).Select(item => new UnsentRequest(item.Order, item.Request)).ToArray();
+        Quote([.. waiting ?? [], .. TakeSteering()]);
+    }
+
+    /// <summary>The steers being prepared or steering, taken out in the order they were accepted.</summary>
+    private (int Order, AgentRequest Request)[] TakeSteering()
+    {
+        (int Order, AgentRequest Request)[] taken = [.. preparing.Concat(steering).Select(steer => (steer.Order, steer.Request))];
         preparing.Clear();
         steering.Clear();
+        return taken;
+    }
+
+    /// <summary>Hands back one batch of unsent requests, sorted by when they were accepted; nothing when it is empty.</summary>
+    private void Quote(IEnumerable<(int Order, AgentRequest Request)> batch)
+    {
+        var unsent = batch.OrderBy(item => item.Order).Select(item => new UnsentRequest(item.Order, item.Request)).ToArray();
         if (unsent.Length > 0) Unsent?.Invoke(unsent);
     }
 
@@ -335,22 +347,28 @@ public sealed partial class AgentChatSession
         if (active || Status is not SessionStatus.ApprovalRequired pending || pending.Approval != approval || approval.ThreadId != ThreadId) return;
         if (!allow)
         {
-            // The decline is committed before anything hears of it, so a notification that throws can't leave the declined
-            // request queued in an idle session (#114 D2).
-            var waiting = TakeWaitingSteers();
+            // The declined batch is taken and everything it held cleared before anything hears of the decline, and only that
+            // batch is quoted after. A notification that throws can't leave it queued, and one that starts or steers a new
+            // request can't have that work taken by this decline (#114 D2, F2).
+            (int Order, AgentRequest Request)[] declined = [.. TakeWaitingSteers(), .. TakeSteering()];
             queue.Clear();
             suspended = null;
             try { SetStatus(new SessionStatus.Idle()); }
-            finally { DropUnsent(waiting); }
+            finally { Quote(declined); }
             return;
         }
         keyApprovedThreads.Add(approval.ThreadId);
+        var generation = accepted;
         try { SetStatus(new SessionStatus.Idle()); }
         catch
         {
-            // Allow never reached the queue: it settles, so an idle session holds nothing (#114 D2).
-            suspended = null;
-            Settle();
+            // Allow never reached the queue, so it settles what it held, unless the notification started a drain that owns
+            // the queue now (#114 D2, F2).
+            if (!active && accepted == generation)
+            {
+                suspended = null;
+                Settle();
+            }
             throw;
         }
         if (suspended is not null) await ResumeAsync(ct);
@@ -444,6 +462,8 @@ public sealed partial class AgentChatSession
                     SetPreflightStatus(blocker);
                     break;
                 }
+                // A queue a reentrant settle emptied during the check has nothing left to send (#114 F2).
+                if (queue.Count == 0) break;
                 var next = queue.Dequeue();
                 // A steer that waited here opens its own turn; it counts as sent only when that turn's request goes out
                 // (#114 Z7).
