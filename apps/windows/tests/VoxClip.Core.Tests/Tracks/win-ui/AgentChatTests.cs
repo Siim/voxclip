@@ -116,8 +116,10 @@ public sealed class AgentChatTests
         Assert.Empty(unchosen.Requests);
     }
 
+    /// <summary>#114 H1: a steer whose marked frame was cut goes out with its clip, and the line says so about that queued
+    /// message. It doesn't follow the composer: pointing at another mark, clearing it or restoring it leaves the line.</summary>
     [Fact]
-    public async Task SteerWhoseMarkedFrameWasCutAsksToMarkAgain()
+    public async Task SteerWhoseMarkedFrameWasCutSaysItWentWithItsClip()
     {
         var project = Basis();
         var chat = new AgentChatViewModel(() => project, (_, _) => false);
@@ -153,10 +155,23 @@ public sealed class AgentChatTests
             chat.UpdateProject();
             Assert.Null(chat.Notice);
         }
-        finally { release.SetResult(); }
+        finally
+        {
+            // The creator points at a mark that survives the trim before the steer goes out.
+            chat.SetAim(AgentAim.Mark(clipId, 1, FrameMark.Box(new(0.1, 0.1, 0.2, 0.2)), project));
+            release.SetResult();
+        }
         await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Equal(3, connector.Requests.Count);
-        Assert.Equal(AgentChatViewModel.MarkCutNotice, chat.Notice?.Text);
+        var surviving = Assert.IsType<AgentAim>(chat.Aim);
+        Assert.False(surviving.IsSameMark(mark));
+        var said = AgentChatViewModel.QueuedMarkCutNotice(AgentAim.Clip(clipId));
+        Assert.Equal("A queued message’s marked frame was cut, so it went out with its clip.", said);
+        Assert.Equal(said, chat.Notice?.Text);
+        chat.SetAim(null);
+        Assert.Equal(said, chat.Notice?.Text);
+        chat.SetAim(surviving);
+        Assert.Equal(said, chat.Notice?.Text);
     }
 
     [Fact]
@@ -199,7 +214,8 @@ public sealed class AgentChatTests
         finally { release.SetResult(); }
         await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Equal(AgentChatSession.MaxMarkPictures, connector.Requests[^1].Images.Count);
-        Assert.Equal(AgentChatViewModel.PicturesCappedNotice, chat.Notice?.Text);
+        Assert.Equal(AgentChatViewModel.PicturesCappedNotice(1), chat.Notice?.Text);
+        Assert.Equal("Only 3 pictures went with those messages, so Claude gets the other mark’s position.", chat.Notice?.Text);
     }
 
     [Fact]
@@ -220,8 +236,7 @@ public sealed class AgentChatTests
         // Ask again on a mark from another clip: the viewer shows the active clip, so Claude gets the mark's position. The
         // recording's raw frame would skip the clip's crop, blur and look, so it is never read (ADR-R48).
         var offClip = Assert.IsType<AgentAim>(AgentAim.Mark(other, 1, shape, project));
-        // The mark is the composer's aim when it is sent, so the warning about its picture shows (#114 F3).
-        chat.SetAim(offClip);
+        // The warning is about the message that went out, whatever the composer aims at now (#114 ZW1).
         Assert.Null(await Send(offClip));
         Assert.Empty(calls);
         Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
@@ -265,7 +280,7 @@ public sealed class AgentChatTests
         Assert.Null(await chat.MarkedImageAsync(restored, composer, (_, _) => { recaptures++; return Task.FromResult<LlmImage?>(null); },
             TestContext.Current.CancellationToken));
         Assert.Equal(2, recaptures);
-        Assert.Equal("Picture not available, so Claude gets the mark’s position.", chat.Notice?.Text);
+        Assert.Equal("Picture not available for that message, so Claude gets the mark’s position.", chat.Notice?.Text);
         Assert.True(chat.UndoMark(composer));
         Assert.Equal(AgentAimKind.Clip, chat.CurrentAim.Kind);
     }
@@ -3774,10 +3789,10 @@ public sealed class AgentChatTests
         return (chat, session);
     }
 
-    /// <summary>#114 D3: the picture warning belongs to the aim it was about. Picking new words clears it, and deleting those
-    /// words shows the missing-words message in its place.</summary>
+    /// <summary>#114 H1, decision 1: the picture warning is about the message that went out, not the composer's aim. Picking
+    /// new words leaves it, and deleting those words shows the missing-words reset in its place.</summary>
     [Fact]
-    public async Task AStalePictureWarningGivesWayToTheNewAimsMessage()
+    public async Task APictureWarningStaysWhenNewWordsArePickedAndGivesWayToTheirReset()
     {
         var project = Basis();
         var chat = new AgentChatViewModel(() => project, (_, _) => true);
@@ -3790,11 +3805,141 @@ public sealed class AgentChatTests
         var ids = project.Transcript!.Words.Select(word => word.Id).ToList();
         var word = ids[ids.IndexOf(clip.StartWordId) + 2];
         chat.SetAim(Assert.IsType<AgentAim>(chat.WordAim([word])));
-        Assert.Null(chat.Notice);
+        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
         var transcript = project.Transcript!;
         project = project with { Transcript = transcript with { Words = transcript.Words.Where(entry => entry.Id != word).ToArray() } };
         chat.UpdateProject();
         Assert.Equal("The words you pointed at are gone. Aiming at the clip.", chat.Notice?.Text);
+    }
+
+    /// <summary>#114 ZW1: a queued message with a restored mark goes out after the composer moved on to words. Its picture
+    /// can't be taken, and the line says so, whatever the composer points at now.</summary>
+    [Fact]
+    public async Task AQueuedMarksPictureWarningShowsAfterTheComposerMovedOn()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        RawCompletion Completion(JsonNode reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);
+        JsonObject Done() => new() { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
+        var connector = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector(new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Done(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Done(), model)),
+        }) { SupportsImages = true };
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, _ => connector, ConnectorId.ClaudeCode, "fixture");
+        chat.AttachSession(session);
+        var clip = project.Edits.Clips.First(entry => entry.Id == project.Edits.ActiveClipId);
+        var other = project.Edits.Clips.First(entry => entry.Id != clip.Id).Id;
+        var cancellation = TestContext.Current.CancellationToken;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clip.Id)), cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Task queued;
+        try
+        {
+            // As after Ask again on a turn whose mark is on another clip: the message waits behind the running turn.
+            var restored = Assert.IsType<AgentAim>(AgentAim.Mark(other, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+            queued = session.SendAsync(new("Blur this.", [], restored), cancellation);
+            var ids = project.Transcript!.Words.Select(word => word.Id).ToList();
+            chat.SetAim(Assert.IsType<AgentAim>(chat.WordAim([ids[ids.IndexOf(clip.StartWordId) + 2]])));
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await queued.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Empty(connector.Requests[^1].Images);
+        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+    }
+
+    /// <summary>#114 ZM1: the mark-cut reset is about the composer's mark as it was. Once the creator marks again, the reset is
+    /// gone for good: clearing the new mark doesn't bring it back.</summary>
+    [Fact]
+    public void AMarkCutResetNeverComesBackOnceTheCreatorMarksAgain()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        var clipId = project.Edits.ActiveClipId!;
+        var shape = FrameMark.Box(new(0.25, 0.25, 0.5, 0.5));
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clipId, 1, shape, project));
+        chat.SetAim(mark);
+        var later = project.Transcript!.Words.First(word => word.Start > mark.SourceSeconds!.Value + 0.5);
+        project = project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+            ? clip with { StartWordId = later.Id } : clip).ToArray() } };
+        chat.UpdateProject();
+        Assert.Null(chat.Aim);
+        Assert.Equal(AgentChatViewModel.MarkCutNotice, chat.Notice?.Text);
+        chat.SetAim(AgentAim.Mark(clipId, 1, shape, project));
+        Assert.Null(chat.Notice);
+        chat.SetAim(null);
+        Assert.Null(chat.Notice);
+    }
+
+    /// <summary>#114 ZM1: the missing-words reset goes once the composer points elsewhere, at other words or a moment, and
+    /// never comes back when that aim is cleared.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMissingWordsResetNeverComesBackOnceTheAimMoved(bool atAMoment)
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        var clip = project.Edits.Clips.First(entry => entry.Id == project.Edits.ActiveClipId);
+        var ids = project.Transcript!.Words.Select(word => word.Id).ToList();
+        var word = ids[ids.IndexOf(clip.StartWordId) + 2];
+        chat.SetAim(Assert.IsType<AgentAim>(chat.WordAim([word])));
+        var transcript = project.Transcript!;
+        project = project with { Transcript = transcript with { Words = transcript.Words.Where(entry => entry.Id != word).ToArray() } };
+        chat.UpdateProject();
+        Assert.Equal("The words you pointed at are gone. Aiming at the clip.", chat.Notice?.Text);
+        chat.SetAim(atAMoment ? AgentAim.Moment(clip.Id, 1) : Assert.IsType<AgentAim>(chat.WordAim([ids[ids.IndexOf(clip.StartWordId) + 3]])));
+        Assert.Null(chat.Notice);
+        chat.SetAim(null);
+        Assert.Null(chat.Notice);
+    }
+
+    /// <summary>#114 H5: words removed after the scope moved to Full Take leave the composer aiming at the full take, and the
+    /// reset says so.</summary>
+    [Fact]
+    public void AResetInFullTakeNamesTheFullTake()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        var clip = project.Edits.Clips.First(entry => entry.Id == project.Edits.ActiveClipId);
+        var ids = project.Transcript!.Words.Select(word => word.Id).ToList();
+        var word = ids[ids.IndexOf(clip.StartWordId) + 2];
+        chat.SetAim(Assert.IsType<AgentAim>(chat.WordAim([word])));
+        project = project with { Edits = project.Edits with { ActiveClipId = null } };
+        chat.UpdateProject();
+        Assert.Equal(AgentAimKind.Words, chat.Aim?.Kind);
+        var transcript = project.Transcript!;
+        project = project with { Transcript = transcript with { Words = transcript.Words.Where(entry => entry.Id != word).ToArray() } };
+        chat.UpdateProject();
+        Assert.Equal("The words you pointed at are gone. Aiming at the full take.", chat.Notice?.Text);
+    }
+
+    /// <summary>#114 H2: a reset belongs to its project. Windows has no document reload, but a project with another ID on the
+    /// same scope doesn't show it either.</summary>
+    [Fact]
+    public void AResetStaysWithItsProject()
+    {
+        var project = Basis() with { Edits = Basis().Edits with { ActiveClipId = null } };
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        var ids = project.Transcript!.Words.Select(word => word.Id).ToList();
+        var word = ids[2];
+        chat.SetAim(Assert.IsType<AgentAim>(chat.WordAim([word])));
+        var transcript = project.Transcript!;
+        project = project with { Transcript = transcript with { Words = transcript.Words.Where(entry => entry.Id != word).ToArray() } };
+        chat.UpdateProject();
+        Assert.NotNull(chat.Notice);
+        project = project with { Id = Guid.NewGuid().ToString() };
+        chat.UpdateProject();
+        Assert.Null(chat.Notice);
     }
 
     /// <summary>#114 F3: a reset notice is about the clip the composer fell back to. Switching to Full Take moves the aim, so

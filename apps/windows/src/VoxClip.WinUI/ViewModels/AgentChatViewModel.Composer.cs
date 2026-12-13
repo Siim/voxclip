@@ -54,11 +54,32 @@ internal sealed partial class AgentChatViewModel
     internal Func<AgentMode> DefaultMode { get; set; } = () => AgentMode.Propose;
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
-    private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
+    /// <summary>The composer's words are gone, so it aims at the clip, or at the full take when no clip is open (#114 H5).</summary>
+    internal static string MissingWordsNotice(string? clip) =>
+        "The words you pointed at are gone. Aiming at " + (clip is null ? "the full take." : "the clip.");
     internal const string MarkCutNotice = "The marked frame was cut. Mark it again.";
-    internal const string PictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position.";
-    internal const string PicturesCappedNotice = "Only 3 pictures go at once, so Claude gets the other marks’ positions.";
-    internal AgentAim? Aim { get; private set; }
+    internal const string PictureUnavailableNotice = "Picture not available for that message, so Claude gets the mark’s position.";
+    /// <summary>A queued message's marked frame was cut, so it went out with <paramref name="fallback"/>: its clip, or the
+    /// full take (#114 H1).</summary>
+    internal static string QueuedMarkCutNotice(AgentAim fallback) =>
+        "A queued message’s marked frame was cut, so it went out with " + (fallback.ClipId is null ? "the full take." : "its clip.");
+    /// <summary>More marks went out than one request has pictures for; <paramref name="past"/> of them went as positions only
+    /// (#114 H1).</summary>
+    internal static string PicturesCappedNotice(int past) =>
+        $"Only {AgentChatSession.MaxMarkPictures} pictures went with those messages, so Claude gets the other "
+        + (past == 1 ? "mark’s position." : $"{past} marks’ positions.");
+    /// <summary>The composer's aim; null aims at the open clip, or the full take. Every change moves the aim generation on
+    /// when the effective aim changes (#114 ZM1).</summary>
+    internal AgentAim? Aim
+    {
+        get => composerAim;
+        private set
+        {
+            composerAim = value;
+            NoteAim();
+        }
+    }
+    private AgentAim? composerAim;
     internal Action? UndoPictureMark { get; set; }
     internal AgentAim CurrentAim => Aim ?? AgentAim.Clip(project().Edits.ActiveClipId);
     internal IReadOnlyList<AgentContext> Attachments => attachments;
@@ -453,13 +474,13 @@ internal sealed partial class AgentChatViewModel
                 return;
             }
             Aim = null;
-            PostAimNotice(MarkCutNotice);
+            PostReset(MarkCutNotice);
             return;
         }
         if (Aim is not { Kind: AgentAimKind.Words } aim) return;
         if (WordAim(aim.WordIds ?? []) is { } available && available.RecordingKey == aim.RecordingKey) return;
         Aim = null;
-        PostAimNotice(MissingWordsNotice);
+        PostReset(MissingWordsNotice(project().Edits.ActiveClipId));
     }
 
     /// <summary>A chat session on the connector the creator chose, looked up among the registered ones. A Send, and any marked
@@ -509,7 +530,7 @@ internal sealed partial class AgentChatViewModel
         }
         if (image is null && !ct.IsCancellationRequested)
         {
-            PostAimNotice(PictureUnavailableNotice, aim);
+            PostNotice(PictureUnavailableNotice);
             Refresh();
         }
         return image;

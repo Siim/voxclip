@@ -97,8 +97,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private AgentChatSession? session;
     private Project? presentedProject;
     private AgentRequest? lastRequest;
-    /// <summary>The one passing line: an error, a refusal, a fallback or a picture notice. A new line replaces it; a successful
-    /// decision or a new send removes it, and the quote stays (#114 C3, XT1).</summary>
+    /// <summary>The one passing line: an error, a refusal, a fallback, a reset of the composer's aim or a notice about a request
+    /// that went out. A new line replaces it; a successful decision or a new send removes it, and the quote stays (#114 C3,
+    /// XT1, H1).</summary>
     private AgentChatNotice? localNotice;
     /// <summary>What wasn't sent, one entry per request in the order it was accepted, keyed by the session that accepted it and
     /// its acceptance number, never by its words. It stays across sessions until the creator dismisses it (#114 X1, R14,
@@ -106,9 +107,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private readonly List<(int Session, int Order, string Text)> unsent = [];
     /// <summary>Numbers each session the chat attaches, so a new session's acceptance numbers never meet an older one's.</summary>
     private int sessionSerial;
-    /// <summary>The aim a missing-words, mark-cut or picture line was posted for; null for any other line. That line shows
-    /// only while it is the composer's effective aim, so nothing clears it when the aim moves on (#114 D3, F3, YM1).</summary>
-    private AimKey? noticeAim;
+    /// <summary>The aim generation a reset of the composer's aim was posted at; null for any other line. A reset shows only
+    /// while the generation is still this one, so it never comes back once the aim moves on (#114 D3, ZM1).</summary>
+    private int? noticeGeneration;
+    /// <summary>Goes up each time the composer's effective aim changes: another aim, scope or project (#114 ZM1, H2).</summary>
+    private int aimGeneration;
+    /// <summary>The effective aim the generation was last moved on for.</summary>
+    private AimKey? notedAim;
     /// <summary>The line the aim check of the send being made posted: that send keeps it, so the creator sees why its target
     /// changed (#114 D3).</summary>
     private AgentChatNotice? sendNotice;
@@ -323,23 +328,26 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         var current = project();
         if (ReferenceEquals(current, presentedProject)) return;
+        NoteAim();
         ValidateAim();
         if (effectRedo is { } redo && !SameProjectIgnoringScope(current, redo.From)) effectRedo = null;
         session?.UpdateProject(current);
         Refresh();
     }
 
-    /// <summary>A queued message or steer went out without its mark because the marked frame was cut meanwhile (ADR-R48).</summary>
-    private void QueuedMarkCut()
+    /// <summary>A queued message or steer went out with <paramref name="fallback"/>, not its mark, because the marked frame
+    /// was cut meanwhile (ADR-R48). The line is about that message, not the composer's aim (#114 H1).</summary>
+    private void QueuedMarkCut(AgentAim fallback)
     {
-        PostAimNotice(MarkCutNotice);
+        PostNotice(QueuedMarkCutNotice(fallback));
         Refresh();
     }
 
-    /// <summary>More marked messages went out in one request than it carries pictures for (ADR-R48).</summary>
-    private void PicturesCapped()
+    /// <summary>More marked messages went out in one request than it carries pictures for; <paramref name="past"/> marks
+    /// went as positions only (ADR-R48, #114 H1).</summary>
+    private void PicturesCapped(int past)
     {
-        PostAimNotice(PicturesCappedNotice);
+        PostNotice(PicturesCappedNotice(past));
         Refresh();
     }
 
@@ -366,35 +374,45 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void PostNotice(string text, string? action = null)
     {
         localNotice = new(text, action);
-        noticeAim = null;
+        noticeGeneration = null;
     }
 
-    /// <summary>A passing line about the aim: a missing-words, mark-cut or picture notice. It is about <paramref name="about"/>,
-    /// or the effective aim now, and shows only while that is the effective aim (#114 D3, F3, YM1).</summary>
-    private void PostAimNotice(string text, AgentAim? about = null)
+    /// <summary>A reset of the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back
+    /// first, so the reset belongs to the aim as it is now, and it shows until that aim moves on (#114 ZM1, YW1).</summary>
+    private void PostReset(string text)
     {
+        NoteAim();
         localNotice = new(text);
-        var scope = project().Edits.ActiveClipId;
-        noticeAim = new(scope, about ?? Aim ?? AgentAim.Clip(scope));
+        noticeGeneration = aimGeneration;
     }
 
     /// <summary>Clears the passing line after a decision or at a new send; the quote stays (#114 C3, XT1, D3).</summary>
     private void ClearNotice()
     {
         localNotice = null;
-        noticeAim = null;
+        noticeGeneration = null;
     }
 
-    /// <summary>The composer's effective aim now: its scope and its aim.</summary>
-    private AimKey CurrentAimKey => new(project().Edits.ActiveClipId, CurrentAim);
-
-    /// <summary>What a line about the aim is about: the scope the composer resolves to (a clip, or null for Full Take) and the
-    /// aim. A mark is the same mark wherever its source frame is placed now, and words compare by their IDs.</summary>
-    private sealed record AimKey(string? Scope, AgentAim Aim)
+    /// <summary>Moves the aim generation on when the effective aim isn't the one last noted. Called wherever the aim, the
+    /// scope or the project can change; the same mark placed again is the same aim (#114 ZM1, YM1).</summary>
+    private void NoteAim()
     {
-        public bool Equals(AimKey? other) => other is not null && Scope == other.Scope && Same(Aim, other.Aim);
+        var key = CurrentAimKey;
+        if (key.Equals(notedAim)) return;
+        notedAim = key;
+        aimGeneration++;
+    }
 
-        public override int GetHashCode() => HashCode.Combine(Scope, Aim.Kind);
+    /// <summary>The composer's effective aim now: its project, its scope and its aim.</summary>
+    private AimKey CurrentAimKey => new(project().Id, project().Edits.ActiveClipId, CurrentAim);
+
+    /// <summary>The composer's effective aim: the project, the scope it resolves to (a clip, or null for Full Take) and the
+    /// aim. A mark is the same mark wherever its source frame is placed now, and words compare by their IDs (#114 YM1, H2).</summary>
+    private sealed record AimKey(string Project, string? Scope, AgentAim Aim)
+    {
+        public bool Equals(AimKey? other) => other is not null && Project == other.Project && Scope == other.Scope && Same(Aim, other.Aim);
+
+        public override int GetHashCode() => HashCode.Combine(Project, Scope, Aim.Kind);
 
         private static bool Same(AgentAim left, AgentAim right) => left.IsSameMark(right) ||
             (left with { WordIds = null } == right with { WordIds = null } && (left.WordIds ?? []).SequenceEqual(right.WordIds ?? []));
@@ -434,6 +452,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal void Refresh()
     {
+        NoteAim();
         if (WorkspaceEditor is { } editor) editor.AgentChatPublishReason = PublishReason("change this proposal");
         if (effectAdjustment is not null && AdjustingEffectCard is null) ClearEffectAdjustmentState();
         var current = project();
@@ -481,8 +500,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         };
         Quote = unsent.Count > 0 ? new(AgentChatSession.NotSentNotice(unsent.Select(entry => entry.Text))) : null;
         // A passing line never hides the session's action, such as Continue: both show, with that action (#114 C2).
-        // A line about the aim shows only while that aim is the composer's effective aim (#114 F3, YM1).
-        var shown = localNotice is { } posted && (noticeAim is not { } about || about.Equals(CurrentAimKey)) ? posted : null;
+        // A reset of the composer's aim shows only while that aim hasn't moved since (#114 F3, YM1, ZM1).
+        var shown = localNotice is { } posted && (noticeGeneration is not { } generation || generation == aimGeneration) ? posted : null;
         Notice = shown is { } line && sessionNotice is { Action: not null } acting
             ? acting with { Text = $"{line.Text}\n{acting.Text}" }
             : shown ?? sessionNotice;
