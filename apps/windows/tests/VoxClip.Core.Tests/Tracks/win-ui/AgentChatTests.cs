@@ -388,8 +388,8 @@ public sealed class AgentChatTests
     }
 
     /// <summary>#114 K5: Remove and Dismiss on a clip the chat still proposes are the chat's decisions, so they wait while a
-    /// turn can publish: refused with the reason during the next request's check and while it runs, the clip stays. Once the
-    /// turn ends they work, and retire the line from before them.</summary>
+    /// turn can publish: refused during the next request's check and while it runs, saying why (#114 NW2), and the clip
+    /// stays. Once the turn ends they work, and retire the line from before them.</summary>
     [Fact]
     public async Task RemovingAPendingChatClipWaitsForTheTurn()
     {
@@ -433,11 +433,17 @@ public sealed class AgentChatTests
         await chat.SendAsync("Make two clips", cancellation);
         var cards = Assert.Single(chat.Turns).ClipCards;
         var (first, second) = (cards[0].Id, cards[1].Id);
+        var said = new List<string>();
+        editor.Announcement += (_, text) => said.Add(text);
         void Refused()
         {
-            Assert.Equal("Stop the running turn to change this proposal.", editor.ChatDecisionReason(first));
+            const string reason = "Stop the running turn to change this proposal.";
+            Assert.Equal(reason, editor.ChatDecisionReason(first));
+            said.Clear();
             Assert.False(editor.Remove(first));
             Assert.False(editor.Dismiss(second));
+            Assert.False(editor.Keep(second));
+            Assert.Equal([reason, reason, reason], said);
             Assert.Contains(editor.Project.Edits.Clips, item => item.Id == first);
             Assert.Contains(editor.Project.Edits.Clips, item => item.Id == second);
         }

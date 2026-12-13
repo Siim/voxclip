@@ -80,7 +80,7 @@
                             <MenuFlyoutItem Text="Copy text" Tag="{x:Bind ClipId}" Click="CopyClipTextClicked"/>
                             <MenuFlyoutItem Text="Retry export" Tag="{x:Bind ClipId}" Click="RetryExportClicked" Visibility="{x:Bind ShowsRetry, Mode=OneWay}"/>
                             <MenuFlyoutSeparator/>
-                            <MenuFlyoutItem Text="Remove clip" KeyboardAcceleratorTextOverride="Delete" Tag="{x:Bind ClipId}" Click="RemoveClipClicked" IsEnabled="{x:Bind CanRemove, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RemoveReason, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="Remove clip" KeyboardAcceleratorTextOverride="Delete" Tag="{x:Bind ClipId}" Click="RemoveClipClicked" IsEnabled="{x:Bind CanRemove, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RemoveReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RemoveReason, Mode=OneWay}"/>
                         </MenuFlyout>
                     </ContentControl.ContextFlyout>
                     <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ClipStripTile}"/>
@@ -114,7 +114,7 @@
                             <MenuFlyoutItem Text="Export clip…" Tag="{x:Bind ClipId}" Click="ExportClipClicked" IsEnabled="{x:Bind CanExportClip, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingActionReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"/>
                             <MenuFlyoutSeparator/>
                             <MenuFlyoutItem Text="Keep clip" KeyboardAcceleratorTextOverride="Ctrl+Enter" Tag="{x:Bind ClipId}" Click="KeepClicked" IsEnabled="{x:Bind CanKeep, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind KeepReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind KeepReason, Mode=OneWay}"/>
-                            <MenuFlyoutItem Text="Dismiss" KeyboardAcceleratorTextOverride="Delete" Tag="{x:Bind ClipId}" Click="DismissClicked" IsEnabled="{x:Bind CanRemove, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RemoveReason, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="Dismiss" KeyboardAcceleratorTextOverride="Delete" Tag="{x:Bind ClipId}" Click="DismissClicked" IsEnabled="{x:Bind CanRemove, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RemoveReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RemoveReason, Mode=OneWay}"/>
                         </MenuFlyout>
                     </ContentControl.ContextFlyout>
                     <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ClipStripTile}"/>

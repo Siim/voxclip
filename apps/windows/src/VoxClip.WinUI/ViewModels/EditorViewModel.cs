@@ -719,7 +719,8 @@ public sealed partial class EditorViewModel : ObservableObject
     /// <summary>Keep a suggestion: it becomes the next numbered clip.</summary>
     public bool Keep(string id, bool fromChatCard = false)
     {
-        if (project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is not { } target || WorkspaceClipKeepReason(target) is not null) return false;
+        if (project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is not { } target || RefusesChatDecision(id, fromChatCard) ||
+            WorkspaceClipKeepReason(target) is not null) return false;
         if (AgentClipReference.KeepingPendingClip(project, id) is { } kept)
             return DecidingChatClip(id, fromChatCard, () => Announce(ReplaceChatProject(kept, "Keep clip"), () => $"Clip {Number(id)} kept."));
         return DecidingChatClip(id, fromChatCard, () =>
@@ -763,8 +764,16 @@ public sealed partial class EditorViewModel : ObservableObject
     private bool DecidingChatClip(string id, bool fromChatCard, Func<bool> decision)
     {
         if (!fromChatCard && !AgentClipReference.IsPendingChatClip(project, id)) return decision();
-        if (ChatDecisionReason(id, fromChatCard) is not null) return false;
+        if (RefusesChatDecision(id, fromChatCard)) return false;
         return Chat is { } chat ? chat.Decide(decision) : decision();
+    }
+    /// <summary>True when the chat's decision on this clip has to wait, and the editor says why, so a refused menu command or
+    /// key is never silent (#114 NW2).</summary>
+    private bool RefusesChatDecision(string id, bool fromChatCard)
+    {
+        if (ChatDecisionReason(id, fromChatCard) is not { } reason) return false;
+        Announcement?.Invoke(this, reason);
+        return true;
     }
     public bool Rename(string id, string? title) => ApplyBatch([new EditOperation.RenameClip(id, string.IsNullOrWhiteSpace(title) ? null : title.Trim())]);
     /// <summary>Why <see cref="Rename"/> can't take this title, or null: a title is at most 120 code points once trimmed
