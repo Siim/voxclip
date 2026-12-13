@@ -711,7 +711,7 @@ extension EditorModel {
         Button("Keep Clip") { editor.keep(clip.id) }.disabled(keepReason != nil).help(keepReason ?? "")
         if suggested {
             Button("Dismiss") { editor.dismiss(clip.id) }.disabled(!editor.capabilities.edit || editor.chatDecisionReason(clip.id) != nil)
-                    .help(editor.chatDecisionReason(clip.id) ?? "")
+                .help(editor.chatDecisionReason(clip.id) ?? "")
         } else {
             if editor.exportRowStatus(clip.id) == .failed {
                 Button("Retry export") { editor.retryExport(clip.id) }.disabled(!shell.canExportExplorerClip(clip.id))
