@@ -707,7 +707,7 @@ public sealed class LearningsSettingsTests
             var allowedY = new AgentChatBinding(ConnectorId.ClaudeCode, "model-y");
             chat.CurrentBinding = () => (allowedY, "Claude Code");
             chat.AttachSession(chat.NewSession(fixture.Project, FixtureLoader.SharedRoot, () => new AgentChatProvision.Bound(allowedY, keyed)));
-            await chat.Session!.AllowAsync(allowedY, Cancellation);
+            chat.Session!.Allow(allowedY);
             Assert.True(chat.KeyApproved(chat.RequestBinding("claude-code", "model-y")));
             Learning Current() => fixture.Model.Learnings.Single();
             LearningRowState Row() => fixture.Model.RowState(Current());

@@ -158,13 +158,20 @@ internal sealed partial class AgentChatViewModel
     internal AgentChatBinding? ReadyBinding(string wireId, string model) =>
         PricedBindingFor(wireId, model) is PricedBinding.Ready ready ? ready.Binding : null;
 
-    /// <summary>The inline Allow on a priced action's own row (#112): this thread allows that exact binding, and nothing else.</summary>
-    internal async Task AllowPricedAsync(string wireId, string model, CancellationToken ct = default)
+    /// <summary>The inline Allow on a priced action's own row (#112): this thread allows that exact binding, and nothing else.
+    /// When the banner held the thread for the same binding and the agent changed since, the hold ends as Not Now ends it and
+    /// the reason shows on the row.</summary>
+    internal Task AllowPricedAsync(string wireId, string model, CancellationToken ct = default)
     {
-        if (PricedBindingFor(wireId, model) is not PricedBinding.NeedsApproval needed || session is not { } active) return;
-        await active.AllowAsync(needed.Binding, ct);
+        if (PricedBindingFor(wireId, model) is not PricedBinding.NeedsApproval needed || session is not { } active) return Task.CompletedTask;
+        AllowRefusal = active.Allow(needed.Binding) is { } refusal ? (needed.Binding.Key, refusal) : null;
         Refresh();
+        return Task.CompletedTask;
     }
+
+    /// <summary>The reason a row's Allow ended the banner's hold instead of releasing it (#112), for the row with that
+    /// binding.</summary>
+    internal (string Key, string Reason)? AllowRefusal { get; private set; }
 
     /// <summary>The per-reply estimate a binding on <paramref name="model"/> carries.</summary>
     internal static (decimal Minimum, decimal Maximum)? Estimate(string model) => model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
