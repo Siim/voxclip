@@ -32,7 +32,6 @@ import VoxClipTestSupport
 
     private struct Expected: Decodable {
         let running: [String]
-        let paused: [String]
         let queued: [ExpectedQueued]
     }
 
@@ -68,10 +67,6 @@ import VoxClipTestSupport
                         if let wanted = action.removed {
                             #expect(result.removed == wanted, "\(testCase.name) (\(stepLabel)): remove \(action.id)")
                         }
-                    case "pause":
-                        scheduler.pause(id: action.id)
-                    case "resume":
-                        _ = scheduler.resume(id: action.id)
                     case "requeue":
                         scheduler.requeueFront(id: action.id)
                     case "close":
@@ -81,7 +76,6 @@ import VoxClipTestSupport
                     }
                 }
                 #expect(scheduler.running.map(\.id) == expected.running, "\(testCase.name) (\(stepLabel)) running")
-                #expect(scheduler.paused.map(\.id) == expected.paused, "\(testCase.name) (\(stepLabel)) paused")
                 let queued = scheduler.queuedItems()
                 #expect(queued.map(\.entry.id) == expected.queued.map(\.id), "\(testCase.name) (\(stepLabel)) queued ids")
                 for (actual, wanted) in zip(queued, expected.queued) {

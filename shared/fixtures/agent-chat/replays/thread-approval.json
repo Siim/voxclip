@@ -86,18 +86,16 @@
       ]
     },
     {
-      "name": "Allow resumes only turns stopped for approval: a turn the creator stopped stays stopped",
+      "name": "Allow resumes only turns stopped for approval; a question ended its turn, so Allow never touches it",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Ask about clip three", "clip": "clip3" },
-        { "op": "expect", "questions": ["Should I trim?"], "calls": 1 },
-        { "op": "stop", "text": "Ask about clip three" },
-        { "op": "expect", "questions": [], "rows": { "Ask about clip three": "stopped" } },
+        { "op": "expect", "questions": ["Should I trim?"], "calls": 1, "rows": { "Ask about clip three": "kept" } },
         { "op": "send", "text": "Plan clip two", "clip": "clip2" },
         { "op": "expect", "banner": true, "waiting": true, "calls": 2, "rows": { "Plan clip two": "stopped" } },
         { "op": "allow" },
-        { "op": "expect", "banner": false, "waiting": false, "questions": [], "calls": 3, "sent": ["Ask about clip three", "Plan clip two", "Plan clip two"],
-          "rows": { "Ask about clip three": "stopped", "Plan clip two": "kept" } }
+        { "op": "expect", "banner": false, "waiting": false, "questions": ["Should I trim?"], "calls": 3, "sent": ["Ask about clip three", "Plan clip two", "Plan clip two"],
+          "rows": { "Ask about clip three": "kept", "Plan clip two": "kept" } }
       ]
     },
     {
@@ -110,47 +108,47 @@
       ]
     },
     {
-      "name": "an answer typed while the thread needs approval comes back to the composer and nothing is sent",
+      "name": "an answer typed while the thread needs approval waits as an ordinary queued row and goes out after Allow",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Ask about clip three", "clip": "clip3" },
         { "op": "expect", "questions": ["Should I trim?"], "calls": 1 },
         { "op": "billing", "value": "key" },
         { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
-        { "op": "answer", "text": "Yes, trim the pause" },
-        { "op": "expect", "banner": true, "questions": ["Should I trim?"], "handedBack": { "text": "Yes, trim the pause", "reason": "answerAfterApproval" }, "calls": 1,
-          "queue": ["Tighten clip one"], "rows": { "Ask about clip three": "running", "Tighten clip one": "queued" } },
+        { "op": "send", "text": "Yes, trim the pause", "clip": "clip3" },
+        { "op": "expect", "banner": true, "questions": ["Should I trim?"], "calls": 1, "queue": ["Tighten clip one", "Yes, trim the pause"],
+          "rows": { "Ask about clip three": "kept", "Tighten clip one": "queued", "Yes, trim the pause": "queued" } },
         { "op": "allow" },
-        { "op": "expect", "banner": false, "questions": ["Should I trim?"], "queue": [], "calls": 2, "rows": { "Tighten clip one": "kept" } },
-        { "op": "answer", "text": "Yes, trim the pause" },
-        { "op": "expect", "questions": [], "calls": 3, "rows": { "Ask about clip three": "kept" } }
+        { "op": "expect", "banner": false, "questions": [], "queue": [], "calls": 3,
+          "rows": { "Tighten clip one": "kept", "Yes, trim the pause": "kept" } }
       ]
     },
     {
-      "name": "an answer whose own check finds metered billing goes back to its question and the answer comes back, and isn't saved across reopen",
+      "name": "an answer whose own check finds metered billing waits as an ordinary queued row; after reopen it is a saved queued row that no longer carries its question",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Ask about clip three", "clip": "clip3" },
         { "op": "billing", "value": "key" },
-        { "op": "answer", "text": "Yes, trim the pause" },
-        { "op": "expect", "banner": true, "waiting": true, "questions": ["Should I trim?"], "handedBack": { "text": "Yes, trim the pause", "reason": "answerAfterApproval" }, "queue": [], "calls": 1,
-          "rows": { "Ask about clip three": "running" } },
+        { "op": "send", "text": "Yes, trim the pause", "clip": "clip3" },
+        { "op": "expect", "banner": true, "waiting": true, "questions": ["Should I trim?"], "queue": ["Yes, trim the pause"], "calls": 1,
+          "rows": { "Ask about clip three": "kept", "Yes, trim the pause": "queued" } },
         { "op": "reopen" },
-        { "op": "expect", "banner": false, "waiting": false, "questions": [], "queue": [], "calls": 1, "rows": { "Ask about clip three": "stopped" } }
+        { "op": "expect", "banner": false, "questions": [], "queue": ["Yes, trim the pause"], "calls": 1,
+          "rows": { "Ask about clip three": "kept", "Yes, trim the pause": "queued" } }
       ]
     },
     {
-      "name": "an answer whose check fails goes back to its open question and the answer comes back",
+      "name": "an answer whose check fails comes back in the quote, its question stays open, and the next answer answers it",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Ask about clip three", "clip": "clip3" },
         { "op": "available", "value": false },
-        { "op": "answer", "text": "Yes, trim the pause" },
+        { "op": "send", "text": "Yes, trim the pause", "clip": "clip3" },
         { "op": "expect", "banner": false, "queue": [], "questions": ["Should I trim?"], "handedBack": { "text": "Yes, trim the pause", "reason": "checkFailed" }, "calls": 1,
-          "rows": { "Ask about clip three": "running" } },
+          "rows": { "Ask about clip three": "kept" } },
         { "op": "available", "value": true },
-        { "op": "answer", "text": "Yes, trim the pause" },
-        { "op": "expect", "questions": [], "calls": 2, "rows": { "Ask about clip three": "kept" } }
+        { "op": "send", "text": "Yes, trim the pause", "clip": "clip3" },
+        { "op": "expect", "questions": [], "calls": 2, "rows": { "Ask about clip three": "kept", "Yes, trim the pause": "kept" } }
       ]
     }
   ]

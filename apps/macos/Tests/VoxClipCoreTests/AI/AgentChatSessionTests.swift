@@ -172,7 +172,9 @@ import VoxClipTestSupport
         #expect(changeBlock?.contains("\"before\":") == true && changeBlock?.contains("\"after\":\"orbit\"") == true)
     }
 
-    @Test(.timeLimit(.minutes(1))) func anAnswerStoppedWhileItsMarkIsCapturedComesBackAsTheAnswer() async throws {
+    /// Rewritten in r16 (#114 reconcile): an answer is an ordinary request, so one Stop catches after admission comes back
+    /// once in the quote like any request, with no answer identity.
+    @Test(.timeLimit(.minutes(1))) func anAnswerStoppedWhileItsMarkIsCapturedComesBackOnceLikeAnyRequest() async throws {
         struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let asking: JSONValue = .object([
@@ -192,11 +194,10 @@ import VoxClipTestSupport
         }
         await session.send(.init(text: "Tighten the open clip"))
         let question = try #require(session.openQuestions.first, "status \(session.status)")
-        let asker = try #require(session.project.agentThread?.turns.first { $0.id == question.turnID })
 
         // Stop lands after the answer was admitted, while its restored mark is captured, before anything went out (#112): it
-        // comes back once, as the answer to its question, never as a steer.
-        let answering = Task { await session.answer(turnID: question.turnID, answer: .init(text: "Crisp", aim: replay.request.aim)) }
+        // comes back once, as the request it is, never as a steer.
+        let answering = Task { await session.send(.init(text: "Crisp", aim: replay.request.aim), answering: question.turn) }
         try #require(await TestDeadline.until { capturing.withLock { $0 } })
         session.stop()
         release.yield()
@@ -206,8 +207,9 @@ import VoxClipTestSupport
         let refused = session.takeRefusedRequests()
         #expect(refused.count == 1)
         let entry = try #require(refused.first)
-        #expect(entry.key == question.answerKey && entry.questionTurnID == question.turnID && entry.question == "Pick a tone")
-        #expect(entry.request.text == "Crisp" && entry.request.aim == asker.request.aim)
+        #expect(entry.reason == AgentChatSession.stoppedBeforeSentReason)
+        // r16: an answer is an ordinary request, so it keeps its own aim, not the asking turn's.
+        #expect(entry.request.text == "Crisp" && entry.request.aim == replay.request.aim)
         #expect(await connector.requests.count == 1)
     }
 
@@ -333,8 +335,6 @@ import VoxClipTestSupport
         ])
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector)
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let (framing, frameStarted) = AsyncStream<Void>.makeStream()
         let (framed, finishFrame) = AsyncStream<Void>.makeStream()
         let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
@@ -353,12 +353,13 @@ import VoxClipTestSupport
         await sending.value
         #expect(session.status == .stopped)
         #expect(await connector.requests.count == 1)
+        let notices = quoted(session)
         #expect(notices == [AgentChatSession.notSentNotice([replay.request.text])])
     }
 
     /// #114 Z7: a marked steer that arrived during the last step becomes its own follow-up turn. It counts as sent only when
-    /// that turn's request goes out: stopped while its picture is prepared, it is dropped and quoted once, leaves no turn
-    /// behind, and never reaches a later request as the creator's message.
+    /// that turn's request goes out: stopped while its picture is prepared, it is quoted once and never reaches a later
+    /// request as the creator's message. r16 (#112 R4): it was admitted, so its row stays, stopped.
     @Test func aPromotedMarkedSteerStoppedWhileItsPictureIsPreparedIsQuotedAndNeverSent() async throws {
         struct Replay: Decodable { let request: AgentTurn.Request }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
@@ -376,8 +377,6 @@ import VoxClipTestSupport
         ])
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector, budget: 1)
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let (framing, frameStarted) = AsyncStream<Void>.makeStream()
         let (framed, finishFrame) = AsyncStream<Void>.makeStream()
         let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
@@ -396,48 +395,39 @@ import VoxClipTestSupport
         await sending.value
         #expect(session.status == .stopped)
         #expect(await connector.requests.count == 1)
+        let notices = quoted(session)
         #expect(notices == [AgentChatSession.notSentNotice([replay.request.text])])
-        #expect(session.project.agentThread?.turns.contains { $0.request.text == replay.request.text } == false)
+        #expect(session.project.agentThread?.turns.first { $0.request.text == replay.request.text }?.state == .stopped)
 
         await session.send(.init(text: "Tighten the ending."))
         let requests = await connector.requests
         #expect(requests.count == 2)
-        #expect(requests.last?.instruction.contains(replay.request.text) == false)
+        #expect(try messageData(try #require(requests.last?.instruction))["text"] as? String == "Tighten the ending.")
         #expect(notices.count == 1)
     }
 
-    /// #114 J1, OM2, OW3: a promoted steer's turn is saved before its request goes out. When that save is refused (here the
+    /// #114 J1, OM2, OW3, r16 (map): leftover steers become saved queued rows (#112). When that save is refused (here the
     /// steer is too large for the thread), nothing went: one connector call, no line saying its cut mark went with its clip,
-    /// and the promoted steer and the one accepted during its check are quoted together, once, in order. Nothing waits and
-    /// the session is free.
-    @Test func aPromotedSteerWhoseTurnCannotBeSavedIsQuotedAndNeverSaidToGo() async throws {
+    /// and the steer is quoted once with the full-chat reason. Nothing waits and the session is free.
+    @Test(.timeLimit(.minutes(1))) func aSteerWhoseRowCannotBeSavedIsQuotedAndNeverSaidToGo() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
-        let (checking, check) = AsyncStream<Void>.makeStream()
-        let (checkedIn, checkIn) = AsyncStream<Void>.makeStream()
-        // The promoted steer's own check waits, so another steer arrives during it.
-        let held = HeldCheck(2, entered: check, released: checkedIn)
         let doneStep = reply("Tidied the clip.")
-        let laterStep = reply("Blurred the clip.")
         let connector = ScriptedConnector(script: [
             { _, model in
                 started.yield(())
                 for await _ in released { break }
                 return .init(object: doneStep, model: model, stop: .complete)
-            },
-            { _, model in .init(object: laterStep, model: model, stop: .complete) },
-            { _, model in .init(object: laterStep, model: model, stop: .complete) }
-        ], availability: { await held.status() })
+            }
+        ])
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector, budget: 1)
         session.markedFrame = { _ in Issue.record("A cut mark should not read a frame"); return nil }
         var cuts: [AgentAim] = []
         session.onMarkCut = { cuts.append($0) }
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         var steer = replay.request
         steer.text += String(repeating: "a", count: 2 * 1024 * 1024)
         let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.cut.clipId))) }
@@ -448,62 +438,17 @@ import VoxClipTestSupport
         project.edits.clips[index].startWordId = replay.cut.startWordId
         session.updateProject(project)
         release.yield(())
-        for await _ in checking { break }
-        await session.steer(.init(text: "Make it shorter."))
-        checkIn.yield(())
         await sending.value
+        await session.waitUntilIdle()
         #expect(await connector.requests.count == 1)
         #expect(cuts.isEmpty)
-        #expect(notices == [AgentChatSession.notSentNotice([steer.text, "Make it shorter."])])
-        #expect(!session.hasWaitingRequests)
-        guard case .failed = session.status else { Issue.record("Chat ended at \(session.status)"); return }
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == [steer.text])
+        #expect(refused.map(\.reason) == [AgentChatSession.chatFullReason])
+        #expect(session.queuedRequests.isEmpty && !session.isBusy)
         #expect(session.project.agentThread?.turns.contains { $0.request.text == steer.text } == false)
     }
 
-    /// #114 R11: a promoted steer's turn reaches the project only when its request goes out, so no save or undo snapshot
-    /// taken while its picture is prepared holds the unsent steer.
-    @Test func aPromotedSteerStaysOutOfTheProjectUntilItGoesOut() async throws {
-        struct Replay: Decodable { let request: AgentTurn.Request }
-        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
-        let (entered, started) = AsyncStream<Void>.makeStream()
-        let (released, release) = AsyncStream<Void>.makeStream()
-        let doneStep = reply("Tidied the clip.")
-        let laterStep = reply("Blurred the marked screen.")
-        let connector = ScriptedConnector(script: [
-            { _, model in
-                started.yield(())
-                for await _ in released { break }
-                return .init(object: doneStep, model: model, stop: .complete)
-            },
-            { _, model in .init(object: laterStep, model: model, stop: .complete) }
-        ])
-        await connector.setImageSupport(true)
-        let session = try syntheticSession(connector, budget: 1)
-        var published: [Project] = []
-        session.onChange = { published.append(session.project) }
-        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
-        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
-        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
-        session.markedFrame = { _ in
-            frameStarted.yield(())
-            for await _ in framed { break }
-            return image
-        }
-        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.request.aim?.clipId))) }
-        for await _ in entered { break }
-        await session.steer(replay.request)
-        release.yield(())
-        for await _ in framing { break }
-        let holdsSteer = { (project: Project) in project.agentThread?.turns.contains { $0.request.text == replay.request.text } == true }
-        #expect(!holdsSteer(session.project))
-        #expect(!published.contains(where: holdsSteer))
-
-        finishFrame.yield(())
-        finishFrame.finish()
-        await sending.value
-        #expect(await connector.requests.count == 2)
-        #expect(session.project.agentThread?.turns.last?.request.text == replay.request.text)
-    }
 
     @Test func markOnASpedUpClipNamesOneFrameAndItsEditedTime() throws {
         struct Vector: Decodable {
@@ -854,26 +799,23 @@ import VoxClipTestSupport
         struct Replay: Decodable { let request: AgentTurn.Request }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let mark = try #require(replay.request.aim)
-        let (checking, check) = AsyncStream<Void>.makeStream()
-        let (checkedIn, checkIn) = AsyncStream<Void>.makeStream()
         let doneStep = reply("Blurred it.")
-        let connector = ScriptedConnector(script: [{ _, model in .init(object: doneStep, model: model, stop: .complete) }], availability: {
-            check.yield(())
-            for await _ in checkedIn { break }
-            return .ready
-        })
+        let connector = ScriptedConnector(script: [{ _, model in .init(object: doneStep, model: model, stop: .complete) }])
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector)
         session.markedFrame = { _ in nil }
         var missing: [AgentAim] = []
         session.onPictureUnavailable = { missing.append($0) }
         let other = try #require(session.project.edits.clips.first { $0.id != mark.clipId }?.id)
-        let sending = Task { await session.send(replay.request) }
-        for await _ in checking { break }
-        await session.steer(.init(text: "Make it brighter.", aim: .clip(other)))
-        checkIn.yield(())
-        checkIn.finish()
-        await sending.value
+        // r16 (#112): a steer joins a run the session already owns; one sent while the request is still checked is a request
+        // of its own. So the steer comes in the run's first notification, before its first request goes out.
+        var steering: Task<String?, Never>?
+        session.onChange = {
+            guard steering == nil, !session.runningTurns.isEmpty else { return }
+            steering = Task.immediate { @MainActor in await session.steer(.init(text: "Make it brighter.", aim: .clip(other))) }
+        }
+        await session.send(replay.request)
+        _ = await steering?.value
         let requests = await connector.requests
         #expect(requests.count == 1, "Chat stopped at \(session.status)")
         let instruction = try #require(requests.first?.instruction)
@@ -1005,8 +947,6 @@ import VoxClipTestSupport
         ])
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector)
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         var told: [String] = []
         session.onMarkCut = { _ in told.append("cut") }
         session.onPictureUnavailable = { _ in told.append("unavailable") }
@@ -1037,6 +977,7 @@ import VoxClipTestSupport
         #expect(session.status == .stopped)
         #expect(await connector.requests.count == 1)
         #expect(told.isEmpty)
+        let notices = quoted(session)
         #expect(notices == [AgentChatSession.notSentNotice([replay.request.text, "Blur that."])])
     }
 
@@ -1160,7 +1101,7 @@ import VoxClipTestSupport
         probe.session = session
         session.markedFrame = { _ in Issue.record("A cut mark should not read a frame"); return nil }
         var cuts = 0
-        session.onMarkCut = { cuts += 1 }
+        session.onMarkCut = { _ in cuts += 1 }
         let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.cut.clipId))) }
         for await _ in entered { break }
         await session.send(replay.request)
@@ -1220,7 +1161,9 @@ import VoxClipTestSupport
         #expect(cuts == [.clip(replay.cut.clipId)])
     }
 
-    @Test func markCutWhileTheRequestIsBuiltIsCheckedAgainBeforeItGoesOut() async throws {
+    /// r16 (decision 3): the marks are checked again after their pictures are taken and the request is built at once, with
+    /// no rebuild after (#112's stale build is gone). A mark cut while its own picture is taken goes out as its clip.
+    @Test func aMarkCutWhileItsPictureIsTakenGoesOutAsItsClip() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
@@ -1231,13 +1174,13 @@ import VoxClipTestSupport
         let index = try #require(trimmed.edits.clips.firstIndex { $0.id == replay.cut.clipId })
         trimmed.edits.clips[index].startWordId = replay.cut.startWordId
         let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
-        // The frame decodes and passes its check; the creator trims it out while the request digest is being built.
+        // The frame decodes; the creator trims it out before the marks are checked again.
         session.markedFrame = { [weak session] _ in
-            Task { @MainActor in session?.updateProject(trimmed) }
+            session?.updateProject(trimmed)
             return image
         }
         var cuts = 0
-        session.onMarkCut = { cuts += 1 }
+        session.onMarkCut = { _ in cuts += 1 }
 
         await session.send(replay.request)
         let requests = await connector.requests
@@ -1246,69 +1189,6 @@ import VoxClipTestSupport
         #expect(requests.first?.instruction.contains("\"kind\":\"mark\"") == false)
         #expect(requests.first?.instruction.contains("\"sourceSeconds\"") == false)
         #expect(cuts == 1)
-    }
-
-    /// Replays the shared stale-build vector (#112, Q6): one rule decides whether a build goes out, rebuilds or is refused.
-    @Test func everySharedStaleBuildCaseDecides() throws {
-        struct Attempt: Decodable { let number: Int; let before: UInt64; let built: UInt64; let dispatched: UInt64? }
-        struct Case: Decodable { let name: String; let attempts: [Attempt]; let expect: String }
-        struct Vector: Decodable { let maxBuilds: Int; let cases: [Case] }
-        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/agent-chat/stale-build.json")
-        #expect(vector.maxBuilds == AgentStaleBuild.maxBuilds)
-        #expect(vector.cases.count >= 6)
-        for testCase in vector.cases {
-            let attempts = testCase.attempts.map {
-                AgentStaleBuild.Attempt(number: $0.number, before: $0.before, built: $0.built, dispatched: $0.dispatched)
-            }
-            #expect(AgentStaleBuild.decide(attempts).rawValue == testCase.expect, "\(testCase.name)")
-        }
-    }
-
-    @Test func aBuildTheProjectKeepsChangingUnderNeverGoesOutStale() async throws {
-        struct Cut: Decodable { let clipId: String; let startWordId: String }
-        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
-        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
-        let connector = ScriptedConnector(replies: [reply("Which part should I blur?")])
-        await connector.setImageSupport(true)
-        let session = try syntheticSession(connector)
-        let index = try #require(session.project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
-        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
-        // Once the turn is admitted, the marked frame is cut before any build; then other saves keep landing for as long as
-        // the turn runs, each on the current project, so the admission row stays. How many land in a build is up to the
-        // scheduler; the assertions below hold whatever it is.
-        var churn: Task<Void, Never>?
-        session.markedFrame = { [weak session] _ in
-            guard let session else { return image }
-            var cut = session.project
-            cut.edits.clips[index].startWordId = replay.cut.startWordId
-            session.updateProject(cut)
-            churn = Task { @MainActor [weak session] in
-                var flip = false
-                for _ in 0..<5_000 {
-                    guard let session, session.isRunning else { return }
-                    var next = session.project
-                    next.edits.clips[index].title = flip ? "Churn A" : "Churn B"
-                    session.updateProject(next)
-                    flip.toggle()
-                    await Task.yield()
-                }
-            }
-            return image
-        }
-
-        await session.send(replay.request)
-        await churn?.value
-        // The outcome is one send from a build the project held still through, or the Q6 refusal with nothing sent.
-        let sent = await connector.requests
-        #expect(sent.count <= 1)
-        if let request = sent.first {
-            // Built after the frame was cut, never from the stale project: no marked picture goes.
-            #expect(request.images.isEmpty)
-            #expect(session.status != .failed(AgentChatSession.markCutReason))
-        } else {
-            #expect(session.status == .failed(AgentChatSession.markCutReason))
-        }
-        #expect(session.project.agentThread?.turns.contains { $0.request.text == replay.request.text } == true)
     }
 
     @Test func markWhoseFrameWasCutIsDroppedAndNoImageGoesOut() async throws {
@@ -1663,11 +1543,8 @@ import VoxClipTestSupport
         await session.send(.init(text: replay.firstMessage))
         guard case .question = session.status else { Issue.record("Expected a question"); return }
         await session.send(.init(text: replay.skillMessage, skill: skill))
-        #expect(session.openQuestions.count == 1)
-        #expect(session.queuedRequests.map(\.request.text) == [replay.skillMessage])
-        let question = try #require(session.openQuestions.first)
-        session.stop(turnID: question.turnID)
-        await session.waitUntilIdle()
+        // r16: the skill starts at once and closes the question (#114; #99 S2 retired).
+        #expect(session.openQuestions.isEmpty && session.queuedRequests.isEmpty)
 
         let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         let turns = try #require(saved.agentThread?.turns)
@@ -2572,4 +2449,10 @@ private actor HeldCheck {
         }
         return .ready
     }
+}
+
+/// What the session quoted back since the last look, as #114's notice for one batch (#112 quote, r16 reconcile).
+@MainActor private func quoted(_ session: AgentChatSession) -> [String] {
+    let refused = session.takeRefusedRequests()
+    return refused.isEmpty ? [] : [AgentChatSession.notSentNotice(refused.map(\.request.text))]
 }

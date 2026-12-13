@@ -361,10 +361,12 @@ public sealed class AgentTurnsTests
         var removed = AgentTurns.RemoveUnstarted(project, "t1");
         Assert.Equal(["t2"], removed.AgentThread!.Turns.Select(turn => turn.Id));
         Assert.Same(removed, AgentTurns.RemoveUnstarted(removed, "t2"));
+    }
+
     /// <summary>#114 round 7 with #112's parallel turns: a restored snapshot or a loaded file never brings back a live turn. A
     /// running turn is stopped unless a session still runs it, and every turn it runs stays running.</summary>
     [Fact]
-    public void ARestoredSnapshotKeepsOnlyTheLiveTurnRunning()
+    public void ARestoredSnapshotKeepsOnlyTheLiveTurnsRunning()
     {
         var project = Record("t3", [], Record("t2", [], Record("t1", [], Basis())));
         var thread = project.AgentThread!;

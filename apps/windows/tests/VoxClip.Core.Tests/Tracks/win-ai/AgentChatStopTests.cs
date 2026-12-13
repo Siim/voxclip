@@ -68,21 +68,25 @@ public sealed class AgentChatStopTests
         Assert.Equal(["Then trim clip one"], session.QueuedRequests.Select(item => item.Request.Text));
     }
 
+    /// <summary>r16 (decision 1): a question ends its turn (#114), so nothing is busy while it is open and Stop has nothing
+    /// to end: the turn stays as it ended and the question stays open.</summary>
     [Fact]
-    public async Task OneStopEndsAnOpenQuestionToo()
+    public async Task AQuestionEndsItsTurnSoStopLeavesItOpen()
     {
         var a = new ScriptedConnector([Asking()]);
         var (project, clip1) = Clips();
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
         await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Single(session.OpenQuestions);
-        Assert.True(session.IsBusy);
-
-        session.Stop();
-        Assert.Empty(session.OpenQuestions);
         Assert.False(session.IsBusy);
         Assert.Null(session.Binding);
-        Assert.Equal(AgentTurnState.Stopped, session.Project.AgentThread!.Turns[0].State);
+        var ended = session.Project.AgentThread!.Turns[0];
+
+        session.Stop();
+        Assert.Single(session.OpenQuestions);
+        Assert.False(session.IsBusy);
+        Assert.Null(session.Binding);
+        Assert.Equal(ended, session.Project.AgentThread!.Turns[0]);
     }
 
     [Fact]
@@ -406,7 +410,7 @@ public sealed class AgentChatStopTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AStopInTheLastGapBeforeAnAnswerStartsEndsTheQuestionAndHandsTheAnswerBack(bool checkPasses)
+    public async Task AStopInTheLastGapBeforeAnAnswerStartsKeepsItOnceAndTheQuestionOpen(bool checkPasses)
     {
         var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -427,7 +431,7 @@ public sealed class AgentChatStopTests
         var question = Assert.Single(session.OpenQuestions);
         var commitGate = typeof(AgentChatSession).GetField("commitGate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(session)!;
         using var release = new ManualResetEventSlim(false);
-        var answering = session.AnswerAsync(question.TurnId, Ask("Crisp", clip1), Cancellation);
+        var answering = session.SendAsync(Ask("Crisp", clip1), Cancellation, answering: question.Turn);
         await probing.Task.WaitAsync(Bound, Cancellation);
         var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var holder = Task.Factory.StartNew(() =>
@@ -453,15 +457,22 @@ public sealed class AgentChatStopTests
         Assert.True(await holder.WaitAsync(Bound, Cancellation), "The commit gate holder timed out before Stop landed.");
         await answering.WaitAsync(Bound, Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
-        Assert.Empty(session.OpenQuestions);
         Assert.False(session.IsBusy);
-        Assert.Contains(session.TakeRefusedRequests(), item => item.Request.Text == "Crisp" && item.Reason == AgentChatSession.StoppedBeforeSentReason);
+        // r16 (decision 1): a stopped answer is held behind Run on with its question, and one whose check failed comes back
+        // in the quote. Either way it is kept exactly once, and the question stays open.
+        var waiting = session.QueuedRequests.Count(item => item.Request.Text == "Crisp");
+        var quoted = session.TakeRefusedRequests().Count(item => item.Request.Text == "Crisp");
+        Assert.Equal(1, waiting + quoted);
+        if (checkPasses) Assert.True(session.IsAnswerWaiting(question.Turn));
+        Assert.Equal(question.Turn, Assert.Single(session.OpenQuestions).Turn);
         Assert.NotEqual(AgentTurnState.Running, session.Project.AgentThread!.Turns.Single(turn => turn.Id == question.TurnId).State);
         Assert.Single(a.Requests);
     }
 
+    /// <summary>r16 (decision 1): a question ends its turn (#114) and is recorded before that save, so a Stop from the save's
+    /// notification finds nothing running: the chat is idle and the question stays open.</summary>
     [Fact]
-    public async Task AStopWhileAQuestionIsBeingSavedEndsItAndLeavesTheChatIdle()
+    public async Task AStopFromTheSaveThatEndsAQuestionsTurnLeavesItOpen()
     {
         var replied = 0;
         var stops = 0;
@@ -472,17 +483,17 @@ public sealed class AgentChatStopTests
         }]);
         var (project, clip1) = Clips();
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
-        // The composer's Stop lands from the save that records the question, before the run registers it (#112).
+        // The composer's Stop lands from the save that ends the turn with its question.
         session.OnChange = () =>
         {
-            if (Volatile.Read(ref replied) == 1 && session.Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } row &&
+            if (Volatile.Read(ref replied) == 1 && session.Project.AgentThread?.Turns.LastOrDefault() is { CompletedAt: not null } row &&
                 row.Summary.Contains("Which tone?", StringComparison.Ordinal) && Interlocked.Exchange(ref stops, 1) == 0)
                 session.Stop();
         };
         await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Equal(1, stops);
-        Assert.Empty(session.OpenQuestions);
+        Assert.Single(session.OpenQuestions);
         Assert.False(session.IsBusy);
         Assert.Null(session.Binding);
         Assert.NotEqual(AgentTurnState.Running, session.Project.AgentThread!.Turns[^1].State);

@@ -282,7 +282,9 @@ import VoxClipTestSupport
         #expect(await b.requests.count == 1)
     }
 
-    @Test func anAnswerInABusyPeriodGoesToTheAgentThatAsked() async throws {
+    /// r16: a question ends its turn (#114), so nothing stays busy or bound for it. The answer is an ordinary request: it
+    /// goes to the agent chosen now and carries the question.
+    @Test func anAnswerGoesToTheAgentChosenNowAndCarriesTheQuestion() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
             "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
@@ -293,17 +295,15 @@ import VoxClipTestSupport
         let (session, clips) = try session(choice)
         await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
         let question = try #require(session.openQuestions.first)
-        #expect(session.isBusy && session.binding?.model == "model-a")
+        #expect(!session.isBusy)
 
-        // The provider changes while the question is open: the answer still goes to the agent that asked.
         choice.current = bound(b, "model-b")
-        #expect(await session.answer(turnID: question.turnID, answer: .init(text: "Crisp", aim: .clip(clips.clip1))) == nil)
+        #expect(await session.send(.init(text: "Crisp", aim: .clip(clips.clip1)), answering: question.turn) == nil)
         await session.waitUntilIdle()
-        #expect(await a.requests.count == 2)
-        #expect(await b.requests.isEmpty)
-        // An answer to a question that closed is refused at once, and nothing is sent.
-        #expect(await session.answer(turnID: question.turnID, answer: .init(text: "Warm")) == AgentChatSession.questionClosedReason)
-        #expect(await a.requests.count == 2)
+        #expect(await a.requests.count == 1)
+        #expect(await b.requests.count == 1)
+        #expect(await b.requests.first?.instruction.contains("You asked: \u{201C}Pick a tone\u{201D}") == true)
+        #expect(session.openQuestions.isEmpty)
     }
 
     @Test func aResumeOnAnotherAgentRunsThereAndSaysSoOnItsRow() async throws {

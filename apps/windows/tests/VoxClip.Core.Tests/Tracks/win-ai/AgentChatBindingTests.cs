@@ -334,8 +334,10 @@ public sealed class AgentChatBindingTests
         Assert.Single(b.Requests);
     }
 
+    /// <summary>r16: a question ends its turn (#114), so nothing stays busy or bound for it. The answer is an ordinary
+    /// request: it goes to the agent chosen now and carries the question.</summary>
     [Fact]
-    public async Task AnAnswerInABusyPeriodGoesToTheAgentThatAsked()
+    public async Task AnAnswerGoesToTheAgentChosenNowAndCarriesTheQuestion()
     {
         var asking = new JsonObject
         {
@@ -348,18 +350,14 @@ public sealed class AgentChatBindingTests
         var (session, clip1, _) = Make(choice);
         await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
         var question = Assert.Single(session.OpenQuestions);
-        Assert.True(session.IsBusy);
-        Assert.Equal("model-a", session.Binding?.Model);
+        Assert.False(session.IsBusy);
 
-        // The provider changes while the question is open: the answer still goes to the agent that asked.
         choice.Current = Bound(b, "model-b");
-        Assert.Null(await session.AnswerAsync(question.TurnId, Ask("Crisp", clip1), Cancellation));
+        Assert.Null(await session.SendAsync(Ask("Crisp", clip1), Cancellation, answering: question.Turn));
         await session.WaitUntilIdleAsync(Cancellation);
-        Assert.Equal(2, a.Requests.Count);
-        Assert.Empty(b.Requests);
-        // An answer to a question that closed is refused at once, and nothing is sent.
-        Assert.Equal(AgentChatSession.QuestionClosedReason, await session.AnswerAsync(question.TurnId, Ask("Warm", clip1), Cancellation));
-        Assert.Equal(2, a.Requests.Count);
+        Assert.Single(a.Requests);
+        Assert.Contains("You asked: \u201CPick a tone\u201D My answer: Crisp", Assert.Single(b.Requests).Instruction, StringComparison.Ordinal);
+        Assert.Empty(session.OpenQuestions);
     }
 
     [Fact]

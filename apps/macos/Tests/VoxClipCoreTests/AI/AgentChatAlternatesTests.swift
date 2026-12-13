@@ -434,7 +434,7 @@ import VoxClipTestSupport
         let asked = try #require(session.project.agentThread?.turns.last)
         #expect(asked.state != .running)
         #expect(asked.completedAt != nil)
-        #expect(session.liveTurnID == nil)
+        #expect(session.liveTurnIDs(in: .running).isEmpty)
         #expect(session.openQuestion?.turn.id == asked.id)
         #expect(session.openQuestion?.question == question)
 
@@ -501,8 +501,8 @@ import VoxClipTestSupport
         }
     }
 
-    /// X1, round 8: an answer whose preflight fails never goes out and leaves nothing behind: the question's turn stays as
-    /// it ended and the question stays answerable, so the next answer goes out as a new request that carries it.
+    /// X1, round 8: an answer whose preflight fails never goes out and changes nothing (r16: it waits in the quote, #112):
+    /// the question's turn stays as it ended and the question stays answerable, so the next answer goes out as a new request that carries it.
     @Test func anAnswerWhosePreflightFailedLeavesTheQuestionOpen() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
@@ -513,8 +513,6 @@ import VoxClipTestSupport
         let connector = ScriptedConnector(script: replies.map { reply in { _, model in RawCompletion(object: reply, model: model, stop: .complete) } },
                                           availability: { await availability.status() })
         let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
         await session.send(.init(text: try #require(section[ai: "musicRequest"].aiString)))
         let turns = try #require(session.project.agentThread?.turns)
@@ -540,7 +538,10 @@ import VoxClipTestSupport
         #expect(requests.last?.instruction.contains(AgentChatSession.answerMessage(question: question.text, answer: next)) == true)
         #expect(session.project.agentThread?.turns.first { $0.id == revise.id } == revise)
         #expect(session.project.agentThread?.turns.first { $0.id == turns[1].id }?.changes.first == music)
-        #expect(notices.isEmpty)
+        // r16 (decision 2): the request whose check failed is in #112's quote, with its reason, to edit or dismiss.
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == [try #require(section[ai: "steerRequest"].aiString)])
+        #expect(refused.map(\.reason) == [AgentChatSession.checkFailedReason])
     }
 
     /// X1: a steer accepted while a turn runs is dropped and quoted once when the turn is stopped before it went out.
@@ -551,8 +552,6 @@ import VoxClipTestSupport
         let gated = gatedScript(section[ai: "initialReplies"].aiArray + section[ai: "nextReplies"].aiArray, gate: 0)
         let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
                                            connector: ScriptedConnector(script: gated.script), model: "fixture")
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let request = try #require(section[ai: "initialRequest"].aiString)
         let running = Task { await session.send(.init(text: request)) }
         for await _ in gated.entered { break }
@@ -561,6 +560,7 @@ import VoxClipTestSupport
         gated.release.yield(())
         await running.value
         #expect(session.status == .stopped)
+        let notices = quoted(session)
         #expect(notices == [try #require(section[ai: "expectedNotice"].aiString)])
 
         let next = try #require(section[ai: "nextRequest"].aiString)
@@ -585,8 +585,6 @@ import VoxClipTestSupport
         script += section[ai: "nextReplies"].aiArray.map { reply in { _, model in RawCompletion(object: reply, model: model, stop: .complete) } }
         let connector = ScriptedConnector(script: script)
         let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let request = try #require(section[ai: "initialRequest"].aiString)
         let running = Task { await session.send(.init(text: request)) }
         for await _ in entered { break }
@@ -596,6 +594,7 @@ import VoxClipTestSupport
         await running.value
         #expect(session.status == .stopped)
         #expect(await connector.requests.count == 1)
+        let notices = quoted(session)
         #expect(notices == [try #require(section[ai: "expectedNotice"].aiString)])
 
         let next = try #require(section[ai: "nextRequest"].aiString)
@@ -618,8 +617,6 @@ import VoxClipTestSupport
         let availability = Availability()
         let connector = ScriptedConnector(script: gated.script, availability: { await availability.status() })
         let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let request = try #require(section[ai: "initialRequest"].aiString)
         let running = Task { await session.send(.init(text: request)) }
         for await _ in gated.entered { break }
@@ -634,6 +631,7 @@ import VoxClipTestSupport
         await running.value
         #expect(session.status == .stopped)
         #expect(await connector.requests.count == 1)
+        let notices = quoted(session)
         #expect(notices == [try #require(section[ai: "expectedNotice"].aiString)])
     }
 
@@ -673,9 +671,14 @@ import VoxClipTestSupport
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)),
                                            shared: SharedResources.locate(), connector: connector, model: "fixture")
-        final class Notices { var said: [String] = [] }
-        let notices = Notices()
-        session.onUnsent = { notices.said.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
+        // What the session quoted back so far, pulled from #112's quote as it is read (r16).
+        @MainActor final class Notices {
+            let session: AgentChatSession
+            private var kept: [String] = []
+            init(_ session: AgentChatSession) { self.session = session }
+            var said: [String] { kept += quoted(session); return kept }
+        }
+        let notices = Notices(session)
         let request = try #require(section[ai: "initialRequest"].aiString)
         let running = Task { await session.send(.init(text: request)) }
         for await _ in gated.entered { break }
@@ -723,9 +726,14 @@ import VoxClipTestSupport
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
-        final class Notices { var said: [String] = [] }
-        let notices = Notices()
-        session.onUnsent = { notices.said.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
+        // What the session quoted back so far, pulled from #112's quote as it is read (r16).
+        @MainActor final class Notices {
+            let session: AgentChatSession
+            private var kept: [String] = []
+            init(_ session: AgentChatSession) { self.session = session }
+            var said: [String] { kept += quoted(session); return kept }
+        }
+        let notices = Notices(session)
         let request = try #require(section[ai: "request"].aiString)
         let running = Task { await session.send(.init(text: request)) }
         for await _ in gated.entered { break }
@@ -888,7 +896,8 @@ import VoxClipTestSupport
     }
 
     /// #114 round 8: declining the key approval sends nothing and changes nothing: the question's turn stays as it ended
-    /// and the question can still be answered.
+    /// and the question stays open. r16 (decision 5): Not Now drops nothing, so the answer waits for Run on with its
+    /// question (#112).
     @Test func decliningTheKeyApprovalLeavesTheQuestionOpen() async throws {
         let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
         let (session, connector, notices, _, _) = try await askedQuestion(section)
@@ -898,10 +907,12 @@ import VoxClipTestSupport
         guard case .approvalRequired(let approval) = session.status else { Issue.record("Expected approval, got \(session.status)"); return }
 
         await session.respond(to: approval, allow: false)
-        #expect(session.status == .idle)
+        #expect(session.neededApproval == nil)
         #expect(await connector.requests.count == 1)
-        #expect(session.project.agentThread?.turns.last == asked)
-        #expect(session.openQuestion != nil)
+        #expect(session.project.agentThread?.turns.first { $0.id == asked.id } == asked)
+        let card = try #require(session.openQuestion)
+        #expect(session.queuedRequests.map(\.request.text) == [try #require(section[ai: "answer"].aiString)])
+        #expect(session.isAnswerWaiting(for: card.turn) && session.needsResume)
         #expect(notices().isEmpty)
     }
 
@@ -918,14 +929,14 @@ import VoxClipTestSupport
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
                                            connector: connector, model: "fixture", stepBudget: 1)
         var quoted: [String] = []
-        session.onUnsent = { quoted += $0.map(\.request.text) }
         await session.send(.init(text: "Tighten the opening."))
         var approval: AgentChatApproval?
         if case .approvalRequired(let pending) = session.status { approval = pending }
         #expect((row.operation == .resume) == (approval == nil))
         var nested: Task<Void, Never>?
         session.onChange = {
-            if row.operation != .resume, session.status != .idle { return }
+            // r16: the first notification after the hold ends (#112's stopped turn keeps a Stopped status).
+            if row.operation != .resume, session.neededApproval != nil { return }
             session.onChange = nil
             nested = Task.immediate { @MainActor in
                 switch row.reentry {
@@ -940,11 +951,14 @@ import VoxClipTestSupport
         case .decline: await session.respond(to: try #require(approval), allow: false)
         case .resume: await session.resume()
         }
-        await nested?.value
+        let reentered = try #require(nested, "The observer never reentered.")
+        await reentered.value
+        await session.waitUntilIdle()
         let requests = await connector.requests
         #expect(requests.count == row.requests)
+        quoted += session.takeRefusedRequests().map(\.request.text)
         #expect(quoted == row.quoted)
-        #expect(session.hasWaitingRequests == row.waiting)
+        #expect(!session.queuedRequests.isEmpty == row.waiting)
         // Whatever the observer started is sent, quoted or waiting, and never sent twice.
         let started: String? = switch row.reentry { case .send: "Make it shorter."; case .steer: "Keep the joke."; case .resume: nil }
         if let started {
@@ -953,27 +967,16 @@ import VoxClipTestSupport
         }
     }
 
-    /// #114 H3: a decline whose Idle notification sends at once, inline up to its first wait, takes only the batch it
-    /// declined. The waiting steer is quoted once, and the new request is kept and sent once, with no crash.
-    @Test func aDeclineWhoseNotificationSendsAtOnceKeepsThatRequest() async throws {
+    /// #114 H3, r16 (decision 5: #112's approval model): a decline whose Idle notification sends at once, inline up to its
+    /// first wait, drops nothing. Not Now ends the hold and keeps the waiting steer's row; the new request waits behind it for
+    /// Run on, nothing is quoted or sent, and nothing crashes.
+    @Test(.timeLimit(.minutes(1))) func aDeclineWhoseNotificationSendsAtOnceKeepsBothRequestsWaiting() async throws {
         let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
         let gated = gatedScript([working, done("Shorter now.")], gate: 0)
-        let checks = Checks()
-        let (checking, checkEntered) = AsyncStream<Void>.makeStream()
-        let (checkReleased, checkRelease) = AsyncStream<Void>.makeStream()
-        let connector = ScriptedConnector(script: gated.script, availability: {
-            // The third check is the new request's: it waits until the decline is over.
-            if checks.next() == 3 {
-                checkEntered.yield(())
-                for await _ in checkReleased { break }
-            }
-            return .ready
-        })
+        let connector = ScriptedConnector(script: gated.script)
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
                                            connector: connector, model: "fixture", stepBudget: 1)
-        var quoted: [String] = []
-        session.onUnsent = { quoted += $0.map(\.request.text) }
         let running = Task { await session.send(.init(text: "Tighten the opening.")) }
         for await _ in gated.entered { break }
         // The steer misses the turn's only step, so it waits in the queue and needs the key approval.
@@ -982,26 +985,22 @@ import VoxClipTestSupport
         gated.release.yield(())
         await running.value
         guard case .approvalRequired(let approval) = session.status else { Issue.record("Expected approval, got \(session.status)"); return }
-        #expect(session.hasWaitingRequests)
+        #expect(session.queuedRequests.map(\.request.text) == ["Keep the joke."])
         await connector.setSignIn("plan")
         var nested: Task<Void, Never>?
         session.onChange = {
-            guard session.status == .idle else { return }
+            // The decline's first notification: the hold has ended (r16: a stopped turn's status stays Stopped).
+            guard session.neededApproval == nil else { return }
             session.onChange = nil
             nested = Task.immediate { @MainActor in _ = await session.send(.init(text: "Make it shorter.")) }
         }
         await session.respond(to: approval, allow: false)
-        #expect(quoted == ["Keep the joke."])
-        for await _ in checking { break }
-        #expect(session.hasWaitingRequests)
-        checkRelease.yield(())
-        await nested?.value
-        let requests = await connector.requests
-        #expect(requests.count == 2)
-        #expect(requests.last?.instruction.contains("Make it shorter.") == true)
-        #expect(requests.last?.instruction.contains("Keep the joke.") == false)
-        #expect(quoted == ["Keep the joke."])
-        #expect(!session.hasWaitingRequests)
+        let reentered = try #require(nested)
+        await reentered.value
+        #expect(session.takeRefusedRequests().isEmpty)
+        #expect(session.queuedRequests.map(\.request.text) == ["Keep the joke.", "Make it shorter."])
+        #expect(session.needsResume)
+        #expect(await connector.requests.count == 1)
     }
 
     /// #114 R8: while an answer's check runs, the working aim is the answer's, so Revising follows it.
@@ -1019,15 +1018,15 @@ import VoxClipTestSupport
         let aim = AgentAim.clip("clip-other")
         let answering = Task { await session.send(.init(text: "Result", aim: aim)) }
         for await _ in checking { break }
-        #expect(session.workingAim == aim)
+        #expect(session.workingAims.first == aim)
         finishCheck.yield(())
         finishCheck.finish()
         await answering.value
-        #expect(session.workingAim == nil)
+        #expect(session.workingAims.isEmpty)
     }
 
-    /// Z3, round 8: Stop while the answer's request is out ends the answer's turn. A request the creator queued still goes
-    /// out, and the steer quoted when the question ended never does.
+    /// Z3, round 8: Stop while the answer's request is out ends the answer's turn, and the steer quoted when the question
+    /// ended never goes out. r16 (decision 5): a request the creator queued waits behind Run on (#112), then goes out.
     @Test func stopDuringTheAnswersRequestKeepsTheQueuedRequest() async throws {
         let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
         let queued = try #require(try replayNextRequest())
@@ -1043,6 +1042,10 @@ import VoxClipTestSupport
         session.stop()
         release.yield(())
         await answering.value
+        #expect(await connector.requests.count == 2)
+        #expect(session.queuedRequests.map(\.request.text) == [queued] && session.needsResume)
+        session.resumeQueued()
+        await session.waitUntilIdle()
 
         let requests = await connector.requests
         #expect(requests.count == 3)
@@ -1277,8 +1280,10 @@ import VoxClipTestSupport
 
         session.updateProject(basis)
         await session.send(.init(text: "Add a warm music bed."))
-        let reused = try #require(session.project.agentThread?.turns.last)
-        #expect(reused.id == asked.id)
+        // r16: #112's session allocates turn IDs itself and never hands one out twice, so the restored project can't make it
+        // reuse the asking turn's ID. Either way, no question is open and none attaches.
+        let next = try #require(session.project.agentThread?.turns.last)
+        #expect(next.id != asked.id || next.createdAt != asked.createdAt)
         #expect(session.openQuestion == nil)
         await session.send(.init(text: "Make it shorter."))
         let requests = await connector.requests
@@ -1295,8 +1300,6 @@ import VoxClipTestSupport
         let connector = ScriptedConnector(script: gated.script)
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)),
                                            shared: SharedResources.locate(), connector: connector, model: "fixture")
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let running = Task { await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString))) }
         for await _ in gated.entered { break }
         let steer = try #require(section[ai: "steerRequest"].aiString)
@@ -1310,6 +1313,7 @@ import VoxClipTestSupport
         gated.release.yield(())
         try await running.value
 
+        let notices = quoted(session)
         #expect(notices == [AgentChatSession.notSentNotice([steer])])
         let requests = await connector.requests
         #expect(requests.count == 3)
@@ -1322,17 +1326,15 @@ import VoxClipTestSupport
         #expect(turns.last?.request.aim == moment)
     }
 
-    /// #114 V5: Stop while a promoted steer's check runs returns every steer still waiting, in order; an unrelated send
-    /// then goes out alone.
-    @Test func stopAtAPromotedSteersCheckReturnsEveryWaitingSteer() async throws {
+    /// #114 V5, r16 (decision 5): Stop while a promoted steer's check runs holds every steer still waiting, in order, as its
+    /// saved row behind Run on (#112); an unrelated send waits behind them, and nothing more goes out.
+    @Test func stopAtAPromotedSteersCheckHoldsEveryWaitingSteer() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let availability = Availability()
         let gated = gatedScript([done("Tightened the opening."), done("Added a warm bed.")], gate: 0)
         let connector = ScriptedConnector(script: gated.script, availability: { await availability.status() })
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)),
                                            shared: SharedResources.locate(), connector: connector, model: "fixture", stepBudget: 1)
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let running = Task { await session.send(.init(text: "Tighten the opening.")) }
         for await _ in gated.entered { break }
         await session.steer(.init(text: "Use the first hook."))
@@ -1345,22 +1347,22 @@ import VoxClipTestSupport
         session.stop()
         finishCheck.yield(())
         await running.value
-        #expect(notices == [AgentChatSession.notSentNotice(["Use the first hook.", "Keep the pause after it."])])
+        #expect(quoted(session).isEmpty)
+        #expect(session.queuedRequests.map(\.request.text) == ["Use the first hook.", "Keep the pause after it."] && session.needsResume)
 
         await session.send(.init(text: "Add a warm music bed."))
-        let requests = await connector.requests
-        #expect(requests.count == 2)
-        #expect(requests.last?.instruction.contains("Add a warm music bed.") == true)
-        #expect(requests.contains { $0.instruction.contains("Keep the pause after it.") } == false)
+        #expect(session.queuedRequests.map(\.request.text) == ["Use the first hook.", "Keep the pause after it.", "Add a warm music bed."])
+        #expect(await connector.requests.count == 1)
     }
 
-    /// #114 XM4, W2: only a request accepted after the question, with nothing else running or waiting, answers it. A message
-    /// queued while an answer was checked is quoted back when that answer is stopped, so nothing waits in an idle session:
-    /// the card can answer again, and a typed answer carries the question.
-    @Test func aStoppedAnswerQuotesBackTheMessageQueuedBehindIt() async throws {
+    /// #114 XM4, W2, r16 (decisions 1 and 5): Stop during an answer's check holds the answer with its question and the
+    /// message queued behind it, as saved rows behind Run on (#112). Nothing is quoted and the question stays open; Run on
+    /// sends the answer carrying the question, then the message.
+    @Test(.timeLimit(.minutes(1))) func aStoppedAnswerHoldsItAndTheMessageQueuedBehindIt() async throws {
         let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
         let availability = Availability()
-        let (session, connector, notices, _, _) = try await askedQuestion(section, availability: { await availability.status() })
+        let (session, connector, notices, _, _) = try await askedQuestion(section, extraReplies: [done("Opened."), done("Shorter now.")],
+                                                                          availability: { await availability.status() })
         let open = try #require(session.openQuestion)
         let (checking, checkStarted) = AsyncStream<Void>.makeStream()
         let (checked, finishCheck) = AsyncStream<Void>.makeStream()
@@ -1369,20 +1371,22 @@ import VoxClipTestSupport
         let answering = Task { await session.send(.init(text: answer)) }
         for await _ in checking { break }
         await session.send(.init(text: "Make it shorter."))
-        #expect(session.hasWaitingRequests)
         session.stop()
         finishCheck.yield(())
         await answering.value
-        #expect(notices() == [AgentChatSession.notSentNotice(["Make it shorter."])])
-        #expect(!session.hasWaitingRequests)
-        #expect(session.openQuestion == open)
+        #expect(notices().isEmpty)
+        #expect(session.queuedRequests.map(\.request.text) == [answer, "Make it shorter."] && session.needsResume)
+        #expect(session.openQuestion == open && session.isAnswerWaiting(for: open.turn))
+        #expect(await connector.requests.count == 1)
 
-        await session.send(.init(text: "Result"))
+        session.resumeQueued()
+        await session.waitUntilIdle()
         let requests = await connector.requests
-        #expect(requests.count == 2)
+        #expect(requests.count == 3)
         let question = try #require(section[ai: "question"][ai: "question"][ai: "text"].aiString)
-        #expect(requests.last?.instruction.contains(AgentChatSession.answerMessage(question: question, answer: "Result")) == true)
-        #expect(requests.contains { $0.instruction.contains("Make it shorter.") } == false)
+        #expect(requests.dropFirst().first?.instruction.contains(AgentChatSession.answerMessage(question: question, answer: answer)) == true)
+        #expect(requests.last?.instruction.contains("Make it shorter.") == true)
+        #expect(requests.last?.instruction.contains("You asked:") == false)
     }
 
     /// #114 V10: a refused revision that then asks a question says why on its turn, as a finished turn does.
@@ -1484,9 +1488,14 @@ import VoxClipTestSupport
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
                                            connector: connector, model: "fixture", stepBudget: 1)
-        final class Notices { var said: [String] = [] }
-        let notices = Notices()
-        session.onUnsent = { notices.said.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
+        // What the session quoted back so far, pulled from #112's quote as it is read (r16).
+        @MainActor final class Notices {
+            let session: AgentChatSession
+            private var kept: [String] = []
+            init(_ session: AgentChatSession) { self.session = session }
+            var said: [String] { kept += quoted(session); return kept }
+        }
+        let notices = Notices(session)
         let running = Task { _ = await session.send(.init(text: "Tighten the opening.")) }
         for await _ in gated.entered { break }
         await session.steer(.init(text: "S1: use the first hook."))
@@ -1512,8 +1521,9 @@ import VoxClipTestSupport
         #expect(notices().isEmpty)
     }
 
-    /// #114 W3: Stop at the next promoted steer's check quotes the waiting steers in the order they were accepted.
-    @Test func stopAfterTwoPromotionWavesQuotesSteersInTheOrderTheyWereAccepted() async throws {
+    /// #114 W3, r16 (decision 5): Stop at the next promoted steer's check holds the waiting steers' saved rows behind Run on
+    /// (#112), in the order they were accepted.
+    @Test func stopAfterTwoPromotionWavesHoldsSteersInTheOrderTheyWereAccepted() async throws {
         let (checking, checkStarted) = AsyncStream<Void>.makeStream()
         let (checked, finishCheck) = AsyncStream<Void>.makeStream()
         let (session, connector, notices, running) = try await threeSteers(hold: (checkStarted, checked))
@@ -1521,9 +1531,9 @@ import VoxClipTestSupport
         session.stop()
         finishCheck.yield(())
         await running.value
-        #expect(notices() == [AgentChatSession.notSentNotice(["S2: keep the pause.", "S3: louder."])])
+        #expect(notices().isEmpty)
         #expect(await connector.requests.count == 2)
-        #expect(!session.hasWaitingRequests)
+        #expect(session.queuedRequests.map(\.request.text) == ["S2: keep the pause.", "S3: louder."] && session.needsResume)
     }
 
     /// #114 A1: a finished question turn keeps its question in any review state, such as partial after one of its rows is
@@ -1545,9 +1555,9 @@ import VoxClipTestSupport
         #expect(!AgentChatSession.ended(turn, with: question))
     }
 
-    /// #114 A3: a Resume whose turn is gone by the time its check passes sends nothing and leaves nothing queued: a message
-    /// queued meanwhile is quoted back, and the question that is latest again can be answered.
-    @Test func aResumeWhoseTurnIsGoneQuotesBackWhatWasQueued() async throws {
+    /// #114 A3: a Resume whose turn is gone by the time its check passes sends nothing. r16 (map): only the resume is
+    /// refused (#112's stale resume); a message queued meanwhile isn't quoted, and the queue goes on.
+    @Test(.timeLimit(.minutes(1))) func aResumeWhoseTurnIsGoneSendsNothingAndTheQueueGoesOn() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let section = replay.answerAfterChange
         let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
@@ -1557,9 +1567,14 @@ import VoxClipTestSupport
         }, availability: { await availability.status() })
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
                                            connector: connector, model: "fixture", stepBudget: 1)
-        final class Notices { var said: [String] = [] }
-        let notices = Notices()
-        session.onUnsent = { notices.said.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
+        // What the session quoted back so far, pulled from #112's quote as it is read (r16).
+        @MainActor final class Notices {
+            let session: AgentChatSession
+            private var kept: [String] = []
+            init(_ session: AgentChatSession) { self.session = session }
+            var said: [String] { kept += quoted(session); return kept }
+        }
+        let notices = Notices(session)
         await session.send(.init(text: try #require(section[ai: "request"].aiString)))
         let open = try #require(session.openQuestion)
         let asked = session.project
@@ -1575,16 +1590,14 @@ import VoxClipTestSupport
         session.updateProject(asked)
         finishCheck.yield(())
         await resuming.value
-        #expect(notices.said == [AgentChatSession.notSentNotice(["Make it shorter."])])
-        #expect(!session.hasWaitingRequests)
-        #expect(session.openQuestion == open)
-
-        await session.send(.init(text: "Result"))
+        await session.waitUntilIdle()
+        #expect(!notices.said.contains(AgentChatSession.notSentNotice(["Make it shorter."])))
+        #expect(session.queuedRequests.isEmpty)
         let requests = await connector.requests
         #expect(requests.count == 3)
-        let question = try #require(section[ai: "question"][ai: "question"][ai: "text"].aiString)
-        #expect(requests.last?.instruction.contains(AgentChatSession.answerMessage(question: question, answer: "Result")) == true)
-        #expect(requests.contains { $0.instruction.contains("Make it shorter.") } == false)
+        #expect(requests.last?.instruction.contains("Make it shorter.") == true)
+        #expect(requests.last?.instruction.contains("You asked:") == false)
+        _ = open
     }
 
     /// #114 A6: a request whose send is cancelled before its check never goes out later: it is quoted back, nothing waits,
@@ -1595,7 +1608,7 @@ import VoxClipTestSupport
         let cancelled = Task { await session.send(.init(text: "Takeaway first.")) { withUnsafeCurrentTask { $0?.cancel() } } }
         await cancelled.value
         #expect(notices() == [AgentChatSession.notSentNotice(["Takeaway first."])])
-        #expect(!session.hasWaitingRequests)
+        #expect(session.queuedRequests.isEmpty)
 
         await session.send(.init(text: "Result"))
         let requests = await connector.requests
@@ -1605,36 +1618,37 @@ import VoxClipTestSupport
         #expect(requests.contains { $0.instruction.contains("Takeaway first.") } == false)
     }
 
-    /// #114 A6: a send cancelled while its turn runs quotes back the message queued behind it; nothing waits.
-    @Test func aSendCancelledWhileItRunsQuotesBackTheQueuedMessage() async throws {
+    /// #114 A6, r16 (decision 2): a send cancelled while its turn runs stops only that turn. Caller cancellation never holds
+    /// the queue, so the message queued behind it goes out, and nothing is quoted.
+    @Test(.timeLimit(.minutes(1))) func aSendCancelledWhileItRunsStopsItsTurnAndTheQueuedMessageGoesOut() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let gated = gatedScript([done("Tightened."), done("Shorter now.")], gate: 0)
         let connector = ScriptedConnector(script: gated.script)
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
                                            connector: connector, model: "fixture")
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let running = Task { await session.send(.init(text: "Tighten the opening.")) }
         for await _ in gated.entered { break }
         await session.send(.init(text: "Make it shorter."))
         running.cancel()
         gated.release.yield(())
         await running.value
-        #expect(notices == [AgentChatSession.notSentNotice(["Make it shorter."])])
-        #expect(!session.hasWaitingRequests)
-        #expect(await connector.requests.count == 1)
+        await session.waitUntilIdle()
+        #expect(quoted(session).isEmpty)
+        #expect(session.queuedRequests.isEmpty && !session.needsResume)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("Make it shorter.") == true)
+        #expect(session.project.agentThread?.turns.first { $0.request.text == "Tighten the opening." }?.state == .stopped)
     }
 
-    /// #114 C1: the caller's cancellation quotes a queued message and a later steer together, in the order they were
-    /// accepted, not the steer first.
-    @Test func aCancelledSendQuotesItsQueueAndSteersInTheOrderTheyWereAccepted() async throws {
+    /// #114 C1, r16 (decision 2): the caller's cancellation stops its own turn, so the steer it caught is quoted; the message
+    /// queued behind it isn't held and goes out.
+    @Test(.timeLimit(.minutes(1))) func aCancelledSendQuotesItsSteerAndTheQueuedMessageGoesOut() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let gated = gatedScript([done("Tightened."), done("Shorter now.")], gate: 0)
         let connector = ScriptedConnector(script: gated.script)
         let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
                                            connector: connector, model: "fixture")
-        var notices: [String] = []
-        session.onUnsent = { notices.append(AgentChatSession.notSentNotice($0.map(\.request.text))) }
         let running = Task { await session.send(.init(text: "Tighten the opening.")) }
         for await _ in gated.entered { break }
         await session.send(.init(text: "Make it shorter."))
@@ -1642,9 +1656,13 @@ import VoxClipTestSupport
         running.cancel()
         gated.release.yield(())
         await running.value
-        #expect(notices == [AgentChatSession.notSentNotice(["Make it shorter.", "Keep the joke."])])
-        #expect(!session.hasWaitingRequests)
-        #expect(await connector.requests.count == 1)
+        await session.waitUntilIdle()
+        #expect(quoted(session) == [AgentChatSession.notSentNotice(["Keep the joke."])])
+        #expect(session.queuedRequests.isEmpty && !session.needsResume)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("Make it shorter.") == true)
+        #expect(requests.contains { $0.instruction.contains("Keep the joke.") } == false)
     }
 }
 
@@ -1661,15 +1679,36 @@ struct ReentryCase: Sendable, CustomTestStringConvertible {
 
     var testDescription: String { "\(operation) × \(reentry)" }
 
+    /// r16 (decision 5, #112's approval model): Allow sends the held request and a nested Continue continues nothing; Not Now
+    /// keeps the held request waiting; a steer nested in a Continue goes out as its own request after the continued step.
     static let all: [ReentryCase] = [
         .init(operation: .allow, reentry: .send, requests: 2, quoted: [], waiting: false),
-        .init(operation: .allow, reentry: .resume, requests: 0, quoted: ["Tighten the opening."], waiting: false),
+        .init(operation: .allow, reentry: .resume, requests: 1, quoted: [], waiting: false),
         .init(operation: .allow, reentry: .steer, requests: 2, quoted: [], waiting: false),
         .init(operation: .decline, reentry: .send, requests: 0, quoted: [], waiting: true),
-        .init(operation: .decline, reentry: .resume, requests: 0, quoted: [], waiting: false),
+        .init(operation: .decline, reentry: .resume, requests: 0, quoted: [], waiting: true),
         .init(operation: .decline, reentry: .steer, requests: 0, quoted: [], waiting: true),
         .init(operation: .resume, reentry: .send, requests: 3, quoted: [], waiting: false),
         .init(operation: .resume, reentry: .resume, requests: 2, quoted: [], waiting: false),
-        .init(operation: .resume, reentry: .steer, requests: 2, quoted: [], waiting: false),
+        .init(operation: .resume, reentry: .steer, requests: 3, quoted: [], waiting: false),
     ]
+}
+
+/// What the session quoted back since the last look, as #114's notice for one batch (#112 quote, r16 reconcile).
+@MainActor private func quoted(_ session: AgentChatSession) -> [String] {
+    let refused = session.takeRefusedRequests()
+    return refused.isEmpty ? [] : [AgentChatSession.notSentNotice(refused.map(\.request.text))]
+}
+
+extension AgentChatSession {
+    /// The one open question of a single-clip test, as #114 named it. r16: questions are open per scope, and with one clip
+    /// there is at most one.
+    fileprivate var openQuestion: AskedQuestion? {
+        openQuestions.first.map { AskedQuestion(turn: $0.turn, question: $0.question) }
+    }
+
+    /// The digest a whole-project request carries, as #114's `digest()` built it. r16: each run builds its own.
+    fileprivate func digest() async -> JSONValue {
+        await digest(for: Run(turn: AgentTurn(id: "digest", createdAt: Date(), request: .init(text: ""), connector: "", model: "")))
+    }
 }

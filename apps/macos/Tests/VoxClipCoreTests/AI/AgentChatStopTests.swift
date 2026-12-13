@@ -174,8 +174,7 @@ import VoxClipTestSupport
         let checks = Count()
         let done = Self.done, asking = Self.asking, reading = Self.reading
         let follower: [ScriptedConnector.Reply] = switch state {
-        case .paused, .resuming: [reply(asking), reply(done)]
-        case .approvalStopped: [{ _, model in await step.wait(); return RawCompletion(object: reading, model: model, stop: .complete) }, reply(done)]
+        case .approvalStopped, .resuming: [{ _, model in await step.wait(); return RawCompletion(object: reading, model: model, stop: .complete) }, reply(done)]
         case .resumable: [reply(reading), reply(done)]
         case .running: [{ _, model in await step.wait(); return RawCompletion(object: done, model: model, stop: .complete) }]
         case .checking, .promoted: [reply(done)]
@@ -184,8 +183,8 @@ import VoxClipTestSupport
             { _, model in await first.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
         ] + follower, availability: {
             let n = await checks.next()
-            // Check 2 is the follower's own; check 3 is its answer's or its step boundary's.
-            if (state == .checking && n == 2) || (state == .resuming && n == 3) { await checking.wait() }
+            // Check 2 is the follower's own; check 3 is its step boundary's; check 4 is the Allow resume's.
+            if (state == .checking && n == 2) || (state == .resuming && n == 4) { await checking.wait() }
             return state == .resumable && n == 3 ? .unavailable(reason: "Down for a moment.") : .ready
         })
         let (session, clips) = try session(a)
@@ -229,19 +228,19 @@ import VoxClipTestSupport
             try await waitUntil("the follower to run") { await a.requests.count == 2 }
             revert()
             await step.open()
-        case .paused:
-            await first.open()
-            try await waitUntil("the question") { !session.openQuestions.isEmpty }
-            revert()
-            #expect(await session.answer(turnID: rowID, answer: .init(text: "Crisp")) == nil)
         case .resuming:
+            // r16: the paused question went (#114); an approval resume is the resume whose check a revert can land in.
             await first.open()
-            try await waitUntil("the question") { !session.openQuestions.isEmpty }
-            let answering = Task { await session.answer(turnID: rowID, answer: .init(text: "Crisp")) }
-            try await waitForChecks(checks, 3)
+            try await waitUntil("the follower to run") { await a.requests.count == 2 }
+            await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+            await step.open()
+            try await waitUntil("the approval stop") { session.neededApproval != nil && !session.isRunning }
+            let approval = try #require(session.neededApproval)
+            let allowing = Task { await session.respond(to: approval, allow: true) }
+            try await waitForChecks(checks, 4)
             revert()
             await checking.open()
-            #expect(await answering.value == nil)
+            _ = await allowing.value
         case .approvalStopped:
             await first.open()
             try await waitUntil("the follower to run") { await a.requests.count == 2 }
@@ -269,7 +268,7 @@ import VoxClipTestSupport
         #expect(session.takeRefusedRequests().isEmpty)
         let expected = switch state {
         case .checking, .promoted, .running: 2
-        case .paused, .resuming, .approvalStopped, .resumable: 3
+        case .resuming, .approvalStopped, .resumable: 3
         }
         #expect(await a.requests.count == expected)
     }
@@ -300,21 +299,23 @@ import VoxClipTestSupport
         #expect(await a.requests.count == 1)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aRevertToAFileWithNoChatKeepsTheOpenQuestionAnswerable() async throws {
+    /// r16: a question ends its turn (#114), so a revert to the file saved before the first chat takes the turn with it: no
+    /// card is left, and the next send is an ordinary request.
+    @Test(.timeLimit(.minutes(1))) func aRevertToAFileWithNoChatLeavesNoQuestion() async throws {
         let a = ScriptedConnector(replies: [Self.asking, Self.done])
         let (session, clips) = try session(a)
         let beforeChat = session.project
         #expect(beforeChat.agentThread == nil)
         await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
-        let question = try #require(session.openQuestions.first)
+        #expect(session.openQuestions.count == 1)
 
-        // File › Revert to the version saved before the first chat (#112): the question's row comes back with the thread.
         session.reloadProject(beforeChat)
-        #expect(session.project.agentThread?.turns.map(\.id) == [question.turnID])
-        #expect(await session.answer(turnID: question.turnID, answer: .init(text: "Crisp")) == nil)
+        #expect(session.project.agentThread?.turns.isEmpty ?? true)
+        #expect(session.openQuestions.isEmpty)
+        #expect(await session.send(.init(text: "Crisp", aim: .clip(clips.clip1))) == nil)
         await session.waitUntilIdle()
         #expect(await a.requests.count == 2)
-        #expect(session.project.agentThread?.turns.first?.state != .running)
+        #expect(await a.requests.last?.instruction.contains("You asked:") == false)
     }
 
     @Test(.timeLimit(.minutes(1))) func savedRequestsTakeTheirOrderFromTheFileBeforeAnyNewSend() async throws {
@@ -335,16 +336,19 @@ import VoxClipTestSupport
         #expect(session.takeRefusedRequests().map(\.request.text) == ["Saved A", "New B"])
     }
 
-    @Test func oneStopEndsAnOpenQuestionToo() async throws {
+    /// r16 (decision 1): a question ends its turn (#114), so nothing is busy while it is open and Stop has nothing to end:
+    /// the turn stays as it ended and the question stays open.
+    @Test func aQuestionEndsItsTurnSoStopLeavesItOpen() async throws {
         let a = ScriptedConnector(script: [reply(Self.asking)])
         let (session, clips) = try session(a)
         await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
-        #expect(session.openQuestions.count == 1 && session.isBusy)
+        #expect(session.openQuestions.count == 1 && !session.isBusy && session.binding == nil)
+        let ended = try #require(session.project.agentThread?.turns.first)
 
         session.stop()
-        #expect(session.openQuestions.isEmpty)
+        #expect(session.openQuestions.count == 1)
         #expect(!session.isBusy && session.binding == nil)
-        #expect(session.project.agentThread?.turns.first?.state == .stopped)
+        #expect(session.project.agentThread?.turns.first == ended)
     }
 
     @Test func aStopHandsBackASteerItCaughtBeforeItWentOut() async throws {

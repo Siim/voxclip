@@ -107,6 +107,14 @@ public enum BillingRecency {
     /// later turn leaves it open; a full-take turn closes every one. Queued and held rows never close one.
     public var openQuestions: [AgentChatActivity.OpenQuestion] { openQuestions(ignoring: nil) }
 
+    /// The card under a turn this session recorded a question for, open or not, while the project's copy of the turn is
+    /// the one that ended with it (#114 W5). A closed card stays in the transcript, disabled.
+    public func askedCard(for turn: AgentTurn) -> AgentChatActivity.OpenQuestion? {
+        let key = TurnKey(turn)
+        guard let question = questions[key], Self.ended(turn, with: question) else { return nil }
+        return .init(turn: key, scope: questionScope(of: turn), question: question)
+    }
+
     /// `openQuestions`, leaving out one turn: an answer's own row, so it never closes the question it answers.
     private func openQuestions(ignoring ignoredTurnID: String?) -> [AgentChatActivity.OpenQuestion] {
         guard !questions.isEmpty, let turns = project.agentThread?.turns else { return [] }
@@ -1167,6 +1175,8 @@ public enum BillingRecency {
         pendingRequests.removeAll()
         stopHeldIDs.removeAll()
         entryEpochs.removeAll()
+        // A question's card lives only in the session that asked it (#114); the schema keeps no question.
+        questions.removeAll()
         approvalNeeded = nil
         awaitingResume = false
         scheduler.close()
@@ -1670,7 +1680,9 @@ public enum BillingRecency {
                     live.unsentSourceTurnID = nil
                     for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.stoppedBeforeSentReason) }
                 } else {
-                    var place = 0
+                    // Converted steers go ahead of the creator's queued requests but behind steer rows already waiting, so
+                    // steers keep the order they were accepted in across promotion waves (#114 W3, #112).
+                    var place = scheduler.queued.prefix { pendingRequests[$0.id]?.steer != nil }.count
                     for (index, steer) in undelivered.enumerated() {
                         // The gate before each steer: a Stop from the previous steer's save sends the rest to the quote, and
                         // the steers already saved stay held rows behind Run on.
@@ -2192,9 +2204,8 @@ public enum BillingRecency {
             computed = .running(primary.progress, step: primary.step)
         } else if let approval = approvalBanner {
             computed = .approvalRequired(approval)
-        } else if let firstQuestion = openQuestions.first {
-            computed = .question(firstQuestion.question)
         } else {
+            // A question ends its turn (#114), so it shows as that turn's last status; the cards carry open questions.
             computed = lastTerminalStatus
         }
         status = computed

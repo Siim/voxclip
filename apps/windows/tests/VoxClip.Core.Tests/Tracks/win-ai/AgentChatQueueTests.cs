@@ -55,12 +55,6 @@ public sealed class AgentChatQueueTests
                             if (action["removed"] is { } removedNode)
                                 Assert.True(result.Removed == removedNode.GetValue<bool>(), $"{name} ({label}): remove {id}");
                             break;
-                        case "pause":
-                            scheduler.Pause(id);
-                            break;
-                        case "resume":
-                            scheduler.Resume(id);
-                            break;
                         case "requeue":
                             scheduler.RequeueFront(id);
                             break;
@@ -74,9 +68,7 @@ public sealed class AgentChatQueueTests
                 }
 
                 var expectedRunning = expected["running"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
-                var expectedPaused = expected["paused"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
                 Assert.Equal(expectedRunning, scheduler.Running.Select(entry => entry.Id).ToArray());
-                Assert.Equal(expectedPaused, scheduler.Paused.Select(entry => entry.Id).ToArray());
 
                 var queued = scheduler.QueuedItems();
                 var expectedQueued = expected["queued"]!.AsArray().Select(n => n!.AsObject()).ToArray();

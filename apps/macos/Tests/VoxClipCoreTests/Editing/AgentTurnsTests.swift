@@ -406,12 +406,14 @@ import Testing
     }
 
     /// #114 round 7: a restored snapshot or a loaded file never brings back a live turn. A running turn is stopped unless a
-    /// session still runs it.
-    @Test func aRestoredSnapshotKeepsOnlyTheLiveTurnRunning() throws {
+    /// session still runs it. Parallel runs (#112) keep every turn the session runs.
+    @Test func aRestoredSnapshotKeepsOnlyTheLiveTurnsRunning() throws {
         var project = try Self.record("t2", [], in: Self.record("t1", [], in: Self.base()))
         for index in project.agentThread?.turns.indices ?? 0..<0 { project.agentThread?.turns[index].state = .running }
-        let kept = AgentTurns.recoveringAfterRelaunch(project, keeping: "t2")
+        let kept = AgentTurns.recoveringAfterRelaunch(project, keeping: ["t2"])
         #expect(kept.agentThread?.turns.map(\.state) == [.stopped, .running])
+        let both = AgentTurns.recoveringAfterRelaunch(project, keeping: ["t1", "t2"])
+        #expect(both.agentThread?.turns.map(\.state) == [.running, .running])
         #expect(AgentTurns.recoveringAfterRelaunch(project).agentThread?.turns.map(\.state) == [.stopped, .stopped])
     }
 

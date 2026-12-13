@@ -164,6 +164,10 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     public void EnqueueFrontWithoutScheduling(Entry entry) => queued.Insert(0, entry);
 
+    /// <summary>Puts an entry into the queue at <paramref name="index"/> without scheduling, keeping a run's converted steers
+    /// in their own order.</summary>
+    public void InsertQueuedWithoutScheduling(Entry entry, int index) => queued.Insert(Math.Clamp(index, 0, queued.Count), entry);
+
     /// <summary>
     /// Sends an active entry back to the queue ahead of everything queued after it, so checks held together keep the
     /// order they were sent in whichever returns first.

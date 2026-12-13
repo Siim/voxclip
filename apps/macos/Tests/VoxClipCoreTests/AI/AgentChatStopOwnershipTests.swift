@@ -51,10 +51,9 @@ import VoxClipTestSupport
         session.takeRefusedRequests().map { [$0.request.text, $0.reason] }
     }
 
-    /// What every case holds once the chat settles: no pause and no approval stop registered, no phantom queue entry
-    /// (Run on is offered only over a row the creator can see), and the chat idle with its agent unpinned.
+    /// What every case holds once the chat settles: no approval stop registered, no phantom queue entry (Run on is offered
+    /// only over a row the creator can see), and the chat idle with its agent unpinned.
     private func expectSettled(_ session: AgentChatSession, sourceLocation: SourceLocation = #_sourceLocation) {
-        #expect(session.liveTurnIDs(in: .paused).isEmpty, sourceLocation: sourceLocation)
         #expect(session.liveTurnIDs(in: .approvalStopped).isEmpty, sourceLocation: sourceLocation)
         #expect(!session.needsResume || !session.queuedRequests.isEmpty, sourceLocation: sourceLocation)
         #expect(!session.isBusy && session.binding == nil, sourceLocation: sourceLocation)
@@ -62,31 +61,25 @@ import VoxClipTestSupport
     }
 
     enum NotifySite: String, CaseIterable, Sendable {
-        case answerAccepted, admissionSave, steerConversionSave, approvalStopSave, resume, runOn, stopPausedSave,
-             sendQueuedRowSave, endAnsweringSave
+        // r16: stopPausedSave and endAnsweringSave went with the paused question (#114: a question ends its turn).
+        case answerAccepted, admissionSave, steerConversionSave, approvalStopSave, resume, runOn, sendQueuedRowSave
     }
 
     /// The notify-site table (#112): the composer's Stop, pressed once from inside each notification. Nothing reaches the
-    /// connector after it, no pause or approval stop registers, no phantom queue entry is left, nothing is lost (a request
+    /// connector after it, no approval stop registers, no phantom queue entry is left, nothing is lost (a request
     /// that hadn't started is a held row, any other input is in the quote), and the chat ends idle and unlocked.
     @Test(.timeLimit(.minutes(1)), arguments: NotifySite.allCases)
     func aStopFromEveryNotifySiteStartsNothingAndLosesNothing(_ site: NotifySite) async throws {
         let release = Gate()
-        let checking = Gate()
-        let checks = Count()
         let script: [ScriptedConnector.Reply] = switch site {
-        case .answerAccepted, .endAnsweringSave, .stopPausedSave: [reply(Self.asking), reply(Self.done), reply(Self.done)]
+        case .answerAccepted: [reply(Self.asking), reply(Self.done), reply(Self.done)]
         case .admissionSave: [reply(Self.done)]
         case .steerConversionSave: [gated(release, Self.done), reply(Self.done), reply(Self.done)]
         case .approvalStopSave: [gated(release, Self.reading), reply(Self.done)]
         case .resume: [reply(Self.reading), reply(Self.done)]
         case .runOn, .sendQueuedRowSave: [gated(release, Self.done), reply(Self.done)]
         }
-        let a = ScriptedConnector(script: script, availability: {
-            // In the endAnswering case the answer's check (the second) waits until the test has stopped it.
-            if await checks.next() == 2 && site == .endAnsweringSave { await checking.wait() }
-            return .ready
-        })
+        let a = ScriptedConnector(script: script)
         let budget = switch site { case .steerConversionSave, .resume: 1; case .approvalStopSave: 2; default: 8 }
         let (session, clips) = try session(a, stepBudget: budget)
         var stops = 0
@@ -102,12 +95,16 @@ import VoxClipTestSupport
         case .answerAccepted:
             await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
             let question = try #require(session.openQuestions.first)
-            #expect(await session.answer(turnID: question.turnID, answer: .init(text: "Crisp", aim: .clip(clips.clip1)),
-                                         onAccepted: { stopOnce() }) == nil)
+            // r16: an answer is an ordinary request (#114). Stopped during its check, it is a held row that keeps its
+            // question: the card stays open and the answer waits behind Run on.
+            #expect(await session.send(.init(text: "Crisp", aim: .clip(clips.clip1)), answering: question.turn,
+                                       onAccepted: { stopOnce() }) == nil)
             await session.waitUntilIdle()
             #expect(await a.requests.count == 1)
-            #expect(session.openQuestions.isEmpty)
-            #expect(refused(session) == [["Crisp", AgentChatSession.stoppedBeforeSentReason]])
+            #expect(session.openQuestions.map(\.turn) == [question.turn])
+            #expect(session.isAnswerWaiting(for: question.turn))
+            #expect(session.queuedRequests.map(\.request.text) == ["Crisp"] && session.needsResume)
+            #expect(refused(session).isEmpty)
         case .admissionSave:
             session.onChange = { if row("Tighten clip one")?.state == .running { stopOnce() } }
             await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
@@ -165,15 +162,6 @@ import VoxClipTestSupport
             await session.waitUntilIdle()
             #expect(await a.requests.count == 1)
             #expect(session.queuedRequests.map(\.request.text) == ["Then trim clip one"] && session.needsResume)
-        case .stopPausedSave:
-            await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
-            let question = try #require(session.openQuestions.first)
-            #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1)), startsNewTurn: true) == nil)
-            session.onChange = { if row("Tighten clip one")?.state == .stopped { stopOnce() } }
-            session.stop(turnID: question.turnID)
-            await session.waitUntilIdle()
-            #expect(await a.requests.count == 1)
-            #expect(session.queuedRequests.map(\.request.text) == ["Then trim clip one"] && session.needsResume)
         case .sendQueuedRowSave:
             session.onChange = { if row("Then trim clip one")?.state == .queued { stopOnce() } }
             let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
@@ -184,19 +172,6 @@ import VoxClipTestSupport
             await session.waitUntilIdle()
             #expect(await a.requests.count == 1)
             #expect(session.queuedRequests.map(\.request.text) == ["Then trim clip one"] && session.needsResume)
-        case .endAnsweringSave:
-            await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
-            let question = try #require(session.openQuestions.first)
-            let answering = Task { await session.answer(turnID: question.turnID, answer: .init(text: "Crisp", aim: .clip(clips.clip1))) }
-            try await waitUntil("the answer's check") { await checks.value >= 2 }
-            // The first Stop catches the answer's check; a second lands from the save that ends its question.
-            session.onChange = { if row("Tighten clip one")?.state == .stopped { stopOnce() } }
-            session.stop()
-            await checking.open()
-            _ = await answering.value
-            await session.waitUntilIdle()
-            #expect(await a.requests.count == 1)
-            #expect(refused(session) == [["Crisp", AgentChatSession.stoppedBeforeSentReason]])
         }
         #expect(stops == 1)
         expectSettled(session)

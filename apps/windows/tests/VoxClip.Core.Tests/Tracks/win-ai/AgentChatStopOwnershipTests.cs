@@ -62,11 +62,10 @@ public sealed class AgentChatStopOwnershipTests
     private static AgentTurn? Row(AgentChatSession session, string text) =>
         session.Project.AgentThread?.Turns.FirstOrDefault(turn => turn.Request.Text == text);
 
-    /// <summary>What every case holds once the chat settles: no pause and no approval stop registered, no phantom queue entry
-    /// (Run on is offered only over a row the creator can see), and the chat idle with its agent unpinned.</summary>
+    /// <summary>What every case holds once the chat settles: no approval stop registered, no phantom queue entry (Run on is
+    /// offered only over a row the creator can see), and the chat idle with its agent unpinned.</summary>
     private static void AssertSettled(AgentChatSession session)
     {
-        Assert.Empty(session.OpenQuestions);
         Assert.Equal(0, ApprovalStopped(session));
         Assert.True(!session.NeedsResume || session.QueuedRequests.Count > 0, "Run on is offered over no row");
         Assert.False(session.IsBusy);
@@ -74,12 +73,13 @@ public sealed class AgentChatStopOwnershipTests
         Assert.DoesNotContain(session.Project.AgentThread?.Turns ?? [], turn => turn.State == AgentTurnState.Running);
     }
 
-    public enum NotifySite { AnswerAccepted, AdmissionSave, SteerConversionSave, ApprovalStopSave, Resume, RunOn, StopPausedSave, SendQueuedRowSave, EndAnsweringSave }
+    /// <summary>r16: StopPausedSave and EndAnsweringSave went with the paused question (#114: a question ends its turn).</summary>
+    public enum NotifySite { AnswerAccepted, AdmissionSave, SteerConversionSave, ApprovalStopSave, Resume, RunOn, SendQueuedRowSave }
 
     public static TheoryData<NotifySite> Sites => [.. Enum.GetValues<NotifySite>()];
 
     /// <summary>The notify-site table (#112): the composer's Stop, pressed once from inside each notification. Nothing reaches
-    /// the connector after it, no pause or approval stop registers, no phantom queue entry is left, nothing is lost (a request
+    /// the connector after it, no approval stop registers, no phantom queue entry is left, nothing is lost (a request
     /// that hadn't started is a held row, any other input is in the quote), and the chat ends idle and unlocked.</summary>
     [Theory]
     [MemberData(nameof(Sites))]
@@ -90,7 +90,7 @@ public sealed class AgentChatStopOwnershipTests
         var checks = 0;
         ScriptedConnector.Reply[] script = site switch
         {
-            NotifySite.AnswerAccepted or NotifySite.EndAnsweringSave or NotifySite.StopPausedSave => [Reply(Asking), Reply(Done), Reply(Done)],
+            NotifySite.AnswerAccepted => [Reply(Asking), Reply(Done), Reply(Done)],
             NotifySite.AdmissionSave => [Reply(Done)],
             NotifySite.SteerConversionSave => [Gated(release, Done), Reply(Done), Reply(Done)],
             NotifySite.ApprovalStopSave => [Gated(release, Reading), Reply(Done)],
@@ -103,9 +103,9 @@ public sealed class AgentChatStopOwnershipTests
             {
                 // A check is asynchronous, as a real one is, so each notification below lands where the table says.
                 await Task.Yield();
-                // In these cases the second check (the answer's, or the follower's) waits until the test has stopped it, so
-                // the notification the case names lands while it is still checking.
-                if (Interlocked.Increment(ref checks) == 2 && site is NotifySite.EndAnsweringSave or NotifySite.RunOn or NotifySite.StopPausedSave)
+                // In this case the second check (the follower's) waits until the test has stopped it, so the notification the
+                // case names lands while it is still checking.
+                if (Interlocked.Increment(ref checks) == 2 && site is NotifySite.RunOn)
                     await checking.Task.WaitAsync(ct);
                 return new ConnectorStatus.Ready();
             },
@@ -126,10 +126,16 @@ public sealed class AgentChatStopOwnershipTests
             {
                 Assert.Null(await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation));
                 var question = Assert.Single(session.OpenQuestions);
-                Assert.Null(await session.AnswerAsync(question.TurnId, Ask("Crisp", clip1), Cancellation, StopOnce).WaitAsync(Bound, Cancellation));
+                // r16: an answer is an ordinary request (#114). Stopped during its check, it is a held row that keeps its
+                // question: the card stays open and the answer waits behind Run on.
+                Assert.Null(await session.SendAsync(Ask("Crisp", clip1), Cancellation, onAccepted: StopOnce, answering: question.Turn).WaitAsync(Bound, Cancellation));
                 await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
                 Assert.Single(a.Requests);
-                Assert.Equal([["Crisp", AgentChatSession.StoppedBeforeSentReason]], Refused(session));
+                Assert.Equal(question.Turn, Assert.Single(session.OpenQuestions).Turn);
+                Assert.True(session.IsAnswerWaiting(question.Turn));
+                Assert.Equal(["Crisp"], session.QueuedRequests.Select(item => item.Request.Text));
+                Assert.True(session.NeedsResume);
+                Assert.Empty(Refused(session));
                 break;
             }
             case NotifySite.AdmissionSave:
@@ -201,19 +207,6 @@ public sealed class AgentChatStopOwnershipTests
                 Assert.True(session.NeedsResume);
                 break;
             }
-            case NotifySite.StopPausedSave:
-            {
-                await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
-                var question = Assert.Single(session.OpenQuestions);
-                Assert.Null(await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation, startsNewTurn: true));
-                session.OnChange = () => { if (Row(session, "Tighten clip one")?.State == AgentTurnState.Stopped) StopOnce(); };
-                session.Stop(question.TurnId);
-                await UntilAsync("the settle", () => !session.IsBusy);
-                Assert.Single(a.Requests);
-                Assert.Equal(["Then trim clip one"], session.QueuedRequests.Select(item => item.Request.Text));
-                Assert.True(session.NeedsResume);
-                break;
-            }
             case NotifySite.SendQueuedRowSave:
             {
                 session.OnChange = () => { if (Row(session, "Then trim clip one")?.State == AgentTurnState.Queued) StopOnce(); };
@@ -226,22 +219,6 @@ public sealed class AgentChatStopOwnershipTests
                 Assert.Single(a.Requests);
                 Assert.Equal(["Then trim clip one"], session.QueuedRequests.Select(item => item.Request.Text));
                 Assert.True(session.NeedsResume);
-                break;
-            }
-            case NotifySite.EndAnsweringSave:
-            {
-                Assert.Null(await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation));
-                var question = Assert.Single(session.OpenQuestions);
-                var answering = session.AnswerAsync(question.TurnId, Ask("Crisp", clip1), Cancellation);
-                await UntilAsync("the answer's check", () => Volatile.Read(ref checks) >= 2);
-                // The first Stop catches the answer's check; a second lands from the notification that ends its question.
-                session.OnChange = () => { if (Row(session, "Tighten clip one")?.State == AgentTurnState.Stopped) StopOnce(); };
-                session.Stop();
-                checking.TrySetResult();
-                await answering.WaitAsync(Bound, Cancellation);
-                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
-                Assert.Single(a.Requests);
-                Assert.Equal([["Crisp", AgentChatSession.StoppedBeforeSentReason]], Refused(session));
                 break;
             }
         }

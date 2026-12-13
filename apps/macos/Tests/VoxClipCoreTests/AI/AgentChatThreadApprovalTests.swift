@@ -104,7 +104,6 @@ import VoxClipTestSupport
         var session = try AgentChatSession(project: ProjectJSON.decode(FixtureLoader.data(clips.project)),
                                            shared: SharedResources.locate(), connector: connector, model: "fixture")
         let label = testCase.name
-        var handedBack: [AgentChatSession.RefusedRequest] = []
         for (index, op) in testCase.ops.enumerated() {
             let name = op[ai: "op"].aiString ?? ""
             let at = "\(label), op \(index) \(name)"
@@ -120,18 +119,6 @@ import VoxClipTestSupport
                 let clip = try #require(clips.id(op[ai: "clip"].aiString ?? ""), "\(at): unknown clip")
                 let current = session
                 try await bounded(at) { _ = await current.send(.init(text: text, aim: .clip(clip))) }
-            case "answer":
-                let question = try #require(session.openQuestions.first, "\(at): no open question")
-                let text = op[ai: "text"].aiString ?? ""
-                let current = session
-                let returned = Returned()
-                try await bounded(at) {
-                    if let refusal = await current.answer(turnID: question.turnID, answer: .init(text: text)) {
-                        returned.items.append(.init(request: .init(text: text), reason: refusal, key: question.answerKey,
-                                                    sequence: 0, questionTurnID: question.turnID, question: question.question.text))
-                    }
-                }
-                handedBack.append(contentsOf: returned.items)
             case "allow":
                 let approval = try #require(session.neededApproval, "\(at): nothing needs approval")
                 let current = session
@@ -167,8 +154,7 @@ import VoxClipTestSupport
                 let saved = AgentTurns.recoveringAfterRelaunch(try ProjectJSON.decode(ProjectJSON.encode(session.project)))
                 session = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: connector, model: "fixture")
             case "expect":
-                await expect(op, session: session, connector: connector, script: script, at: at, returned: handedBack)
-                handedBack.removeAll()
+                await expect(op, session: session, connector: connector, script: script, at: at)
             default:
                 Issue.record("\(at): unknown op")
             }
@@ -176,11 +162,8 @@ import VoxClipTestSupport
         session.close()
     }
 
-    /// What an answer returned as refused, which reaches the app like a handed-back request (#112).
-    @MainActor private final class Returned { var items: [AgentChatSession.RefusedRequest] = [] }
 
-    private func expect(_ op: JSONValue, session: AgentChatSession, connector: ScriptedConnector, script: Script, at: String,
-                        returned: [AgentChatSession.RefusedRequest]) async {
+    private func expect(_ op: JSONValue, session: AgentChatSession, connector: ScriptedConnector, script: Script, at: String) async {
         if case .bool(let banner) = op[ai: "banner"] {
             #expect((session.approvalBanner != nil) == banner, "\(at): banner")
             #expect((session.activity.approvalBanner != nil) == banner, "\(at): activity banner")
@@ -196,21 +179,9 @@ import VoxClipTestSupport
             #expect(session.openQuestions.map(\.question.text) == questions.compactMap(\.aiString), "\(at): questions")
         }
         if case .object(let back) = op[ai: "handedBack"] {
-            // An answer that isn't sent comes back with its reason (#112), keyed by its question and carrying it; one the
-            // session records keeps the asking turn's aim.
-            let reasons = ["answerAfterApproval": AgentChatSession.answerAfterApprovalReason, "checkFailed": AgentChatSession.checkFailedReason]
-            let recorded = session.takeRefusedRequests()
-            let taken = returned + recorded
-            for item in taken {
-                #expect(item.questionTurnID.map { AgentChatSession.answerKey($0, ordinal: 1) } == item.key, "\(at): keyed by its question")
-                if case .array(let asking) = op[ai: "questions"] {
-                    #expect(asking.compactMap(\.aiString).contains(item.question ?? ""), "\(at): carries its question")
-                }
-            }
-            for item in recorded {
-                let asker = session.project.agentThread?.turns.first { $0.id == item.questionTurnID }
-                #expect(asker != nil && item.request.aim == asker?.request.aim, "\(at): the asking turn's aim")
-            }
+            // A request that isn't sent comes back in the quote with its reason (#112); an answer is an ordinary request.
+            let reasons = ["checkFailed": AgentChatSession.checkFailedReason]
+            let taken = session.takeRefusedRequests()
             #expect(taken.map(\.request.text) == [back["text"]?.aiString].compactMap { $0 }, "\(at): handed back")
             #expect(taken.map(\.reason) == [reasons[back["reason"]?.aiString ?? ""]].compactMap { $0 }, "\(at): its reason")
             #expect(!session.isRunning && session.runningTurns.isEmpty, "\(at): nothing is left running")

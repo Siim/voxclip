@@ -202,8 +202,10 @@ public sealed class AgentChatParallelReplayTests
         Assert.Contains(session.Project.ClipControls, c => c.ClipId == clip2);
     }
 
+    /// <summary>r16: a question ends its turn (#114), so the request queued behind it on the same clip starts at once and
+    /// never answers it, and a /skill queues only behind a running same-clip turn. Another clip runs in parallel.</summary>
     [Fact]
-    public async Task QuestionPausesOnlyOneClipAndQueuedSkillSurvivesFollowUpQuestion()
+    public async Task AQuestionEndsOnlyItsClipsTurnAndTheQueuedSkillRunsNext()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-queued-question.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
@@ -250,33 +252,30 @@ public sealed class AgentChatParallelReplayTests
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
         var running = session.SendAsync(new(firstMessage, [], AgentAim.Clip(clip1)), Cancellation);
         await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        // Follow-up and then /skill queue behind the running same-clip turn.
         await session.SendAsync(new(followUpMessage, [], AgentAim.Clip(clip1)), Cancellation);
+        await session.SendAsync(new(skillMessage, [], AgentAim.Clip(clip1), Skill: skill), Cancellation);
+        Assert.Equal([followUpMessage, skillMessage], session.QueuedRequests.Select(q => q.Request.Text).ToArray());
+
+        // Another clip runs and finishes while Clip 1 still runs.
+        await session.SendAsync(new(otherClipMessage, [], AgentAim.Clip(clip2)), Cancellation);
+        bool OtherKept() => session.Project.AgentThread!.Turns.Any(t => t.Request.Text == otherClipMessage && t.State == AgentTurnState.Kept);
+        for (var waited = 0; !OtherKept() && waited < 2000; waited++) await Task.Delay(5, Cancellation);
+        Assert.True(OtherKept());
+        Assert.Equal([followUpMessage, skillMessage], session.QueuedRequests.Select(q => q.Request.Text).ToArray());
+
+        // Turn 1 asks Question 1 and ends -> follow-up starts at once, asks Question 2 and ends -> the skill runs next.
         releaseFirst.SetResult();
         await running;
         await session.WaitUntilIdleAsync(Cancellation);
-
-        Assert.Single(session.OpenQuestions);
-        Assert.Equal([followUpMessage], session.QueuedRequests.Select(q => q.Request.Text).ToArray());
-
-        await session.SendAsync(new(skillMessage, [], AgentAim.Clip(clip1), Skill: skill), Cancellation);
-        Assert.Single(session.OpenQuestions);
-        Assert.Equal([followUpMessage, skillMessage], session.QueuedRequests.Select(q => q.Request.Text).ToArray());
-
-        await session.SendAsync(new(otherClipMessage, [], AgentAim.Clip(clip2)), Cancellation);
-        await session.WaitUntilIdleAsync(Cancellation);
-        Assert.Contains(session.Project.AgentThread!.Turns, t => t.Request.Text == otherClipMessage && t.State == AgentTurnState.Kept);
-        Assert.Single(session.OpenQuestions);
-
-        var q1 = session.OpenQuestions[0];
-        await session.AnswerAsync(q1.TurnId, new(fixture["firstAnswer"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), Cancellation);
-        await session.WaitUntilIdleAsync(Cancellation);
-        Assert.Single(session.OpenQuestions);
-        Assert.Equal("How tight?", session.OpenQuestions[0].Question.Text);
-        Assert.Equal([skillMessage], session.QueuedRequests.Select(q => q.Request.Text).ToArray());
-
-        var q2 = session.OpenQuestions[0];
-        await session.AnswerAsync(q2.TurnId, new(fixture["followUpAnswer"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), Cancellation);
-        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Empty(session.QueuedRequests);
+        // The skill's turn is the latest on Clip 1, so neither question is open any more.
+        Assert.Empty(session.OpenQuestions);
+        Assert.Equal(["How tight?", "Which opening?"], session.Questions.Values.Select(q => q.Text).Order(StringComparer.Ordinal));
+        var followUp = Assert.Single(connector.Requests, r => CurrentMessage(r.Instruction).Contains(followUpMessage, StringComparison.Ordinal));
+        // A request queued before the question never answers it.
+        Assert.DoesNotContain("You asked:", followUp.Instruction, StringComparison.Ordinal);
+        Assert.Equal(4, connector.Requests.Count);
 
         var skillTurn = session.Project.AgentThread!.Turns[^1];
         Assert.Equal(skillMessage, skillTurn.Request.Text);
@@ -886,6 +885,8 @@ public sealed class AgentChatParallelReplayTests
         Assert.Equal("softSkin", session.Project.ClipControls.Single(control => control.ClipId == clip2).ColorGrade!.Preset);
     }
 
+    /// <summary>r16: a skill never waits on a question (#114), so this one waits on metered billing, as an ordinary held
+    /// row.</summary>
     [Fact]
     public async Task QueuedSkillBehindQuestionSurvivesCloseAndReopen()
     {
@@ -904,6 +905,7 @@ public sealed class AgentChatParallelReplayTests
         await session1.SendAsync(new(firstMessage, [], AgentAim.Clip(clip1)), Cancellation);
         Assert.Single(session1.OpenQuestions);
 
+        connector1.AuthMethod = "api_key";
         var skill = new ResolvedSkill(skillName, $"Apply {skillName}.");
         await session1.SendAsync(new(skillMessage, [], AgentAim.Clip(clip1), Skill: skill), Cancellation);
         Assert.Single(session1.QueuedRequests);
@@ -956,8 +958,10 @@ public sealed class AgentChatParallelReplayTests
         Assert.Equal(8, JsonNode.Parse(ProjectSerialization.Serialize(session2.Project))!["schemaVersion"]!.GetValue<int>());
     }
 
+    /// <summary>r16: a question ends its turn (#114) and lives only in its session, so closing clears it with the queued
+    /// request, and the reopened chat shows no question. The skill waits on metered billing as an ordinary held row.</summary>
     [Fact]
-    public async Task ClosingChatClearsPausedQuestionAndQueuedRequestUntilResume()
+    public async Task ClosingChatClearsTheQuestionAndQueuedRequestUntilResume()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-queued-question.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
@@ -973,9 +977,11 @@ public sealed class AgentChatParallelReplayTests
         await session1.SendAsync(new(firstMessage, [], AgentAim.Clip(clip1)), Cancellation);
         Assert.Single(session1.OpenQuestions);
 
+        connector1.AuthMethod = "api_key";
         var skill = new ResolvedSkill(skillName, $"Apply {skillName}.");
         await session1.SendAsync(new(skillMessage, [], AgentAim.Clip(clip1), Skill: skill), Cancellation);
         Assert.Single(session1.QueuedRequests);
+        Assert.Single(session1.OpenQuestions);
 
         // Closing the chat clears the unanswered question and the queued request.
         session1.Close();
@@ -996,6 +1002,7 @@ public sealed class AgentChatParallelReplayTests
         var session2 = new AgentChatSession(reopened, FixtureLoader.SharedRoot, connector2, "fixture");
         Assert.True(session2.NeedsResume);
         Assert.False(session2.IsRunning);
+        Assert.Empty(session2.OpenQuestions);
         session2.ResumeQueued();
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         Assert.Single(session2.RunningTurns);
@@ -1430,10 +1437,10 @@ public sealed class AgentChatParallelReplayTests
         finally { Directory.Delete(data, true); }
     }
 
-    /// <summary>An edit sent from Notes while its clip waits on a question never answers it (#102): it queues as its own
-    /// request.</summary>
+    /// <summary>An edit sent from Notes while its clip has an open question never answers it (#102). r16: a question ends its
+    /// turn (#114), so the edit starts at once as its own request, carries no question, and closes the question.</summary>
     [Fact]
-    public async Task ANotesEditWhileItsClipWaitsOnAQuestionQueuesAsItsOwnRequest()
+    public async Task ANotesEditWhileItsClipHasAnOpenQuestionStartsAsItsOwnRequest()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
         var clip1 = fixture["clip1"]!.GetValue<string>();
@@ -1444,18 +1451,14 @@ public sealed class AgentChatParallelReplayTests
             .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         Assert.Null(refusal);
         Assert.Equal(1, accepted);
-        Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
-        Assert.Contains(rig.Session.Project.AgentThread!.Turns, turn => turn.State == AgentTurnState.Queued && turn.Request.Text == note);
-        rig.ReleaseClip2.SetResult();
-        await rig.Clip2Run.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        lock (rig.Instructions) Assert.DoesNotContain(rig.Instructions, item => item.Contains(note, StringComparison.Ordinal));
-
-        await rig.Session.AnswerAsync(rig.QuestionTurnId, new("Yes", [], null), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         var noteTurn = rig.Session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == note);
         Assert.NotEqual(rig.QuestionTurnId, noteTurn.Id);
         Assert.NotEqual(AgentTurnState.Queued, noteTurn.State);
-        lock (rig.Instructions) Assert.Contains(rig.Instructions, item => CurrentMessage(item).Contains(note, StringComparison.Ordinal));
+        lock (rig.Instructions)
+            Assert.DoesNotContain("You asked:", rig.Instructions.Single(item => CurrentMessage(item).Contains(note, StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.Empty(rig.Session.OpenQuestions);
+        rig.ReleaseClip2.SetResult();
+        await rig.Clip2Run.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
     }
 
     private static JsonNode? LearningsBlock(string instruction)
@@ -1468,7 +1471,7 @@ public sealed class AgentChatParallelReplayTests
     private sealed record AskingRig(AgentChatSession Session, List<string> Instructions, TaskCompletionSource ReleaseClip2,
         Task<string?> Clip2Run, string QuestionTurnId);
 
-    // Clip 1 waits on a question while Clip 2's first reply is held at a gate. Every instruction sent is logged.
+    // Clip 1's turn ended with a question while Clip 2's first reply is held at a gate. Every instruction sent is logged.
     private static async Task<AskingRig> ClipOneAskingWhileClipTwoRunsAsync(CancellationToken cancellation)
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
@@ -1501,10 +1504,12 @@ public sealed class AgentChatParallelReplayTests
     [Fact]
     public async Task AnAlreadyCancelledAnswerLeavesTheQuestionOpenAndSendsNothing()
     {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
         var rig = await ClipOneAskingWhileClipTwoRunsAsync(Cancellation);
+        var card = Assert.Single(rig.Session.OpenQuestions).Turn;
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
-        await rig.Session.AnswerAsync(rig.QuestionTurnId, new("Yes, trim the pause", [], null), cancelled.Token)
+        await rig.Session.SendAsync(new("Yes, trim the pause", [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), cancelled.Token, answering: card)
             .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
 
@@ -1540,8 +1545,8 @@ public sealed class AgentChatParallelReplayTests
     private sealed record FullSlotsRig(AgentChatSession Session, List<string> Instructions, TaskCompletionSource Release,
         Task<string?>[] Runs, string QuestionTurnId, string Clip4);
 
-    // Clip 1 waits on a question while Clips 2 and 3 are held at their first reply: the question's turn and the two
-    // running ones fill the three slots. A Clip 4 request is held at the same gate once it reaches the connector.
+    // Clip 1's turn ended with a question while Clips 2 and 3 are held at their first reply. A question holds no slot
+    // (#114), so a Clip 4 request takes the third and is held at the same gate once it reaches the connector.
     private static async Task<FullSlotsRig> ClipOneAskingWhileTwoOtherClipsRunAsync(CancellationToken cancellation)
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
@@ -1598,82 +1603,72 @@ public sealed class AgentChatParallelReplayTests
         await rig.Session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
     }
 
+    /// <summary>r16: a question ends its turn (#114), so it holds no slot: with two other clips running, a fourth starts at
+    /// once.</summary>
     [Fact]
-    public async Task APausedQuestionKeepsItsSlotSoAFourthClipWaitsUpNext()
+    public async Task AQuestionHoldsNoSlotSoAFourthClipStartsAtOnce()
     {
         var rig = await ClipOneAskingWhileTwoOtherClipsRunAsync(Cancellation);
         Assert.Null(await rig.Session.SendAsync(new("Tighten clip four", [], AgentAim.Clip(rig.Clip4)), Cancellation)
             .WaitAsync(TimeSpan.FromSeconds(5), Cancellation));
-        var queued = Assert.Single(rig.Session.QueuedRequests);
-        Assert.Equal("Tighten clip four", queued.Request.Text);
-        Assert.IsType<AgentChatScheduler.QueuePlacement.UpNext>(queued.Placement);
+        await WaitUntilAsync(() => SentIndex(rig, "Tighten clip four") >= 0, Cancellation);
+        Assert.Empty(rig.Session.QueuedRequests);
         Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
-        Assert.Equal(-1, SentIndex(rig, "Tighten clip four"));
 
         await FinishFullSlotsAsync(rig, Cancellation);
-        Assert.NotEqual(-1, SentIndex(rig, "Tighten clip four"));
         Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
     }
 
+    /// <summary>r16 (decision 1): an answer is an ordinary request. With every slot busy it waits in the queue with its
+    /// question, and goes out carrying "You asked:" once a slot frees.</summary>
     [Fact]
-    public async Task AnsweringResumesAtOnceInItsOwnSlotWhileTheOtherSlotsAreBusy()
+    public async Task AnAnswerWaitingBehindBusySlotsGoesOutWithItsQuestion()
     {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var clip1 = fixture["clip1"]!.GetValue<string>();
         var rig = await ClipOneAskingWhileTwoOtherClipsRunAsync(Cancellation);
+        var card = Assert.Single(rig.Session.OpenQuestions).Turn;
         await rig.Session.SendAsync(new("Tighten clip four", [], AgentAim.Clip(rig.Clip4)), Cancellation)
             .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await rig.Session.AnswerAsync(rig.QuestionTurnId, new("Yes, trim the pause", [], null), Cancellation)
-            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Empty(rig.Session.OpenQuestions);
-        Assert.DoesNotContain(rig.Session.QueuedRequests, item => item.Request.Text != "Tighten clip four");
-        await WaitUntilAsync(() => AnswerIndex(rig) >= 0, Cancellation);
-        var answered = AnswerIndex(rig);
-        Assert.NotEqual(-1, answered);
-        // Clips 2 and 3 are still held: the answer went out before Clip 4 could start.
-        var clip4 = SentIndex(rig, "Tighten clip four");
-        Assert.True(clip4 == -1 || answered < clip4, $"answer at {answered}, Clip 4 at {clip4}");
+        await WaitUntilAsync(() => SentIndex(rig, "Tighten clip four") >= 0, Cancellation);
+        Assert.Null(await rig.Session.SendAsync(new("Yes, trim the pause", [], AgentAim.Clip(clip1)), Cancellation, answering: card)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation));
+        Assert.Equal(["Yes, trim the pause"], rig.Session.QueuedRequests.Select(item => item.Request.Text).ToArray());
+        Assert.True(rig.Session.IsAnswerWaiting(card));
+        Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
+        Assert.Equal(-1, AnswerIndex(rig));
 
         await FinishFullSlotsAsync(rig, Cancellation);
+        var answered = AnswerIndex(rig);
+        Assert.NotEqual(-1, answered);
+        lock (rig.Instructions)
+            Assert.Contains("You asked: \u201CShould I trim?\u201D My answer: Yes, trim the pause", rig.Instructions[answered], StringComparison.Ordinal);
+        Assert.Empty(rig.Session.OpenQuestions);
         var turns = rig.Session.Project.AgentThread!.Turns;
-        Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Id == rig.QuestionTurnId).State);
+        Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Request.Text == "Yes, trim the pause").State);
         Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Request.Text == "Tighten clip four").State);
     }
 
     [Fact]
     public async Task ACancelledAnswerIsIgnoredWhileEverySlotIsBusy()
     {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var clip1 = fixture["clip1"]!.GetValue<string>();
         var rig = await ClipOneAskingWhileTwoOtherClipsRunAsync(Cancellation);
+        var card = Assert.Single(rig.Session.OpenQuestions).Turn;
         await rig.Session.SendAsync(new("Tighten clip four", [], AgentAim.Clip(rig.Clip4)), Cancellation)
             .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await WaitUntilAsync(() => SentIndex(rig, "Tighten clip four") >= 0, Cancellation);
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
-        await rig.Session.AnswerAsync(rig.QuestionTurnId, new("Yes, trim the pause", [], null), cancelled.Token)
+        await rig.Session.SendAsync(new("Yes, trim the pause", [], AgentAim.Clip(clip1)), cancelled.Token, answering: card)
             .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
-        Assert.Equal(["Tighten clip four"], rig.Session.QueuedRequests.Select(item => item.Request.Text).ToArray());
+        Assert.Empty(rig.Session.QueuedRequests);
 
         await FinishFullSlotsAsync(rig, Cancellation);
         Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
         Assert.Equal(-1, AnswerIndex(rig));
-    }
-
-    [Fact]
-    public async Task StoppingAPausedQuestionFreesItsSlotAndStartsTheNextRequest()
-    {
-        var rig = await ClipOneAskingWhileTwoOtherClipsRunAsync(Cancellation);
-        await rig.Session.SendAsync(new("Tighten clip four", [], AgentAim.Clip(rig.Clip4)), Cancellation)
-            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Equal(["Tighten clip four"], rig.Session.QueuedRequests.Select(item => item.Request.Text).ToArray());
-
-        rig.Session.Stop(rig.QuestionTurnId);
-        Assert.Empty(rig.Session.OpenQuestions);
-        Assert.Empty(rig.Session.QueuedRequests);
-        await WaitUntilAsync(() => SentIndex(rig, "Tighten clip four") >= 0, Cancellation);
-        Assert.NotEqual(-1, SentIndex(rig, "Tighten clip four"));
-
-        await FinishFullSlotsAsync(rig, Cancellation);
-        var turns = rig.Session.Project.AgentThread!.Turns;
-        Assert.Equal(AgentTurnState.Stopped, turns.Single(turn => turn.Id == rig.QuestionTurnId).State);
-        Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Request.Text == "Tighten clip four").State);
     }
 
     // Parks the next connector check after Arm() until Release completes.
@@ -2102,8 +2097,10 @@ public sealed class AgentChatParallelReplayTests
         lock (calls) Assert.Equal(2, calls.Count);
     }
 
+    /// <summary>r16: an answer is an ordinary request (#114). Typed while the thread needs approval, it waits as a queued row
+    /// with its question, and after Allow it goes out carrying "You asked:". The question stays open until then.</summary>
     [Fact]
-    public async Task AnAnswerTypedWhileTheThreadNeedsApprovalComesBackToTheComposer()
+    public async Task AnAnswerTypedWhileTheThreadNeedsApprovalGoesOutAfterAllowWithItsQuestion()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
@@ -2129,29 +2126,26 @@ public sealed class AgentChatParallelReplayTests
         await session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation);
         var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
 
-        // Even back on the plan, nothing is sent until Allow: the answer stays in the question's field, and nothing is saved
-        // for it.
+        // Even back on the plan, nothing is sent until Allow: the answer waits behind the hold and the question stays open.
         connector.AuthMethod = "plan";
-        // Nothing is sent until Allow: the answer is refused so it comes back to the composer (#112), and the question stays open.
-        var refusal = await session.AnswerAsync(questionTurnId, new("Yes, trim the pause", [], null), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Equal(AgentChatSession.AnswerAfterApprovalReason, refusal);
-        var open = Assert.Single(session.OpenQuestions);
-        Assert.Equal(questionTurnId, open.TurnId);
+        var card = Assert.Single(session.OpenQuestions).Turn;
+        Assert.Null(await session.SendAsync(new("Yes, trim the pause", [], AgentAim.Clip(clip3)), Cancellation, answering: card)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation));
+        Assert.Equal(questionTurnId, Assert.Single(session.OpenQuestions).TurnId);
+        Assert.True(session.IsAnswerWaiting(card));
         lock (instructions) Assert.DoesNotContain(instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
-        Assert.Equal(["Tighten clip one"], session.QueuedRequests.Select(item => item.Request.Text));
+        Assert.Equal(["Tighten clip one", "Yes, trim the pause"], session.QueuedRequests.Select(item => item.Request.Text));
         Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
 
-        // Allow runs the queue; the question stays open until the creator answers it again.
+        // Allow runs the queue; the answer carries its question.
         await session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        lock (instructions) Assert.DoesNotContain(instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
-        Assert.Equal(questionTurnId, Assert.Single(session.OpenQuestions).TurnId);
-        await session.AnswerAsync(questionTurnId, new("Yes, trim the pause", [], null), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        lock (instructions) Assert.Contains(instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
+        lock (instructions)
+            Assert.Contains(instructions, item => item.Contains("You asked: \u201CShould I trim?\u201D My answer: Yes, trim the pause", StringComparison.Ordinal));
+        Assert.Empty(session.OpenQuestions);
         var turns = session.Project.AgentThread!.Turns;
-        Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Id == questionTurnId).State);
         Assert.Contains(turns, turn => turn.Request.Text == "Tighten clip one" && turn.State == AgentTurnState.Kept);
+        Assert.Contains(turns, turn => turn.Request.Text == "Yes, trim the pause" && turn.State == AgentTurnState.Kept);
     }
 
     [Fact]
@@ -2165,9 +2159,11 @@ public sealed class AgentChatParallelReplayTests
             Task.FromResult(new RawCompletion(null, Reply("One question first.", false, question: question.DeepClone()), model,
                 new StopKind.Complete(), null, null))) { AuthMethod = "plan" };
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
-        // Clip 1 pauses on a question; a new request for Clip 1 queues behind it, so the last row is a removable request.
+        // Clip 1 asks a question; a new request for Clip 1 then waits on metered billing (r16: a question holds nothing,
+        // #114), so the last row is a removable request.
         await session.SendAsync(new("Ask about clip one", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         Assert.Single(session.OpenQuestions);
+        connector.AuthMethod = "api_key";
         await session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation, startsNewTurn: true)
             .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         var queued = Assert.Single(session.QueuedRequests);
@@ -2210,8 +2206,10 @@ public sealed class AgentChatParallelReplayTests
         Assert.Equal(0.05m, AgentOffers.Spent(removed));
     }
 
+    /// <summary>r16 (decision 1): Stop during an answer's check holds the answer behind Run on with its question. The
+    /// question stays open, nothing is sent or quoted, and Run on sends the answer carrying "You asked:".</summary>
     [Fact]
-    public async Task AStopDuringAnAnswersCheckEndsTheQuestionAndHandsTheAnswerBack()
+    public async Task AStopDuringAnAnswersCheckHoldsTheAnswerWithItsQuestion()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
@@ -2231,23 +2229,28 @@ public sealed class AgentChatParallelReplayTests
         };
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
         await session.SendAsync(new("Ask about clip three", [], AgentAim.Clip(clip3)), Cancellation);
-        var questionTurnId = Assert.Single(session.OpenQuestions).TurnId;
+        var card = Assert.Single(session.OpenQuestions).Turn;
         gate.Arm();
-        var answering = session.AnswerAsync(questionTurnId, new("Yes, trim the pause", [], null), Cancellation);
+        var answering = session.SendAsync(new("Yes, trim the pause", [], AgentAim.Clip(clip3)), Cancellation, answering: card);
         await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         session.Stop();
         gate.Release.SetResult();
         await answering.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
 
-        // One Stop reaches idle (#112): the question ends with its turn, and the answer comes back on the composer line.
-        Assert.Empty(session.OpenQuestions);
+        Assert.Equal(card, Assert.Single(session.OpenQuestions).Turn);
         Assert.False(session.IsRunning);
         Assert.False(session.IsBusy);
-        Assert.Equal(AgentTurnState.Stopped, session.Project.AgentThread!.Turns.Single(turn => turn.Id == questionTurnId).State);
-        Assert.Equal([("Yes, trim the pause", AgentChatSession.StoppedBeforeSentReason)],
-            session.TakeRefusedRequests().Select(item => (item.Request.Text, item.Reason)));
+        Assert.True(session.IsAnswerWaiting(card));
+        Assert.True(session.NeedsResume);
+        Assert.Empty(session.TakeRefusedRequests());
         lock (instructions) Assert.DoesNotContain(instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
+
+        Assert.Null(session.ResumeQueued());
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        lock (instructions)
+            Assert.Contains(instructions, item => item.Contains("You asked: \u201CShould I trim?\u201D My answer: Yes, trim the pause", StringComparison.Ordinal));
+        Assert.DoesNotContain(session.OpenQuestions, open => open.Turn == card);
     }
 
     [Fact]

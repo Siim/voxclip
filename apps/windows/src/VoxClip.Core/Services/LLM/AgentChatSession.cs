@@ -60,6 +60,18 @@ public sealed partial class AgentChatSession : IDisposable
         get { lock (gate) return OpenQuestionsLocked(null); }
     }
 
+    /// <summary>The card under a turn this session recorded a question for, open or not, while the project's copy of the turn
+    /// is the one that ended with it (#114 W5). A closed card stays in the transcript, disabled.</summary>
+    public AgentChatActivity.OpenQuestion? AskedCard(AgentTurn turn)
+    {
+        lock (gate)
+        {
+            var key = TurnKey.Of(turn);
+            return questions.TryGetValue(key, out var question) && Ended(turn, question)
+                ? new AgentChatActivity.OpenQuestion(key, QuestionScopeLocked(turn), question) : null;
+        }
+    }
+
     /// <summary><see cref="OpenQuestions"/>, leaving out one turn: an answer's own row, so it never closes the question it
     /// answers.</summary>
     private List<AgentChatActivity.OpenQuestion> OpenQuestionsLocked(string? ignoredTurnId)
@@ -288,14 +300,6 @@ public sealed partial class AgentChatSession : IDisposable
     public Action<AgentAim>? PictureUnavailable { get; set; }
     /// <summary>Where an observer's exception is logged. An observer never changes what the session does (#114 I3, I6).</summary>
     public ILog? Log { get; set; }
-    /// <summary>A request the session accepted and never sent, with the number it was accepted under. The app quotes it
-    /// under that number, never by its text, so two requests with the same words are both quoted (#114 C5).</summary>
-    public sealed record UnsentRequest(int Order, AgentRequest Request);
-
-    /// <summary>Called with the accepted requests that never went out, in the order they were accepted: steers whose turn's
-    /// preflight failed, was stopped or ended with a question, and whatever was still queued when the session settled. They
-    /// are dropped, never sent with a later turn (#114 X1, V5, XM2, C1).</summary>
-    public Action<IReadOnlyList<UnsentRequest>>? Unsent { get; set; }
     /// <summary>The most marked pictures one request carries (ADR-R48).</summary>
     public const int MaxMarkPictures = 3;
     private readonly HarnessMusicLibrary? music;
@@ -870,7 +874,8 @@ public sealed partial class AgentChatSession : IDisposable
         if (ownRequestId is not null) BindCancellation(ownRequestId, ct);
         // Before the launch: a started request runs on another thread and must not read what the app drops on acceptance
         // (a sent note). The app already holds the queued row, through OnChange above.
-        onAccepted?.Invoke();
+        // An observer that throws never changes what the session does (#114 I3, decision 4).
+        Notify(onAccepted);
         Launch(started);
         RefreshStatusAndNotify();
         if (shouldWait && ownRequestId is not null && ownScope is not null && started.Any(item => item.Id == ownRequestId))
@@ -921,7 +926,8 @@ public sealed partial class AgentChatSession : IDisposable
             }
         }
         if (!steered) return SendAsync(request, ct, onAccepted: onAccepted);
-        onAccepted?.Invoke();
+        // An observer that throws never changes what the session does (#114 I3, decision 4).
+        Notify(onAccepted);
         return Task.FromResult<string?>(null);
     }
 
@@ -1048,6 +1054,8 @@ public sealed partial class AgentChatSession : IDisposable
             resumableRun = null;
             approvalStoppedRuns.Clear();
             pendingRequests.Clear();
+            // A question's card lives only in the session that asked it (#114); the schema keeps no question.
+            questions.Clear();
             approvalNeeded = null;
             awaitingResume = false;
             scheduler.Close();
@@ -2149,6 +2157,9 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                     if (undelivered.Length > 0 && !stopping && asked is null)
                     {
+                        // Converted steers go ahead of the creator's queued requests but behind steer rows already waiting,
+                        // so steers keep the order they were accepted in across promotion waves (#114 W3, #112).
+                        var place = scheduler.Queued.TakeWhile(entry => pendingRequests.TryGetValue(entry.Id, out var waiting) && waiting.Steer is not null).Count();
                         for (var idx = undelivered.Length - 1; idx >= 0; idx--)
                         {
                             var open = OpenClipIdLocked;
@@ -2160,7 +2171,7 @@ public sealed partial class AgentChatSession : IDisposable
                             pendingRequests[reqId] = new(stamped, null, Steer: item);
                             // A steer turned into a request inherits its run's epoch.
                             entryEpochs[reqId] = live.Epoch;
-                            scheduler.EnqueueFrontWithoutScheduling(new(reqId, scope));
+                            scheduler.InsertQueuedWithoutScheduling(new(reqId, scope), place);
                             if (PersistQueuedLocked(reqId)) steeringSaved = true;
                             else
                             {

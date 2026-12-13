@@ -69,7 +69,6 @@ public sealed class AgentChatThreadApprovalTests
             if (billing is not null) connector!.AuthMethod = billing == "key" ? "api_key" : "plan";
             return Task.FromResult(new RawCompletion(null, reply, model, new StopKind.Complete(), null, null));
         });
-        var handedBack = new List<AgentChatSession.RefusedRequest>();
         var session = new AgentChatSession(ProjectSerialization.Deserialize(FixtureLoader.ReadText(clips["project"]!.GetValue<string>())),
             FixtureLoader.SharedRoot, connector, "fixture");
         var label = testCase["name"]!.GetValue<string>();
@@ -90,14 +89,6 @@ public sealed class AgentChatThreadApprovalTests
                 case "send":
                     var clip = clips[op["clip"]!.GetValue<string>()]!.GetValue<string>();
                     await Bounded(at, session.SendAsync(new(op["text"]!.GetValue<string>(), [], AgentAim.Clip(clip)), Cancellation));
-                    break;
-                case "answer":
-                    var question = session.OpenQuestions.FirstOrDefault() ?? throw new Xunit.Sdk.XunitException($"{at}: no open question");
-                    var answer = new AgentRequest(op["text"]!.GetValue<string>(), []);
-                    var answering = session.AnswerAsync(question.TurnId, answer, Cancellation);
-                    await Bounded(at, answering);
-                    if (answering.Result is { } refusal)
-                        handedBack.Add(new(answer, refusal, question.AnswerKey, 0, question.TurnId, question.Question.Text));
                     break;
                 case "allow":
                     var needed = session.NeededApproval ?? throw new Xunit.Sdk.XunitException($"{at}: nothing needs approval");
@@ -136,8 +127,7 @@ public sealed class AgentChatThreadApprovalTests
                 case "expect":
                     string[] calledSoFar;
                     lock (used) calledSoFar = [.. calledRules];
-                    Expect(op, session, connector, calledSoFar, at, handedBack);
-                    handedBack.Clear();
+                    Expect(op, session, connector, calledSoFar, at);
                     break;
                 default:
                     throw new Xunit.Sdk.XunitException($"{at}: unknown op");
@@ -146,8 +136,7 @@ public sealed class AgentChatThreadApprovalTests
         session.Close();
     }
 
-    private static void Expect(JsonNode op, AgentChatSession session, ScriptedConnector connector, string[] called, string at,
-        IReadOnlyList<AgentChatSession.RefusedRequest> returned)
+    private static void Expect(JsonNode op, AgentChatSession session, ScriptedConnector connector, string[] called, string at)
     {
         if (op["banner"] is { } banner)
         {
@@ -168,29 +157,15 @@ public sealed class AgentChatThreadApprovalTests
             Assert.True(questions.Select(item => item!.GetValue<string>()).SequenceEqual(session.OpenQuestions.Select(item => item.Question.Text)), $"{at}: questions");
         if (op["handedBack"] is JsonObject back)
         {
-            // An answer that isn't sent comes back with its reason (#112), keyed by its question and carrying it; one the
-            // session records keeps the asking turn's aim.
+            // A request that isn't sent comes back in the quote with its reason (#112); an answer is an ordinary request.
             var reason = back["reason"]!.GetValue<string>() switch
             {
-                "answerAfterApproval" => AgentChatSession.AnswerAfterApprovalReason,
                 "checkFailed" => AgentChatSession.CheckFailedReason,
                 var other => other,
             };
-            var recorded = session.TakeRefusedRequests();
-            var taken = returned.Concat(recorded).ToArray();
+            var taken = session.TakeRefusedRequests();
             Assert.True(taken.Select(item => item.Request.Text).SequenceEqual([back["text"]!.GetValue<string>()]), $"{at}: handed back");
             Assert.True(taken.Select(item => item.Reason).SequenceEqual([reason]), $"{at}: its reason");
-            foreach (var item in taken)
-            {
-                Assert.True(item.QuestionTurnId is { } asked && item.Key == AgentChatSession.AnswerKey(asked, 1), $"{at}: keyed by its question");
-                if (op["questions"] is JsonArray asking)
-                    Assert.True(asking.Select(text => text!.GetValue<string>()).Contains(item.Question), $"{at}: carries its question");
-            }
-            foreach (var item in recorded)
-            {
-                var asker = session.Project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == item.QuestionTurnId);
-                Assert.True(asker is not null && item.Request.Aim == asker.Request.Aim, $"{at}: the asking turn's aim");
-            }
             Assert.True(!session.IsRunning && session.RunningTurns.Count == 0, $"{at}: nothing is left running");
         }
         if (op["calls"] is { } calls) Assert.True(connector.Requests.Count == calls.GetValue<int>(), $"{at}: connector calls {connector.Requests.Count}");

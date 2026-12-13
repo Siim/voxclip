@@ -9,7 +9,6 @@
       ],
       "expected": {
         "running": ["q1", "q2"],
-        "paused": [],
         "queued": []
       }
     },
@@ -22,7 +21,6 @@
       ],
       "expected": {
         "running": ["q1"],
-        "paused": [],
         "queued": [
           {"id": "q2", "placement": "upNext"},
           {"id": "q3", "placement": "queued"}
@@ -33,7 +31,6 @@
           "actions": [{"op": "finish", "id": "q1"}],
           "expected": {
             "running": ["q2"],
-            "paused": [],
             "queued": [{"id": "q3", "placement": "upNext"}]
           }
         },
@@ -41,7 +38,6 @@
           "actions": [{"op": "finish", "id": "q2"}],
           "expected": {
             "running": ["q3"],
-            "paused": [],
             "queued": []
           }
         }
@@ -56,7 +52,6 @@
       ],
       "expected": {
         "running": ["q1", "q3"],
-        "paused": [],
         "queued": [{"id": "q2", "placement": "upNext"}]
       }
     },
@@ -70,7 +65,6 @@
       ],
       "expected": {
         "running": ["q1", "q2"],
-        "paused": [],
         "queued": [
           {"id": "w1", "placement": "upNext"},
           {"id": "q3", "placement": "queued"}
@@ -81,7 +75,6 @@
           "actions": [{"op": "finish", "id": "q1"}],
           "expected": {
             "running": ["q2"],
-            "paused": [],
             "queued": [
               {"id": "w1", "placement": "upNext"},
               {"id": "q3", "placement": "queued"}
@@ -92,7 +85,6 @@
           "actions": [{"op": "finish", "id": "q2"}],
           "expected": {
             "running": ["w1"],
-            "paused": [],
             "queued": [{"id": "q3", "placement": "upNext"}]
           }
         },
@@ -100,7 +92,6 @@
           "actions": [{"op": "finish", "id": "w1"}],
           "expected": {
             "running": ["q3"],
-            "paused": [],
             "queued": []
           }
         }
@@ -117,7 +108,6 @@
       ],
       "expected": {
         "running": ["q1", "q2", "q3"],
-        "paused": [],
         "queued": [
           {"id": "q4", "placement": "upNext"},
           {"id": "q5", "placement": "queued"}
@@ -128,7 +118,6 @@
           "actions": [{"op": "finish", "id": "q2"}],
           "expected": {
             "running": ["q1", "q3", "q4"],
-            "paused": [],
             "queued": [{"id": "q5", "placement": "upNext"}]
           }
         }
@@ -145,7 +134,6 @@
       ],
       "expected": {
         "running": ["q1", "q2"],
-        "paused": [],
         "queued": []
       }
     },
@@ -159,124 +147,30 @@
       ],
       "expected": {
         "running": ["q2", "q3"],
-        "paused": [],
         "queued": []
       }
     },
     {
-      "name": "a question keeps its turn's slot while others continue, and the answer resumes in it at once",
+      "name": "a question ends its clip's turn and the next queued request on that clip starts at once",
       "actions": [
         {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
         {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}},
-        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c3"}},
-        {"op": "enqueue", "id": "q1b", "scope": {"kind": "clip", "clipId": "c1"}},
-        {"op": "enqueue", "id": "q4", "scope": {"kind": "clip", "clipId": "c4"}},
-        {"op": "pause", "id": "q1"}
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "finish", "id": "q1"}
       ],
       "expected": {
         "running": ["q2", "q3"],
-        "paused": ["q1"],
-        "queued": [
-          {"id": "q1b", "placement": "upNext"},
-          {"id": "q4", "placement": "queued"}
-        ]
-      },
-      "then": [
-        {
-          "actions": [{"op": "resume", "id": "q1"}],
-          "expected": {
-            "running": ["q2", "q3", "q1"],
-            "paused": [],
-            "queued": [
-              {"id": "q1b", "placement": "upNext"},
-              {"id": "q4", "placement": "queued"}
-            ]
-          }
-        },
-        {
-          "actions": [{"op": "finish", "id": "q2"}],
-          "expected": {
-            "running": ["q3", "q1", "q4"],
-            "paused": [],
-            "queued": [{"id": "q1b", "placement": "upNext"}]
-          }
-        },
-        {
-          "actions": [{"op": "finish", "id": "q1"}],
-          "expected": {
-            "running": ["q3", "q4", "q1b"],
-            "paused": [],
-            "queued": []
-          }
-        }
-      ]
+        "queued": []
+      }
     },
     {
-      "name": "stopping a paused question frees its slot for the next request",
+      "name": "closing clears queued requests",
       "actions": [
         {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
-        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}},
-        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c3"}},
-        {"op": "pause", "id": "q1"},
-        {"op": "enqueue", "id": "q4", "scope": {"kind": "clip", "clipId": "c4"}}
-      ],
-      "expected": {
-        "running": ["q2", "q3"],
-        "paused": ["q1"],
-        "queued": [{"id": "q4", "placement": "upNext"}]
-      },
-      "then": [
-        {
-          "actions": [{"op": "stop", "id": "q1"}],
-          "expected": {
-            "running": ["q2", "q3", "q4"],
-            "paused": [],
-            "queued": []
-          }
-        }
-      ]
-    },
-    {
-      "name": "whole-project waits behind a paused question on a clip",
-      "actions": [
-        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
-        {"op": "pause", "id": "q1"},
-        {"op": "enqueue", "id": "w1", "scope": {"kind": "wholeProject"}}
-      ],
-      "expected": {
-        "running": [],
-        "paused": ["q1"],
-        "queued": [{"id": "w1", "placement": "upNext"}]
-      },
-      "then": [
-        {
-          "actions": [{"op": "resume", "id": "q1"}],
-          "expected": {
-            "running": ["q1"],
-            "paused": [],
-            "queued": [{"id": "w1", "placement": "upNext"}]
-          }
-        },
-        {
-          "actions": [{"op": "finish", "id": "q1"}],
-          "expected": {
-            "running": ["w1"],
-            "paused": [],
-            "queued": []
-          }
-        }
-      ]
-    },
-    {
-      "name": "closing clears paused questions and queued requests",
-      "actions": [
-        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
-        {"op": "pause", "id": "q1"},
         {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}}
       ],
       "expected": {
-        "running": [],
-        "paused": ["q1"],
+        "running": ["q1"],
         "queued": [{"id": "q2", "placement": "upNext"}]
       },
       "then": [
@@ -284,7 +178,6 @@
           "actions": [{"op": "close", "id": ""}],
           "expected": {
             "running": [],
-            "paused": [],
             "queued": []
           }
         },
@@ -292,7 +185,6 @@
           "actions": [{"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}}],
           "expected": {
             "running": ["q2"],
-            "paused": [],
             "queued": []
           }
         }
@@ -308,7 +200,6 @@
       ],
       "expected": {
         "running": ["q1", "q2", "q3"],
-        "paused": [],
         "queued": [{"id": "q4", "placement": "upNext"}]
       },
       "then": [
@@ -316,7 +207,6 @@
           "actions": [{"op": "requeue", "id": "q3"}, {"op": "requeue", "id": "q1"}, {"op": "requeue", "id": "q2"}],
           "expected": {
             "running": [],
-            "paused": [],
             "queued": [
               {"id": "q1", "placement": "upNext"},
               {"id": "q2", "placement": "queued"},

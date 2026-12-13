@@ -441,8 +441,7 @@ public sealed class AgentChatAlternatesTests
             .Concat(section["nextReplies"]!.AsArray()).ToArray();
         var connector = new ScriptedConnector(replies!);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
         await session.SendAsync(new AgentRequest(section["musicRequest"]!.GetValue<string>(), []), cancellation);
         var turns = session.Project.AgentThread!.Turns;
@@ -480,8 +479,7 @@ public sealed class AgentChatAlternatesTests
         var cancellation = TestContext.Current.CancellationToken;
         var gated = Gated(section["initialReplies"]!.AsArray().Concat(section["nextReplies"]!.AsArray()), 0);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(gated.Script), "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
         await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         try
@@ -521,8 +519,7 @@ public sealed class AgentChatAlternatesTests
             .ToArray();
         var connector = new ScriptedConnector(script);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         var steer = section["steerRequest"]!.GetValue<string>();
@@ -575,8 +572,7 @@ public sealed class AgentChatAlternatesTests
         var gated = Gated(new[] { looking }.Concat(section["nextReplies"]!.AsArray()), 0);
         var held = HeldCheck(gated.Script, call: 2);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, held.Connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
         await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         try
@@ -641,8 +637,7 @@ public sealed class AgentChatAlternatesTests
         var gated = Gated(new[] { section["reviseQuestion"] }.Concat(nextReplies).Concat(nextReplies), 0);
         var connector = new ScriptedConnector(gated.Script);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
         await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         try
@@ -665,7 +660,7 @@ public sealed class AgentChatAlternatesTests
     }
 
     /// <summary>A turn whose request asks a question while steers wait for it (#114 T9).</summary>
-    private static async Task<(AgentChatSession Session, ScriptedConnector Connector, List<string> Notices)> QuestionWithSteersBehindIt(
+    private static async Task<(AgentChatSession Session, ScriptedConnector Connector, QuotedRequests Notices)> QuestionWithSteersBehindIt(
         JsonNode section, params string[] steers)
     {
         var cancellation = TestContext.Current.CancellationToken;
@@ -673,8 +668,7 @@ public sealed class AgentChatAlternatesTests
         var gated = Gated(new[] { section["reviseQuestion"] }.Concat(nextReplies).Concat(nextReplies), 0);
         var connector = new ScriptedConnector(gated.Script);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
         await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         try
@@ -725,8 +719,7 @@ public sealed class AgentChatAlternatesTests
         var replies = section["nextReplies"]!.AsArray().Select(reply => (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply!, model))));
         var held = HeldCheck(replies.ToArray(), call: 1, honorsToken: false);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, held.Connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var request = section["initialRequest"]!.GetValue<string>();
         var steer = section["steerRequest"]!.GetValue<string>();
 
@@ -776,13 +769,12 @@ public sealed class AgentChatAlternatesTests
 
     /// <summary>A turn that ended on <c>answerAfterChange</c>'s question, with a steer typed while it ran when
     /// <paramref name="steer"/> is set. The first reply is the first gate.</summary>
-    private static async Task<(AgentChatSession Session, List<string> Notices)> AskAsync(
+    private static async Task<(AgentChatSession Session, QuotedRequests Notices)> AskAsync(
         JsonNode section, ScriptedConnector connector, TaskCompletionSource entered, TaskCompletionSource release, bool steer = false)
     {
         var cancellation = TestContext.Current.CancellationToken;
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var running = session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), cancellation);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         try { if (steer) await session.SteerAsync(new AgentRequest(section["steerRequest"]!.GetValue<string>(), []), cancellation); }
@@ -1120,8 +1112,7 @@ public sealed class AgentChatAlternatesTests
         var cancellation = TestContext.Current.CancellationToken;
         var held = OllamaHoldingCheck([.. section["nextReplies"]!.AsArray()], holdCheck: 1);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, held.Connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var request = section["initialRequest"]!.GetValue<string>();
         var steer = section["steerRequest"]!.GetValue<string>();
 
@@ -1213,8 +1204,7 @@ public sealed class AgentChatAlternatesTests
         var gated = Gated([section["reviseQuestion"], Done("Added a warm bed."), Done("Noted.")], 0);
         var connector = new ScriptedConnector(gated.Script);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var initial = section["initialRequest"]!.GetValue<string>();
         var steer = section["steerRequest"]!.GetValue<string>();
         var queued = section["musicRequest"]!.GetValue<string>();
@@ -1251,8 +1241,7 @@ public sealed class AgentChatAlternatesTests
         var gated = Gated([Done("Tightened the opening."), Done("Added a warm bed.")], 0);
         var held = HeldCheck(gated.Script, call: 2);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, held.Connector, "fixture", stepBudget: 1);
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var running = session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
         await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         try
@@ -1295,13 +1284,13 @@ public sealed class AgentChatAlternatesTests
         try
         {
             await session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
-            Assert.True(session.HasWaitingRequests);
+            Assert.NotEmpty(session.QueuedRequests);
             session.Stop();
         }
         finally { held.Release.TrySetResult(); }
         await answering.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Equal([AgentChatSession.NotSentNotice(["Make it shorter."])], notices);
-        Assert.False(session.HasWaitingRequests);
+        Assert.Empty(session.QueuedRequests);
         Assert.Equal(open, session.OpenQuestion);
 
         await session.SendAsync(new AgentRequest("Result", []), cancellation);
@@ -1382,13 +1371,12 @@ public sealed class AgentChatAlternatesTests
 
     /// <summary>Two steers promoted at a turn's end, then a third steered while the first of them ran (#114 W3). The task
     /// is the whole drain.</summary>
-    private static async Task<(AgentChatSession Session, List<string> Notices, Task Running)> ThreeSteersAsync(ScriptedConnector connector,
+    private static async Task<(AgentChatSession Session, QuotedRequests Notices, Task Running)> ThreeSteersAsync(ScriptedConnector connector,
         TaskCompletionSource[] entered, TaskCompletionSource[] release)
     {
         var cancellation = TestContext.Current.CancellationToken;
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         var running = session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
         try
         {
@@ -1441,7 +1429,7 @@ public sealed class AgentChatAlternatesTests
         await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Equal([AgentChatSession.NotSentNotice(["S2: keep the pause.", "S3: louder."])], notices);
         Assert.Equal(2, held.Connector.Requests.Count);
-        Assert.False(session.HasWaitingRequests);
+        Assert.Empty(session.QueuedRequests);
     }
 
     /// <summary>#114 A1: a finished question turn keeps its question in any review state, such as partial after one of its
@@ -1473,8 +1461,7 @@ public sealed class AgentChatAlternatesTests
             .Select(reply => (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply, model)))).ToArray();
         var held = HeldCheck(replies, call: 3);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, held.Connector, "fixture", stepBudget: 1);
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), cancellation);
         var open = session.OpenQuestion;
         Assert.NotNull(open);
@@ -1492,7 +1479,7 @@ public sealed class AgentChatAlternatesTests
         finally { held.Release.TrySetResult(); }
         await resuming.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Equal([AgentChatSession.NotSentNotice(["Make it shorter."])], notices);
-        Assert.False(session.HasWaitingRequests);
+        Assert.Empty(session.QueuedRequests);
         Assert.Equal(open, session.OpenQuestion);
 
         await session.SendAsync(new AgentRequest("Result", []), cancellation);
@@ -1514,7 +1501,7 @@ public sealed class AgentChatAlternatesTests
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         await session.SendAsync(new AgentRequest("Takeaway first.", []), caller.Token, onAccepted: caller.Cancel);
         Assert.Equal([AgentChatSession.NotSentNotice(["Takeaway first."])], notices);
-        Assert.False(session.HasWaitingRequests);
+        Assert.Empty(session.QueuedRequests);
 
         await session.SendAsync(new AgentRequest("Result", []), cancellation);
         Assert.Equal(2, connector.Requests.Count);
@@ -1531,8 +1518,7 @@ public sealed class AgentChatAlternatesTests
         var gated = Gated([Done("Tightened."), Done("Shorter now.")], 0);
         var connector = new ScriptedConnector(gated.Script);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         var running = session.SendAsync(new AgentRequest("Tighten the opening.", []), caller.Token);
         await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
@@ -1544,7 +1530,7 @@ public sealed class AgentChatAlternatesTests
         finally { gated.Release.TrySetResult(); }
         await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Equal([AgentChatSession.NotSentNotice(["Make it shorter."])], notices);
-        Assert.False(session.HasWaitingRequests);
+        Assert.Empty(session.QueuedRequests);
         Assert.Single(connector.Requests);
     }
 
@@ -1557,8 +1543,7 @@ public sealed class AgentChatAlternatesTests
         var gated = Gated([Done("Tightened."), Done("Shorter now.")], 0);
         var connector = new ScriptedConnector(gated.Script);
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         var running = session.SendAsync(new AgentRequest("Tighten the opening.", []), caller.Token);
         await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
@@ -1571,7 +1556,7 @@ public sealed class AgentChatAlternatesTests
         finally { gated.Release.TrySetResult(); }
         await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Equal([AgentChatSession.NotSentNotice(["Make it shorter.", "Keep the joke."])], notices);
-        Assert.False(session.HasWaitingRequests);
+        Assert.Empty(session.QueuedRequests);
         Assert.Single(connector.Requests);
     }
 
@@ -1583,12 +1568,11 @@ public sealed class AgentChatAlternatesTests
         var cancellation = TestContext.Current.CancellationToken;
         var connector = new ScriptedConnector(Replies(Done("Tightened."), Done("Shorter now.")));
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         await session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation,
             onAccepted: () => throw new InvalidOperationException("The callback failed."));
         Assert.Empty(notices);
-        Assert.False(session.HasWaitingRequests);
+        Assert.Empty(session.QueuedRequests);
         Assert.Contains("Tighten the opening.", Assert.Single(connector.Requests).Instruction, StringComparison.Ordinal);
         await session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
         Assert.Equal(2, connector.Requests.Count);
@@ -1612,7 +1596,7 @@ public sealed class AgentChatAlternatesTests
         session.OnChange = null;
         await session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
         Assert.Equal(3, connector.Requests.Count);
-        Assert.False(session.HasWaitingRequests);
+        Assert.Empty(session.QueuedRequests);
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
     }
 
@@ -1632,7 +1616,7 @@ public sealed class AgentChatAlternatesTests
         };
         await session.RespondAsync(approval, allow: false, cancellation);
         session.OnChange = null;
-        Assert.False(session.HasWaitingRequests);
+        Assert.Empty(session.QueuedRequests);
         await session.SendAsync(new AgentRequest("Make it shorter.", []), cancellation);
         var next = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
         await session.RespondAsync(next, allow: true, cancellation);
@@ -1649,8 +1633,7 @@ public sealed class AgentChatAlternatesTests
         var cancellation = TestContext.Current.CancellationToken;
         var (connector, entered, gate) = GatedOnSecondCheck(Done("Tightened."), Done("Shorter now."));
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         await session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
         var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
         Task? started = null;
@@ -1667,7 +1650,7 @@ public sealed class AgentChatAlternatesTests
         await started!.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Empty(notices);
         Assert.Equal(2, connector.Requests.Count);
-        Assert.False(session.HasWaitingRequests);
+        Assert.Empty(session.QueuedRequests);
     }
 
     /// <summary>#114 F2: a decline whose Idle notification starts another request and steers it quotes only what it declined;
@@ -1678,8 +1661,7 @@ public sealed class AgentChatAlternatesTests
         var cancellation = TestContext.Current.CancellationToken;
         var (connector, entered, gate) = GatedOnSecondCheck(Done("Shorter now."));
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
-        var notices = new List<string>();
-        session.Unsent = items => notices.Add(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)));
+        var notices = new QuotedRequests(session);
         await session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
         var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status).Approval;
         Task? started = null;
@@ -1733,8 +1715,7 @@ public sealed class AgentChatAlternatesTests
             AuthMethod = operation == Operation.Resume ? "plan" : "api_key",
         };
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
-        var notices = new List<string>();
-        session.Unsent = items => notices.AddRange(items.Select(item => item.Request.Text));
+        var notices = new QuotedRequests(session, joined: false);
         await session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
         var approval = (session.Status as AgentChatSession.SessionStatus.ApprovalRequired)?.Approval;
         Assert.Equal(operation == Operation.Resume, approval is null);
@@ -1763,7 +1744,7 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal(requests, connector.Requests.Count);
         string[] expected = quoted.Length == 0 ? [] : [quoted];
         Assert.Equal(expected, notices);
-        Assert.Equal(waiting, session.HasWaitingRequests);
+        Assert.Equal(waiting, session.QueuedRequests.Count > 0);
         // Whatever the observer started is sent, quoted or waiting, and never sent twice.
         var started = reentry switch { Reentry.Send => "Make it shorter.", Reentry.Steer => "Keep the joke.", _ => null };
         if (started is not null)
@@ -2010,5 +1991,18 @@ public sealed class AgentChatAlternatesTests
             Assert.Throws<AgentTurnException>(() => AgentTurns.PreviewAlternate(project, turn.Id, change.Id, "B")).Error);
         Assert.Equal(AgentTurnError.UnknownChange,
             Assert.Throws<AgentTurnException>(() => AgentTurns.ChooseAlternate(project, turn.Id, change.Id, "B")).Error);
+    }
+}
+
+/// <summary>#114's single-question and single-run names, read through r16's per-scope questions and parallel runs (#112).
+/// Each test that uses them asks one question at a time and runs one turn.</summary>
+internal static class SingleRunNames
+{
+    extension(AgentChatSession session)
+    {
+        public AgentChatSession.AskedQuestion? OpenQuestion =>
+            session.OpenQuestions.FirstOrDefault() is { } open ? new(open.Turn, open.Question) : null;
+        public string? LiveTurnId => session.RunningTurnIds.FirstOrDefault();
+        public AgentAim? WorkingAim => session.WorkingAims.FirstOrDefault();
     }
 }

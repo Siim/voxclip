@@ -265,7 +265,9 @@ import VoxClipTestSupport
         #expect(session.project.clipControls.first { $0.clipId == fixture.clip2 } != nil)
     }
 
-    @Test func questionPausesOnlyOneClipAndQueuedSkillSurvivesFollowUpQuestion() async throws {
+    /// r16: a question ends its turn (#114), so the request queued behind it on the same clip starts at once and never
+    /// answers it, and a /skill queues only behind a running same-clip turn. Another clip runs in parallel throughout.
+    @Test func aQuestionEndsOnlyItsClipsTurnAndTheQueuedSkillRunsNext() async throws {
         let fixture = try FixtureLoader.decode(SkillQuestionFixture.self, at: "fixtures/agent-chat/replays/skill-queued-question.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
         let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -310,39 +312,35 @@ import VoxClipTestSupport
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         let running = Task { await session.send(.init(text: fixture.firstMessage, aim: .clip(fixture.clip1))) }
         for await _ in enteredFirst { break }
-        // Queue follow-up on Clip 1 while Turn 1 is still running.
+        // Queue follow-up on Clip 1 while Turn 1 is still running, then /skill behind it: a skill queues only behind a
+        // running same-clip turn.
         await session.send(.init(text: fixture.followUpMessage, aim: .clip(fixture.clip1)))
-        // Release Turn 1 so it pauses on Question 1.
+        await session.send(.init(text: fixture.skillMessage, aim: .clip(fixture.clip1), skill: skill))
+        #expect(session.queuedRequests.map(\.request.text) == [fixture.followUpMessage, fixture.skillMessage])
+
+        // Another clip runs and finishes while Clip 1 still runs.
+        await session.send(.init(text: fixture.otherClipMessage, aim: .clip(fixture.clip2)))
+        func otherKept() -> Bool {
+            session.project.agentThread?.turns.contains { $0.request.text == fixture.otherClipMessage && $0.state == .kept } == true
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !otherKept() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(otherKept())
+        #expect(session.queuedRequests.map(\.request.text) == [fixture.followUpMessage, fixture.skillMessage])
+
+        // Turn 1 asks Question 1 and ends -> follow-up starts at once, asks Question 2 and ends -> the skill runs next.
         allowFirst.finish()
         await running.value
         await session.waitUntilIdle()
-
-        #expect(session.openQuestions.count == 1)
-        #expect(session.queuedRequests.map(\.request.text) == [fixture.followUpMessage])
-
-        // Send /skill while Question 1 is open: it is a new queued request behind followUp, NOT an answer!
-        await session.send(.init(text: fixture.skillMessage, aim: .clip(fixture.clip1), skill: skill))
-        #expect(session.openQuestions.count == 1)
-        #expect(session.queuedRequests.map(\.request.text) == [fixture.followUpMessage, fixture.skillMessage])
-
-        // Another clip runs and finishes while Clip 1 is paused on Question 1!
-        await session.send(.init(text: fixture.otherClipMessage, aim: .clip(fixture.clip2)))
-        await session.waitUntilIdle()
-        #expect(session.project.agentThread?.turns.contains { $0.request.text == fixture.otherClipMessage && $0.state == .kept } == true)
-        #expect(session.openQuestions.count == 1)
-
-        // Answer Question 1 -> Turn 1 finishes -> followUp runs and asks Question 2 -> skill is STILL visibly queued!
-        let q1 = try #require(session.openQuestions.first)
-        await session.answer(turnID: q1.turnID, answer: .init(text: fixture.firstAnswer, aim: .clip(fixture.clip1)))
-        await session.waitUntilIdle()
-        #expect(session.openQuestions.count == 1)
-        #expect(session.openQuestions.first?.question.text == "How tight?")
-        #expect(session.queuedRequests.map(\.request.text) == [fixture.skillMessage])
-
-        // Answer Question 2 -> followUp finishes -> skill runs as its own saved turn with skill intact and NO steering!
-        let q2 = try #require(session.openQuestions.first)
-        await session.answer(turnID: q2.turnID, answer: .init(text: fixture.followUpAnswer, aim: .clip(fixture.clip1)))
-        await session.waitUntilIdle()
+        #expect(session.queuedRequests.isEmpty)
+        // The skill's turn is the latest on Clip 1, so neither question is open any more.
+        #expect(session.openQuestions.isEmpty)
+        let asked = session.questions.values.map(\.text).sorted()
+        #expect(asked == ["How tight?", "Which opening?"])
+        let followUp = try #require(await connector.requests.first { Self.currentMessage(in: $0.instruction).contains(fixture.followUpMessage) })
+        // A request queued before the question never answers it.
+        #expect(!followUp.instruction.contains("You asked:"))
+        #expect(await connector.requests.count == 4)
 
         let turns = try #require(session.project.agentThread?.turns)
         let skillTurn = try #require(turns.last)
@@ -617,6 +615,7 @@ import VoxClipTestSupport
         #expect(session.project.clipControls.first(where: { $0.clipId == fixture.clip2 })?.colorGrade?.preset == "softSkin")
     }
 
+    /// r16: a skill never waits on a question (#114), so this one waits on metered billing, as an ordinary held row.
     @Test func queuedSkillBehindQuestionSurvivesCloseAndReopen() async throws {
         let fixture = try FixtureLoader.decode(SkillQuestionFixture.self, at: "fixtures/agent-chat/replays/skill-queued-question.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
@@ -628,6 +627,7 @@ import VoxClipTestSupport
         await session1.send(.init(text: fixture.firstMessage, aim: .clip(fixture.clip1)))
         #expect(session1.openQuestions.count == 1)
 
+        await connector1.setAuthMethod("api_key")
         let skill = ResolvedSkill(name: fixture.skillName, text: "Apply \(fixture.skillName).")
         await session1.send(.init(text: fixture.skillMessage, aim: .clip(fixture.clip1), skill: skill))
         #expect(session1.queuedRequests.count == 1)
@@ -690,7 +690,9 @@ import VoxClipTestSupport
         #expect(afterResumeRaw[ai: "schemaVersion"] == .number(8))
     }
 
-    @Test func closingChatClearsPausedQuestionAndQueuedRequestUntilResume() async throws {
+    /// r16: a question ends its turn (#114) and lives only in its session, so closing clears it with the queued request,
+    /// and the reopened chat shows no question. The skill waits on metered billing as an ordinary held row.
+    @Test func closingChatClearsTheQuestionAndQueuedRequestUntilResume() async throws {
         let fixture = try FixtureLoader.decode(SkillQuestionFixture.self, at: "fixtures/agent-chat/replays/skill-queued-question.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
         let connector1 = ScriptedConnector(script: [
@@ -701,9 +703,11 @@ import VoxClipTestSupport
         await session1.send(.init(text: fixture.firstMessage, aim: .clip(fixture.clip1)))
         #expect(session1.openQuestions.count == 1)
 
+        await connector1.setAuthMethod("api_key")
         let skill = ResolvedSkill(name: fixture.skillName, text: "Apply \(fixture.skillName).")
         await session1.send(.init(text: fixture.skillMessage, aim: .clip(fixture.clip1), skill: skill))
         #expect(session1.queuedRequests.count == 1)
+        #expect(session1.openQuestions.count == 1)
 
         // Closing the chat clears the unanswered question and the queued request.
         session1.close()
@@ -725,6 +729,7 @@ import VoxClipTestSupport
         let session2 = try AgentChatSession(project: reopened, shared: SharedResources.locate(), connector: connector2, model: "fixture")
         #expect(session2.needsResume)
         #expect(!session2.isRunning)
+        #expect(session2.openQuestions.isEmpty)
         session2.resumeQueued()
         await entered.wait()
         #expect(session2.runningTurns.count == 1)
@@ -1013,8 +1018,9 @@ import VoxClipTestSupport
         #expect(decisions.contains { $0[ai: "changeId"] == .string(change.id) })
     }
 
-    /// An edit sent from Notes while its clip waits on a question never answers it (#102): it queues as its own request.
-    @Test func aNotesEditWhileItsClipWaitsOnAQuestionQueuesAsItsOwnRequest() async throws {
+    /// An edit sent from Notes while its clip has an open question never answers it (#102). r16: a question ends its turn
+    /// (#114), so the edit starts at once as its own request, carries no question, and closes the question.
+    @Test func aNotesEditWhileItsClipHasAnOpenQuestionStartsAsItsOwnRequest() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let (session, log, release, clip2Run, questionTurnID) = try await clipOneAskingWhileClipTwoRuns()
         let note = "At 0:01 in the take: use the lantern payoff."
@@ -1022,18 +1028,20 @@ import VoxClipTestSupport
         let refusal = await session.send(.init(text: note, aim: .clip(fixture.clip1)), startsNewTurn: true) { accepted += 1 }
         #expect(refusal == nil)
         #expect(accepted == 1)
-        #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
-        #expect(session.project.agentThread?.turns.contains { $0.state == .queued && $0.request.text == note } == true)
+        // Another clip runs, so the send returns once accepted; the note starts in a free slot of its own.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !log.all.contains(where: { Self.currentMessage(in: $0).contains(note) }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let sent = try #require(log.all.first { Self.currentMessage(in: $0).contains(note) })
+        #expect(!sent.contains("You asked:"))
         release.open()
         _ = await clip2Run.value
-        #expect(!log.all.contains { $0.contains(note) })
-
-        await session.answer(turnID: questionTurnID, answer: .init(text: "Yes"))
         await session.waitUntilIdle()
         let noteTurn = try #require(session.project.agentThread?.turns.first { $0.request.text == note })
         #expect(noteTurn.id != questionTurnID)
         #expect(noteTurn.state != .queued)
-        #expect(log.all.contains { Self.currentMessage(in: $0).contains(note) })
+        #expect(session.openQuestions.isEmpty)
     }
 
     private nonisolated static func learningsBlock(_ instruction: String) -> JSONValue? {
@@ -1167,12 +1175,14 @@ import VoxClipTestSupport
     }
 
     @Test func anAlreadyCancelledAnswerLeavesTheQuestionOpenAndSendsNothing() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let (session, log, release, clip2Run, questionTurnID) = try await clipOneAskingWhileClipTwoRuns()
+        let card = try #require(session.openQuestions.first).turn
         let answering = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            await session.answer(turnID: questionTurnID, answer: .init(text: "Yes, trim the pause"))
+            return await session.send(.init(text: "Yes, trim the pause", aim: .clip(fixture.clip1)), answering: card)
         }
-        await answering.value
+        _ = await answering.value
         #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
 
         release.open()
@@ -1199,8 +1209,8 @@ import VoxClipTestSupport
         #expect(!(session.project.agentThread?.turns ?? []).contains { $0.request.text == "Also lift the music" })
     }
 
-    /// Clip 1 waits on a question while Clips 2 and 3 are held at their first reply: the question's turn and the two
-    /// running ones fill the three slots. A Clip 4 request is held at the same gate once it reaches the connector.
+    /// Clip 1's turn ended with a question while Clips 2 and 3 are held at their first reply. A question holds no slot
+    /// (#114), so a Clip 4 request takes the third and is held at the same gate once it reaches the connector.
     private func clipOneAskingWhileTwoOtherClipsRun() async throws
         -> (session: AgentChatSession, log: CallLog, release: AsyncGate, runs: [Task<String?, Never>], questionTurnID: String, clip4: String) {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
@@ -1244,78 +1254,73 @@ import VoxClipTestSupport
         log.all.firstIndex { $0.contains("Yes, trim the pause") }
     }
 
-    @Test func aPausedQuestionKeepsItsSlotSoAFourthClipWaitsUpNext() async throws {
+    /// r16: a question ends its turn (#114), so it holds no slot: with two other clips running, a fourth starts at once.
+    @Test func aQuestionHoldsNoSlotSoAFourthClipStartsAtOnce() async throws {
         let (session, log, release, runs, questionTurnID, clip4) = try await clipOneAskingWhileTwoOtherClipsRun()
-        #expect(await session.send(.init(text: "Tighten clip four", aim: .clip(clip4))) == nil)
-        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip four"])
-        #expect(session.queuedRequests.map(\.placement) == [.upNext])
+        let fourth = Task { await session.send(.init(text: "Tighten clip four", aim: .clip(clip4))) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while sentIndex(log, "Tighten clip four") == nil && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(sentIndex(log, "Tighten clip four") != nil)
+        #expect(session.queuedRequests.isEmpty)
         #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
-        #expect(sentIndex(log, "Tighten clip four") == nil)
 
         release.open()
         for run in runs { _ = await run.value }
+        _ = await fourth.value
         await session.waitUntilIdle()
-        #expect(sentIndex(log, "Tighten clip four") != nil)
         #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
     }
 
-    @Test func answeringResumesAtOnceInItsOwnSlotWhileTheOtherSlotsAreBusy() async throws {
+    /// r16 (decision 1): an answer is an ordinary request. With every slot busy it waits in the queue with its question, and
+    /// goes out carrying "You asked:" once a slot frees.
+    @Test func anAnswerWaitingBehindBusySlotsGoesOutWithItsQuestion() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let (session, log, release, runs, questionTurnID, clip4) = try await clipOneAskingWhileTwoOtherClipsRun()
-        _ = await session.send(.init(text: "Tighten clip four", aim: .clip(clip4)))
-        await session.answer(turnID: questionTurnID, answer: .init(text: "Yes, trim the pause"))
-        #expect(session.openQuestions.isEmpty)
-        #expect(!session.queuedRequests.contains { $0.request.text != "Tighten clip four" })
+        let card = try #require(session.openQuestions.first).turn
+        let fourth = Task { await session.send(.init(text: "Tighten clip four", aim: .clip(clip4))) }
         let deadline = ContinuousClock.now + .seconds(5)
-        while answerIndex(log) == nil && ContinuousClock.now < deadline { await Task.yield() }
-        let answered = try #require(answerIndex(log))
-        // Clips 2 and 3 are still held: the answer went out before Clip 4 could start.
-        #expect(answered < (sentIndex(log, "Tighten clip four") ?? Int.max))
+        while sentIndex(log, "Tighten clip four") == nil && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(await session.send(.init(text: "Yes, trim the pause", aim: .clip(fixture.clip1)), answering: card) == nil)
+        #expect(session.queuedRequests.map(\.request.text) == ["Yes, trim the pause"])
+        #expect(session.isAnswerWaiting(for: card))
+        #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
+        #expect(answerIndex(log) == nil)
 
         release.open()
         for run in runs { _ = await run.value }
+        _ = await fourth.value
         await session.waitUntilIdle()
+        let answered = try #require(sentIndex(log, "Yes, trim the pause"))
+        #expect(log.all[answered].contains(AgentChatSession.answerMessage(question: "Should I trim?", answer: "Yes, trim the pause")))
+        #expect(session.openQuestions.isEmpty)
         let turns = try #require(session.project.agentThread?.turns)
-        #expect(turns.first { $0.id == questionTurnID }?.state == .kept)
+        #expect(turns.first { $0.request.text == "Yes, trim the pause" }?.state == .kept)
         #expect(turns.first { $0.request.text == "Tighten clip four" }?.state == .kept)
     }
 
     @Test func aCancelledAnswerIsIgnoredWhileEverySlotIsBusy() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let (session, log, release, runs, questionTurnID, clip4) = try await clipOneAskingWhileTwoOtherClipsRun()
-        _ = await session.send(.init(text: "Tighten clip four", aim: .clip(clip4)))
+        let card = try #require(session.openQuestions.first).turn
+        let fourth = Task { await session.send(.init(text: "Tighten clip four", aim: .clip(clip4))) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while sentIndex(log, "Tighten clip four") == nil && ContinuousClock.now < deadline { await Task.yield() }
         let answering = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            await session.answer(turnID: questionTurnID, answer: .init(text: "Yes, trim the pause"))
+            return await session.send(.init(text: "Yes, trim the pause", aim: .clip(fixture.clip1)), answering: card)
         }
-        await answering.value
+        _ = await answering.value
         #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
-        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip four"])
+        #expect(session.queuedRequests.isEmpty)
 
         release.open()
         for run in runs { _ = await run.value }
+        _ = await fourth.value
         await session.waitUntilIdle()
         #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
         #expect(answerIndex(log) == nil)
     }
 
-    @Test func stoppingAPausedQuestionFreesItsSlotAndStartsTheNextRequest() async throws {
-        let (session, log, release, runs, questionTurnID, clip4) = try await clipOneAskingWhileTwoOtherClipsRun()
-        _ = await session.send(.init(text: "Tighten clip four", aim: .clip(clip4)))
-        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip four"])
-
-        session.stop(turnID: questionTurnID)
-        #expect(session.openQuestions.isEmpty)
-        #expect(session.queuedRequests.isEmpty)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while sentIndex(log, "Tighten clip four") == nil && ContinuousClock.now < deadline { await Task.yield() }
-        #expect(sentIndex(log, "Tighten clip four") != nil)
-
-        release.open()
-        for run in runs { _ = await run.value }
-        await session.waitUntilIdle()
-        let turns = try #require(session.project.agentThread?.turns)
-        #expect(turns.first { $0.id == questionTurnID }?.state == .stopped)
-        #expect(turns.first { $0.request.text == "Tighten clip four" }?.state == .kept)
-    }
 
     /// Parks the next connector check after `arm()` until `release` opens.
     private final class StatusGate: Sendable {
@@ -1754,7 +1759,9 @@ import VoxClipTestSupport
         #expect(log.all.count == 2)
     }
 
-    @Test func anAnswerTypedWhileTheThreadNeedsApprovalComesBackToTheComposer() async throws {
+    /// r16: an answer is an ordinary request (#114). Typed while the thread needs approval, it waits as a queued row with
+    /// its question, and after Allow it goes out carrying "You asked:". The question stays open until then.
+    @Test func anAnswerTypedWhileTheThreadNeedsApprovalGoesOutAfterAllowWithItsQuestion() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
         let log = CallLog()
@@ -1779,27 +1786,24 @@ import VoxClipTestSupport
             Issue.record("Expected the thread to need spending approval, got \(session.status)")
             return
         }
-        // Even back on the plan, nothing is sent until Allow: the answer is refused so it comes back to the composer
-        // (#112), the question stays open, and nothing is saved for it.
+        // Even back on the plan, nothing is sent until Allow: the answer waits behind the hold and the question stays open.
         await connector.setAuthMethod("plan")
-        let refusal = await session.answer(turnID: question.turnID, answer: .init(text: "Yes, trim the pause"))
-        #expect(refusal == AgentChatSession.answerAfterApprovalReason)
+        #expect(await session.send(.init(text: "Yes, trim the pause", aim: .clip(fixture.clip3)), answering: question.turn) == nil)
         #expect(session.openQuestions.map(\.turnID) == [question.turnID])
+        #expect(session.isAnswerWaiting(for: question.turn))
         #expect(answerIndex(log) == nil)
-        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip one"])
+        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip one", "Yes, trim the pause"])
         if case .approvalRequired = session.status {} else { Issue.record("The banner should still ask, got \(session.status)") }
 
-        // Allow runs the queue; the question stays open until the creator answers it again.
+        // Allow runs the queue; the answer carries its question.
         await session.respond(to: approval, allow: true)
         await session.waitUntilIdle()
-        #expect(answerIndex(log) == nil)
-        #expect(session.openQuestions.map(\.turnID) == [question.turnID])
-        await session.answer(turnID: question.turnID, answer: .init(text: "Yes, trim the pause"))
-        await session.waitUntilIdle()
-        #expect(answerIndex(log) != nil)
+        let answered = try #require(sentIndex(log, "Yes, trim the pause"))
+        #expect(log.all[answered].contains(AgentChatSession.answerMessage(question: "Should I trim?", answer: "Yes, trim the pause")))
+        #expect(session.openQuestions.isEmpty)
         let turns = session.project.agentThread?.turns ?? []
-        #expect(turns.first { $0.id == question.turnID }?.state == .kept)
         #expect(turns.contains { $0.request.text == "Tighten clip one" && $0.state == .kept })
+        #expect(turns.contains { $0.request.text == "Yes, trim the pause" && $0.state == .kept })
     }
 
     @Test func aLearningReceiptSkipsTheQueuedRowAndCountsAfterItsRemovalAndReopening() async throws {
@@ -1809,9 +1813,11 @@ import VoxClipTestSupport
                                                                                   "answers": .array([.string("Yes"), .string("No")])]))
         let connector = ScriptedConnector(replies: [asking])
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
-        // Clip 1 pauses on a question; a new request for Clip 1 queues behind it, so the last row is a removable request.
+        // Clip 1 asks a question; a new request for Clip 1 then waits on metered billing (r16: a question holds nothing, #114),
+        // so the last row is a removable request.
         await session.send(.init(text: "Ask about clip one", aim: .clip(fixture.clip1)))
         try #require(session.openQuestions.count == 1)
+        await connector.setAuthMethod("api_key")
         await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1)), startsNewTurn: true)
         let queued = try #require(session.queuedRequests.first)
         try #require(session.project.agentThread?.turns.last?.state == .queued)
@@ -1854,7 +1860,9 @@ import VoxClipTestSupport
         #expect(AgentTurns.spentUSD(in: removed) == Decimal(string: "0.05"))
     }
 
-    @Test func aStopDuringAnAnswersCheckEndsTheQuestionAndHandsTheAnswerBack() async throws {
+    /// r16 (decision 1): Stop during an answer's check holds the answer behind Run on with its question. The question stays
+    /// open, nothing is sent or quoted, and Run on sends the answer carrying "You asked:".
+    @Test func aStopDuringAnAnswersCheckHoldsTheAnswerWithItsQuestion() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
         let gate = StatusGate()
@@ -1874,20 +1882,27 @@ import VoxClipTestSupport
         await session.send(.init(text: "Ask about clip three", aim: .clip(fixture.clip3)))
         let question = try #require(session.openQuestions.first)
         gate.arm()
-        let answering = Task { await session.answer(turnID: question.turnID, answer: .init(text: "Yes, trim the pause")) }
+        let answering = Task {
+            await session.send(.init(text: "Yes, trim the pause", aim: .clip(fixture.clip3)), answering: question.turn)
+        }
         try #require(await gate.entered.wait(upTo: .seconds(10)), "The answer's check never started")
         session.stop()
         gate.release.open()
-        await answering.value
+        _ = await answering.value
         await session.waitUntilIdle()
 
-        // One Stop reaches idle (#112): the question ends with its turn, and the answer comes back on the composer line.
-        #expect(session.openQuestions.isEmpty)
+        #expect(session.openQuestions.map(\.turn) == [question.turn])
         #expect(!session.isRunning && !session.isBusy)
-        #expect(session.project.agentThread?.turns.first { $0.id == question.turnID }?.state == .stopped)
-        #expect(session.takeRefusedRequests().map { [$0.request.text, $0.reason] }
-                == [["Yes, trim the pause", AgentChatSession.stoppedBeforeSentReason]])
+        #expect(session.isAnswerWaiting(for: question.turn))
+        #expect(session.needsResume)
+        #expect(session.takeRefusedRequests().isEmpty)
         #expect(answerIndex(log) == nil)
+
+        session.resumeQueued()
+        await session.waitUntilIdle()
+        let answered = try #require(sentIndex(log, "Yes, trim the pause"))
+        #expect(log.all[answered].contains(AgentChatSession.answerMessage(question: "Should I trim?", answer: "Yes, trim the pause")))
+        #expect(!session.openQuestions.contains { $0.turn == question.turn })
     }
 
     @Test func aFullChatRefusesANewRequestOnItsOwnLineEvenWithAFreeSlot() async throws {
