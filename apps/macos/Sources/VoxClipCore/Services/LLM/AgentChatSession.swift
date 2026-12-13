@@ -211,6 +211,9 @@ import Foundation
         var outgoingMarks: [AgentAim] = []
         /// The question this turn's request answers: it goes out with the answer (#114 round 8).
         var question: String?
+        /// The message's own aim when it was a mark: the mark, or its clip once its frame is cut. It goes out with the message
+        /// whatever aim a steer moves the run to, so "this" still has its place (#114 J3).
+        var ownAim: AgentAim?
         /// The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen or
         /// undone since then is stale (#114 T4).
         var aimedChange: AgentChange?
@@ -441,6 +444,7 @@ import Foundation
         let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
         var run = Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project))
         run.aimedChange = steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
+        run.ownAim = next.aim?.kind == .mark ? request.aim : nil
         // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
         if let cut = checked.cut { provisional.append { [weak self] in self?.onMarkCut?(cut) } }
         return run
@@ -626,19 +630,25 @@ import Foundation
                         let pictures = await newMarkImages(&run)
                         var marked = pictures.images
                         guard !stopping, !Task.isCancelled else { break }
+                        // The picture notices are told with the step's first request, and by a retry only when what it
+                        // carries changed (#114 PM1, PW2).
+                        var told: PictureCounts?
                         raw = try await complete {
                             self.recheckMarks(&run, pictures: &marked)
-                            self.notePictures(pictures, kept: marked)
+                            let counts = self.notePictures(run, pictures, kept: marked, told: told)
                             var request = await self.makeRequest(run)
                             if !marked.isEmpty { request.images = marked.map(\.image) }
                             // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
                             guard !self.stopping, !Task.isCancelled else { throw CancellationError() }
+                            // A promoted steer's turn is saved first: until that save passes, the steer, those taken with it
+                            // and their notices stay unsent, so a refused save quotes the steer and says nothing went (#114 J1).
+                            if self.promoted != nil {
+                                try self.save(run.turn)
+                                self.promoted = nil
+                            }
                             self.preparing.removeAll()
                             self.tellProvisional()
-                            if self.promoted != nil {
-                                self.promoted = nil
-                                try self.save(run.turn)
-                            }
+                            told = counts
                             return request
                         }
                     }
@@ -751,7 +761,7 @@ import Foundation
         let pictures = await newMarkImages(&run)
         var marked = pictures.images
         recheckMarks(&run, pictures: &marked)
-        notePictures(pictures, kept: marked)
+        notePictures(run, pictures, kept: marked, told: nil)
         let state = HarnessRun(run, project: project)
         let projectID = project.id
         let tools = try HarnessTool.mcpDefinitions(shared: shared)
@@ -1040,6 +1050,7 @@ import Foundation
             if sent.kind != .mark, cut == nil { cut = sent }
         }
         recheck(&run.turn.request.aim)
+        recheck(&run.ownAim)
         for index in run.steering.indices { recheck(&run.steering[index].aim) }
         let dropped = pictures.map { sendable($0.aim) }.filter { $0.kind != .mark }
         if !dropped.isEmpty { pictures = pictures.filter { sendable($0.aim).kind == .mark } }
@@ -1062,7 +1073,9 @@ import Foundation
         let capturing = markedFrame != nil && supportsImages
         var images: [(aim: AgentAim, image: LLMImage)] = []
         var unavailable: [AgentAim] = []
-        for aim in marks.prefix(Self.maxMarkPictures) where sendable(aim).kind == .mark {
+        // A cut mark or a picture that can't be taken leaves its place to the next mark (#114 PW5).
+        for aim in marks where sendable(aim).kind == .mark {
+            guard images.count < Self.maxMarkPictures else { break }
             if let image = await markImage(aim) { images.append((aim, image)) }
             else if capturing, !stopping, !Task.isCancelled { unavailable.append(aim) }
         }
@@ -1080,18 +1093,34 @@ import Foundation
         let capturing: Bool
     }
 
-    /// What the request's pictures came to after the final check: a mark whose picture couldn't be taken goes as its
-    /// position, and past the limit the composer says how many pictures went and how many marks went as positions. Both are
-    /// told only if the request goes out (#114 I1, I4).
-    private func notePictures(_ pictures: MarkPictures, kept: [(aim: AgentAim, image: LLMImage)]) {
-        if let missing = pictures.unavailable.first(where: { sendable($0).kind == .mark }) {
+    /// What the request's pictures came to after the final check, counted from what it carries: a mark whose picture couldn't
+    /// be taken goes as its position, and past the limit the composer says how many pictures went and how many marks went as
+    /// positions. Both are told only if the request goes out (#114 I1, I4), and a retry tells each only if it says something
+    /// other than what was already `told` (#114 PM1, PW2).
+    @discardableResult
+    private func notePictures(_ run: Run, _ pictures: MarkPictures, kept: [(aim: AgentAim, image: LLMImage)],
+                              told: PictureCounts?) -> PictureCounts {
+        // Only a mark whose place is in the request counts: whether it still resolves in the project says nothing about what
+        // went (#114 J3).
+        let carried = ([run.turn.request.aim, run.ownAim] + run.steering.map(\.aim)).compactMap { $0 }.filter { $0.kind == .mark }
+        func isCarried(_ aim: AgentAim) -> Bool { carried.contains { aim.isSameMark($0) } }
+        let counts = PictureCounts(missing: pictures.unavailable.first(where: isCarried), pictures: kept.count,
+                                   positions: pictures.marks.filter { aim in isCarried(aim) && !kept.contains { aim.isSameMark($0.aim) } }.count)
+        if let missing = counts.missing, missing != told?.missing {
             provisional.append { [weak self] in self?.onPictureUnavailable?(missing) }
         }
-        let positions = pictures.marks.filter { sendable($0).kind == .mark }.count - kept.count
-        let sent = kept.count
-        if pictures.capturing, pictures.marks.count > Self.maxMarkPictures, positions > 0 {
-            provisional.append { [weak self] in self?.onPicturesCapped?(sent, positions) }
+        if pictures.capturing, pictures.marks.count > Self.maxMarkPictures, counts.positions > 0,
+           counts.pictures != told?.pictures || counts.positions != told?.positions {
+            provisional.append { [weak self] in self?.onPicturesCapped?(counts.pictures, counts.positions) }
         }
+        return counts
+    }
+
+    /// What a request's picture notices said: the first mark without its picture, and how many pictures and positions went.
+    private struct PictureCounts {
+        let missing: AgentAim?
+        let pictures: Int
+        let positions: Int
     }
 
     /// The request is going out: its notices are told now (#114 I4).
@@ -1152,8 +1181,11 @@ import Foundation
 
     /// The turn as its request goes out. An answer carries the question it answers; the transcript keeps the answer alone
     /// (#114 round 8).
+    /// The turn as its request carries it: an answer goes with its question, and a message whose mark is no longer the run's
+    /// aim carries that mark itself (#114 J3).
     private func outgoingTurn(_ run: Run) -> AgentTurn {
         var turn = run.turn
+        turn.request.aim = run.ownAim.flatMap { $0 != run.turn.request.aim ? $0 : nil }
         if let question = run.question { turn.request.text = Self.answerMessage(question: question, answer: turn.request.text) }
         return turn
     }

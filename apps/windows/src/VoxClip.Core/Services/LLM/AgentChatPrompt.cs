@@ -89,8 +89,9 @@ internal sealed class AgentChatPrompt
         }
         try { kit?.Validate(); }
         catch (Exception error) when (error is StyleKitException or VoxClipException) { kit = null; }
-        // The skill recipe travels here as data, like the style kit, never as prompt prose (ADR-R57).
-        return JsonSerializer.SerializeToNode(message with { Aim = null, StyleKit = kit }, AgentChatJsonContext.Default.AgentRequest)!;
+        // The skill recipe travels here as data, like the style kit, never as prompt prose (ADR-R57). The aim is in its own
+        // section; a message carries one only when a steer moved the run's aim off the message's own mark (#114 J3).
+        return JsonSerializer.SerializeToNode(message with { StyleKit = kit }, AgentChatJsonContext.Default.AgentRequest)!;
     }
 
     private void AppendReviewGuidance(List<string> blocks, AgentReviewLevel reviewLevel, bool claude)

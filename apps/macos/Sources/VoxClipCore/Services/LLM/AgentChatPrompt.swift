@@ -76,8 +76,9 @@ struct AgentChatPrompt {
             kit?.effectTemplates = templates.isEmpty ? nil : templates
         }
         if let candidate = kit, (try? candidate.validate()) == nil { kit = nil }
-        // The skill recipe travels here as data, like the style kit, never as prompt prose (ADR-R57).
-        return Self.json(AgentTurn.Request(text: message.text, context: message.context, skill: message.skill, styleKit: kit))
+        // The skill recipe travels here as data, like the style kit, never as prompt prose (ADR-R57). The aim is in its own
+        // section; a message carries one only when a steer moved the run's aim off the message's own mark (#114 J3).
+        return Self.json(AgentTurn.Request(text: message.text, context: message.context, aim: message.aim, skill: message.skill, styleKit: kit))
     }
 
     private func reviewGuidance(_ reviewLevel: AgentReviewLevel, claude: Bool) -> [String] {
