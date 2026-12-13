@@ -1,4 +1,12 @@
 import Foundation
+import Synchronization
+
+/// One process-wide recency counter for billing (#112): every completed sign-in probe the app records and every chat check
+/// takes the next number, so the app can tell which of the two is newer for a connector and CLI path.
+public enum BillingRecency {
+    private static let counter = Mutex<UInt64>(0)
+    public static func next() -> UInt64 { counter.withLock { $0 &+= 1; return $0 } }
+}
 
 @MainActor public final class AgentChatSession {
     public struct Question: Sendable, Equatable {
@@ -172,15 +180,27 @@ import Foundation
     public private(set) var binding: AgentChatBinding?
     /// The binding of the latest busy period, nil until the first one: what the last check's status was about.
     public private(set) var lastBinding: AgentChatBinding?
-    /// What the latest check found a binding's billing to be (#112): its key, the label, and a sequence that grows with every
-    /// check, so the app can tell a check newer than its own probe. Billing isn't part of the key.
+    /// What the latest check found a binding's billing to be (#112): its connector, key and CLI path, the label, and its
+    /// number on `BillingRecency`, so the app can tell whether it is newer than its own probe of that connector and CLI path.
+    /// Billing isn't part of the key.
     public struct CheckedBilling: Equatable, Sendable {
         public let connector: ConnectorID
         public let key: String
         public let label: String
-        public let sequence: Int
+        public let sequence: UInt64
+        public let cliPath: String
     }
     public private(set) var checkedBilling: CheckedBilling?
+
+    /// When a priced prepare last found a binding, by key, billed to a key this thread hasn't allowed (#112).
+    private var neededApprovals: [String: UInt64] = [:]
+
+    /// A priced prepare found `binding` billed to a key that this thread hasn't allowed (#112). The app's lookup offers Allow
+    /// for that exact binding until a newer probe or check says otherwise.
+    public func noteNeedsApproval(_ binding: AgentChatBinding) { neededApprovals[binding.key] = BillingRecency.next() }
+
+    /// When a priced prepare last found the binding with `key` needs approval, or nil.
+    public func needsApprovalRecency(_ key: String) -> UInt64? { neededApprovals[key] }
 
     /// Spending approval (#112), its one owner: whether this thread allowed metered billing for this binding. The chat's
     /// checks pass the pinned binding; the app passes the binding it shows for a learning or a skill draft.
@@ -1981,8 +2001,8 @@ import Foundation
         let label = AgentChatBinding.billingLabel(connector.id, signIn: signIn)
         if binding?.connectorID == connector.id { binding?.billing = label }
         if let checked = binding ?? lastBinding, checked.connectorID == connector.id {
-            checkedBilling = .init(connector: connector.id, key: checked.key, label: label,
-                                   sequence: (checkedBilling?.sequence ?? 0) + 1)
+            checkedBilling = .init(connector: connector.id, key: checked.key, label: label, sequence: BillingRecency.next(),
+                                   cliPath: checked.cliPath)
         }
         guard let signIn else { return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in.")) }
         guard signIn == .apiKey, !keyApproved else { return nil }
