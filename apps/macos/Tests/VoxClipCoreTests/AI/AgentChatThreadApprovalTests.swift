@@ -127,7 +127,7 @@ import VoxClipTestSupport
                 let returned = Returned()
                 try await bounded(at) {
                     if let refusal = await current.answer(turnID: question.turnID, answer: .init(text: text)) {
-                        returned.items.append(.init(request: .init(text: text), reason: refusal, key: AgentChatSession.answerKey(question.turnID),
+                        returned.items.append(.init(request: .init(text: text), reason: refusal, key: question.answerKey,
                                                     sequence: 0, questionTurnID: question.turnID, question: question.question.text))
                     }
                 }
@@ -202,7 +202,7 @@ import VoxClipTestSupport
             let recorded = session.takeRefusedRequests()
             let taken = returned + recorded
             for item in taken {
-                #expect(item.questionTurnID.map(AgentChatSession.answerKey) == item.key, "\(at): keyed by its question")
+                #expect(item.questionTurnID.map { AgentChatSession.answerKey($0, ordinal: 1) } == item.key, "\(at): keyed by its question")
                 if case .array(let asking) = op[ai: "questions"] {
                     #expect(asking.compactMap(\.aiString).contains(item.question ?? ""), "\(at): carries its question")
                 }

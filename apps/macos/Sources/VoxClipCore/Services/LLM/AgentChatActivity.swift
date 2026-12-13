@@ -78,12 +78,16 @@ public struct AgentChatActivity: Equatable, Sendable {
         public let requestID: String
         public let scope: AgentChatScope
         public let question: AgentChatSession.Question
+        /// The key an unsent answer to this question is quoted under (#112): the turn and the question's ordinal.
+        public let answerKey: String
 
-        public init(turnID: String, requestID: String, scope: AgentChatScope, question: AgentChatSession.Question) {
+        public init(turnID: String, requestID: String, scope: AgentChatScope, question: AgentChatSession.Question,
+                    answerKey: String = "") {
             self.turnID = turnID
             self.requestID = requestID
             self.scope = scope
             self.question = question
+            self.answerKey = answerKey
         }
     }
 

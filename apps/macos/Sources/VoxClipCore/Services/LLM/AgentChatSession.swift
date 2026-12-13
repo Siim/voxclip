@@ -14,6 +14,30 @@ public enum BillingRecency {
         public let answers: [String]
     }
 
+    /// An answer's identity (#112), from acceptance until the send gate consumes it: the asking turn, its question's key and
+    /// text, and the asking turn's aim. An answer refused or stopped before it went out comes back with it, keyed by its
+    /// question and never as a steer.
+    public struct AnswerIdentity: Equatable, Sendable {
+        public let turnID: String
+        public let key: String
+        public let question: String
+        public let aim: AgentAim?
+
+        public init(turnID: String, key: String, question: String, aim: AgentAim?) {
+            self.turnID = turnID
+            self.key = key
+            self.question = question
+            self.aim = aim
+        }
+    }
+
+    /// A refusal returned before the chat accepted the request (#112): its reason and, when the chat took the request as an
+    /// answer, the question it answered.
+    public struct Refusal: Equatable, Sendable {
+        public let reason: String
+        public let answer: AnswerIdentity?
+    }
+
     public enum Status: Sendable, Equatable {
         case idle, running(String, step: Int), finished, stopped, budget(Int), question(Question)
         case unavailable(ConnectorStatus), failed(String), modelUnavailable(String), approvalRequired(AgentChatApproval)
@@ -85,7 +109,8 @@ public enum BillingRecency {
                 turnID: paused.run.turn.id,
                 requestID: paused.run.requestID,
                 scope: paused.run.scope,
-                question: question
+                question: question,
+                answerKey: Self.answerKey(paused.run.turn.id, ordinal: paused.questionOrdinal)
             )
         }
     }
@@ -335,6 +360,11 @@ public enum BillingRecency {
     private final class LiveRun {
         var run: Run
         var pendingSteering: [AgentTurn.Request] = []
+        /// How many questions this run has paused on; the latest names its answer's key (#112).
+        var questionOrdinal = 0
+        /// The admitted answer still waiting to go out, by its acceptance, and whose answer it is (#112). The send gate
+        /// consumes it; until then a Stop or refusal hands it back as an answer, never as a steer.
+        var inFlightAnswer: (acceptance: UInt64?, identity: AnswerIdentity)?
         var stopping = false
         var progress = ""
         var step = 1
@@ -562,12 +592,24 @@ public enum BillingRecency {
     /// An answer handed back is keyed by its question, carries that question, and keeps the asking turn's aim, whatever clip
     /// was open when it was given (#112).
     private func handBackAnswer(_ live: LiveRun, reason: String, question: Question? = nil) {
-        if var answer = live.pendingAnswer {
-            answer.aim = Self.handBackAim(live, own: nil)
-            let asked = question ?? live.answeredQuestion ?? live.pendingQuestion
-            refuse(answer, reason: reason, key: Self.answerKey(live.run.turn.id), questionTurnID: live.run.turn.id, question: asked?.text)
+        if let answer = live.pendingAnswer {
+            refuseAnswer(answer, as: answerIdentity(live, question: question ?? live.answeredQuestion ?? live.pendingQuestion), reason: reason)
         }
         live.pendingAnswer = nil
+    }
+
+    /// Whose answer `live`'s current question takes (#112): keyed by the turn and the question's ordinal, with the asking
+    /// turn's aim.
+    private func answerIdentity(_ live: LiveRun, question: Question?) -> AnswerIdentity {
+        AnswerIdentity(turnID: live.run.turn.id, key: Self.answerKey(live.run.turn.id, ordinal: live.questionOrdinal),
+                       question: question?.text ?? "", aim: Self.handBackAim(live, own: nil))
+    }
+
+    private func refuseAnswer(_ answer: AgentTurn.Request, as identity: AnswerIdentity, reason: String) {
+        var answer = answer
+        answer.aim = identity.aim
+        refuse(answer, reason: reason, key: identity.key, questionTurnID: identity.turnID,
+               question: identity.question.isEmpty ? nil : identity.question)
     }
 
     /// The aim a steer or an answer handed back from `live` keeps (#112): its own, otherwise the steered or asking turn's,
@@ -577,6 +619,12 @@ public enum BillingRecency {
     }
 
     private func refuseSteer(_ item: AgentTurn.Request, from live: LiveRun, reason: String) {
+        // The admitted answer that hasn't gone out yet comes back as the answer it is (#112).
+        if let inFlight = live.inFlightAnswer, inFlight.acceptance == item.acceptance {
+            live.inFlightAnswer = nil
+            refuseAnswer(item, as: inFlight.identity, reason: reason)
+            return
+        }
         var item = item
         item.aim = Self.handBackAim(live, own: item.aim)
         refuse(item, reason: reason)
@@ -625,15 +673,18 @@ public enum BillingRecency {
         public let sequence: UInt64
         public let questionTurnID: String?
         public let question: String?
+        /// The saved queued row this request came from, if any, so a reload that brings that row back can keep one copy.
+        public let sourceTurnID: String?
 
         public init(request: AgentTurn.Request, reason: String, key: String, sequence: UInt64, questionTurnID: String? = nil,
-                    question: String? = nil) {
+                    question: String? = nil, sourceTurnID: String? = nil) {
             self.request = request
             self.reason = reason
             self.key = key
             self.sequence = sequence
             self.questionTurnID = questionTurnID
             self.question = question
+            self.sourceTurnID = sourceTurnID
         }
     }
 
@@ -654,7 +705,7 @@ public enum BillingRecency {
     }
 
     /// The key the app shows an unsent answer to `turnID`'s question under.
-    public static func answerKey(_ turnID: String) -> String { "answer-\(turnID)" }
+    public static func answerKey(_ turnID: String, ordinal: Int) -> String { "answer-\(turnID)-\(ordinal)" }
 
     /// The requests refused since the last call, in the order the chat accepted them.
     public func takeRefusedRequests() -> [RefusedRequest] {
@@ -663,10 +714,10 @@ public enum BillingRecency {
     }
 
     private func refuse(_ request: AgentTurn.Request, reason: String, key: String? = nil, questionTurnID: String? = nil,
-                        question: String? = nil) {
+                        question: String? = nil, sourceTurnID: String? = nil) {
         let sequence = request.acceptance ?? nextSequence()
         refusedRequests.append(.init(request: request, reason: reason, key: key ?? "request-\(sequence)", sequence: sequence,
-                                     questionTurnID: questionTurnID, question: question))
+                                     questionTurnID: questionTurnID, question: question, sourceTurnID: sourceTurnID))
     }
 
     /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
@@ -704,7 +755,7 @@ public enum BillingRecency {
         let started = released ? scheduler.schedule() : []
         if !started.contains(where: { $0.id == id }) && !persistQueuedRequest(id) {
             _ = scheduler.removeQueuedWithoutScheduling(id: id)
-            if let pending = pendingRequests.removeValue(forKey: id) { refuse(pending.request, reason: Self.stoppedBeforeSentReason) }
+            if let pending = pendingRequests.removeValue(forKey: id) { refuse(pending.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: pending.turnID) }
             endHoldIfNoVisibleRows()
         }
         return started
@@ -839,7 +890,7 @@ public enum BillingRecency {
             if pending.turnID == nil, !persistQueuedRequest(requestID) {
                 _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
                 pendingRequests.removeValue(forKey: requestID)
-                refuse(pending.request, reason: Self.chatFullReason)
+                refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
             }
         }
         awaitingResume = !scheduler.queued.isEmpty
@@ -911,6 +962,39 @@ public enum BillingRecency {
     /// Ollama and LM Studio have no default model: chat with one needs a selected model, whatever the server reports.
     public static func needsModel(_ id: ConnectorID, model: String) -> Bool {
         id.isLocalServer && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// `send` with the whole refusal (#112): when the chat took the request as the answer to an open question, a returned
+    /// refusal names that question, so the app keeps it an answer.
+    public func submit(_ request: AgentTurn.Request, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async -> Refusal? {
+        guard !Task.isCancelled else { return nil }
+        var probe = request
+        probe.aim = probe.aim ?? .clip(openClipID)
+        let scope = AgentChatScope.resolve(request: probe, in: project, defaultClipID: openClipID)
+        if !startsNewTurn, probe.skill == nil, probe.styleKit == nil, let paused = matchingPausedQuestion(for: scope) {
+            var stamped = accepted(request)
+            stamped.aim = probe.aim
+            return await submitAnswer(turnID: paused.run.turn.id, answer: stamped, onAccepted: onAccepted)
+        }
+        return await send(request, startsNewTurn: startsNewTurn, onAccepted: onAccepted).map { Refusal(reason: $0, answer: nil) }
+    }
+
+    /// `steer` with the whole refusal (#112); a steer with no running turn to steer is sent, possibly as an answer.
+    public func submitSteer(_ request: AgentTurn.Request, onAccepted: () -> Void = {}) async -> Refusal? {
+        guard !Task.isCancelled else { return nil }
+        var stamped = request
+        if stamped.aim == nil, let open = openClipID { stamped.aim = .clip(open) }
+        if steeringTarget(for: AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)) != nil {
+            return await steer(request, onAccepted: onAccepted).map { Refusal(reason: $0, answer: nil) }
+        }
+        return await submit(request, onAccepted: onAccepted)
+    }
+
+    /// `answer` with the whole refusal (#112): it names the question while that question is open.
+    public func submitAnswer(turnID: String, answer: AgentTurn.Request, onAccepted: () -> Void = {}) async -> Refusal? {
+        let identity = pausedRuns.values.first(where: { $0.run.turn.id == turnID && $0.pendingQuestion != nil })
+            .map { answerIdentity($0, question: $0.pendingQuestion) }
+        return await self.answer(turnID: turnID, answer: answer, onAccepted: onAccepted).map { Refusal(reason: $0, answer: identity) }
     }
 
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
@@ -1399,7 +1483,7 @@ public enum BillingRecency {
                         // The chat can't hold it while it waits; drop it rather than keep it only in memory, and refuse it
                         // on its own line so another turn's status can't hide the reason.
                         _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
-                        if let dropped = pendingRequests.removeValue(forKey: entry.id) { refuse(dropped.request, reason: Self.chatFullReason) }
+                        if let dropped = pendingRequests.removeValue(forKey: entry.id) { refuse(dropped.request, reason: Self.chatFullReason, sourceTurnID: dropped.turnID) }
                     }
                 }
                 clearApprovalIfIdle()
@@ -1415,7 +1499,7 @@ public enum BillingRecency {
                 }
                 if let pending = pendingRequests.removeValue(forKey: entry.id) {
                     // A request whose check failed comes back in the quote, never consumed (#112).
-                    refuse(pending.request, reason: Self.checkFailedReason)
+                    refuse(pending.request, reason: Self.checkFailedReason, sourceTurnID: pending.turnID)
                     if let turnID = pending.turnID { removePersistedQueuedTurn(turnID) }
                 }
                 if let resuming = resumingRuns.removeValue(forKey: entry.id) {
@@ -1491,8 +1575,11 @@ public enum BillingRecency {
             }
             resuming.stopping = false
             resuming.run.turn = saved
-            // The answer goes out first, ahead of anything steered in meanwhile.
-            if let answer = resuming.pendingAnswer { resuming.pendingSteering.insert(answer, at: 0) }
+            // The answer goes out first, ahead of anything steered in meanwhile, and stays an answer until it does (#112).
+            if let answer = resuming.pendingAnswer {
+                resuming.inFlightAnswer = (answer.acceptance, answerIdentity(resuming, question: resuming.answeredQuestion))
+                resuming.pendingSteering.insert(answer, at: 0)
+            }
             resuming.pendingAnswer = nil
             resuming.answeredQuestion = nil
             live = resuming
@@ -1508,7 +1595,7 @@ public enum BillingRecency {
                 // The chat can't save the running row: refuse the request into the quote before anything is sent, even
                 // with a free slot. A saved queued row goes with it, so nothing on disk waits for an entry the scheduler no
                 // longer has, and no request is both quoted and saved.
-                refuse(pending.request, reason: Self.chatFullReason)
+                refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
                 if let queuedID = pending.turnID { removePersistedQueuedTurn(queuedID) }
                 let nextEntries = releaseSlot(entry.id)
                 launch(nextEntries)
@@ -1606,6 +1693,7 @@ public enum BillingRecency {
                 outcome = .stopped
             }
             if let question = pausedOnQuestion {
+                live.questionOrdinal += 1
                 live.pendingQuestion = question
                 pausedRuns[live.run.requestID] = live
                 lastTerminalStatus = .question(question)
@@ -1634,6 +1722,11 @@ public enum BillingRecency {
                 } else {
                     var place = 0
                     for (index, req) in undelivered.enumerated() {
+                        if let inFlight = live.inFlightAnswer, inFlight.acceptance == req.acceptance {
+                            live.inFlightAnswer = nil
+                            refuseAnswer(req, as: inFlight.identity, reason: Self.checkFailedReason)
+                            continue
+                        }
                         // The gate before each steer: a Stop from the previous steer's save sends the rest to the quote, and
                         // the steers already saved stay held rows behind Run on.
                         guard passesGate(live.epoch, live: live) else {
@@ -1963,6 +2056,7 @@ public enum BillingRecency {
         guard passesGate(live.epoch, live: live), !Task.isCancelled else { throw LLMError.cancelled }
         live.undispatched.removeAll()
         live.unsentRequest = nil
+        live.inFlightAnswer = nil
         return try await connector.send(request, model: model)
     }
 

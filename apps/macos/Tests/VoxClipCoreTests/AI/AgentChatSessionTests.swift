@@ -172,6 +172,45 @@ import VoxClipTestSupport
         #expect(changeBlock?.contains("\"before\":") == true && changeBlock?.contains("\"after\":\"orbit\"") == true)
     }
 
+    @Test(.timeLimit(.minutes(1))) func anAnswerStoppedWhileItsMarkIsCapturedComesBackAsTheAnswer() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let connector = ScriptedConnector(replies: [asking, reply("Done.")])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let capturing = Mutex(false)
+        session.markedFrame = { _ in
+            capturing.withLock { $0 = true }
+            for await _ in released { break }
+            return image
+        }
+        await session.send(.init(text: "Tighten the open clip"))
+        let question = try #require(session.openQuestions.first, "status \(session.status)")
+        let asker = try #require(session.project.agentThread?.turns.first { $0.id == question.turnID })
+
+        // Stop lands after the answer was admitted, while its restored mark is captured, before anything went out (#112): it
+        // comes back once, as the answer to its question, never as a steer.
+        let answering = Task { await session.answer(turnID: question.turnID, answer: .init(text: "Crisp", aim: replay.request.aim)) }
+        try #require(await TestDeadline.until { capturing.withLock { $0 } })
+        session.stop()
+        release.yield()
+        release.finish()
+        _ = await answering.value
+        await session.waitUntilIdle()
+        let refused = session.takeRefusedRequests()
+        #expect(refused.count == 1)
+        let entry = try #require(refused.first)
+        #expect(entry.key == question.answerKey && entry.questionTurnID == question.turnID && entry.question == "Pick a tone")
+        #expect(entry.request.text == "Crisp" && entry.request.aim == asker.request.aim)
+        #expect(await connector.requests.count == 1)
+    }
+
     @Test func markedFrameReachesOnlyImageCapableSelectedConnector() async throws {
         struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
