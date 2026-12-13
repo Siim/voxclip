@@ -75,6 +75,10 @@ import Foundation
     let shared: SharedResources
     let connector: any LLMConnector
     public var markedFrame: (@MainActor (AgentAim) async -> LLMImage?)?
+    #if DEBUG
+    /// Test seam: awaited with the rest of a request's preparation, before its marks are checked (#114 K2).
+    var preparingRequest: (@MainActor () async -> Void)?
+    #endif
     /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile, with the
     /// aim it went out with instead: the mark's clip, or the full take. It is about that message, never the composer's aim
     /// (#114 H1).
@@ -627,25 +631,38 @@ import Foundation
                     let raw: RawCompletion
                     if harness { raw = try await completeHarness(&run) }
                     else {
-                        let pictures = await newMarkImages(&run)
-                        var marked = pictures.images
+                        var pictures = await newMarkPictures(&run)
                         guard !stopping, !Task.isCancelled else { break }
                         // The picture notices are told with the step's first request, and by a retry only when what it
                         // carries changed (#114 PM1, PW2).
                         var told: PictureCounts?
                         raw = try await complete {
-                            self.recheckMarks(&run, pictures: &marked)
-                            let counts = self.notePictures(run, pictures, kept: marked, told: told)
-                            var request = await self.makeRequest(run)
-                            if !marked.isEmpty { request.images = marked.map(\.image) }
+                            // Everything awaited comes first: the project digest, then the pictures. The marks are checked
+                            // against the live project after that, and the request is built from that check with nothing
+                            // awaited in between; a picture whose mark was cut leaves its slot to the next mark (#114 K2, K3).
+                            let projectDigest = await self.digest()
+                            #if DEBUG
+                            await self.preparingRequest?()
+                            #endif
+                            repeat { await self.fillPictures(&pictures) }
+                            while self.recheckMarks(&run, pictures: &pictures) && pictures.hasMore && !self.stopping && !Task.isCancelled
+                            let counts = self.notePictures(run, pictures, told: told)
+                            var request = self.makeRequest(run, digest: projectDigest)
+                            if !pictures.images.isEmpty { request.images = pictures.images.map(\.image) }
                             // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
                             guard !self.stopping, !Task.isCancelled else { throw CancellationError() }
                             // A promoted steer's turn is saved first: until that save passes, the steer, those taken with it
                             // and their notices stay unsent, so a refused save quotes the steer and says nothing went (#114 J1).
                             if self.promoted != nil {
-                                try self.save(run.turn)
+                                // A refused save sends nothing: the steers taken with the promoted steer are quoted with it,
+                                // once, and none is queued again (#114 OM2, OW3).
+                                do { try self.save(run.turn) } catch {
+                                    dropsUnsent = true
+                                    throw error
+                                }
                                 self.promoted = nil
                             }
+                            self.markSent(&run, pictures)
                             self.preparing.removeAll()
                             self.tellProvisional()
                             told = counts
@@ -758,10 +775,7 @@ import Foundation
     }
 
     private func completeHarness(_ run: inout Run) async throws -> RawCompletion {
-        let pictures = await newMarkImages(&run)
-        var marked = pictures.images
-        recheckMarks(&run, pictures: &marked)
-        notePictures(run, pictures, kept: marked, told: nil)
+        var pictures = await newMarkPictures(&run)
         let state = HarnessRun(run, project: project)
         let projectID = project.id
         let tools = try HarnessTool.mcpDefinitions(shared: shared)
@@ -798,6 +812,15 @@ import Foundation
             harnessTask = nil
             run = state.run
         }
+        // Everything awaited comes first: the tool host, then the pictures. The marks are checked against the live project
+        // after that, and the request and the tools' view of the run come from that check with nothing awaited in between
+        // (#114 K2, K3).
+        #if DEBUG
+        await preparingRequest?()
+        #endif
+        repeat { await fillPictures(&pictures) }
+        while recheckMarks(&run, pictures: &pictures) && pictures.hasMore && !stopping && !Task.isCancelled
+        notePictures(run, pictures, told: nil)
         guard !stopping else { throw LLMError.cancelled }
         let aim = aimContext(run)
         var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
@@ -808,9 +831,12 @@ import Foundation
             timeout: .seconds(120), tag: "agent-chat-session-v1")
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         request.harnessConnection = host.connection
-        if !marked.isEmpty { request.images = marked.map(\.image) }
+        if !pictures.images.isEmpty { request.images = pictures.images.map(\.image) }
         // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
         guard !stopping, !Task.isCancelled else { throw LLMError.cancelled }
+        markSent(&run, pictures)
+        state.run = run
+        state.snapshot = project
         preparing.removeAll()
         promoted = nil
         tellProvisional()
@@ -1041,7 +1067,9 @@ import Foundation
     /// Every request checks the run's marks again as it goes out, retries included: the turn's own, each steer's and each
     /// picture's. A mark whose frame was cut since goes as its clip aim, with no picture or coordinates, and the composer
     /// says so (ADR-R48).
-    private func recheckMarks(_ run: inout Run, pictures: inout [(aim: AgentAim, image: LLMImage)]) {
+    /// True when a picture was dropped because its mark was cut.
+    @discardableResult
+    private func recheckMarks(_ run: inout Run, pictures: inout MarkPictures) -> Bool {
         var cut: AgentAim?
         func recheck(_ aim: inout AgentAim?) {
             guard let mark = aim, mark.kind == .mark else { return }
@@ -1052,45 +1080,60 @@ import Foundation
         recheck(&run.turn.request.aim)
         recheck(&run.ownAim)
         for index in run.steering.indices { recheck(&run.steering[index].aim) }
-        let dropped = pictures.map { sendable($0.aim) }.filter { $0.kind != .mark }
-        if !dropped.isEmpty { pictures = pictures.filter { sendable($0.aim).kind == .mark } }
+        let dropped = pictures.images.map { sendable($0.aim) }.filter { $0.kind != .mark }
+        if !dropped.isEmpty { pictures.images.removeAll { sendable($0.aim).kind != .mark } }
         if let cut = cut ?? dropped.first { provisional.append { [weak self] in self?.onMarkCut?(cut) } }
+        return !dropped.isEmpty
     }
 
     public var reviewLevel: AgentReviewLevel = .balanced
 
     /// Each marked picture travels with the message that carried the mark: the first message or a steer, at any step, in
     /// order, at most `maxMarkPictures` per request. Each picture goes once per run. Without an image, the step's prompt still
-    /// carries the mark's time and coordinates; marks past the cap go that way and the composer says so.
-    private func newMarkImages(_ run: inout Run) async -> MarkPictures {
+    /// carries the mark's time and coordinates; marks past the cap go that way and the composer says so. These are the
+    /// step's new marks; `fillPictures` takes their pictures.
+    private func newMarkPictures(_ run: inout Run) async -> MarkPictures {
         var marks: [AgentAim] = []
         for aim in run.outgoingMarks where !run.sentMarks.contains(where: { aim.isSameMark($0) }) && !marks.contains(where: { aim.isSameMark($0) }) {
             marks.append(aim)
         }
         run.outgoingMarks = []
-        guard !marks.isEmpty else { return .init(images: [], marks: [], unavailable: [], capturing: false) }
+        guard !marks.isEmpty else { return .init(marks: [], capturing: false) }
         let supportsImages = await connector.supportsImages()
-        let capturing = markedFrame != nil && supportsImages
-        var images: [(aim: AgentAim, image: LLMImage)] = []
-        var unavailable: [AgentAim] = []
-        // A cut mark or a picture that can't be taken leaves its place to the next mark (#114 PW5).
-        for aim in marks where sendable(aim).kind == .mark {
-            guard images.count < Self.maxMarkPictures else { break }
-            if let image = await markImage(aim) { images.append((aim, image)) }
-            else if capturing, !stopping, !Task.isCancelled { unavailable.append(aim) }
-        }
-        // Only a mark whose picture goes out counts as sent: one past the cap sends its picture when it is steered again.
-        run.sentMarks += images.map(\.aim)
-        return .init(images: images, marks: marks, unavailable: unavailable, capturing: capturing)
+        return .init(marks: marks, capturing: markedFrame != nil && supportsImages)
     }
 
-    /// The marks a step's request carries pictures for: the new marks, the pictures taken, the marks whose picture couldn't be
-    /// taken and whether the connector takes pictures at all.
+    /// Takes pictures down the step's marks until `maxMarkPictures` are held. A picture whose mark was cut since is dropped
+    /// first, and a cut mark or a picture that can't be taken leaves its place to the next mark (#114 PW5, K3).
+    private func fillPictures(_ pictures: inout MarkPictures) async {
+        while true {
+            pictures.images.removeAll { sendable($0.aim).kind != .mark }
+            guard pictures.images.count < Self.maxMarkPictures, pictures.hasMore, !stopping, !Task.isCancelled else { return }
+            let aim = pictures.marks[pictures.next]
+            pictures.next += 1
+            guard sendable(aim).kind == .mark else { continue }
+            if let image = await markImage(aim) { pictures.images.append((aim, image)) }
+            else if pictures.capturing, !stopping, !Task.isCancelled { pictures.unavailable.append(aim) }
+        }
+    }
+
+    /// Only a picture that goes out counts as sent: one past the cap, or one whose mark was cut before the request was
+    /// ready, sends its picture when it is steered again (#114 K3).
+    private func markSent(_ run: inout Run, _ pictures: MarkPictures) {
+        for picture in pictures.images where !run.sentMarks.contains(where: { picture.aim.isSameMark($0) }) {
+            run.sentMarks.append(picture.aim)
+        }
+    }
+
+    /// A step's pictures: its new marks in order, whether the connector takes pictures, the pictures held, the marks whose
+    /// picture couldn't be taken and how far down the marks the captures have gone.
     private struct MarkPictures {
-        let images: [(aim: AgentAim, image: LLMImage)]
         let marks: [AgentAim]
-        let unavailable: [AgentAim]
         let capturing: Bool
+        var images: [(aim: AgentAim, image: LLMImage)] = []
+        var unavailable: [AgentAim] = []
+        var next = 0
+        var hasMore: Bool { next < marks.count }
     }
 
     /// What the request's pictures came to after the final check, counted from what it carries: a mark whose picture couldn't
@@ -1098,8 +1141,8 @@ import Foundation
     /// positions. Both are told only if the request goes out (#114 I1, I4), and a retry tells each only if it says something
     /// other than what was already `told` (#114 PM1, PW2).
     @discardableResult
-    private func notePictures(_ run: Run, _ pictures: MarkPictures, kept: [(aim: AgentAim, image: LLMImage)],
-                              told: PictureCounts?) -> PictureCounts {
+    private func notePictures(_ run: Run, _ pictures: MarkPictures, told: PictureCounts?) -> PictureCounts {
+        let kept = pictures.images
         // Only a mark whose place is in the request counts: whether it still resolves in the project says nothing about what
         // went (#114 J3).
         let carried = ([run.turn.request.aim, run.ownAim] + run.steering.map(\.aim)).compactMap { $0 }.filter { $0.kind == .mark }
@@ -1190,10 +1233,10 @@ import Foundation
         return turn
     }
 
-    private func makeRequest(_ run: Run) async -> LLMRequest {
+    /// The step's request, built from the checked run with nothing awaited, so what it carries is what the check found.
+    private func makeRequest(_ run: Run, digest projectDigest: JSONValue) -> LLMRequest {
         var message = outgoingTurn(run).request
         if message.styleKit == nil { message.styleKit = project.styleKit }
-        let projectDigest = await digest()
         let aim = aimContext(run)
         let instruction = prompt.instruction(digest: projectDigest, thread: history(excluding: run.turn.id),
                                              message: message, aim: aim, results: run.results,

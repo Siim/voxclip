@@ -650,30 +650,41 @@ public sealed partial class AgentChatSession
                     if (harness) raw = await CompleteHarnessAsync(run, ct);
                     else
                     {
-                        var pictures = await NewMarkImagesAsync(run, ct);
-                        var marked = pictures.Images;
-                        if (stopping || ct.IsCancellationRequested) break;
+                        var pictures = NewMarkPictures(run);
                         // The picture notices are told with the step's first request, and by a retry only when what it carries
                         // changed (#114 PM1, PW2).
                         PictureCounts? told = null;
                         raw = await CompleteAsync(async () =>
                         {
-                            marked = RecheckMarks(run, marked);
-                            var counts = NotePictures(run, pictures, marked, told);
-                            var request = await MakeRequestAsync(run, ct);
+                            // Everything awaited comes first: the project digest, then the pictures. The marks are checked
+                            // against the live project after that, and the request is built from that check with nothing
+                            // awaited in between; a picture whose mark was cut leaves its slot to the next mark (#114 K2, K3).
+                            var digest = await DigestAsync(ct);
+                            do await FillPicturesAsync(pictures, ct);
+                            while (RecheckMarks(run, pictures) && pictures.HasMore && !stopping && !ct.IsCancellationRequested);
+                            var counts = NotePictures(run, pictures, told);
+                            var request = MakeRequest(run, digest, pictures);
                             // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
                             if (stopping || ct.IsCancellationRequested) throw new OperationCanceledException();
                             // A promoted steer's turn is saved first: until that save passes, the steer, those taken with it
                             // and their notices stay unsent, so a refused save quotes the steer and says nothing went (#114 J1).
                             if (promoted is not null)
                             {
-                                Save(run.Turn);
+                                // A refused save sends nothing: the steers taken with the promoted steer are quoted with it, once,
+                                // and none is queued again (#114 OM2, OW3).
+                                try { Save(run.Turn); }
+                                catch
+                                {
+                                    dropsUnsent = true;
+                                    throw;
+                                }
                                 promoted = null;
                             }
+                            MarkSent(run, pictures);
                             preparing.Clear();
                             TellProvisional();
                             told = counts;
-                            return marked.Count > 0 ? request with { Images = marked.Select(picture => picture.Image).ToArray() } : request;
+                            return request;
                         }, ct);
                     }
                     usage.Add(raw.Usage);
@@ -834,18 +845,22 @@ public sealed partial class AgentChatSession
         harnessCancellation = cancellation;
         try
         {
-            var pictures = await NewMarkImagesAsync(run, turnToken);
-            var marked = RecheckMarks(run, pictures.Images);
-            _ = NotePictures(run, pictures, marked, told: null);
+            // The pictures are taken first; the marks are then checked against the live project and the request is built from
+            // that check with nothing awaited in between (#114 K2, K3).
+            var pictures = NewMarkPictures(run);
+            do await FillPicturesAsync(pictures, turnToken);
+            while (RecheckMarks(run, pictures) && pictures.HasMore && !stopping && !turnToken.IsCancellationRequested);
+            _ = NotePictures(run, pictures, told: null);
             var aim = AimContext(run);
             var instruction = prompt.HarnessInstruction(OutgoingTurn(run), History(run.Turn.Id), aim, SteeringJson(run),
                 ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim), Project.StyleKit, LearningsBlock(run.Turn));
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
-            if (marked.Count > 0) request = request with { Images = marked.Select(picture => picture.Image).ToArray() };
+            if (pictures.Images.Count > 0) request = request with { Images = pictures.Images.Select(picture => picture.Image).ToArray() };
             // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
             if (stopping || turnToken.IsCancellationRequested) throw new OperationCanceledException();
+            MarkSent(run, pictures);
             preparing.Clear();
             promoted = null;
             TellProvisional();
@@ -1129,7 +1144,8 @@ public sealed partial class AgentChatSession
     /// <summary>Every request checks the run's marks again as it goes out, retries included: the turn's own, each steer's and
     /// each picture's. A mark whose frame was cut since goes as its clip aim, with no picture or coordinates, and the composer
     /// says so (ADR-R48).</summary>
-    private IReadOnlyList<(AgentAim Aim, LlmImage Image)> RecheckMarks(Run run, IReadOnlyList<(AgentAim Aim, LlmImage Image)> pictures)
+    /// <returns>True when a picture was dropped because its mark was cut.</returns>
+    private bool RecheckMarks(Run run, MarkPictures pictures)
     {
         AgentAim? cut = null;
         AgentAim? Recheck(AgentAim? aim)
@@ -1144,51 +1160,71 @@ public sealed partial class AgentChatSession
         if (Recheck(run.OwnAim) is var message && message != run.OwnAim) run.OwnAim = message;
         for (var index = 0; index < run.Steering.Count; index++)
             if (Recheck(run.Steering[index].Aim) is var aim && aim != run.Steering[index].Aim) run.Steering[index] = run.Steering[index] with { Aim = aim };
-        var kept = pictures.Where(picture => Sendable(picture.Aim).Kind == AgentAimKind.Mark).ToArray();
-        cut ??= pictures.Select(picture => Sendable(picture.Aim)).FirstOrDefault(aim => aim.Kind != AgentAimKind.Mark);
+        var dropped = pictures.Images.Select(picture => Sendable(picture.Aim)).FirstOrDefault(aim => aim.Kind != AgentAimKind.Mark);
+        pictures.Images.RemoveAll(picture => Sendable(picture.Aim).Kind != AgentAimKind.Mark);
+        cut ??= dropped;
         if (cut is not null) Provisional(() => Notify(MarkCut, cut));
-        return kept;
+        return dropped is not null;
     }
 
     public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
 
     /// <summary>Each marked picture travels with the message that carried the mark: the first message or a steer, at any step,
-    /// in order, at most <see cref="MaxMarkPictures"/> per request. Each picture goes once per run. Without an image, the step's prompt
-    /// still carries the mark's time and coordinates; marks past the cap go that way and the composer says so.</summary>
-    private async Task<MarkPictures> NewMarkImagesAsync(Run run, CancellationToken ct)
+    /// in order, at most <see cref="MaxMarkPictures"/> per request. Each picture goes once per run. Without an image, the step's
+    /// prompt still carries the mark's time and coordinates; marks past the cap go that way and the composer says so. These
+    /// are the step's new marks; <see cref="FillPicturesAsync"/> takes their pictures.</summary>
+    private MarkPictures NewMarkPictures(Run run)
     {
         var marks = new List<AgentAim>();
         foreach (var aim in run.OutgoingMarks)
             if (!run.SentMarks.Any(aim.IsSameMark) && !marks.Any(aim.IsSameMark)) marks.Add(aim);
         run.OutgoingMarks.Clear();
-        var capturing = connector.SupportsImages && MarkedFrame is not null;
-        if (marks.Count == 0) return new([], [], [], capturing);
-        var images = new List<(AgentAim Aim, LlmImage Image)>();
-        var unavailable = new List<AgentAim>();
-        // A cut mark or a picture that can't be taken leaves its place to the next mark (#114 PW5).
-        foreach (var aim in marks)
-        {
-            if (images.Count == MaxMarkPictures) break;
-            if (Sendable(aim).Kind != AgentAimKind.Mark) continue;
-            if (await MarkImageAsync(aim, ct) is { } image) images.Add((aim, image));
-            else if (capturing && !stopping && !ct.IsCancellationRequested) unavailable.Add(aim);
-        }
-        // Only a mark whose picture goes out counts as sent: one past the cap sends its picture when it is steered again.
-        run.SentMarks.AddRange(images.Select(picture => picture.Aim));
-        return new(images, marks, unavailable, capturing);
+        return new(marks, connector.SupportsImages && MarkedFrame is not null);
     }
 
-    /// <summary>The marks a step's request carries pictures for: the new marks, the pictures taken, the marks whose picture
-    /// couldn't be taken and whether the connector takes pictures at all.</summary>
-    private sealed record MarkPictures(IReadOnlyList<(AgentAim Aim, LlmImage Image)> Images, IReadOnlyList<AgentAim> Marks,
-        IReadOnlyList<AgentAim> Unavailable, bool Capturing);
+    /// <summary>Takes pictures down the step's marks until <see cref="MaxMarkPictures"/> are held. A picture whose mark was cut
+    /// since is dropped first, and a cut mark or a picture that can't be taken leaves its place to the next mark (#114 PW5,
+    /// K3).</summary>
+    private async Task FillPicturesAsync(MarkPictures pictures, CancellationToken ct)
+    {
+        while (true)
+        {
+            pictures.Images.RemoveAll(picture => Sendable(picture.Aim).Kind != AgentAimKind.Mark);
+            if (pictures.Images.Count >= MaxMarkPictures || !pictures.HasMore || stopping || ct.IsCancellationRequested) return;
+            var aim = pictures.Marks[pictures.Next++];
+            if (Sendable(aim).Kind != AgentAimKind.Mark) continue;
+            if (await MarkImageAsync(aim, ct) is { } image) pictures.Images.Add((aim, image));
+            else if (pictures.Capturing && !stopping && !ct.IsCancellationRequested) pictures.Unavailable.Add(aim);
+        }
+    }
+
+    /// <summary>Only a picture that goes out counts as sent: one past the cap, or one whose mark was cut before the request was
+    /// ready, sends its picture when it is steered again (#114 K3).</summary>
+    private static void MarkSent(Run run, MarkPictures pictures)
+    {
+        foreach (var (aim, _) in pictures.Images)
+            if (!run.SentMarks.Any(aim.IsSameMark)) run.SentMarks.Add(aim);
+    }
+
+    /// <summary>A step's pictures: its new marks in order, whether the connector takes pictures, the pictures held, the marks
+    /// whose picture couldn't be taken and how far down the marks the captures have gone.</summary>
+    private sealed class MarkPictures(IReadOnlyList<AgentAim> marks, bool capturing)
+    {
+        public IReadOnlyList<AgentAim> Marks { get; } = marks;
+        public bool Capturing { get; } = capturing;
+        public List<(AgentAim Aim, LlmImage Image)> Images { get; } = [];
+        public List<AgentAim> Unavailable { get; } = [];
+        public int Next { get; set; }
+        public bool HasMore => Next < Marks.Count;
+    }
 
     /// <summary>What the request's pictures came to after the final check, counted from what it carries: a mark whose
     /// picture couldn't be taken goes as its position, and past the limit the composer says how many pictures went and how
     /// many marks went as positions. Both are told only if the request goes out (#114 I1, I4), and a retry tells each only if
     /// it says something other than what was already <paramref name="told"/> (#114 PM1, PW2).</summary>
-    private PictureCounts NotePictures(Run run, MarkPictures pictures, IReadOnlyList<(AgentAim Aim, LlmImage Image)> kept, PictureCounts? told)
+    private PictureCounts NotePictures(Run run, MarkPictures pictures, PictureCounts? told)
     {
+        var kept = pictures.Images;
         // Only a mark whose place is in the request counts: whether it still resolves in the project says nothing about
         // what went (#114 J3).
         var carried = new[] { run.Turn.Request.Aim, run.OwnAim }.Concat(run.Steering.Select(steer => steer.Aim)).OfType<AgentAim>()
@@ -1254,10 +1290,9 @@ public sealed partial class AgentChatSession
         catch (UnauthorizedAccessException) { }
     }
 
-    /// <summary>The turn as its request goes out. An answer carries the question it answers; the transcript keeps the answer
-    /// alone (#114 round 8).</summary>
-    /// <summary>The turn as its request carries it: an answer goes with its question, and a message whose mark is no longer
-    /// the run's aim carries that mark itself (#114 J3).</summary>
+    /// <summary>The turn as its request carries it: an answer goes with the question it answers, while the transcript keeps
+    /// the answer alone (#114 round 8), and a message whose mark is no longer the run's aim carries that mark itself (#114 J3).
+    /// </summary>
     private static AgentTurn OutgoingTurn(Run run)
     {
         var request = run.Turn.Request with { Aim = run.OwnAim is { } own && own != run.Turn.Request.Aim ? own : null };
@@ -1265,16 +1300,21 @@ public sealed partial class AgentChatSession
         return run.Turn with { Request = request };
     }
 
-    private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
+    /// <summary>The step's request, built from the checked run and its pictures with nothing awaited, so what it carries is
+    /// what the check found.</summary>
+    private LlmRequest MakeRequest(Run run, JsonObject digest, MarkPictures pictures)
     {
         var outgoing = OutgoingTurn(run).Request;
         var message = outgoing with { StyleKit = outgoing.StyleKit ?? Project.StyleKit };
-        var digest = await DigestAsync(ct);
         var aim = AimContext(run);
         var instruction = prompt.Instruction(digest, History(run.Turn.Id), message,
             aim, run.Results, SteeringJson(run), run.Feedback, ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim),
             LearningsBlock(run.Turn));
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
-            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
+            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3")
+        {
+            Images = pictures.Images.Count > 0 ? pictures.Images.Select(picture => picture.Image).ToArray() : run.Images,
+            AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId),
+        };
     }
 }

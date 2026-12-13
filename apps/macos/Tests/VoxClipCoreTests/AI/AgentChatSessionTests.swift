@@ -329,15 +329,20 @@ import VoxClipTestSupport
         #expect(notices.count == 1)
     }
 
-    /// #114 J1: a promoted steer's turn is saved before its request goes out. When that save is refused (here the steer is
-    /// too large for the thread), nothing went: one connector call, no line saying its cut mark went with its clip, the
-    /// steer quoted once and the session free.
+    /// #114 J1, OM2, OW3: a promoted steer's turn is saved before its request goes out. When that save is refused (here the
+    /// steer is too large for the thread), nothing went: one connector call, no line saying its cut mark went with its clip,
+    /// and the promoted steer and the one accepted during its check are quoted together, once, in order. Nothing waits and
+    /// the session is free.
     @Test func aPromotedSteerWhoseTurnCannotBeSavedIsQuotedAndNeverSaidToGo() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
+        let (checking, check) = AsyncStream<Void>.makeStream()
+        let (checkedIn, checkIn) = AsyncStream<Void>.makeStream()
+        // The promoted steer's own check waits, so another steer arrives during it.
+        let held = HeldCheck(2, entered: check, released: checkedIn)
         let doneStep = reply("Tidied the clip.")
         let laterStep = reply("Blurred the clip.")
         let connector = ScriptedConnector(script: [
@@ -346,8 +351,9 @@ import VoxClipTestSupport
                 for await _ in released { break }
                 return .init(object: doneStep, model: model, stop: .complete)
             },
+            { _, model in .init(object: laterStep, model: model, stop: .complete) },
             { _, model in .init(object: laterStep, model: model, stop: .complete) }
-        ])
+        ], availability: { await held.status() })
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector, budget: 1)
         session.markedFrame = { _ in Issue.record("A cut mark should not read a frame"); return nil }
@@ -365,10 +371,13 @@ import VoxClipTestSupport
         project.edits.clips[index].startWordId = replay.cut.startWordId
         session.updateProject(project)
         release.yield(())
+        for await _ in checking { break }
+        await session.steer(.init(text: "Make it shorter."))
+        checkIn.yield(())
         await sending.value
         #expect(await connector.requests.count == 1)
         #expect(cuts.isEmpty)
-        #expect(notices == [AgentChatSession.notSentNotice([steer.text])])
+        #expect(notices == [AgentChatSession.notSentNotice([steer.text, "Make it shorter."])])
         #expect(!session.hasWaitingRequests)
         guard case .failed = session.status else { Issue.record("Chat ended at \(session.status)"); return }
         #expect(session.project.agentThread?.turns.contains { $0.request.text == steer.text } == false)
@@ -494,24 +503,144 @@ import VoxClipTestSupport
         #expect(missing.count == (row.images && row.failing >= 0 ? 1 : 0))
     }
 
-    /// #114 PW5: a mark cut while the pictures are taken leaves its place to the next mark. Of four marks, the second is cut
-    /// during the first capture: three pictures still go, and no mark is said to go as a position.
-    @Test func aCutMarkLeavesItsPictureToTheNextMark() async throws {
+    /// Four marked steers A–D on one clip: A sits on the frame the cut fixture removes, B, C and D later in the clip.
+    private func fourMarks() throws -> (steers: [AgentTurn.Request], clipId: String, startWordId: String) {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let cut: Cut }
         let cut = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json")).cut
-        // The second mark sits on the frame the cut removes; the others are later in the clip.
         let raw = try #require(JSONSerialization.jsonObject(with: FixtureLoader.data("fixtures/agent-chat/replays/mark-steers.json")) as? [String: Any])
         var rows = try #require(raw["steers"] as? [[String: Any]])
-        for index in rows.indices where index != 1 {
+        for index in rows.indices where index != 0 {
             var aim = try #require(rows[index]["aim"] as? [String: Any])
             aim["sourceSeconds"] = 7.5
             rows[index]["aim"] = aim
         }
         let steers = try JSONDecoder().decode([AgentTurn.Request].self, from: JSONSerialization.data(withJSONObject: rows))
+        return (steers, cut.clipId, cut.startWordId)
+    }
+
+    /// A picture labelled with the mark it shows, A–D.
+    private static func labelled(_ aim: AgentAim, in steers: [AgentTurn.Request]) -> LLMImage {
+        let index = steers.firstIndex { $0.aim.map { aim.isSameMark($0) } == true } ?? 0
+        return LLMImage(label: String(Array("ABCD")[index]), mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+    }
+
+    /// #114 PW5, K3: a picture whose mark is cut while the pictures are taken leaves its slot to the next mark, and only
+    /// pictures that go out count as sent. Of four marks A–D, A's frame is cut during the third capture: B, C and D go.
+    /// Restored and steered again in a later step, A sends its picture then.
+    @Test func aCutMarkLeavesItsPictureToTheNextMark() async throws {
+        let (steers, clipId, startWordId) = try fourMarks()
         let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
         let readStep = reply("Reading the clip.", done: false, calls: [read])
         let doneStep = reply("Blurred the marked parts.")
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let (reading, readingStarted) = AsyncStream<Void>.makeStream()
+        let (readDone, finishRead) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in
+                readingStarted.yield(())
+                for await _ in readDone { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: doneStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        let before = session.project
+        var captures = 0
+        session.markedFrame = { [weak session] aim in
+            captures += 1
+            if captures == 3, let session {
+                var project = session.project
+                if let index = project.edits.clips.firstIndex(where: { $0.id == clipId }) {
+                    project.edits.clips[index].startWordId = startWordId
+                    session.updateProject(project)
+                }
+            }
+            return Self.labelled(aim, in: steers)
+        }
+        var capped: [[Int]] = []
+        session.onPicturesCapped = { capped.append([$0, $1]) }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(clipId))) }
+        for await _ in entered { break }
+        for steer in steers { await session.steer(steer) }
+        release.yield(())
+        for await _ in reading { break }
+        var restored = session.project
+        restored.edits = before.edits
+        session.updateProject(restored)
+        var again = steers[0]
+        again.text = "And this one again."
+        await session.steer(again)
+        finishRead.yield(())
+        await sending.value
+        let requests = await connector.requests
+        #expect(requests.count == 3, "Chat stopped at \(session.status)")
+        #expect(requests.count == 3 && requests[1].images.map(\.label) == ["B", "C", "D"])
+        #expect(requests.count == 3 && requests[2].images.map(\.label) == ["A"])
+        #expect(capped.isEmpty)
+    }
+
+    /// #114 K3: a retry refills a slot the same way. A, B and C go with the first request, which fails on the network; A's
+    /// frame is cut while chat waits, so the retry sends B, C and D.
+    @Test func aRetryAfterACutRefillsThePictureSlot() async throws {
+        let (steers, clipId, startWordId) = try fourMarks()
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let readStep = reply("Reading the clip.", done: false, calls: [read])
+        let doneStep = reply("Blurred the marked parts.")
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, _ in throw LLMError.network },
+            { _, model in .init(object: doneStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let (waiting, wait) = AsyncStream<Void>.makeStream()
+        let (resumed, resume) = AsyncStream<Void>.makeStream()
+        let session = try syntheticSession(connector) { _ in
+            wait.yield(())
+            for await _ in resumed { break }
+        }
+        session.markedFrame = { aim in Self.labelled(aim, in: steers) }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(clipId))) }
+        for await _ in entered { break }
+        for steer in steers { await session.steer(steer) }
+        release.yield(())
+        for await _ in waiting { break }
+        var project = session.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == clipId })
+        project.edits.clips[index].startWordId = startWordId
+        session.updateProject(project)
+        resume.yield(())
+        await sending.value
+        let requests = await connector.requests
+        #expect(requests.count == 3, "Chat stopped at \(session.status)")
+        #expect(requests.count == 3 && requests[1].images.map(\.label) == ["A", "B", "C"])
+        #expect(requests.count == 3 && requests[2].images.map(\.label) == ["B", "C", "D"])
+    }
+
+    #if DEBUG
+    /// #114 K2: the marks are checked after everything the request awaits. A steer moves the aim off the message's mark, and
+    /// the mark's frame is cut while the next request is prepared: the message goes with its clip, with no shape, source
+    /// time or picture, and the cut is told once.
+    @Test func aCutWhileTheRequestIsPreparedIsChecked() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let readStep = reply("Reading the clip.", done: false, calls: [read])
+        let doneStep = reply("Brightened it.")
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         let connector = ScriptedConnector(script: [
@@ -524,33 +653,35 @@ import VoxClipTestSupport
         ])
         await connector.setImageSupport(true)
         let session = try syntheticSession(connector)
-        var captures = 0
-        session.markedFrame = { [weak session] _ in
-            captures += 1
-            if captures == 1, let session {
-                var project = session.project
-                if let index = project.edits.clips.firstIndex(where: { $0.id == cut.clipId }) {
-                    project.edits.clips[index].startWordId = cut.startWordId
-                    session.updateProject(project)
-                }
-            }
-            return LLMImage(label: "Marked", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in LLMImage(label: "Marked", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180) }
+        var cuts: [AgentAim] = []
+        session.onMarkCut = { cuts.append($0) }
+        var preparations = 0
+        session.preparingRequest = { [weak session] in
+            preparations += 1
+            guard preparations == 2, let session else { return }
+            var project = session.project
+            guard let index = project.edits.clips.firstIndex(where: { $0.id == replay.cut.clipId }) else { return }
+            project.edits.clips[index].startWordId = replay.cut.startWordId
+            session.updateProject(project)
         }
-        var capped: [[Int]] = []
-        session.onPicturesCapped = { capped.append([$0, $1]) }
-        var missing: [AgentAim] = []
-        session.onPictureUnavailable = { missing.append($0) }
-        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(steers[0].aim?.clipId))) }
+        let other = try #require(session.project.edits.clips.first { $0.id != replay.cut.clipId }?.id)
+        let sending = Task { await session.send(replay.request) }
         for await _ in entered { break }
-        for steer in steers { await session.steer(steer) }
+        await session.steer(.init(text: "Make it brighter.", aim: .clip(other)))
         release.yield(())
         await sending.value
         let requests = await connector.requests
-        #expect(requests.count == 2)
-        #expect(requests.last?.images.count == 3)
-        #expect(capped.isEmpty)
-        #expect(missing.isEmpty)
+        #expect(requests.count == 2, "Chat stopped at \(session.status)")
+        let instruction = try #require(requests.last?.instruction)
+        let aim = try #require(try messageData(instruction)["aim"] as? [String: Any])
+        #expect(aim["kind"] as? String == "clip" && aim["clipId"] as? String == replay.cut.clipId)
+        #expect(aim["shape"] == nil)
+        #expect(!instruction.contains("\"sourceSeconds\""))
+        #expect(requests.last?.images.isEmpty == true)
+        #expect(cuts == [.clip(replay.cut.clipId)])
     }
+    #endif
 
     /// #114 J3: a message's own mark goes with it when a steer taken before the first request points elsewhere. The mark's
     /// picture can't be taken (its clip isn't in the viewer), so the message carries the mark's shape and source time, and
@@ -2102,5 +2233,28 @@ private actor PreparationCount {
     func next() -> Int {
         count += 1
         return count
+    }
+}
+
+/// Holds the connector's `held`-th status check until `released` yields.
+private actor HeldCheck {
+    private let held: Int
+    private let entered: AsyncStream<Void>.Continuation
+    private let released: AsyncStream<Void>
+    private var calls = 0
+
+    init(_ held: Int, entered: AsyncStream<Void>.Continuation, released: AsyncStream<Void>) {
+        self.held = held
+        self.entered = entered
+        self.released = released
+    }
+
+    func status() async -> ConnectorStatus {
+        calls += 1
+        if calls == held {
+            entered.yield(())
+            for await _ in released { break }
+        }
+        return .ready
     }
 }
