@@ -266,6 +266,7 @@ import VoxClipMedia
         if busy != nowBusy { busy = nowBusy }
         let pinned = nowBusy ? session?.binding : nil
         if pinnedBinding != pinned { pinnedBinding = pinned }
+        noteBillingCheck()
         guard let turnID = snapshot.turnID, let step = snapshot.activeStep, let label = currentStepLabel else { return }
         let key = "\(turnID):\(step.ordinal)"
         guard announcedActivityStep != key else { return }
@@ -304,11 +305,33 @@ import VoxClipMedia
     /// The agent picker's label, with the billing of the binding the chat shows: what the last check of that binding found,
     /// or the app's probe before one (#112).
     var agentLabel: String {
-        if let binding = gateBinding, let shown = shownProvider {
-            let checked = session?.lastBinding.flatMap { $0.key == binding.key ? $0.billing : nil }
-            return "\(shown.choiceName) · \(checked ?? binding.billing)"
+        guard let shown = shownProvider else { return "No agent chosen" }
+        return "\(shown.choiceName) · \(shownBilling(shown))"
+    }
+
+    /// The billing the agent label shows (#112). While busy: the pinned binding's, as its latest check found it. While idle:
+    /// the picker's own probe label, unless a check of this same binding ran since that probe last changed; a newer probe
+    /// always wins, and billing never changes what the gates compare.
+    private func shownBilling(_ shown: ProviderChoice) -> String {
+        if busy, let pinned = session?.binding ?? pinnedBinding {
+            if let check = session?.checkedBilling, check.key == pinned.key { return check.label }
+            return pinned.billing
         }
-        return provider.map { "\($0.choiceName) · \(billing($0))" } ?? "No agent chosen"
+        let probe = billing(shown)
+        noteBillingCheck()
+        if let seen = billingCheck, let binding = gateBinding, seen.check.key == binding.key, seen.probe == probe {
+            return seen.check.label
+        }
+        return probe
+    }
+
+    /// The latest billing check this chat saw, and what the picker's probe said when it saw it.
+    @ObservationIgnored private var billingCheck: (check: AgentChatSession.CheckedBilling, probe: String)?
+
+    private func noteBillingCheck() {
+        guard let check = session?.checkedBilling, check != billingCheck?.check else { return }
+        let probe = editor.app.providers.first { $0.id == check.connector.rawValue }
+        billingCheck = (check, probe.map(billing) ?? "")
     }
 
     /// Why the agent can't change now (#112): the picker and the fix actions that change the agent wait while the chat is
@@ -662,10 +685,11 @@ import VoxClipMedia
 
     /// Whether the last check's Unavailable status was about the agent the chat would use now.
     private var unavailableIsCurrent: Bool {
+        // Keys only: billing isn't part of the key, so a check that changed it still gates on its own agent (#112).
         guard let checked = session?.lastBinding else { return true }
-        if let pinnedBinding { return checked == pinnedBinding }
+        if let pinnedBinding { return checked.key == pinnedBinding.key }
         guard case .success(let (binding, _)) = currentBinding() else { return false }
-        return checked == binding
+        return checked.key == binding.key
     }
 
     static func supports(_ provider: ProviderChoice) -> Bool {

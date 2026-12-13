@@ -2841,6 +2841,50 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await a.requests.count == 1)
     }
 
+    @Test func aReadyCLIWhoseSignInCantBeToldShowsBillingUnknownUntilTheProbeChanges() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, done])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        #expect(chat.agentLabel.hasSuffix("on your plan"))
+
+        // Still ready, but its sign-in no longer says how it bills: the check never leaves the plan label up (#112).
+        await a.setAuthMethod(nil)
+        await chat.send("Trim the pause")
+        await chat.waitUntilIdle()
+        #expect(chat.agentLabel.hasSuffix("billing unknown"))
+        #expect(await a.requests.count == 1)
+
+        // Idle, the picker's own probe wins once it changes: a newer probe isn't hidden by the older check (#112).
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.apiKey.rawValue
+        #expect(chat.agentLabel.hasSuffix("billed to your key"))
+    }
+
+    @Test func anUnavailableCheckThatChangedTheBillingStillGatesTheComposer() async throws {
+        actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
+        let checks = Checks()
+        let notDone = reply([], done: false), done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, script: [
+            { _, model in RawCompletion(object: notDone, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            // The send's own check passes; the step boundary's check finds the CLI gone.
+            await checks.next() > 1 ? .unavailable(reason: "Claude Code stopped.") : .ready
+        })
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        // No probe yet, so the chat was admitted with "billing unknown"; its check finds the plan (#112).
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        guard case .unavailable = chat.status else { Issue.record("Expected Unavailable, got \(chat.status)"); return }
+        #expect(chat.connectorDisabledReason != nil)
+    }
+
     @Test func aQuestionAloneStillOffersTheComposerStop() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
