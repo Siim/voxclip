@@ -284,8 +284,7 @@ internal sealed partial class AgentChatViewModel
         session = null;
         lastRequest = null;
         // The quote of what never went out stays, also across a provider change; only the passing line goes (#114 R14, C3).
-        localNotice = null;
-        aimResetNotice = null;
+        ClearNotice();
     }
 
     internal void ClearUnavailableSessionIfReady(ConnectorStatus availability)
@@ -354,7 +353,7 @@ internal sealed partial class AgentChatViewModel
             }
         }
         if (DraftReason is not null) return null;
-        ValidateAim();
+        ValidateAimForSend();
         var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :
             string.IsNullOrWhiteSpace(Draft) && ChosenStyleKit is { } kit ? $"Apply @{kit.MentionName()}." :
             SkillQuery is not null ? Draft : Draft.Trim();
@@ -373,7 +372,7 @@ internal sealed partial class AgentChatViewModel
     internal AgentRequest? TakeAnswer(AgentChatSession.TurnKey turn, string answer)
     {
         if (ReviewQuestion is not { } card || card.Turn != turn) return null;
-        ValidateAim();
+        ValidateAimForSend();
         var request = new AgentRequest(answer, attachments.ToArray(), CurrentAim);
         attachments.Clear();
         selectionAttachments.Clear();
@@ -439,7 +438,8 @@ internal sealed partial class AgentChatViewModel
     {
         if (Aim == aim) return;
         Aim = aim;
-        aimResetNotice = null;
+        // The passing line the old aim owned goes with it; the new aim's check can post its own (#114 D3).
+        if (aimOwnsNotice) ClearNotice();
         ValidateAim();
         Refresh();
     }
@@ -455,13 +455,13 @@ internal sealed partial class AgentChatViewModel
                 return;
             }
             Aim = null;
-            aimResetNotice = MarkCutNotice;
+            PostNotice(MarkCutNotice, aim: true);
             return;
         }
         if (Aim is not { Kind: AgentAimKind.Words } aim) return;
         if (WordAim(aim.WordIds ?? []) is { } available && available.RecordingKey == aim.RecordingKey) return;
         Aim = null;
-        aimResetNotice = MissingWordsNotice;
+        PostNotice(MissingWordsNotice, aim: true);
     }
 
     /// <summary>A chat session on the connector the creator chose, looked up among the registered ones. A Send, and any marked
@@ -511,7 +511,7 @@ internal sealed partial class AgentChatViewModel
         }
         if (image is null && !ct.IsCancellationRequested)
         {
-            PostNotice(PictureUnavailableNotice);
+            PostNotice(PictureUnavailableNotice, aim: true);
             Refresh();
         }
         return image;

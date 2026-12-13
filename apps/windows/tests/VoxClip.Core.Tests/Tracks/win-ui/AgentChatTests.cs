@@ -3684,6 +3684,8 @@ public sealed class AgentChatTests
         };
         chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
         chat.Refresh();
+        var said = new List<AgentChatAnnouncement>();
+        chat.Announced += (_, announcement) => said.Add(announcement);
         foreach (var round in rounds)
         {
             var chip = Assert.Single(chat.Chips, chip => chip.Id == "shape-showreel");
@@ -3699,12 +3701,41 @@ public sealed class AgentChatTests
         }
         Assert.Equal(AgentChatSession.NotSentNotice(["Shorten this.", "Shorten this."]), chat.Quote?.Text);
         Assert.Empty(connector.Requests);
+        // #114 D5: Narrator speaks every batch in order on its own activity; "Message queued." can't replace one.
+        var unsent = said.Where(announcement => announcement.Text == AgentChatSession.NotSentNotice(["Shorten this."])).ToArray();
+        Assert.Equal(2, unsent.Length);
+        Assert.All(unsent, announcement => Assert.True(announcement.Queue && announcement.Activity == "chat.unsent", $"{announcement}"));
+        Assert.All(said.Where(announcement => announcement.Text == "Message queued."), announcement => Assert.Equal("chat.message", announcement.Activity));
     }
 
     /// <summary>#114 C2: the quote never hides an action. A steer quoted by a question, then the message queued behind it runs
     /// out of steps: Continue shows, and the quote stays.</summary>
     [Fact]
     public async Task ContinueStaysVisibleWithAQuoteShowing()
+    {
+        var (chat, session) = await BudgetWithAQuoteAsync();
+        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
+        Assert.Equal("Continue", chat.Notice?.Action);
+        Assert.Equal(AgentChatSession.NotSentNotice([Steer()]), chat.Quote?.Text);
+    }
+
+    /// <summary>#114 D4: Continue starts from a fresh passing line, as a send does, so a busy error from an earlier attempt
+    /// doesn't outlive a continuation that went through.</summary>
+    [Fact]
+    public async Task ContinueClearsAnEarlierBusyMessage()
+    {
+        const string busy = "Another AI request on this project is still running. Try again when it finishes.";
+        var (chat, session) = await BudgetWithAQuoteAsync(JsonNode.Parse("""{"say":"Opened on the result.","calls":[],"done":true}""")!);
+        chat.SetNotice(busy);
+        Assert.Contains(busy, chat.Notice?.Text ?? "", StringComparison.Ordinal);
+        await chat.ContinueAsync(TestContext.Current.CancellationToken);
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        Assert.DoesNotContain(busy, chat.Notice?.Text ?? "", StringComparison.Ordinal);
+        Assert.Equal(AgentChatSession.NotSentNotice([Steer()]), chat.Quote?.Text);
+    }
+
+    /// <summary>A steer quoted by a question, then the message queued behind it runs out of its one step.</summary>
+    private static async Task<(AgentChatViewModel Chat, AgentChatSession Session)> BudgetWithAQuoteAsync(params JsonNode[] more)
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
         var section = replay["answerAfterChange"]!;
@@ -3720,7 +3751,7 @@ public sealed class AgentChatTests
                 await release.Task.WaitAsync(token);
                 return Completion(question, model);
             },
-            (_, model, _) => Task.FromResult(Completion(working, model)),
+            .. new[] { working }.Concat(more).Select(reply => (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply, model)))),
         ];
         var editor = new EditorViewModel(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()));
         var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, new ScriptedConnector(script), "fixture", stepBudget: 1);
@@ -3738,9 +3769,29 @@ public sealed class AgentChatTests
         finally { release.TrySetResult(); }
         await asking.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         chat.UpdateProject();
-        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
-        Assert.Equal("Continue", chat.Notice?.Action);
-        Assert.Equal(AgentChatSession.NotSentNotice([Steer()]), chat.Quote?.Text);
+        return (chat, session);
+    }
+
+    /// <summary>#114 D3: the picture warning belongs to the aim it was about. Picking new words clears it, and deleting those
+    /// words shows the missing-words message in its place.</summary>
+    [Fact]
+    public async Task AStalePictureWarningGivesWayToTheNewAimsMessage()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        var other = project.Edits.Clips.First(entry => entry.Id != project.Edits.ActiveClipId).Id;
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(other, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        Assert.Null(await chat.MarkedImageAsync(mark, new FrameMarkComposer(), null, TestContext.Current.CancellationToken));
+        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+        var clip = project.Edits.Clips.First(entry => entry.Id == project.Edits.ActiveClipId);
+        var ids = project.Transcript!.Words.Select(word => word.Id).ToList();
+        var word = ids[ids.IndexOf(clip.StartWordId) + 2];
+        chat.SetAim(Assert.IsType<AgentAim>(chat.WordAim([word])));
+        Assert.Null(chat.Notice);
+        var transcript = project.Transcript!;
+        project = project with { Transcript = transcript with { Words = transcript.Words.Where(entry => entry.Id != word).ToArray() } };
+        chat.UpdateProject();
+        Assert.Equal("The words you pointed at are gone. Aiming at the clip.", chat.Notice?.Text);
     }
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);

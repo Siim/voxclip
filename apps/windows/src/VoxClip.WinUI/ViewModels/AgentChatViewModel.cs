@@ -106,7 +106,12 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private readonly List<(int Session, int Order, string Text)> unsent = [];
     /// <summary>Numbers each session the chat attaches, so a new session's acceptance numbers never meet an older one's.</summary>
     private int sessionSerial;
-    private string? aimResetNotice;
+    /// <summary>The passing line belongs to the aim: a missing-words, mark-cut or picture notice. An aim change replaces it
+    /// with the new aim's notice or clears it (#114 D3).</summary>
+    private bool aimOwnsNotice;
+    /// <summary>The line the aim check of the send being made posted: that send keeps it, so the creator sees why its target
+    /// changed (#114 D3).</summary>
+    private AgentChatNotice? sendNotice;
     private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
     private bool buying;
     private bool purchasing;
@@ -327,14 +332,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// <summary>A queued message or steer went out without its mark because the marked frame was cut meanwhile (ADR-R48).</summary>
     private void QueuedMarkCut()
     {
-        aimResetNotice = MarkCutNotice;
+        PostNotice(MarkCutNotice, aim: true);
         Refresh();
     }
 
     /// <summary>More marked messages went out in one request than it carries pictures for (ADR-R48).</summary>
     private void PicturesCapped()
     {
-        PostNotice(PicturesCappedNotice);
+        PostNotice(PicturesCappedNotice, aim: true);
         Refresh();
     }
 
@@ -345,7 +350,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         foreach (var item in items)
             if (!unsent.Any(entry => entry.Session == serial && entry.Order == item.Order)) unsent.Add((serial, item.Order, item.Request.Text));
         unsent.Sort((left, right) => (left.Session, left.Order).CompareTo((right.Session, right.Order)));
-        Announced?.Invoke(this, new(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)), "chat.message"));
+        // Each batch is spoken in full and in order, never replaced by the next one or by "Message queued." (#114 D5).
+        Announced?.Invoke(this, new(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)), "chat.unsent", Queue: true));
         Refresh();
     }
 
@@ -356,11 +362,28 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    /// <summary>Shows the one passing line; a new line replaces the old one and the quote stays (#114 C3).</summary>
-    private void PostNotice(string text, string? action = null) => localNotice = new(text, action);
+    /// <summary>Shows the one passing line; a new line replaces the old one and the quote stays (#114 C3, D3).</summary>
+    private void PostNotice(string text, string? action = null, bool aim = false)
+    {
+        localNotice = new(text, action);
+        aimOwnsNotice = aim;
+    }
 
-    /// <summary>Clears the passing line after a decision; the quote stays (#114 C3, XT1).</summary>
-    private void ClearNotice() => localNotice = null;
+    /// <summary>Clears the passing line after a decision, an aim change or a new send; the quote stays (#114 C3, XT1, D3).</summary>
+    private void ClearNotice()
+    {
+        localNotice = null;
+        aimOwnsNotice = false;
+    }
+
+    /// <summary>A send starts with a fresh passing line: the old one goes, then the aim is checked, and a notice that check
+    /// posts stays with this send (#114 D3).</summary>
+    private void ValidateAimForSend()
+    {
+        ClearNotice();
+        ValidateAim();
+        sendNotice = localNotice;
+    }
 
     private void SessionChanged()
     {
@@ -436,7 +459,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         // A passing line never hides the session's action, such as Continue: both show, with that action (#114 C2).
         Notice = localNotice is { } line && sessionNotice is { Action: not null } acting
             ? acting with { Text = $"{line.Text}\n{acting.Text}" }
-            : localNotice ?? sessionNotice ?? (aimResetNotice is { } reset ? new(reset) : null);
+            : localNotice ?? sessionNotice;
         Changed?.Invoke(this, EventArgs.Empty);
         AnnounceAnswerableQuestion();
     }
@@ -598,7 +621,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal Task SendAsync(string text, CancellationToken ct = default)
     {
-        ValidateAim();
+        ValidateAimForSend();
         return SendAsync(new AgentRequest(text, [], CurrentAim), ct: ct);
     }
 
@@ -614,8 +637,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             onAccepted();
             current.UpdateProject(project());
         });
-        localNotice = null;
-        aimResetNotice = null;
+        if (!ReferenceEquals(localNotice, sendNotice)) ClearNotice();
+        sendNotice = null;
         if (dispatching)
         {
             Refresh();
@@ -626,10 +649,21 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return DispatchAsync(SendRequest);
     }
 
-    internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request
-        ? DispatchAsync(() => active.SendAsync(request, ct)) : Task.CompletedTask;
-    internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
-        ? DispatchAsync(() => active.ResumeAsync(ct)) : Task.CompletedTask;
+    internal Task RetryAsync(CancellationToken ct)
+    {
+        if (SendReason is not null || session is not { } active || lastRequest is not { } request) return Task.CompletedTask;
+        // A retry starts from a fresh passing line, as a send does, so a busy error doesn't outlive it (#114 D4).
+        ClearNotice();
+        return DispatchAsync(() => active.SendAsync(request, ct));
+    }
+
+    internal Task ContinueAsync(CancellationToken ct)
+    {
+        if (SendReason is not null || session is not { } active) return Task.CompletedTask;
+        // Continue starts from a fresh passing line, as a send does, so a busy error doesn't outlive it (#114 D4).
+        ClearNotice();
+        return DispatchAsync(() => active.ResumeAsync(ct));
+    }
     internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
         session is { } active ? DispatchAsync(() => active.RespondAsync(approval, allow, ct)) : Task.CompletedTask;
 
