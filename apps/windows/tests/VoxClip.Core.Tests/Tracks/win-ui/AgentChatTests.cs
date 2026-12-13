@@ -1853,6 +1853,60 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task ACliWhoseSignInCantBeToldShowsBillingUnknownUntilTheProbeChanges()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        var cli = new ScriptedConnector([done, done?.DeepClone()]);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            Provider = new AgentChatAgent(ConnectorId.ClaudeCode, "Claude Code", "on your plan"),
+        };
+        var choice = new Choice(cli, "Claude Code", "on your plan");
+        choice.Wire(chat, () => project);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal("on your plan", chat.ShownAgent?.Billing);
+
+        // Still ready, but its sign-in no longer says how it bills: the check never leaves the plan label up (#112).
+        cli.AuthMethod = null;
+        await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal("billing unknown", chat.ShownAgent?.Billing);
+        Assert.Single(cli.Requests);
+
+        // Idle, the picker's own probe wins once it changes: a newer probe isn't hidden by the older check (#112).
+        choice.Billing = "billed to your key";
+        Assert.Equal("billed to your key", chat.ShownAgent?.Billing);
+    }
+
+    [Fact]
+    public async Task AnUnavailableCheckThatChangedTheBillingStillGatesTheComposer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var cli = new ScriptedConnector([
+            JsonNode.Parse("""{"say":"Reading the clip.","calls":[],"done":false}"""),
+            JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""),
+        ])
+        {
+            // The send's own check passes; the step boundary's check finds the CLI gone.
+            StatusProbe = (n, _) => Task.FromResult<ConnectorStatus>(n > 1 ? new ConnectorStatus.Unavailable("Claude Code stopped.") : new ConnectorStatus.Ready()),
+        };
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            Provider = new AgentChatAgent(ConnectorId.ClaudeCode, "Claude Code", "billing unknown"),
+        };
+        // No probe yet, so the chat was admitted with "billing unknown"; its check finds the plan (#112).
+        new Choice(cli, "Claude Code", "billing unknown").Wire(chat, () => project);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.IsType<AgentChatSession.SessionStatus.Unavailable>(chat.Session?.Status);
+        Assert.NotNull(chat.SendReason);
+    }
+
+    [Fact]
     public void ALeaseAnotherJobHoldsHandsTheSendBackWithItsDraft()
     {
         var editor = new EditorViewModel(FiveQuestions());

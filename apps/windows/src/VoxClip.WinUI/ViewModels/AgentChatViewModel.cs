@@ -321,6 +321,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void SessionChanged()
     {
         if (session is not { } current) return;
+        if (!current.IsBusy) NoteBillingCheck(current.LastCheckedBilling, CurrentBinding()?.Binding);
         var next = current.Project;
         if (next.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && turn.Id != lastObservedTurn)
         {

@@ -261,7 +261,9 @@ public sealed partial class EditorPage
     private static AgentChatAgent PresentChatAgent(ProviderEntry provider, LlmConnector? connector = null)
     {
         // Before detection a CLI's billing is unknown, never assumed to be its plan (#112).
-        var billing = provider.Cloud ? "billed to your key" : AgentChatBinding.BillingLabel(provider.Id, connector?.CliDetection?.UsesApiKey);
+        // One classification with the chat's own check: a ready CLI whose sign-in can't be told is "billing unknown" (#112).
+        var billing = provider.Cloud ? "billed to your key"
+            : AgentChatBinding.BillingLabel(provider.Id, AgentChatApproval.UsesKey(connector?.KnownCliAuthMethod, provider.Id));
         string? Hint(string key) => provider.Metadata.TryGetProperty("cli", out var cli) && cli.TryGetProperty(key, out var hint) ? hint.GetString() : null;
         var name = provider.Id switch { ConnectorId.Anthropic => "Anthropic key", ConnectorId.OpenAI => "OpenAI key", _ => provider.ShortName };
         return new(provider.Id, name, billing, Hint("installHint"), Hint("signInHint"), AgentChatApproval.UsesKey(connector?.KnownCliAuthMethod, provider.Id));

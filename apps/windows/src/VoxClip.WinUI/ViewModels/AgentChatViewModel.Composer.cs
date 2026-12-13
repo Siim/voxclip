@@ -72,12 +72,33 @@ internal sealed partial class AgentChatViewModel
     /// provider's while idle. Labels, billing, the Run on header, the mark disclosure, and approval for learnings and skill
     /// drafts read it.</summary>
     internal AgentChatBinding? GateBinding => Busy ? PinnedBinding : CurrentBinding()?.Binding;
-    /// <summary>The agent the composer shows, with the billing of the binding the chat shows: what the last check of that
-    /// binding found, or the app's probe before one (#112).</summary>
+    /// <summary>The agent the composer shows, with the billing <see cref="ShownBilling"/> picks (#112).</summary>
     internal AgentChatAgent? ShownAgent => GateBinding is { } gate
         ? (Agents.FirstOrDefault(agent => agent.Id == gate.ConnectorId) ?? (Provider?.Id == gate.ConnectorId ? Provider : null)) is { } agent
-            ? agent with { Billing = session?.LastBinding is { } last && last.Key == gate.Key ? last.Billing : gate.Billing } : Provider
+            ? agent with { Billing = ShownBilling(gate) } : Provider
         : Provider;
+
+    /// <summary>The latest billing check this chat saw, and what the picker's probe said when it saw it.</summary>
+    private (AgentChatSession.CheckedBilling Check, string Probe)? billingCheck;
+
+    /// <summary>The billing the agent label shows (#112). While busy: the pinned binding's, as its latest check found it.
+    /// While idle: the picker's own probe label (the idle binding carries it), unless a check of this same binding ran since
+    /// that probe last changed; a newer probe always wins, and billing never changes what the gates compare.</summary>
+    private string ShownBilling(AgentChatBinding gate)
+    {
+        var check = session?.LastCheckedBilling;
+        if (Busy) return check is { } current && current.Key == gate.Key ? current.Label : gate.Billing;
+        NoteBillingCheck(check, gate);
+        return billingCheck is { } seen && seen.Check.Key == gate.Key && seen.Probe == gate.Billing ? seen.Check.Label : gate.Billing;
+    }
+
+    private void NoteBillingCheck(AgentChatSession.CheckedBilling? check, AgentChatBinding? idle)
+    {
+        if (check is null || check == billingCheck?.Check) return;
+        var probe = idle is { } shown && shown.ConnectorId == check.Connector ? shown.Billing
+            : Provider?.Id == check.Connector ? Provider.Billing : Agents.FirstOrDefault(agent => agent.Id == check.Connector)?.Billing ?? "";
+        billingCheck = (check, probe);
+    }
 
     /// <summary>The mark's privacy note for the agent the chat shows, or null with no agent: what goes is what is sent (#112).</summary>
     internal string? MarkSendNote => ShownAgent is not { } shown ? null : new LlmCatalog().SupportsImages(shown.Id)
