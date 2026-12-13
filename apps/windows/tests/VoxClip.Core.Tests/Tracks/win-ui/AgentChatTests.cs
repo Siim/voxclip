@@ -2291,12 +2291,12 @@ public sealed class AgentChatTests
             // Settings point OpenAI elsewhere while the chat works, before the click (#112): the click grants nothing, and
             // the row now offers the binding it would really send to.
             baseUrl = "https://proxy.example/v1";
-            Assert.False(chat.AllowPriced(shown));
+            Assert.False(chat.AllowPriced(shown, "turn-openai"));
             Assert.False(chat.KeyApproved(shown.Binding));
             var now = Assert.IsType<AgentChatViewModel.PricedOffer>(Row("turn-openai").Offer);
             Assert.NotEqual(shown.Binding.Key, now.Binding.Key);
             Assert.False(chat.KeyApproved(now.Binding));
-            Assert.True(chat.AllowPriced(now));
+            Assert.True(chat.AllowPriced(now, "turn-openai"));
             Assert.True(chat.KeyApproved(now.Binding));
             Assert.Null(Row("turn-openai").Offer);
         }
@@ -2310,6 +2310,121 @@ public sealed class AgentChatTests
         chat.PrepareSkill = null;
         chat.Refresh();
         Assert.Null(Row("turn-openai").Offer);
+    }
+
+    [Fact]
+    public async Task ANewerCheckThatFindsTheKeyKeepsTheRowsAllow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        var cli = new ScriptedConnector([done, done, done]) { AuthMethod = "plan" };
+        AgentChatViewModel? chatRef = null;
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            // As the page does: the quote is prepared only for a ready binding.
+            PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
+                chatRef!.ReadyBinding(turn.Connector, turn.Model)),
+            OpenSkill = _ => { },
+        };
+        chatRef = chat;
+        var choice = new Choice(cli, "Claude Code", "on your plan");
+        choice.Wire(chat, () => project);
+        AgentSkillDraftRow Row(AgentTurn turn) => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == turn.Id).SkillDraft);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.Provider = new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false);
+        chat.ProbeCompleted();
+        var turn = project.AgentThread!.Turns[^1];
+        cli.AuthMethod = "api_key";
+        await chat.PrepareSkillAsync(turn, ct);
+        Assert.NotNull(Row(turn).Offer);
+
+        // A chat request on that same binding is checked too, finds the key and asks; Not Now (#112). The newer check agrees
+        // with the prepare, so the row still offers Allow and the label says the same.
+        await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        await chat.RespondAsync(approval, false, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(Row(turn).Offer);
+        Assert.Equal("billed to your key", chat.ShownAgent?.Billing);
+        Assert.Single(cli.Requests);
+    }
+
+    [Fact]
+    public async Task ANewerPlanCheckWithdrawsAStaleKeyProbesAllow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        var cli = new ScriptedConnector([done, done, done]) { AuthMethod = "plan" };
+        AgentChatViewModel? chatRef = null;
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            // As the page does: the quote is prepared only for a ready binding.
+            PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
+                chatRef!.ReadyBinding(turn.Connector, turn.Model)),
+            OpenSkill = _ => { },
+        };
+        chatRef = chat;
+        var choice = new Choice(cli, "Claude Code", "on your plan");
+        choice.Wire(chat, () => project);
+        AgentSkillDraftRow Row(AgentTurn turn) => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == turn.Id).SkillDraft);
+        // The app's probe is stale: it saw a key, but the CLI is on the plan now. The send's check finds the plan (#112), so
+        // no row asks to allow a key and the label agrees.
+        chat.Provider = new(ConnectorId.ClaudeCode, "Claude Code", "billed to your key", UsesApiKey: true);
+        chat.ProbeCompleted();
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Null(chat.Approval);
+        var turn = project.AgentThread!.Turns[^1];
+        Assert.Null(Row(turn).Offer);
+        Assert.Equal("on your plan", chat.ShownAgent?.Billing);
+    }
+
+    [Fact]
+    public async Task ARefusedAllowsReasonShowsOnlyOnTheClickedRowAndClears()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        var cli = new ScriptedConnector([done, done, done]) { AuthMethod = "plan" };
+        AgentChatViewModel? chatRef = null;
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            // As the page does: the quote is prepared only for a ready binding.
+            PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
+                chatRef!.ReadyBinding(turn.Connector, turn.Model)),
+            OpenSkill = _ => { },
+        };
+        chatRef = chat;
+        var choice = new Choice(cli, "Claude Code", "on your plan");
+        choice.Wire(chat, () => project);
+        AgentSkillDraftRow Row(AgentTurn turn) => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == turn.Id).SkillDraft);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var finished = project.AgentThread!.Turns.Where(AgentSkillDraft.CanDraft).ToArray();
+        var (first, second) = (finished[^2], finished[^1]);
+
+        // The CLI now bills to a key: the next send holds the thread. The picker's model changes while the banner holds, so
+        // both earlier rows offer Allow for the held binding (#112).
+        cli.AuthMethod = "api_key";
+        await chat.SendAsync("Cut the intro", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.IsType<AgentChatApproval>(chat.Approval);
+        choice.Model = "model-y";
+        chat.Refresh();
+        var offer = Assert.IsType<AgentChatViewModel.PricedOffer>(Row(first).Offer);
+        Assert.Equal(offer.Binding.Key, Row(second).Offer?.Binding.Key);
+
+        // The first row's Allow ends the hold as Not Now does: only that row says why.
+        Assert.True(chat.AllowPriced(offer, first.Id));
+        Assert.Equal(AgentChatSession.AgentChangedReason, Row(first).AllowReason);
+        Assert.Null(Row(second).AllowReason);
+
+        // Save as skill on that row moves on to the price, and the reason has been read.
+        await chat.PrepareSkillAsync(first, ct);
+        Assert.Null(Row(first).AllowReason);
     }
 
     [Fact]
@@ -2346,7 +2461,7 @@ public sealed class AgentChatTests
         Assert.Null(Row().Price);
         var offer = Assert.IsType<AgentChatViewModel.PricedOffer>(Row().Offer);
         Assert.Equal(AgentSkillDraft.KeyApprovalReason, Row().Reason);
-        Assert.True(chat.AllowPriced(offer));
+        Assert.True(chat.AllowPriced(offer, turn.Id));
         Assert.Null(Row().Offer);
         Assert.Single(cli.Requests);
 
@@ -2572,7 +2687,7 @@ public sealed class AgentChatTests
         Assert.Null(Row().Price);
         Assert.Equal(["model-y"], models);
 
-        Assert.True(chat.AllowPriced(Assert.IsType<AgentChatViewModel.PricedOffer>(Row().Offer)));
+        Assert.True(chat.AllowPriced(Assert.IsType<AgentChatViewModel.PricedOffer>(Row().Offer), "turn-on-x"));
         Assert.Null(Row().Allow);
         Assert.Null(Row().Reason);
         await chat.PrepareSkillAsync(onX, ct);

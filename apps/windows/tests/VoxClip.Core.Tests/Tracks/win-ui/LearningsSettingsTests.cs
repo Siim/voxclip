@@ -42,7 +42,7 @@ public sealed class LearningsSettingsTests
             Assert.Equal("learn-into-skill-v1", request.Tag);
             return Task.FromResult(new RawCompletion(null, queue.Dequeue().DeepClone().AsObject(), model, new StopKind.Complete(), null, null));
         });
-        var model = new LearningsSettingsModel(store, FixtureLoader.SharedRoot) { Connector = _ => connector, CliUsesApiKey = _ => usesApiKey };
+        var model = new LearningsSettingsModel(store, FixtureLoader.SharedRoot) { Connector = _ => connector };
         model.Reload();
         // The project's chat offers the rule's connector, so a priced rule is drafted on its own binding (#112).
         var chat = new AgentChatViewModel(() => project, (_, _) => false)
@@ -677,8 +677,6 @@ public sealed class LearningsSettingsTests
         Assert.Equal(AgentSkillDraft.KeyApprovalReason, fixture.Model.ApproveReason(fixture.Learning));
         fixture.Chat.DetachLearnings();
         Assert.Equal(LearningsSettingsModel.OpenProjectReason, fixture.Model.ApproveReason(fixture.Learning));
-        fixture.Model.CliUsesApiKey = _ => null;
-        Assert.Equal("Select this agent in the chat to check how it’s signed in.", fixture.Model.ApproveReason(fixture.Learning));
     }
 
     /// <summary>Decision 1 (#112): a priced rule from a turn on another model than the one this thread allowed. Its own line
@@ -726,7 +724,7 @@ public sealed class LearningsSettingsTests
             fixture.Model.UndoDecline(fixture.Learning.Id);
             Assert.Equal("Claude Code · fixture", Row().Allow);
 
-            await fixture.Model.AllowAsync(fixture.Learning.Id, Cancellation);
+            await fixture.Model.AllowAsync(fixture.Learning.Id, Assert.IsType<AgentChatViewModel.PricedOffer>(Row().Offer), Cancellation);
             Assert.Null(Row().Allow);
             Assert.Null(fixture.Model.ApproveReason(Current()));
             await fixture.Model.ApproveAsync(Current(), Cancellation);
@@ -736,6 +734,81 @@ public sealed class LearningsSettingsTests
             await fixture.Model.ConfirmQuoteAsync(Cancellation);
             Assert.Equal(["fixture"], models);
             Assert.Equal(LearningState.Approved, Current().State);
+        }
+        finally { chat.DetachLearnings(); }
+    }
+
+    /// <summary>M4 (#112): a CLI rule's line Allow and its Approve read the open chat's one answer about the binding, so
+    /// Allow leads to the price; nothing else is asked how the CLI is signed in.</summary>
+    [Fact]
+    public async Task ACliLearningsAllowLeadsToItsPrice()
+    {
+        using var fixture = Open(usesApiKey: true);
+        var keyed = new ScriptedConnector(Array.Empty<ScriptedConnector.Reply>(), ConnectorId.ClaudeCode, authMethod: "api_key");
+        fixture.Model.Connector = _ => keyed;
+        var budget = new MakeItBudget(5m);
+        var chat = new AgentChatViewModel(() => fixture.Project, (_, _) => false, cap: () => budget)
+        {
+            Provider = new(ConnectorId.ClaudeCode, "Claude Code", "billed to your key", UsesApiKey: true),
+        };
+        fixture.Chat.DetachLearnings();
+        chat.AttachLearnings(fixture.Model);
+        try
+        {
+            var binding = new AgentChatBinding(ConnectorId.ClaudeCode, "fixture");
+            chat.CurrentBinding = () => (binding, "Claude Code");
+            chat.AttachSession(chat.NewSession(fixture.Project, FixtureLoader.SharedRoot, () => new AgentChatProvision.Bound(binding, keyed)));
+            chat.ProbeCompleted();
+            Learning Current() => fixture.Model.Learnings.Single();
+            LearningRowState Row() => fixture.Model.RowState(Current());
+
+            Assert.Equal(AgentSkillDraft.KeyApprovalReason, fixture.Model.ApproveReason(Current()));
+            await fixture.Model.AllowAsync(fixture.Learning.Id, Assert.IsType<AgentChatViewModel.PricedOffer>(Row().Offer), Cancellation);
+            Assert.Null(Row().Allow);
+            Assert.Null(fixture.Model.ApproveReason(Current()));
+            await fixture.Model.ApproveAsync(Current(), Cancellation);
+            Assert.NotNull(Row().Price);
+            Assert.Empty(keyed.Requests);
+        }
+        finally { chat.DetachLearnings(); }
+    }
+
+    /// <summary>M6 (#112): the line's state carries the offer its Allow shows, so a mode change with an equal label still
+    /// rebuilds the line, and the button grants only the offer it rendered.</summary>
+    [Fact]
+    public async Task ALearningsAllowGrantsTheOfferItsLineShowed()
+    {
+        using var fixture = Open(usesApiKey: true);
+        var keyed = new ScriptedConnector(Array.Empty<ScriptedConnector.Reply>(), ConnectorId.ClaudeCode, authMethod: "api_key");
+        var project = fixture.Project;
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            Provider = new(ConnectorId.ClaudeCode, "Claude Code", "billed to your key", UsesApiKey: true),
+        };
+        fixture.Chat.DetachLearnings();
+        chat.AttachLearnings(fixture.Model);
+        try
+        {
+            chat.CurrentBinding = () => (new AgentChatBinding(ConnectorId.ClaudeCode, "fixture", DefaultMode: chat.Mode), "Claude Code");
+            chat.AttachSession(chat.NewSession(project, FixtureLoader.SharedRoot,
+                () => new AgentChatProvision.Bound(new AgentChatBinding(ConnectorId.ClaudeCode, "fixture", DefaultMode: chat.Mode), keyed)));
+            LearningRowState Row() => fixture.Model.RowState(fixture.Model.Learnings.Single());
+            var shown = Row();
+            var offer = Assert.IsType<AgentChatViewModel.PricedOffer>(shown.Offer);
+
+            // The idle chat changes mode and the pane refreshes: the label is the same, the binding isn't, so the line's state
+            // differs and its Allow is rebuilt. The old button grants nothing; the rebuilt one grants what it shows.
+            Assert.True(chat.SetMode(chat.Mode == AgentMode.Claude ? AgentMode.Propose : AgentMode.Claude));
+            var refreshed = Row();
+            var now = Assert.IsType<AgentChatViewModel.PricedOffer>(refreshed.Offer);
+            Assert.Equal(shown.Allow, refreshed.Allow);
+            Assert.NotEqual(shown, refreshed);
+            Assert.NotEqual(offer.Binding.Key, now.Binding.Key);
+            await fixture.Model.AllowAsync(fixture.Learning.Id, offer, Cancellation);
+            Assert.False(chat.KeyApproved(offer.Binding) || chat.KeyApproved(now.Binding));
+            await fixture.Model.AllowAsync(fixture.Learning.Id, now, Cancellation);
+            Assert.True(chat.KeyApproved(now.Binding));
+            Assert.Null(Row().Allow);
         }
         finally { chat.DetachLearnings(); }
     }

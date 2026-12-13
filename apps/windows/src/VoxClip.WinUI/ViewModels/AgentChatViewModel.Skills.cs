@@ -45,7 +45,7 @@ internal sealed partial class AgentChatViewModel
         var offer = AgentSkillDraft.CanDraft(turn) && Enum.TryParse<ConnectorId>(turn.Connector.Replace("-", ""), true, out _) &&
             PrepareSkill is not null && OpenSkill is not null ? PricedOfferFor(turn.Connector, turn.Model) : null;
         var allow = offer is null ? null : PricedLabel(turn.Connector, turn.Model);
-        var refused = AllowRefusalReason(turn.Connector, turn.Model);
+        var refused = AllowRefusalReason(turn.Id, turn.Connector, turn.Model);
         return turn.Id == skillDraftTurn
             ? new(reason, skillDraftQuote?.MaximumUsd, SkillPriceReason, skillDraftBusy, skillDraftError, allow, offer, refused)
             : new(reason, null, null, false, null, allow, offer, refused);
@@ -67,6 +67,7 @@ internal sealed partial class AgentChatViewModel
     internal async Task PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)
     {
         if (SkillReasonFor(turn) is not null || PrepareSkill is not { } prepare) return;
+        ClearAllowRefusal(turn.Id);
         skillDraftTurn = turn.Id;
         skillDraftError = null;
         await RunSkillDraftAsync(async () =>

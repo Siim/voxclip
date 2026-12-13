@@ -22,7 +22,6 @@ public partial class App : Application
     {
         Connector = wire => Enum.TryParse<VoxClip.Core.Services.LLM.ConnectorId>(wire.Replace("-", ""), true, out var id) ? Services.Connector(id)
             : throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The connector that offered this rule is unavailable."),
-        CliUsesApiKey = id => VoxClip.Core.Services.LLM.AgentChatApproval.UsesKey(Services.Connector(id).KnownCliAuthMethod, id)
     };
     internal static event EventHandler? SkillLibraryChanged;
     internal static void NotifySkillLibraryChanged() => SkillLibraryChanged?.Invoke(null, EventArgs.Empty);

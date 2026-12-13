@@ -79,16 +79,29 @@ internal sealed partial class AgentChatViewModel
         : Provider;
 
     /// <summary>The billing the agent label shows (#112). While busy: the pinned binding's, as its latest check found it.
-    /// While idle: the newest of the app's completed probe of this connector and CLI path (the idle binding carries its
-    /// label) and the chat's latest check of them, by <see cref="AgentChatSession.NextBillingRecency"/>. Billing never
-    /// changes what the gates compare.</summary>
+    /// While idle: <see cref="BillingFinding"/> of the idle binding, the same answer a priced row's Allow and a learning's
+    /// Approve read (the idle binding carries the probe's label). Billing never changes what the gates compare.</summary>
     private string ShownBilling(AgentChatBinding gate)
     {
         var check = session?.LastCheckedBilling;
         if (Busy) return check is { } current && current.Key == gate.Key ? current.Label : gate.Billing;
-        var probed = cliProbes.TryGetValue(ProbeKey(gate.ConnectorId, gate.CliPath), out var probe) ? probe.Recency : 0;
-        return check is { } latest && latest.Connector == gate.ConnectorId && latest.CliPath == gate.CliPath && latest.Sequence > probed
-            ? latest.Label : gate.Billing;
+        return BillingFinding(gate) is { Label: { } label } ? label : gate.Billing;
+    }
+
+    /// <summary>How a binding bills (#112): the newest, on <see cref="AgentChatSession.NextBillingRecency"/>, of the app's
+    /// completed probe of its own connector and CLI path, the chat's latest check of that connector and path, and a priced
+    /// prepare that found this exact binding billed to a key. Whether it bills to a key (null when the newest couldn't tell)
+    /// and its label (null for the probe, whose label the binding carries); null when nothing has looked yet.</summary>
+    private (bool? UsesKey, string? Label)? BillingFinding(AgentChatBinding binding)
+    {
+        (bool? UsesKey, string? Label, long Recency)? newest =
+            cliProbes.TryGetValue(ProbeKey(binding.ConnectorId, binding.CliPath), out var probe) ? (probe.UsesKey, null, probe.Recency) : null;
+        if (session?.LastCheckedBilling is { } check && check.Connector == binding.ConnectorId && check.CliPath == binding.CliPath &&
+            check.Sequence > (newest?.Recency ?? 0))
+            newest = (check.UsesKey, check.Label, check.Sequence);
+        if (session?.NeedsApprovalRecency(binding.Key) is { } found && found > (newest?.Recency ?? 0))
+            newest = (true, AgentChatBinding.BillingLabel(binding.ConnectorId, true), found);
+        return newest is { } seen ? (seen.UsesKey, seen.Label) : null;
     }
 
     /// <summary>The CLI path the app runs a connector from, for keying its sign-in probe (#112).</summary>
@@ -109,16 +122,8 @@ internal sealed partial class AgentChatViewModel
         if (Provider is { Id: ConnectorId.ClaudeCode or ConnectorId.Codex } shown) NoteProbe(shown);
     }
 
-    // Whether a CLI binding bills to a key (#112): a priced prepare that found this exact binding needs approval wins until a
-    // newer probe or check of it; otherwise the latest completed probe of its connector and CLI path, else the picker's entry.
-    private bool? CliUsesKey(ConnectorId id, AgentChatBinding binding, bool? offered)
-    {
-        (bool? UsesKey, long Recency)? probed = cliProbes.TryGetValue(ProbeKey(id, binding.CliPath), out var probe) ? probe : null;
-        if (session?.NeedsApprovalRecency(binding.Key) is { } found && found > (probed?.Recency ?? 0) &&
-            !(session.LastCheckedBilling is { } check && check.Key == binding.Key && check.Sequence > found))
-            return true;
-        return probed is { } seen ? seen.UsesKey : offered;
-    }
+    // Whether a CLI binding bills to a key (#112): its BillingFinding, else the picker's entry before anything looked.
+    private bool? CliUsesKey(AgentChatBinding binding, bool? offered) => BillingFinding(binding) is { } found ? found.UsesKey : offered;
 
     /// <summary>The mark's privacy note for the agent the chat shows, or null with no agent: what goes is what is sent (#112).</summary>
     internal string? MarkSendNote => ShownAgent is not { } shown ? null : new LlmCatalog().SupportsImages(shown.Id)
@@ -158,7 +163,7 @@ internal sealed partial class AgentChatViewModel
             return new PricedBinding.Unavailable($"{label} isn’t available now.");
         bool? usesKey = id switch
         {
-            ConnectorId.ClaudeCode or ConnectorId.Codex => CliUsesKey(id, binding, offered.UsesApiKey),
+            ConnectorId.ClaudeCode or ConnectorId.Codex => CliUsesKey(binding, offered.UsesApiKey),
             ConnectorId.Ollama or ConnectorId.LmStudio or ConnectorId.AppleFoundation => false,
             _ => true,
         };
@@ -190,7 +195,7 @@ internal sealed partial class AgentChatViewModel
     /// it looks again only to compare: when the session, the thread or the binding's key changed since, it grants nothing and
     /// the row shows what it needs now. When the banner held the thread for the same binding and the agent changed since, the
     /// hold ends as Not Now ends it and the reason shows on the row.</summary>
-    internal bool AllowPriced(PricedOffer offer)
+    internal bool AllowPriced(PricedOffer offer, string row)
     {
         if (session is not { } active || !ReferenceEquals(active, offer.Session) || project().AgentThread?.Id != offer.ThreadId ||
             PricedBindingFor(offer.WireId, offer.Model) is not PricedBinding.NeedsApproval now || now.Binding.Key != offer.Binding.Key)
@@ -198,7 +203,8 @@ internal sealed partial class AgentChatViewModel
             Refresh();
             return false;
         }
-        AllowRefusal = active.Allow(offer.Binding) is { } refusal ? (offer.Binding.Key, refusal) : null;
+        if (active.Allow(offer.Binding) is { } refusal) allowRefusals[row] = new(offer.Binding.Key, Approval, refusal);
+        else allowRefusals.Remove(row);
         Refresh();
         return true;
     }
@@ -212,14 +218,24 @@ internal sealed partial class AgentChatViewModel
         Refresh();
     }
 
-    /// <summary>The reason a row's Allow ended the banner's hold instead of releasing it (#112), for the row with that
-    /// binding.</summary>
-    internal (string Key, string Reason)? AllowRefusal { get; private set; }
+    // Why a row's Allow ended the banner's hold instead of releasing it (#112): the binding it granted, the hold as the refusal
+    // left it, and the reason.
+    private sealed record AllowRefusal(string Key, AgentChatApproval? Hold, string Reason);
 
-    /// <summary>Why the Allow on the row for <paramref name="wireId"/> and <paramref name="model"/> ended the banner's hold
-    /// instead of releasing it, or null (#112).</summary>
-    internal string? AllowRefusalReason(string wireId, string model) =>
-        AllowRefusal is { } refused && PricedBindingFor(wireId, model) switch
+    // Each refused Allow, by the row that was clicked (#112): a turn's skill draft row by turn ID, a learning line by its ID.
+    private readonly Dictionary<string, AllowRefusal> allowRefusals = new(StringComparer.Ordinal);
+
+    /// <summary>The row's next priced step starts, so its refused Allow's reason has been read (#112).</summary>
+    internal void ClearAllowRefusal(string row)
+    {
+        if (allowRefusals.Remove(row)) Refresh();
+    }
+
+    /// <summary>Why the Allow on <paramref name="row"/>, for <paramref name="wireId"/> and <paramref name="model"/>, ended the
+    /// banner's hold instead of releasing it, or null (#112). Only the clicked row shows it, and only while the hold and that
+    /// row's binding are as the refusal left them.</summary>
+    internal string? AllowRefusalReason(string row, string wireId, string model) =>
+        allowRefusals.TryGetValue(row, out var refused) && refused.Hold == Approval && PricedBindingFor(wireId, model) switch
         {
             PricedBinding.Ready ready => ready.Binding.Key,
             PricedBinding.NeedsApproval needed => needed.Binding.Key,

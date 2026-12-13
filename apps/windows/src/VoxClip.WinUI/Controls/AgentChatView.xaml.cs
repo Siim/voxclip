@@ -857,7 +857,7 @@ public sealed partial class AgentChatView : UserControl
         var panel = new StackPanel { Spacing = 5 };
         var prefix = $"Chat.{turn.Id}.skill";
         if (skill is { Allow: { } allow, Offer: { } offer })
-            panel.Children.Add(ActionButton($"Allow {allow} for This Thread", null, () => model.AllowPriced(offer),
+            panel.Children.Add(ActionButton($"Allow {allow} for This Thread", null, () => model.AllowPriced(offer, turn.Id),
                 actionId: $"{prefix}-allow"));
         if (skill.AllowReason is { } refusedWhy) panel.Children.Add(Line(refusedWhy, small: true));
         panel.Children.Add(ActionRow("Save as skill", skill.Reason, () => _ = model.PrepareSkillAsync(turn, lifetime), actionId: prefix));
