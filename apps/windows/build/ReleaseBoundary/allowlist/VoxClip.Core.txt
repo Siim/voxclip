@@ -21193,7 +21193,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field private binding
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private cache
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private cancelledRequestIds
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private check
-member VoxClip.Core.Services.LLM.AgentChatSession :: field private checkedBilling
+member VoxClip.Core.Services.LLM.AgentChatSession :: field private checkedBillings
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private commitGate
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private connector
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private decodeFrames
@@ -21400,6 +21400,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method public Allow(VoxClip
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public AnswerAsync(string,VoxClip.Core.Domain.Editing.AgentRequest,System.Threading.CancellationToken,System.Action)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public AnswerKey(string,int)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public ChatAvailability(VoxClip.Core.Services.LLM.ConnectorStatus,VoxClip.Core.Services.LLM.ConnectorId,string)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public CheckedBillingFor(VoxClip.Core.Services.LLM.ConnectorId,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public ClipInputsMatch(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public Close()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public Dispose()
@@ -21432,7 +21433,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_FailedReq
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_IsBusy()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_IsRunning()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_LastBinding()
-member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_LastCheckedBilling()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_LatestCheckSequence()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Learnings()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_LiveContext()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_MarkCut()

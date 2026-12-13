@@ -4527,6 +4527,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private refusalsRestor
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private replaceProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private retargetedEffectKeys
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private saveProposal
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private seenCheckSequence
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private selectionAttachments
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private sendReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private session
@@ -4550,6 +4551,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private waitingLeaseAn
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private workerActivity
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private workerActivityTurnId
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Func`3<VoxClip.Core.Domain.Shared.Project,string,bool>,System.Func`1<string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentOffer,string>,System.Func`3<VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`1<int>,System.Func`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Transcription>,System.Func`1<VoxClip.App.ViewModels.MakeItBudget>,System.Func`1<string>,System.Func`2<System.Decimal,bool>,System.Func`2<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project>,VoxClip.Core.Services.Project.DataLocations)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AgentMenuBilling(VoxClip.App.ViewModels.AgentChatAgent)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AimLabel(VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AllowPriced(VoxClip.App.ViewModels.AgentChatViewModel+PricedOffer,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AllowRefusalReason(string,string,string)
@@ -4922,6 +4924,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShowRefusalAs
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShownAnswer(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShownBilling(VoxClip.Core.Services.LLM.AgentChatBinding)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShownRect(VoxClip.Core.Domain.Effects.ClipEffect,double)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private SignInChanged()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SkillDraftRow(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SkillReasonFor(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SpokenDollars(System.Decimal)
@@ -7685,6 +7688,7 @@ member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal Retarget
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal Reword(string,string)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal RewordQueued(string,string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal RowState(VoxClip.Core.Domain.Editing.Learning)
+member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal RowsChanged()
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal Status(VoxClip.Core.Domain.Editing.Learning)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal StatusKeys(VoxClip.App.ViewModels.LearningRowState)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal StatusText(VoxClip.Core.Domain.Editing.Learning)
