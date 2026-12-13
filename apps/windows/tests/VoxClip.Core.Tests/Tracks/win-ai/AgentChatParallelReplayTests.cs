@@ -1140,10 +1140,14 @@ public sealed class AgentChatParallelReplayTests
         Assert.False(session.IsRunning);
         Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
 
-        // A later request on the same clip then starts and finishes cleanly.
+        // The stopped request stays saved behind Run on (#112); a later request joins it, and Run on runs both in order.
+        Assert.True(session.NeedsResume);
         await session.SendAsync(new("Follow up on Clip 1", [], AgentAim.Clip(clip1)), Cancellation);
+        Assert.Equal(["Work on Clip 1", "Follow up on Clip 1"], session.QueuedRequests.Select(item => item.Request.Text));
+        Assert.Null(session.ResumeQueued());
         await session.WaitUntilIdleAsync(Cancellation);
-        Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal(["Work on Clip 1", "Follow up on Clip 1"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.State == AgentTurnState.Queued);
     }
 
     [Fact]

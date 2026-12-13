@@ -125,6 +125,165 @@ public sealed class AgentChatStopTests
         Assert.Equal(AgentTurnState.Stopped, session.Project.AgentThread!.Turns[0].State);
     }
 
+    private static (Project Project, string Clip1, string Clip2) TwoClips()
+    {
+        var clips = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        return (ProjectSerialization.Deserialize(FixtureLoader.ReadText(clips["project"]!.GetValue<string>())),
+            clips["clip1"]!.GetValue<string>(), clips["clip2"]!.GetValue<string>());
+    }
+
+    private static async Task WaitForChecksAsync(Func<int> checks, int count)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (checks() < count && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
+        Assert.True(checks() >= count, $"Only {checks()} of {count} checks started");
+    }
+
+    [Fact]
+    public async Task AStopDuringRunOnChecksKeepsEveryRowSavedBehindRunOn()
+    {
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var a = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, ct) =>
+        {
+            await first.Task.WaitAsync(ct);
+            return Completion(Done(), model);
+        })
+        {
+            // The first send's check passes; the Run on checks wait until the test lets them finish.
+            StatusProbe = async (n, _) =>
+            {
+                Interlocked.Increment(ref checks);
+                if (n > 1) await checking.Task;
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (project, clip1, clip2) = TwoClips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        var running = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await WaitForRequestAsync(a);
+        Assert.Null(await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation));
+        session.Stop();
+        first.SetResult();
+        await running.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Null(await session.SendAsync(Ask("Cut clip two", clip2), Cancellation).WaitAsync(Bound, Cancellation));
+        Assert.Equal(["Then trim clip one", "Cut clip two"], session.QueuedRequests.Select(item => item.Request.Text));
+
+        // Run on starts both checks; Stop lands while they run (#112). Stop holds the queue: both stay saved behind Run on.
+        Assert.Null(session.ResumeQueued());
+        await WaitForChecksAsync(() => Volatile.Read(ref checks), 3);
+        session.Stop();
+        checking.SetResult();
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.True(session.NeedsResume);
+        Assert.False(session.IsBusy);
+        Assert.Equal(["Then trim clip one", "Cut clip two"], session.QueuedRequests.Select(item => item.Request.Text));
+        Assert.Equal(["Then trim clip one", "Cut clip two"],
+            session.Project.AgentThread!.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Request.Text));
+        Assert.Empty(session.TakeRefusedRequests());
+        Assert.Single(a.Requests);
+    }
+
+    [Fact]
+    public async Task AFreshSendStoppedDuringItsCheckIsKeptBehindRunOn()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector([Done()])
+        {
+            StatusProbe = async (_, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (project, clip1) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        var sending = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await entered.Task.WaitAsync(Bound, Cancellation);
+        session.Stop();
+        release.TrySetResult();
+        await sending.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+
+        // Stop holds the queue and never loses input (#112): one held row, or the request handed back, never nothing.
+        var held = session.QueuedRequests.Select(item => item.Request.Text).ToArray();
+        var handedBack = session.TakeRefusedRequests().Select(item => item.Request.Text).ToArray();
+        Assert.Equal(["Tighten clip one"], held.Concat(handedBack));
+        if (held.Length > 0)
+        {
+            Assert.True(session.NeedsResume);
+            Assert.Equal(held, session.Project.AgentThread!.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Request.Text));
+        }
+        Assert.Empty(a.Requests);
+        Assert.False(session.IsBusy);
+    }
+
+    public enum TerminalOutcome { Done, Question, Failed, Unavailable }
+
+    /// <summary>Stop's invariant (#112), walked through every terminal outcome: the composer's Stop lands from the save that
+    /// ends the turn, with a steer still waiting. Nothing reaches the agent after it, no pause registers, the chat ends idle
+    /// and unlocked, and the steer comes back on the composer line.</summary>
+    [Theory]
+    [InlineData(TerminalOutcome.Done)]
+    [InlineData(TerminalOutcome.Question)]
+    [InlineData(TerminalOutcome.Failed)]
+    [InlineData(TerminalOutcome.Unavailable)]
+    public async Task AStopFromTheTerminalSaveStartsNothingAndHandsBackTheSteer(TerminalOutcome outcome)
+    {
+        var replying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stops = 0;
+        var firstReply = outcome switch
+        {
+            TerminalOutcome.Done => Done(),
+            TerminalOutcome.Question => Asking(),
+            _ => Reading(),
+        };
+        var a = new ScriptedConnector(
+        [
+            async (_, model, ct) =>
+            {
+                await replying.Task.WaitAsync(ct);
+                if (outcome == TerminalOutcome.Failed) throw new InvalidOperationException("The reply broke.");
+                return Completion(firstReply, model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Done(), model)),
+        ])
+        {
+            // The send's own check passes; in the Unavailable case the step boundary's check finds the agent down.
+            StatusProbe = (n, _) => Task.FromResult<ConnectorStatus>(n > 1 && outcome == TerminalOutcome.Unavailable
+                ? new ConnectorStatus.Unavailable("Down for a moment.") : new ConnectorStatus.Ready()),
+        };
+        var (project, clip1) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture",
+            stepBudget: outcome == TerminalOutcome.Unavailable ? 2 : 1);
+        session.OnChange = () =>
+        {
+            if (session.Project.AgentThread?.Turns.FirstOrDefault(turn => turn.Request.Text == "Tighten clip one") is not { } row) return;
+            var ended = row.State is not AgentTurnState.Running and not AgentTurnState.Queued;
+            var asked = row.State == AgentTurnState.Running && row.Summary.Contains("Which tone?", StringComparison.Ordinal);
+            if ((ended || asked) && Interlocked.Exchange(ref stops, 1) == 0) session.Stop();
+        };
+        var running = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await WaitForRequestAsync(a);
+        Assert.Null(await session.SteerAsync(Ask("Keep the music low", clip1), Cancellation).WaitAsync(Bound, Cancellation));
+        replying.SetResult();
+        await running.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(1, stops);
+        Assert.Single(a.Requests);
+        Assert.Empty(session.OpenQuestions);
+        Assert.False(session.IsBusy);
+        Assert.Null(session.Binding);
+        Assert.Empty(session.QueuedRequests);
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.State == AgentTurnState.Running);
+        Assert.Equal([("Keep the music low", AgentChatSession.StoppedBeforeSentReason)],
+            session.TakeRefusedRequests().Select(item => (item.Request.Text, item.Reason)));
+    }
+
     [Fact]
     public async Task ACheckThatFailsHandsBackItsQueuedRequestAndTheNextRuns()
     {
@@ -250,19 +409,22 @@ public sealed class AgentChatStopTests
             lock (commitGate)
             {
                 holding.TrySetResult();
-                release.Wait(Bound);
+                return release.Wait(Bound);
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
             await holding.Task.WaitAsync(Bound, Cancellation);
             held.TrySetResult();
-            // The check is done and its start waits for the commit gate: Stop lands in that last gap (#112).
-            await Task.Delay(100, Cancellation);
+            // Stop lands in the last gap (#112): the answer's check has finished, so nothing is checking any more, and its
+            // start waits for the commit gate this test holds. Wait for that transition itself, with a bound.
+            var deadline = DateTime.UtcNow + Bound;
+            while (session.IsRunning && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
+            Assert.False(session.IsRunning, "The answer's check never finished while the commit gate was held.");
             session.Stop();
         }
         finally { release.Set(); }
-        await holder.WaitAsync(Bound, Cancellation);
+        Assert.True(await holder.WaitAsync(Bound, Cancellation), "The commit gate holder timed out before Stop landed.");
         await answering.WaitAsync(Bound, Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Empty(session.OpenQuestions);

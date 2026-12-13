@@ -165,8 +165,8 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>The app's provider, read only at the idle → busy edge, under <c>gate</c> (#112).</summary>
     private readonly Func<AgentChatProvision> provider;
     private AgentChatBinding? binding;
-    /// <summary>The binding of the latest busy period, or the provider's when the session was made: what approval checks
-    /// read.</summary>
+    /// <summary>The binding of the latest busy period, null until the first one: what the last check's status and billing
+    /// were about (#112).</summary>
     private AgentChatBinding? lastBinding;
 
     /// <summary>The binding pinned for the current busy period; null while idle (#112). While busy the app shows it.</summary>
@@ -180,8 +180,8 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>The request whose run produced the failure the status shows, for Try Again (#112); null without one.</summary>
     public AgentRequest? FailedRequest { get { lock (gate) return lastTerminalStatus is SessionStatus.Failed ? failedRequest : null; } }
 
-    /// <summary>Whether the thread allowed metered billing for the binding approval checks read.</summary>
-    /// <summary>The busy period's own binding is what its requests run on.</summary>
+    /// <summary>Whether the thread allowed metered billing for the busy period's own binding, which its requests run on
+    /// (#112).</summary>
     private bool KeyApprovedLocked => binding is { } pinned && IsApprovedLocked(pinned);
 
     private bool IsApprovedLocked(AgentChatBinding approved) => keyApprovedBindings.Contains(ApprovalKeyLocked(approved.Key));
@@ -215,6 +215,9 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly List<LiveRun> approvalStoppedRuns = [];
     private readonly HashSet<string> preflightingIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> preflightStoppingIds = new(StringComparer.Ordinal);
+    /// <summary>Requests the composer's Stop caught before they started (#112). Stop holds the queue and never loses input,
+    /// so the settle path sends each back to the held queue; a caller's own cancellation isn't Stop and drops its request.</summary>
+    private readonly HashSet<string> stopHeldIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CancellationTokenSource> entryCancellations = new(StringComparer.Ordinal);
     // Requests stopped while in neither preflight nor a live run; they must never start.
     private readonly HashSet<string> cancelledRequestIds = new(StringComparer.Ordinal);
@@ -306,20 +309,30 @@ public sealed partial class AgentChatSession : IDisposable
         live.Run.PendingSteering.Clear();
     }
 
-    /// <summary>Ends a turn paused on its question: it stops, keeps its transcript, and frees its slot for the next
-    /// request. Returns what starts in its place.</summary>
     /// <summary>The one settle for a request that ends stopped or cancelled, wherever that lands (#112): after its check,
     /// at the start locks or while its check waited. A stopped answer ends its question and hands the answer and steers back,
-    /// never reopening it. Anything else stops: its saved queued row goes (<paramref name="removedTurnId"/>) and nothing is
-    /// kept to run. Returns what starts in its place.</summary>
-    private IReadOnlyList<AgentChatScheduler.Entry> SettleStoppedLocked(string id, out string? removedTurnId)
+    /// never reopening it. A request the composer's Stop caught goes back to the held queue, saved behind Run on
+    /// (<paramref name="saved"/> when a new row was written), or comes back on the composer line. Anything else, such as a
+    /// caller's own cancellation, stops: its saved queued row goes (<paramref name="removedTurnId"/>) and nothing is kept
+    /// to run. Returns what starts in its place.</summary>
+    private IReadOnlyList<AgentChatScheduler.Entry> SettleStoppedLocked(string id, out string? removedTurnId, out bool saved)
     {
         removedTurnId = null;
+        saved = false;
+        var heldByStop = stopHeldIds.Remove(id);
         cancelledRequestIds.Remove(id);
         preflightStoppingIds.Remove(id);
         entryCancellations.Remove(id);
         if (resumingRuns.TryGetValue(id, out var answering) && answering.AnsweredQuestion is not null)
             return EndAnsweringLocked(answering, id);
+        if (heldByStop && !resumingRuns.ContainsKey(id) && pendingRequests.ContainsKey(id))
+        {
+            // The composer's Stop caught it before it started: it goes back to the held queue, saved behind Run on, or
+            // comes back on the composer line when the chat can't hold it (#112).
+            saved = RequeueStoppedLocked(id);
+            ClearApprovalIfIdleLocked();
+            return [];
+        }
         IReadOnlyList<AgentChatScheduler.Entry> next = [];
         if (approvalNeeded is null && !awaitingResume) next = scheduler.Stop(id);
         else scheduler.StopWithoutScheduling(id);
@@ -329,6 +342,30 @@ public sealed partial class AgentChatSession : IDisposable
         return next;
     }
 
+    /// <summary>Stop's invariant (#112): once a run is marked stopping, the session starts no connector call for it, turns none
+    /// of its undelivered input into a new request, and registers no pause for it. Every place that would do one of those asks
+    /// this under the gate at that point, after any save or notification has returned; the outcome chosen before the save
+    /// doesn't count. The queue it leaves is held by Stop itself, so nothing is promoted either.</summary>
+    private static bool StoppingLocked(LiveRun live) => live.Stopping;
+
+    /// <summary>A request the composer's Stop caught before it started returns to the front of the held queue in its own
+    /// arrival place and stays saved behind Run on, as Stop does at acceptance; one the chat can't hold comes back with the
+    /// stopped-before-sent reason (#112). True when a new queued row was saved.</summary>
+    private bool RequeueStoppedLocked(string id)
+    {
+        scheduler.RequeueFront(id);
+        awaitingResume = true;
+        var hadRow = pendingRequests.TryGetValue(id, out var pending) && pending.TurnId is not null;
+        if (PersistQueuedLocked(id)) return !hadRow;
+        scheduler.RemoveQueuedWithoutScheduling(id);
+        pendingRequests.Remove(id);
+        RefuseLocked(pending.Request, StoppedBeforeSentReason);
+        if (scheduler.Queued.Count == 0) awaitingResume = false;
+        return false;
+    }
+
+    /// <summary>Ends a turn paused on its question: it stops, keeps its transcript, and frees its slot for the next
+    /// request. Returns what starts in its place.</summary>
     private IReadOnlyList<AgentChatScheduler.Entry> StopPausedLocked(LiveRun paused)
     {
         pausedRuns.Remove(paused.Run.RequestId);
@@ -770,6 +807,7 @@ public sealed partial class AgentChatSession : IDisposable
             scheduler.Close();
             lastTerminalStatus = new SessionStatus.Idle();
             cancelledRequestIds.Clear();
+            stopHeldIds.Clear();
             bindings = requestBindings.Values.ToArray();
             requestBindings.Clear();
         }
@@ -792,12 +830,17 @@ public sealed partial class AgentChatSession : IDisposable
             foreach (var id in preflightingIds)
             {
                 preflightStoppingIds.Add(id);
+                stopHeldIds.Add(id);
                 if (entryCancellations.TryGetValue(id, out var cts)) toCancel.Add((null, null, cts));
             }
             foreach (var entry in scheduler.Running)
             {
                 if (preflightingIds.Contains(entry.Id) || activeRuns.ContainsKey(entry.Id)) continue;
-                if (pendingRequests.ContainsKey(entry.Id) || resumingRuns.ContainsKey(entry.Id)) cancelledRequestIds.Add(entry.Id);
+                if (pendingRequests.ContainsKey(entry.Id) || resumingRuns.ContainsKey(entry.Id))
+                {
+                    cancelledRequestIds.Add(entry.Id);
+                    stopHeldIds.Add(entry.Id);
+                }
             }
             foreach (var live in activeRuns.Values)
             {
@@ -1355,10 +1398,12 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 string? removedTurnId = null;
                 IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
+                var heldSaved = false;
                 lock (commitGate)
                 lock (gate)
-                    nextEntries = SettleStoppedLocked(entry.Id, out removedTurnId);
+                    nextEntries = SettleStoppedLocked(entry.Id, out removedTurnId, out heldSaved);
                 if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
+                if (heldSaved) OnChange?.Invoke();
                 SetPreflightStatus(new SessionStatus.Stopped());
                 if (nextEntries.Count > 0)
                 {
@@ -1390,7 +1435,8 @@ public sealed partial class AgentChatSession : IDisposable
                     {
                         // Stopped while it waited for this gate, whatever its check found (#112): never save it for approval,
                         // keep it to resume or reopen its question.
-                        nextEntries = SettleStoppedLocked(entry.Id, out removedTurnId);
+                        nextEntries = SettleStoppedLocked(entry.Id, out removedTurnId, out var heldSaved);
+                        if (heldSaved) requeuedSaved = true;
                         shown = new SessionStatus.Stopped();
                     }
                     else if (blocker is SessionStatus.ApprovalRequired approval)
@@ -1454,6 +1500,7 @@ public sealed partial class AgentChatSession : IDisposable
             var fullAtStart = false;
             var reservedRow = false;
             var heldAtStart = false;
+            var stopHeldSaved = false;
             string? refusedTurnId = null;
             // The commit gate keeps a save that is publishing a proposal from overwriting the row reserved here.
             lock (commitGate)
@@ -1463,7 +1510,7 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     // Stopped between its check and its run: never start it. A stopped answer ends its question (#112).
                     refusedAtStart = true;
-                    fallbackNext = SettleStoppedLocked(entry.Id, out refusedTurnId);
+                    fallbackNext = SettleStoppedLocked(entry.Id, out refusedTurnId, out stopHeldSaved);
                 }
                 else if (approvalNeeded is { } held && !KeyApprovedLocked)
                 {
@@ -1566,7 +1613,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (refusedTurnId is not null) RemovePersistedQueuedTurn(refusedTurnId);
                 SetPreflightStatus(new SessionStatus.Stopped());
             }
-            if (heldAtStart) OnChange?.Invoke();
+            if (heldAtStart || stopHeldSaved) OnChange?.Invoke();
             if (staleResume || fullAtStart || heldAtStart) RefreshStatusAndNotify();
 
             if (live is null)
@@ -1870,7 +1917,7 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                 }
 
-                if (pausedOnQuestion is not null && live.Stopping)
+                if (pausedOnQuestion is not null && StoppingLocked(live))
                 {
                     // Stopped while its question was being saved (#112): the question ends with the turn, as Stop ends an
                     // open one, and anything steered meanwhile comes back.
@@ -1892,7 +1939,7 @@ public sealed partial class AgentChatSession : IDisposable
                     if (resumable && !saveFailed)
                     {
                         // A row the creator stopped while it settled stays stopped (#112): Allow never resumes it.
-                        if (waitsForApproval && !live.Stopping)
+                        if (waitsForApproval && !StoppingLocked(live))
                         {
                             // Allow can land after this turn published its wait and before it joins the list: then it sees the
                             // thread approved and resumes itself through Allow's path. After Not Now it is an ordinary stopped
@@ -1907,10 +1954,12 @@ public sealed partial class AgentChatSession : IDisposable
                     var droppedSteering = new List<AgentRequest>();
                     live.Undispatched.Clear();
                     live.Run.PendingSteering.Clear();
-                    // A stop hands back every steer and answer it caught before they went out, on the composer line (#112).
-                    if (outcome is SessionStatus.Stopped)
+                    // A stop hands back every steer and answer it caught before they went out, on the composer line (#112),
+                    // even when it landed after the turn finished: nothing goes to the agent after Stop.
+                    var stopping = outcome is SessionStatus.Stopped || StoppingLocked(live);
+                    if (stopping)
                         foreach (var item in undelivered) RefuseLocked(item, StoppedBeforeSentReason);
-                    if (undelivered.Length > 0 && outcome is not SessionStatus.Stopped)
+                    if (undelivered.Length > 0 && !stopping)
                     {
                         for (var idx = undelivered.Length - 1; idx >= 0; idx--)
                         {
@@ -2324,8 +2373,11 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>A request refused after <see cref="SendAsync"/> returned, as when its preflight can't save it while it
     /// waits. The app shows the reason on that request's own composer line and restores its text; it never shares a status
     /// with other turns.</summary>
-    /// <summary><paramref name="Key"/> names the request for as long as the app shows it (an answer by its question, so a retry
-    /// replaces it), and <paramref name="Sequence"/> is the order the chat accepted it in (#112).</summary>
+    /// <param name="Request">The request as the creator sent it.</param>
+    /// <param name="Reason">Why it didn't go out, in the composer's words.</param>
+    /// <param name="Key">Names the request for as long as the app shows it: an answer by its question, so a retry replaces
+    /// it (#112).</param>
+    /// <param name="Sequence">The order the chat accepted it in (#112).</param>
     public sealed record RefusedRequest(AgentRequest Request, string Reason, string Key, long Sequence);
 
     private readonly List<RefusedRequest> refusedRequests = [];
@@ -2365,7 +2417,11 @@ public sealed partial class AgentChatSession : IDisposable
         var turnId = AllocateTurnIdLocked();
         var queuedTurn = new AgentTurn(turnId, AgentTurnKind.Agent, now(), pending.Request,
             LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], [], []);
-        try { RecordLocked(queuedTurn); }
+        // The file keeps the queue's order (#112): the row goes before the saved row of the next request queued after it.
+        var before = scheduler.Queued.SkipWhile(entry => entry.Id != requestId).Skip(1)
+            .Select(entry => pendingRequests.TryGetValue(entry.Id, out var later) ? later.TurnId : null)
+            .FirstOrDefault(id => id is not null);
+        try { RecordLocked(queuedTurn, before); }
         catch (Exception) { return false; }
         pendingRequests[requestId] = (pending.Request, turnId);
         return true;
@@ -2429,10 +2485,10 @@ public sealed partial class AgentChatSession : IDisposable
         if (settled) OnChange?.Invoke();
     }
 
-    private void RecordLocked(AgentTurn turn)
+    private void RecordLocked(AgentTurn turn, string? queuedBefore = null)
     {
         var thread = project.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
-        project = AgentTurns.Record(turn, project with { AgentThread = thread }, thread.Id, PinnedTurnIdsLocked);
+        project = AgentTurns.Record(turn, project with { AgentThread = thread }, thread.Id, PinnedTurnIdsLocked, queuedBefore);
         projectRevision++;
     }
 

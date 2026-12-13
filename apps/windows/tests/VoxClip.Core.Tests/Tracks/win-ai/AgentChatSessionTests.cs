@@ -1816,11 +1816,11 @@ public sealed class AgentChatSessionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task StopDuringPreflightDropsTheInFlightRequestAndHoldsTheQueue(bool ready)
+    public async Task StopDuringPreflightHoldsTheInFlightRequestAndTheQueue(bool ready)
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var connector = new ScriptedConnector([Reply("Queued done"), Reply("Next done")])
+        var connector = new ScriptedConnector([Reply("First done"), Reply("Queued done"), Reply("Next done")])
         {
             StatusProbe = async (count, ct) =>
             {
@@ -1839,15 +1839,17 @@ public sealed class AgentChatSessionTests
         await sending;
         await session.WaitUntilIdleAsync(Cancellation);
 
-        // One Stop reaches idle (#112): the in-flight request drops, and the queued one stays saved behind Run on.
+        // One Stop reaches idle and never loses input (#112): the checking request and the queued one stay saved behind
+        // Run on, in the order they were sent.
         Assert.Empty(connector.Requests);
         Assert.True(session.NeedsResume);
-        Assert.Equal(["Queued request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+        Assert.Equal(["First request", "Queued request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+        Assert.Equal(["First request", "Queued request"], session.QueuedRequests.Select(item => item.Request.Text));
         await session.SendAsync(new("Next request", []), Cancellation);
-        Assert.Equal(["Queued request", "Next request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+        Assert.Equal(["First request", "Queued request", "Next request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
         Assert.Null(session.ResumeQueued());
         await session.WaitUntilIdleAsync(Cancellation);
-        Assert.Equal(2, connector.Requests.Count);
+        Assert.Equal(3, connector.Requests.Count);
     }
 
     [Fact]
@@ -1941,7 +1943,9 @@ public sealed class AgentChatSessionTests
         Assert.Null(session.Activity.EndedAt);
         Assert.Null(session.Activity.ActiveStep);
         Assert.Empty(session.Activity.FinishedSteps);
-        Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Single(session.Project.AgentThread!.Turns, turn => turn.State != AgentTurnState.Queued);
+        // Stop holds a request it caught during its check behind Run on (#112); a failed check hands it back.
+        Assert.Equal(stopping ? ["Check the cut"] : [], session.QueuedRequests.Select(item => item.Request.Text));
     }
 
     private static AgentChatSession SyntheticSession(ScriptedConnector connector, Func<TimeSpan, CancellationToken, Task>? delay = null)

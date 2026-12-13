@@ -189,8 +189,10 @@ public static class AgentTurns
     }
 
     /// <summary>Records a turn checkpoint. Retention never evicts or prunes a <paramref name="pinned"/> row, as a turn that is
-    /// resuming.</summary>
-    public static Project Record(AgentTurn turn, Project project, string threadId, IReadOnlySet<string>? pinned = null)
+    /// resuming. A new queued row goes before the queued row <paramref name="queuedBefore"/> when that one is saved, so the
+    /// file keeps the queue's order (#112).</summary>
+    public static Project Record(AgentTurn turn, Project project, string threadId, IReadOnlySet<string>? pinned = null,
+        string? queuedBefore = null)
     {
         var thread = project.AgentThread ?? new(threadId, AgentMode.Propose, []);
         if (thread.Id != threadId) throw new AgentTurnException(AgentTurnError.WrongProject);
@@ -199,7 +201,13 @@ public static class AgentTurns
         var index = turns.FindIndex(existing => existing.Id == turn.Id);
         if (index < 0)
         {
-            if (turn.State == AgentTurnState.Queued) turns.Add(turn);
+            if (turn.State == AgentTurnState.Queued)
+            {
+                var before = queuedBefore is null ? -1
+                    : turns.FindIndex(existing => existing.Id == queuedBefore && existing.State == AgentTurnState.Queued);
+                if (before < 0) turns.Add(turn);
+                else turns.Insert(before, turn);
+            }
             else
             {
                 var insertAt = turns.FindIndex(existing => existing.State == AgentTurnState.Queued);
