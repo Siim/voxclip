@@ -3,7 +3,7 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatConsentTests {
-    @Test func stopDuringPreflightDropsTheStoppedRequest() async throws {
+    @Test func stopDuringPreflightHoldsTheStoppedRequestBehindRunOn() async throws {
         let (entered, signalEntered) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         let connector = ScriptedConnector(script: [], availability: {
@@ -16,16 +16,20 @@ import VoxClipTestSupport
         await connector.append(done)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
-        let sending = Task { await session.send(.init(text: "Cancelled request")) }
+        let sending = Task { await session.send(.init(text: "Stopped request")) }
         for await _ in entered { break }
         session.stop()
         release.finish()
         await sending.value
+        await session.waitUntilIdle()
         #expect(session.status == .stopped)
         #expect(await connector.requests.isEmpty)
-        await session.send(.init(text: "New request"))
+        // Stop holds the queue and never loses input (#112): the request waits, saved, behind Run on.
+        #expect(session.needsResume && session.queuedRequests.map(\.request.text) == ["Stopped request"])
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
         #expect(await connector.requests.count == 1)
-        #expect(session.project.agentThread?.turns.map(\.request.text) == ["New request"])
+        #expect(session.project.agentThread?.turns.map(\.request.text) == ["Stopped request"])
     }
 
     @Test(arguments: [ConnectorID.openai, .anthropic, .claudeCode])

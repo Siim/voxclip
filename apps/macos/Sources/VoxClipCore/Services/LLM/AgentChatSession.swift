@@ -207,6 +207,9 @@ import Foundation
     private var approvalStoppedRuns: [LiveRun] = []
     private var preflightingIDs: Set<String> = []
     private var preflightStoppingIDs: Set<String> = []
+    /// Checks the composer's Stop caught (#112). Stop holds the queue and never loses input, so a request it caught before
+    /// it started goes back to the held queue; a caller's own cancellation isn't Stop and drops its request as before.
+    private var stopHeldIDs: Set<String> = []
     private var preflightTasks: [String: Task<Void, Never>] = [:]
     private var preflightingCount: Int { preflightingIDs.count }
     /// The thread's spending approval (#112): a check found metered billing on this unapproved thread. While it is set
@@ -562,6 +565,21 @@ import Foundation
         return true
     }
 
+    /// A request the composer's Stop caught before it started returns to the front of the held queue in its own arrival
+    /// place and stays saved behind Run on, as Stop does at acceptance; one the chat can't hold comes back with the
+    /// stopped-before-sent reason (#112).
+    private func requeueStopped(_ requestID: String) {
+        scheduler.requeueFront(id: requestID)
+        awaitingResume = true
+        if !persistQueuedRequest(requestID) {
+            _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
+            if let pending = pendingRequests.removeValue(forKey: requestID) {
+                refuse(pending.request, reason: Self.stoppedBeforeSentReason)
+            }
+            if scheduler.queued.isEmpty { awaitingResume = false }
+        }
+    }
+
     private func removePersistedQueuedTurn(_ turnID: String) {
         guard let nextProject = try? AgentTurns.removeQueued(project, turnId: turnID, pinned: pinnedTurnIDs),
               nextProject != project else { return }
@@ -766,6 +784,7 @@ import Foundation
         if !scheduler.queued.isEmpty { awaitingResume = true }
         for id in preflightingIDs {
             preflightStoppingIDs.insert(id)
+            stopHeldIDs.insert(id)
             preflightTasks[id]?.cancel()
         }
         for live in activeRuns.values {
@@ -794,6 +813,7 @@ import Foundation
         resumableRun = nil
         approvalStoppedRuns.removeAll()
         pendingRequests.removeAll()
+        stopHeldIDs.removeAll()
         approvalNeeded = nil
         awaitingResume = false
         scheduler.close()
@@ -1052,6 +1072,12 @@ import Foundation
         return nil
     }
 
+    /// Stop's invariant (#112): once a run is marked stopping, the session starts no connector call for it, turns none of
+    /// its undelivered input into a new request, and registers no pause for it. Every place that would do one of those asks
+    /// this at that point, after any save or notification has returned; the outcome chosen before the save doesn't count.
+    /// The queue it leaves is held by Stop itself, so nothing is promoted either.
+    private func isStopping(_ live: LiveRun) -> Bool { live.stopping }
+
     func isStopped(_ run: Run) -> Bool {
         if let live = activeRuns[run.requestID] { return live.stopping }
         return false
@@ -1084,6 +1110,7 @@ import Foundation
     private func runEntry(_ entry: AgentChatScheduler.Entry) async {
         let blocker = heldBlocker(await preflight())
         let wasStopping = preflightStoppingIDs.remove(entry.id) != nil
+        let heldByStop = stopHeldIDs.remove(entry.id) != nil
         preflightingIDs.remove(entry.id)
         let runningTask = preflightTasks.removeValue(forKey: entry.id)
 
@@ -1101,13 +1128,19 @@ import Foundation
                 return
             }
             let nextEntries: [AgentChatScheduler.Entry]
-            if approvalNeeded == nil && !awaitingResume {
+            if heldByStop, resumingRuns[entry.id] == nil, pendingRequests[entry.id] != nil {
+                // The composer's Stop caught it before it started: it goes back to the held queue, saved behind Run on,
+                // or comes back on the composer line when the chat can't hold it (#112).
+                nextEntries = []
+                requeueStopped(entry.id)
+            } else if approvalNeeded == nil && !awaitingResume {
                 nextEntries = scheduler.stop(id: entry.id)
             } else {
                 scheduler.stopWithoutScheduling(id: entry.id)
                 nextEntries = []
             }
-            if let pending = pendingRequests.removeValue(forKey: entry.id), let turnID = pending.turnID {
+            if !heldByStop || resumingRuns[entry.id] != nil,
+               let pending = pendingRequests.removeValue(forKey: entry.id), let turnID = pending.turnID {
                 removePersistedQueuedTurn(turnID)
             }
             resumingRuns.removeValue(forKey: entry.id)
@@ -1322,6 +1355,17 @@ import Foundation
                 }
             }
 
+            // Asked after every save and notification above has returned, never from the outcome chosen before them (#112).
+            let stopping = isStopping(live)
+            if pausedOnQuestion != nil && stopping {
+                // Stop landed while the question was being saved: it never opens, and the turn ends stopped.
+                if var current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }), current.state == .running {
+                    current.state = .stopped
+                    _ = try? save(current)
+                }
+                pausedOnQuestion = nil
+                outcome = .stopped
+            }
             if let question = pausedOnQuestion {
                 live.pendingQuestion = question
                 pausedRuns[live.run.requestID] = live
@@ -1338,11 +1382,11 @@ import Foundation
                 live.pendingSteering.removeAll()
                 live.undispatched.removeAll()
                 var droppedSteering: [AgentTurn.Request] = []
-                if outcome == .stopped {
-                    // A stop hands back every steer and answer it caught before they went out, on the composer line (#112).
+                if outcome == .stopped || isStopping(live) {
+                    // A stop hands back every steer and answer it caught before they went out, on the composer line (#112),
+                    // even when it landed after the turn finished: nothing goes to the agent after Stop.
                     for req in undelivered { refuse(req, reason: Self.stoppedBeforeSentReason) }
-                }
-                if !undelivered.isEmpty && outcome != .stopped {
+                } else if !undelivered.isEmpty {
                     for req in undelivered.reversed() {
                         var stamped = req
                         stamped.aim = stamped.aim ?? live.run.turn.request.aim ?? .clip(openClipID)

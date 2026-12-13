@@ -201,6 +201,129 @@ import VoxClipTestSupport
         #expect(session.project.agentThread?.turns.first?.state == .stopped)
     }
 
+    private func waitForChecks(_ checks: Count, _ count: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await checks.value < count && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        let started = await checks.value
+        try #require(started >= count, "Only \(started) of \(count) checks started")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStopDuringRunOnChecksKeepsEveryRowSavedBehindRunOn() async throws {
+        let first = Gate()
+        let checking = Gate()
+        let checks = Count()
+        let done = Self.done
+        let a = ScriptedConnector(script: [
+            { _, model in await first.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            // The first send's check passes; the Run on checks wait until the test lets them finish.
+            if await checks.next() > 1 { await checking.wait() }
+            return .ready
+        })
+        let (session, clips) = try session(a)
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitForRequest(a)
+        #expect(await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1))) == nil)
+        session.stop()
+        await first.open()
+        await running.value
+        await session.waitUntilIdle()
+        #expect(await session.send(.init(text: "Cut clip two", aim: .clip(clips.clip2))) == nil)
+        #expect(session.queuedRequests.map(\.request.text) == ["Then trim clip one", "Cut clip two"])
+
+        // Run on starts both checks; Stop lands while they run (#112). Stop holds the queue: both stay saved behind Run on.
+        #expect(session.resumeQueued() == nil)
+        try await waitForChecks(checks, 3)
+        session.stop()
+        await checking.open()
+        await session.waitUntilIdle()
+        #expect(session.needsResume && !session.isBusy)
+        #expect(session.queuedRequests.map(\.request.text) == ["Then trim clip one", "Cut clip two"])
+        let queued = session.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text)
+        #expect(queued == ["Then trim clip one", "Cut clip two"])
+        #expect(session.takeRefusedRequests().isEmpty)
+        #expect(await a.requests.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFreshSendStoppedDuringItsCheckIsKeptBehindRunOn() async throws {
+        let checking = Gate()
+        let checks = Count()
+        let a = ScriptedConnector(script: [reply(Self.done)], availability: {
+            _ = await checks.next()
+            await checking.wait()
+            return .ready
+        })
+        let (session, clips) = try session(a)
+        let sending = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitForChecks(checks, 1)
+        session.stop()
+        await checking.open()
+        _ = await sending.value
+        await session.waitUntilIdle()
+
+        // Stop holds the queue and never loses input (#112): one held row, or the request handed back, never nothing.
+        let held = session.queuedRequests.map(\.request.text)
+        let handedBack = session.takeRefusedRequests().map(\.request.text)
+        #expect(held + handedBack == ["Tighten clip one"])
+        #expect(held.isEmpty || (session.needsResume
+            && session.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == held))
+        #expect(await a.requests.isEmpty && !session.isBusy)
+    }
+
+    enum TerminalOutcome: String, CaseIterable, Sendable { case done, question, failed, unavailable }
+
+    /// Stop's invariant (#112), walked through every terminal outcome: the composer's Stop lands from the save that ends
+    /// the turn, with a steer still waiting. Nothing reaches the agent after it, no pause registers, the chat ends idle
+    /// and unlocked, and the steer comes back on the composer line.
+    @Test(.timeLimit(.minutes(1)), arguments: TerminalOutcome.allCases)
+    func aStopFromTheTerminalSaveStartsNothingAndHandsBackTheSteer(_ outcome: TerminalOutcome) async throws {
+        let replying = Gate()
+        let checks = Count()
+        let first: JSONValue = switch outcome {
+        case .done: Self.done
+        case .question: Self.asking
+        case .failed, .unavailable: Self.reading
+        }
+        let a = ScriptedConnector(script: [
+            { _, model in
+                await replying.wait()
+                if outcome == .failed { throw LLMError.badRequest(status: 400, message: "Bad request.") }
+                return RawCompletion(object: first, model: model, stop: .complete)
+            },
+            reply(Self.done),
+        ], availability: {
+            // The send's own check passes; in the Unavailable case the step boundary's check finds the agent down.
+            await checks.next() > 1 && outcome == .unavailable ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let session = try AgentChatSession(project: ProjectJSON.decode(FixtureLoader.data(clips.project)),
+                                           shared: SharedResources.locate(), connector: a, model: "fixture",
+                                           stepBudget: outcome == .unavailable ? 2 : 1)
+        var stops = 0
+        session.onChange = { [unowned session] in
+            guard stops == 0, let row = session.project.agentThread?.turns.first(where: { $0.request.text == "Tighten clip one" })
+            else { return }
+            let ended = row.state != .running && row.state != .queued
+            let asked = row.state == .running && row.summary.contains("Which tone?")
+            guard ended || asked else { return }
+            stops += 1
+            session.stop()
+        }
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitForRequest(a)
+        #expect(await session.steer(.init(text: "Keep the music low", aim: .clip(clips.clip1))) == nil)
+        await replying.open()
+        await running.value
+        await session.waitUntilIdle()
+        #expect(stops == 1)
+        #expect(await a.requests.count == 1)
+        #expect(session.openQuestions.isEmpty && !session.isBusy && session.binding == nil)
+        #expect(session.queuedRequests.isEmpty)
+        #expect(session.project.agentThread?.turns.contains { $0.state == .running } == false)
+        #expect(session.takeRefusedRequests().map { [$0.request.text, $0.reason] }
+                == [["Keep the music low", AgentChatSession.stoppedBeforeSentReason]])
+    }
+
     @Test(.timeLimit(.minutes(1))) func aCheckThatFailsHandsBackItsQueuedRequestAndTheNextRuns() async throws {
         let first = Gate()
         let checks = Count()

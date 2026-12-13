@@ -1568,7 +1568,9 @@ import VoxClipTestSupport
         #expect(session.activity.state == expected)
         #expect(session.activity.turnID == nil && session.activity.startedAt == nil && session.activity.endedAt == nil)
         #expect(session.activity.activeStep == nil && session.activity.finishedSteps.isEmpty)
-        #expect(session.project.agentThread?.turns.count == 1)
+        #expect(session.project.agentThread?.turns.filter { $0.state != .queued }.count == 1)
+        // Stop holds a request it caught during its check behind Run on (#112); a failed check hands it back.
+        #expect(session.queuedRequests.map(\.request.text) == (stopping ? ["Check the cut"] : []))
     }
 
     @Test func deliversRefusalsAndStopsAtTheStepBudget() async throws {
