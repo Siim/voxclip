@@ -216,7 +216,13 @@ public enum BillingRecency {
         public let sequence: UInt64
         public let cliPath: String
     }
-    public private(set) var checkedBilling: CheckedBilling?
+    /// The newest check of each connector and CLI path (#112): a check of one agent never replaces or hides another's.
+    private var checkedBillings: [String: CheckedBilling] = [:]
+
+    /// What the newest check of `connector` at `cliPath` found, or nil before one classified it (#112).
+    public func checkedBilling(connector: ConnectorID, cliPath: String) -> CheckedBilling? {
+        checkedBillings[connector.rawValue + ":" + cliPath]
+    }
 
     /// When a priced prepare last found a binding, by key, billed to a key this thread hasn't allowed (#112).
     private var neededApprovals: [String: UInt64] = [:]
@@ -2108,8 +2114,9 @@ public enum BillingRecency {
         let label = AgentChatBinding.billingLabel(connector.id, signIn: signIn)
         if binding?.connectorID == connector.id { binding?.billing = label }
         if let checked = binding ?? lastBinding, checked.connectorID == connector.id {
-            checkedBilling = .init(connector: connector.id, key: checked.key, signIn: signIn, label: label, sequence: BillingRecency.next(),
-                                   cliPath: checked.cliPath)
+            checkedBillings[connector.id.rawValue + ":" + checked.cliPath] = .init(
+                connector: connector.id, key: checked.key, signIn: signIn, label: label, sequence: BillingRecency.next(),
+                cliPath: checked.cliPath)
         }
         guard let signIn else { return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in.")) }
         guard signIn == .apiKey, !keyApproved else { return nil }
