@@ -43,36 +43,63 @@ import VoxClipMedia
     var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
     var showingAlternateID: String?
     var reviewDoneOpen = false
-    /// The one passing line under the quote of what wasn't sent (#114 C3). A line about the aim shows only while the
-    /// composer's effective aim is still the one it was posted for (#114 F3, YM1).
+    /// The one passing line under the quote of what wasn't sent (#114 C3). A reset about the composer's own aim shows only
+    /// while that aim hasn't moved since it was posted; any other line shows until a newer line, a send or a successful
+    /// decision replaces it (#114 ZM1, H1).
     var notice: String? {
         guard let line else { return nil }
-        if let about = lineAim, about != currentAimKey { return nil }
+        if let lineGeneration, lineGeneration != aimGeneration || notedAim != currentAimKey { return nil }
         return line
     }
     private var line: String?
+    /// The aim generation a reset was posted at; nil for any other line (#114 ZM1).
+    private var lineGeneration: Int?
     private(set) var chosenMode: AgentThread.Mode = .propose
-    private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
+    /// The composer's words are gone, so it aims at the clip, or at the full take when no clip is open (#114 H5).
+    static func missingWordsNotice(clip: String?) -> String {
+        "The words you pointed at are gone. Aiming at " + (clip == nil ? "the full take." : "the clip.")
+    }
     static let markCutNotice = "The marked frame was cut. Mark it again."
-    static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
-    static let picturesCappedNotice = "Only \(AgentChatSession.maxMarkPictures) pictures go at once, so Claude gets the other marks’ positions."
-    /// What a line about the aim is about: the scope the composer resolves to (a clip, or nil for Full Take) and the aim.
-    /// A mark is the same mark wherever its source frame is placed now (#114 D3, F3, YM1).
+    static let pictureUnavailableNotice = "Picture not available for that message, so Claude gets the mark’s position."
+    /// A queued message's marked frame was cut, so it went out with `fallback`: its clip, or the full take (#114 H1).
+    static func queuedMarkCutNotice(_ fallback: AgentAim) -> String {
+        "A queued message’s marked frame was cut, so it went out with " + (fallback.clipId == nil ? "the full take." : "its clip.")
+    }
+    /// More marks went out than one request has pictures for; `past` of them went as positions only (#114 H1).
+    static func picturesCappedNotice(_ past: Int) -> String {
+        "Only \(AgentChatSession.maxMarkPictures) pictures went with those messages, so Claude gets the other "
+            + (past == 1 ? "mark’s position." : "\(past) marks’ positions.")
+    }
+    /// The composer's effective aim: the project, the scope it resolves to (a clip, or nil for Full Take) and the aim. A mark
+    /// is the same mark wherever its source frame is placed now (#114 D3, YM1, H2).
     private struct AimKey: Equatable {
+        let project: String
         let scope: String?
         let aim: AgentAim
 
         static func == (lhs: AimKey, rhs: AimKey) -> Bool {
-            lhs.scope == rhs.scope && (lhs.aim.isSameMark(rhs.aim) || lhs.aim == rhs.aim)
+            lhs.project == rhs.project && lhs.scope == rhs.scope && (lhs.aim.isSameMark(rhs.aim) || lhs.aim == rhs.aim)
         }
     }
-    /// The aim a missing-words, mark-cut or picture line was posted for; nil for any other line (#114 D3).
-    private var lineAim: AimKey?
+    /// Goes up each time the composer's effective aim changes: another aim, scope or project. It never goes down, so a reset
+    /// whose aim moved on never shows again (#114 ZM1, H2).
+    private var aimGeneration = 0
+    /// The effective aim the generation was last moved on for.
+    private var notedAim: AimKey?
     /// The composer's effective aim now. The scope is the project's, so a reset posted in the same update as a scope change
     /// is about the new scope.
     private var currentAimKey: AimKey {
         let scope = editor.project.edits.activeClipId
-        return AimKey(scope: scope, aim: aim ?? .clip(scope))
+        return AimKey(project: editor.project.id, scope: scope, aim: aim ?? .clip(scope))
+    }
+
+    /// Moves the aim generation on when the effective aim isn't the one last noted. Called wherever the aim, the scope or
+    /// the project can change; the same mark placed again is the same aim (#114 ZM1, YM1).
+    private func noteAim() {
+        let key = currentAimKey
+        guard key != notedAim else { return }
+        notedAim = key
+        aimGeneration += 1
     }
 
     /// A request the chat didn't send, keyed by the session that accepted it and its acceptance number (#114 C5).
@@ -89,25 +116,25 @@ import VoxClipMedia
     /// The quote of what wasn't sent: “Not sent: “…””, quoting each request in order (#114 X1).
     var quote: String? { unsent.isEmpty ? nil : AgentChatSession.notSentNotice(unsent.map(\.text)) }
 
-    /// The one passing line beside the quote: an error, a refusal or a fallback. A new line replaces it; a successful
-    /// decision or a new send removes it, and the quote stays (#114 C3, XT1, XT2).
+    /// The one passing line beside the quote: an error, a refusal, a fallback or a notice about a request that went out. A
+    /// new line replaces it; a successful decision or a new send removes it, and the quote stays (#114 C3, XT1, XT2, H1).
     private func postNotice(_ text: String) {
         line = text
-        lineAim = nil
+        lineGeneration = nil
     }
 
-    /// A passing line about the aim: a missing-words, mark-cut or picture notice. It is about `aim`, or the effective aim
-    /// now, and shows only while that is the effective aim; nothing clears it when the aim moves on (#114 D3, F3, YM1).
-    private func postAimNotice(_ text: String, about aim: AgentAim? = nil) {
+    /// A reset about the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back first,
+    /// so the reset belongs to the aim as it is now, and it shows until that aim moves on (#114 ZM1, YW1).
+    private func postReset(_ text: String) {
+        noteAim()
         line = text
-        let scope = editor.project.edits.activeClipId
-        lineAim = AimKey(scope: scope, aim: aim ?? self.aim ?? .clip(scope))
+        lineGeneration = aimGeneration
     }
 
     /// Clears the passing line after a decision or at a new send; the quote stays (#114 C3, D3).
     private func clearNotice() {
         line = nil
-        lineAim = nil
+        lineGeneration = nil
     }
 
     /// Quotes what a session didn't send, each request once under its own key, and says so (#114 X1, C5).
@@ -121,7 +148,7 @@ import VoxClipMedia
 
     /// Clears the quote of what wasn't sent (#114 C3).
     func dismissQuote() { unsent.removeAll() }
-    var aim: AgentAim?
+    var aim: AgentAim? { didSet { noteAim() } }
     var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
     let frameMarks = FrameMarkComposer()
 
@@ -168,7 +195,7 @@ import VoxClipMedia
         // A mark whose frame was cut gets no picture; the session sends it as the clip aim and says so.
         guard let placed = shown?.aim ?? aim.resolvingMark(in: editor.project) else { return nil }
         if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
-        postAimNotice(Self.pictureUnavailableNotice, about: aim)
+        postNotice(Self.pictureUnavailableNotice)
         return nil
     }
     var draftSelection: NSRange?
@@ -794,6 +821,7 @@ import VoxClipMedia
     }
 
     func syncProject() {
+        noteAim()
         validateWordAim()
         validateMarkAim()
         session?.updateProject(editor.project)
@@ -805,7 +833,7 @@ import VoxClipMedia
         guard let aim, aim.kind == .words else { return }
         if let available = editor.chatWordAim(aim.wordIds ?? []), available.recordingKey == aim.recordingKey { return }
         self.aim = nil
-        postAimNotice(Self.missingWordsNotice)
+        postReset(Self.missingWordsNotice(clip: editor.project.edits.activeClipId))
     }
 
     /// A mark follows its source frame on the clip clock; a trim or delete that cuts the frame drops it (ADR-R48).
@@ -816,7 +844,7 @@ import VoxClipMedia
             return
         }
         self.aim = nil
-        postAimNotice(Self.markCutNotice)
+        postReset(Self.markCutNotice)
     }
 
     func resetOnReload() {
@@ -1087,8 +1115,8 @@ import VoxClipMedia
             session.adopt(questions)
             session.learnings = editor.app.learnings.store
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
-            session.onMarkCut = { [weak self] in self?.postAimNotice(Self.markCutNotice) }
-            session.onPicturesCapped = { [weak self] in self?.postAimNotice(Self.picturesCappedNotice) }
+            session.onMarkCut = { [weak self] fallback in self?.postNotice(Self.queuedMarkCutNotice(fallback)) }
+            session.onPicturesCapped = { [weak self] past in self?.postNotice(Self.picturesCappedNotice(past)) }
             sessionSerial += 1
             let serial = sessionSerial
             session.onUnsent = { [weak self] items in self?.quoteUnsent(items, session: serial) }

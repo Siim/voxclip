@@ -85,7 +85,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await unchosen.requests.isEmpty)
     }
 
-    @Test func steerWhoseMarkedFrameWasCutAsksToMarkAgain() async throws {
+    /// #114 H1: a steer whose marked frame was cut goes out with its clip, and the line says so about that queued message.
+    /// It doesn't follow the composer: pointing at another mark, clearing it or restoring it leaves the line as it is.
+    @Test func steerWhoseMarkedFrameWasCutSaysItWentWithItsClip() async throws {
         let read = JSONValue.object(["tool": .string("read_clips"), "args": .object([:])])
         let readStep = JSONValue.object(["say": .string("Reading the clip."), "calls": .array([read]), "done": .bool(false)])
         let askStep = JSONValue.object(["say": .string("Which part should I blur?"), "calls": .array([]), "done": .bool(true)])
@@ -119,10 +121,20 @@ private struct ChatTestKeys: ProviderKeyStore {
         editor.replace(project, name: "Trim the opening")
         chat.syncProject()
         #expect(chat.notice == nil)
+        // The creator points at a mark that survives the trim before the steer goes out.
+        let surviving = try #require(AgentAim.mark(clipID, seconds: 1, shape: .box(.init(x: 0.1, y: 0.1, width: 0.2, height: 0.2)), project: editor.project))
+        #expect(!surviving.isSameMark(mark))
+        chat.aim = surviving
         release.yield(())
         await sending.value
         #expect(await connector.requests.count == 3)
-        #expect(chat.notice == AgentChatViewModel.markCutNotice)
+        let said = AgentChatViewModel.queuedMarkCutNotice(.clip(clipID))
+        #expect(said == "A queued message’s marked frame was cut, so it went out with its clip.")
+        #expect(chat.notice == said)
+        chat.clearAim()
+        #expect(chat.notice == said)
+        chat.aim = surviving
+        #expect(chat.notice == said)
     }
 
     @Test func restoredMarkOnASpedUpClipRecapturesAtItsRenderedTime() throws {
@@ -225,8 +237,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == nil)
     }
 
-    /// #114 D3: the picture warning belongs to the aim it was about. Picking new words clears it.
-    @Test func aStalePictureWarningGoesWhenNewWordsArePicked() async throws {
+    /// #114 H1, decision 1: the picture warning is about the message that went out, not the composer's aim. Picking new words
+    /// leaves it; the next send or a successful decision replaces it.
+    @Test func aPictureWarningStaysWhenNewWordsArePicked() async throws {
         let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
         await connector.setImageSupport(true)
         let recording = try SharedResources.locate().root.appendingPathComponent("fixtures/media/fillers-chirp.mp4")
@@ -238,6 +251,117 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("Blur this.")
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
         chat.aim = try #require(editor.chatWordAim(["w12"]))
+        #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+    }
+
+    /// #114 ZW1: a queued message with a restored mark goes out after the composer moved on to words. Its picture can't be
+    /// taken, and the line says so, whatever the composer points at now.
+    @Test func aQueuedMarksPictureWarningShowsAfterTheComposerMovedOn() async throws {
+        let done = JSONValue.object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: done, model: model, stop: .complete)
+            },
+            { _, model in .init(object: done, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let recording = try SharedResources.locate().root.appendingPathComponent("fixtures/media/fillers-chirp.mp4")
+        let editor = try open(connector, recording: recording)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let other = try #require(editor.project.edits.clips.first { $0.id != editor.renderedActiveClipID })
+        let sending = Task { await chat.send("Tidy this clip.") }
+        for await _ in entered { break }
+        // As after Ask again on a turn whose mark is on another clip: the message waits behind the running turn.
+        chat.aim = try #require(AgentAim.mark(other.id, seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
+        await chat.send("Blur this.")
+        chat.aim = try #require(editor.chatWordAim(["w12"]))
+        release.yield(())
+        await sending.value
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.images.isEmpty == true)
+        #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+    }
+
+    /// #114 ZM1: the mark-cut reset is about the composer's mark as it was. Once the creator marks again, the reset is gone
+    /// for good: clearing the new mark doesn't bring it back.
+    @Test func aMarkCutResetNeverComesBackOnceTheCreatorMarksAgain() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let clipID = try #require(editor.renderedActiveClipID)
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        let mark = try #require(AgentAim.mark(clipID, seconds: 1, shape: shape, project: editor.project))
+        chat.aim = mark
+        var project = editor.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == clipID })
+        let source = try #require(mark.sourceSeconds)
+        project.edits.clips[index].startWordId = try #require(editor.words.first { $0.start > source + 0.5 }).id
+        _ = try #require(editor.replace(project, name: "Trim the opening"))
+        #expect(chat.aim == nil)
+        #expect(chat.notice == AgentChatViewModel.markCutNotice)
+        chat.aim = try #require(AgentAim.mark(clipID, seconds: 1, shape: shape, project: editor.project))
+        #expect(chat.notice == nil)
+        chat.clearAim()
+        #expect(chat.notice == nil)
+    }
+
+    /// #114 ZM1: the missing-words reset goes once the composer points elsewhere, at other words or a moment, and never comes
+    /// back when that aim is cleared.
+    @Test(arguments: [false, true])
+    func aMissingWordsResetNeverComesBackOnceTheAimMoved(atAMoment: Bool) throws {
+        let editor = try open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = try #require(editor.chatWordAim(["w12"]))
+        var next = editor.project
+        next.transcript?.words.removeAll { $0.id == "w12" }
+        _ = try #require(editor.replace(next, name: "Remove the word"))
+        #expect(chat.notice == "The words you pointed at are gone. Aiming at the clip.")
+        chat.aim = atAMoment ? .moment(editor.renderedActiveClipID, seconds: 1) : try #require(editor.chatWordAim(["w13"]))
+        #expect(chat.notice == nil)
+        chat.clearAim()
+        #expect(chat.notice == nil)
+    }
+
+    /// #114 H5: words removed after the scope moved to Full Take leave the composer aiming at the full take, and the reset
+    /// says so.
+    @Test func aResetInFullTakeNamesTheFullTake() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = try #require(editor.chatWordAim(["w12"]))
+        #expect(editor.setScope(nil))
+        #expect(chat.aim?.kind == .words)
+        var next = editor.project
+        next.transcript?.words.removeAll { $0.id == "w12" }
+        _ = try #require(editor.replace(next, name: "Remove the word"))
+        #expect(chat.notice == "The words you pointed at are gone. Aiming at the full take.")
+    }
+
+    /// #114 H2: a reset belongs to its project. Reverting the document to a different project on the same scope doesn't
+    /// show it there.
+    @Test func aResetStaysWithItsProjectWhenTheDocumentChanges() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = try #require(editor.chatWordAim(["w12"]))
+        #expect(editor.setScope(nil))
+        var next = editor.project
+        next.transcript?.words.removeAll { $0.id == "w12" }
+        _ = try #require(editor.replace(next, name: "Remove the word"))
+        #expect(chat.notice != nil)
+        var replacement = editor.project
+        let oldID = replacement.id
+        replacement.id = UUID().uuidString
+        editor.document.replaceProject(replacement)
+        editor.reloadFromDocument(previousProjectID: oldID)
+        #expect(editor.project.id == replacement.id && editor.project.edits.activeClipId == nil)
         #expect(chat.notice == nil)
     }
 
@@ -288,7 +412,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         release.yield(())
         await sending.value
         #expect(await connector.requests.last?.images.count == AgentChatSession.maxMarkPictures)
-        #expect(chat.notice == AgentChatViewModel.picturesCappedNotice)
+        #expect(chat.notice == AgentChatViewModel.picturesCappedNotice(1))
+        #expect(chat.notice == "Only 3 pictures went with those messages, so Claude gets the other mark’s position.")
     }
     #endif
 
@@ -322,7 +447,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         let request = try #require(await connector.requests.first)
         #expect(request.images.isEmpty)
         #expect(request.instruction.contains("\"kind\":\"mark\"") && request.instruction.contains("\"region\":"))
-        #expect(chat.notice == "Picture not available, so Claude gets the mark’s position.")
+        #expect(chat.notice == "Picture not available for that message, so Claude gets the mark’s position.")
         chat.aim = restored
         chat.undoMark()
         #expect(chat.currentAim == .clip(editor.renderedActiveClipID))
