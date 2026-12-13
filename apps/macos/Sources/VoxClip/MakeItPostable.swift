@@ -2001,14 +2001,27 @@ extension EditorModel {
     func makeItExport(_ run: MakeItRun) {
         guard canMakeItExport(run) else { return }
         let folder = ExportSelection.folder(project.export.folder ?? app.string("export.folder", fallback: "~/Movies/VoxClip"))
-        copyMakeItPostText(run)
         beginExport(targets: [.clip(run.clipID)], folder: folder, aspects: makeItStyle.shapes)
+        // The post text goes with the export, so it is copied only once the export has started (#114 RM1).
+        if exporting { copyMakeItPostText(run) }
     }
 
     static let seriesColourPendingReason = "Wait for the series colour before exporting."
 
     func canMakeItExport(_ run: MakeItRun) -> Bool {
-        !run.running && !run.seriesColourPending && canExportTarget(.clip(run.clipID)) && mediaExportable && !exporting
+        !run.running && !run.seriesColourPending && canExportTarget(.clip(run.clipID)) && mediaExportable && !exporting &&
+            makeItExportBlocker(run) == nil
+    }
+
+    /// Why Export is disabled, for its help and VoiceOver hint: the series colour, what holds the export back (a running
+    /// chat turn when it would keep the pending turns, #114 RM1), or a recording.
+    func makeItExportUnavailable(_ run: MakeItRun) -> String? {
+        if run.seriesColourPending { return Self.seriesColourPendingReason }
+        return makeItExportBlocker(run)?.reason ?? recordingRenderReason(for: .clip(run.clipID))
+    }
+
+    private func makeItExportBlocker(_ run: MakeItRun) -> ExportBlocker? {
+        exportBlockers([.clip(run.clipID)], aspects: makeItStyle.shapes).first
     }
 
     /// The review's headline: "Ready to post · 0:46 · score 8/10".

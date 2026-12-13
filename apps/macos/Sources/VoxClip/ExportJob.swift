@@ -572,14 +572,22 @@ extension EditorModel {
         let centre = CaptionPosition(x: 0.5, y: 0.5)
         guard canExport, mediaExportable, capabilities.edit, !exporting,
               project.edits.clips.contains(where: { $0.id == clipID }),
-              review.captionPosition != centre, review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect) else { return nil }
+              review.captionPosition != centre, review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect),
+              captionFixHeldBack(clipID, aspect: review.aspect) == nil else { return nil }
         return { [weak self] in
-            guard let self, !exporting, review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect) else { return }
+            guard let self, !exporting, review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect),
+                  captionFixHeldBack(clipID, aspect: review.aspect) == nil else { return }
             var revised = project
             CaptionFineTuning.position(&revised.captions, aspect: review.aspect, point: centre)
             replace(revised, name: "Centre captions")
             beginExport(targets: [.clip(clipID)], folder: review.url.deletingLastPathComponent(), aspects: [review.aspect])
         }
+    }
+
+    /// What would stop the fix's re-export, such as a running chat turn when it would keep the pending turns, so the captions
+    /// never move without their export (#114 RM4). Captions reaching into a band are what the fix moves, so they don't count.
+    private func captionFixHeldBack(_ clipID: String, aspect: AspectRatio) -> ExportBlocker? {
+        exportBlockers([.clip(clipID)], aspects: [aspect]).first { $0.rule != "caption_band" }
     }
     nonisolated static func isExportCancellation(_ error: any Error) -> Bool {
         FailureDiagnostic.isCancellation(error)
