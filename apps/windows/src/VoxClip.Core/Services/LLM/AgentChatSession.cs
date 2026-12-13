@@ -512,7 +512,8 @@ public sealed partial class AgentChatSession : IDisposable
         foreach (var turn in queuedTurns)
         {
             var scope = AgentChatScope.Resolve(turn.Request, project, OpenClipIdLocked);
-            pendingRequests[turn.Id] = (turn.Request, turn.Id);
+            // Saved requests take acceptance numbers in file order before any new send (#112); none are written back.
+            pendingRequests[turn.Id] = (AcceptedLocked(turn.Request), turn.Id);
             scheduler.EnqueueWithoutScheduling(new(turn.Id, scope));
         }
         awaitingResume = true;

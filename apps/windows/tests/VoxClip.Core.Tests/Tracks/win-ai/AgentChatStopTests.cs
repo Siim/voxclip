@@ -222,6 +222,32 @@ public sealed class AgentChatStopTests
         Assert.False(session.IsBusy);
     }
 
+    [Fact]
+    public async Task SavedRequestsTakeTheirOrderFromTheFileBeforeAnyNewSend()
+    {
+        var (project, clip1) = Clips();
+        project = project with
+        {
+            AgentThread = new AgentThread($"agent-{project.Id}", AgentMode.Propose,
+            [
+                new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1_795_790_000), Ask("Saved A", clip1),
+                    "claude-code", "fixture", "", [], AgentTurnState.Queued, [], [], []),
+            ]),
+        };
+        var a = new ScriptedConnector([Done()])
+        {
+            StatusProbe = (_, _) => Task.FromResult<ConnectorStatus>(new ConnectorStatus.Unavailable("Down for a moment.")),
+        };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        Assert.Null(await session.SendAsync(Ask("New B", clip1), Cancellation).WaitAsync(Bound, Cancellation));
+        Assert.Equal(["Saved A", "New B"], session.QueuedRequests.Select(item => item.Request.Text));
+
+        // Both checks fail, B's first or not: the hand-back keeps the file's order ahead of the new send (#112).
+        Assert.Null(session.ResumeQueued());
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(["Saved A", "New B"], session.TakeRefusedRequests().Select(item => item.Request.Text));
+    }
+
     public enum TerminalOutcome { Done, Question, Failed, Unavailable }
 
     /// <summary>Stop's invariant (#112), walked through every terminal outcome: the composer's Stop lands from the save that
