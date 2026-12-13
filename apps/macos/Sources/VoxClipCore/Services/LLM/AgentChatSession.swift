@@ -722,7 +722,7 @@ import Foundation
         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
 
         if !startsNewTurn, stamped.skill == nil, stamped.styleKit == nil, let paused = matchingPausedQuestion(for: scope) {
-            return await answer(turnID: paused.run.turn.id, answer: stamped)
+            return await answer(turnID: paused.run.turn.id, answer: stamped, onAccepted: onAccepted)
         }
 
         // Cancellation can arrive from another thread while the scope resolves: check again before admitting it.
@@ -768,7 +768,7 @@ import Foundation
 
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
     @discardableResult
-    public func steer(_ request: AgentTurn.Request) async -> String? {
+    public func steer(_ request: AgentTurn.Request, onAccepted: () -> Void = {}) async -> String? {
         // A cancelled caller never adds work, to a running turn or to the queue.
         guard !Task.isCancelled else { return nil }
         var stamped = request
@@ -776,9 +776,10 @@ import Foundation
         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
         if let target = steeringTarget(for: scope) {
             target.pendingSteering.append(accepted(request))
+            onAccepted()
             return nil
         }
-        return await send(request)
+        return await send(request, onAccepted: onAccepted)
     }
 
     /// Whether a request that is running, checking or waiting on a question could still publish over this change's clips: the
@@ -928,7 +929,8 @@ import Foundation
     /// Answers an open question. Returns the reason when the answer is refused and nothing was sent; nil once it is accepted
     /// and sent (#112). While the thread needs spending approval it is refused, so it comes back to the composer.
     @discardableResult
-    public func answer(turnID: String, answer: AgentTurn.Request) async -> String? {
+    /// `onAccepted` runs once the answer is taken, before its check can hand anything back (#112).
+    public func answer(turnID: String, answer: AgentTurn.Request, onAccepted: () -> Void = {}) async -> String? {
         // A cancelled caller leaves the question open and sends nothing.
         guard !Task.isCancelled else { return nil }
         guard let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID && $0.pendingQuestion != nil }),
@@ -941,6 +943,7 @@ import Foundation
         paused.answeredQuestion = paused.pendingQuestion
         paused.pendingQuestion = nil
         paused.pendingAnswer = accepted(answer)
+        onAccepted()
         // The paused turn kept its slot, so the answer resumes at once and never queues.
         guard let resumed = scheduler.resume(id: paused.run.requestID) else { return nil }
         resumingRuns[resumed.id] = paused
