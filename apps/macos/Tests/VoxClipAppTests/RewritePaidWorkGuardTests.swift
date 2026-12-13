@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 @testable import VoxClipCore
 @testable import VoxClipMedia
 @testable import VoxClip
+import VoxClipTestSupport
 
 /// Closing Rewrite with paid work (design.md R2 "Closing Rewrite"): Close Rewrite, Esc in the panel and the transcript, a
 /// Rewrite of another scope, Close Project, Quit and a switch of the video's voice never drop unused paid takes or a
@@ -376,6 +377,53 @@ import UniformTypeIdentifiers
         editor.runRewrite(scope: .fullTake)
         _ = await editor.rewriteOpenTask?.value
         #expect(editor.openRewrite != nil && editor.openRewrite !== session, "a new Rewrite opens")
+    }
+
+    /// #114 L2, NM1: confirming the discard checks the chat's decision again before anything goes. A chat card's Undo on the
+    /// Rewrite's clip asks while chat is idle; a chat turn starts before the answer, so Discard and Remove keeps the question,
+    /// the Rewrite, its takes and the clip, and says why. Once the turn ends, confirming removes the clip in one undo step.
+    @Test(.timeLimit(.minutes(2))) func confirmingTheDiscardWaitsForAChatTurnThatStartedMeanwhile() async throws {
+        let fixture = try await fixture(.takes, clip: "fq-clip-1", range: 12...21)
+        defer { fixture.close() }
+        let editor = fixture.editor, session = fixture.session
+        let (running, runStarted) = AsyncStream<Void>.makeStream()
+        let (ran, finishRun) = AsyncStream<Void>.makeStream()
+        let done: JSONValue = .object(["say": .string("Read it."), "done": .bool(true), "calls": .array([])])
+        let connector = ScriptedConnector(script: [{ _, model in
+            runStarted.yield(())
+            for await _ in ran { break }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }])
+        editor.app.providerKeyStoreOverride = ChatTestKeys()
+        // Chosen for the chat directly in the settings, as the fixture's own settings are, so it doesn't count as the
+        // Rewrite's AI changing.
+        editor.app.connectorOverride = { _ in connector }
+        editor.app.settings.values["llm.connector"] = .string(connector.id.rawValue)
+        var hasClip: Bool { editor.project.edits.clips.contains { $0.id == "fq-clip-1" } }
+        editor.removeClip("fq-clip-1", fromChatCard: true)
+        asks(fixture, "Remove this clip and discard ")
+        let sending = Task { await editor.agentChat.send("Read the clips") }
+        for await _ in running { break }
+        let reason = "Stop the running turn to change this proposal."
+        session.task.confirm?.confirm.perform()
+        asks(fixture, "Remove this clip and discard ")
+        #expect(session.task.confirm?.detail == reason)
+        #expect(editor.announcements.last == reason)
+        #expect(hasClip && session.hasUnusedPaidWork, "the clip and its takes stay")
+        finishRun.yield(())
+        finishRun.finish()
+        await sending.value
+        #expect(editor.chatDecisionReason("fq-clip-1", fromChatCard: true) == nil)
+        let undo = UndoManager()
+        editor.undoManager = undo
+        // The turn's save made the takes stale, which closes the question; the creator asks again.
+        if session.task.confirm == nil { editor.removeClip("fq-clip-1", fromChatCard: true) }
+        asks(fixture, "Remove this clip and discard ")
+        session.task.confirm?.confirm.perform()
+        #expect(!session.isOpen && editor.openRewrite == nil)
+        #expect(!hasClip)
+        undo.undo()
+        #expect(hasClip, "one undo step brings the clip back")
     }
 
     /// A clip gone without Remove (an Undo, a run's own edit) leaves its Rewrite on no tab where it could ask: it closes, the

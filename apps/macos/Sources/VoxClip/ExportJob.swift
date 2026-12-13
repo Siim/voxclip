@@ -649,6 +649,9 @@ extension EditorModel {
 
     func exportBlockers(_ targets: [ExportTarget], aspects: [AspectRatio]? = nil) -> [ExportBlocker] {
         guard pendingExportLine != nil else { return [] }
+        // Keeping the pending turns is the chat's decision, so it waits while a turn can publish, from File › Keep All and
+        // Export and the Export panel as from the chat (#114 L1). An export with nothing to keep never waits.
+        if let reason = agentChat.publishReason(to: "export") { return [.init(reason: reason, fix: nil, rule: "chat_running")] }
         if project.agentThread?.turns.contains(where: { turn in
             turn.isPending && turn.changes.contains { change in
                 change.state == .applied &&

@@ -1768,8 +1768,9 @@ struct EditorRenderSnapshot {
         activate(sortedClips[min(sortedClips.count - 1, max(0, position + direction))])
     }
     func removeClip(_ id: String, fromChatCard: Bool = false) {
-        guard chatDecisionReason(id, fromChatCard: fromChatCard) == nil else { return }
-        guard !asksBeforeRemoving(id, suggestion: false, then: { [weak self] in self?.removeClip(id, fromChatCard: fromChatCard) }) else { return }
+        guard !refusesChatDecision(id, fromChatCard: fromChatCard) else { return }
+        guard !asksBeforeRemoving(id, suggestion: false, fromChatCard: fromChatCard, then: { [weak self] in self?.removeClip(id, fromChatCard: fromChatCard) })
+        else { return }
         decidingChatClip(id, fromChatCard: fromChatCard) {
             rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Remove clip", announcing: clipNumber(id).map { "Clip \($0) removed." } ?? "Clip removed.")
         }
@@ -1781,6 +1782,13 @@ struct EditorRenderSnapshot {
     func chatDecisionReason(_ id: String, fromChatCard: Bool = false) -> String? {
         guard fromChatCard || project.isPendingAgentClip(id) else { return nil }
         return agentChat.publishReason(to: "change this proposal")
+    }
+    /// True when the chat's decision on this clip has to wait, and the editor says why, so a refused menu command, key or
+    /// confirmation is never silent (#114 NM2).
+    func refusesChatDecision(_ id: String, fromChatCard: Bool) -> Bool {
+        guard let reason = chatDecisionReason(id, fromChatCard: fromChatCard) else { return false }
+        announce(reason)
+        return true
     }
     /// The chat's decision on a clip, the one place it is made: it waits while a turn can publish, and when it succeeds the
     /// chat's line from before it goes while a reset its own edit posts stays (#114 I5, J4, K4, K5, OM1). Other clip actions
@@ -1794,10 +1802,14 @@ struct EditorRenderSnapshot {
     /// paid work: asks first, inline in that Rewrite on its tab ("Remove this clip and discard 3 paid takes (≈ $0.12)?",
     /// Keep Working the default), and true. Discard and Remove (Dismiss) discards the Rewrite and runs `then`, the removal
     /// again. Without the question the clip's Rewrite would close with it, on no tab where it could still ask.
-    private func asksBeforeRemoving(_ id: String, suggestion: Bool, then: @escaping @MainActor () -> Void) -> Bool {
+    private func asksBeforeRemoving(_ id: String, suggestion: Bool, fromChatCard: Bool, then: @escaping @MainActor () -> Void) -> Bool {
         guard capabilities.edit, let session = openRewrite, session.asksBeforeClosing,
               session.project.edits.activeClipId == id || session.rewriteScope == .clip(id) else { return false }
-        session.confirmDiscardPaidWork(.removeClip(suggestion: suggestion)) { [weak self, weak session] in
+        // Confirming checks the decision again before anything is discarded: a turn that started while the question stood
+        // keeps the question, the draft and the takes (#114 L2, NM1).
+        session.confirmDiscardPaidWork(.removeClip(suggestion: suggestion), waitsFor: { [weak self] in
+            self?.chatDecisionReason(id, fromChatCard: fromChatCard)
+        }) { [weak self, weak session] in
             guard let self, let session, openRewrite === session else { return }
             discardRewrite(returnFocus: false)
             then()
@@ -1859,7 +1871,7 @@ struct EditorRenderSnapshot {
         return true
     }
     func keep(_ id: String, fromChatCard: Bool = false) {
-        guard workspaceClipKeepReason(id) == nil, chatDecisionReason(id, fromChatCard: fromChatCard) == nil else { return }
+        guard !refusesChatDecision(id, fromChatCard: fromChatCard), workspaceClipKeepReason(id) == nil else { return }
         if let next = project.keepingPendingAgentClip(id) {
             let message = keptAnnouncement(id)
             if decidingChatClip(id, fromChatCard: fromChatCard, { replace(next, name: "Keep clip", fromAgentChat: true) != nil }) { announce(message) }
@@ -1892,8 +1904,9 @@ struct EditorRenderSnapshot {
         announce(ids.count == 1 ? "Clip \(keptClips.count) kept." : "\(ids.count) clips kept.")
     }
     func dismiss(_ id: String, fromChatCard: Bool = false) {
-        guard chatDecisionReason(id, fromChatCard: fromChatCard) == nil else { return }
-        guard !asksBeforeRemoving(id, suggestion: true, then: { [weak self] in self?.dismiss(id, fromChatCard: fromChatCard) }) else { return }
+        guard !refusesChatDecision(id, fromChatCard: fromChatCard) else { return }
+        guard !asksBeforeRemoving(id, suggestion: true, fromChatCard: fromChatCard, then: { [weak self] in self?.dismiss(id, fromChatCard: fromChatCard) })
+        else { return }
         decidingChatClip(id, fromChatCard: fromChatCard) {
             rowAction([.removeClip(id: id)] + focusNext(after: id), name: "Dismiss suggestion", announcing: "Suggestion dismissed.")
         }

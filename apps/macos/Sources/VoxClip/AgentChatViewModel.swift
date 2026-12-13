@@ -252,7 +252,11 @@ import VoxClipMedia
     private var allowedTopUps: [String: Decimal] = [:]
     private var musicOffer: AgentTurn.Offer?
     private(set) var hasMusicKey: Bool?
-    @ObservationIgnored private(set) var session: AgentChatSession?
+    @ObservationIgnored private var session: AgentChatSession?
+    #if DEBUG
+    /// Test seam: the attached session, so a test can stand in for one of its callbacks (#114 NM3).
+    var sessionForTesting: AgentChatSession? { session }
+    #endif
     @ObservationIgnored private var sessionKey: String?
 
     init(editor: EditorModel) {

@@ -155,9 +155,11 @@ extension RewriteSession {
     /// shows, and VoiceOver hears the question. A close (`.close`, which the app also starts: a tab sync, a video that went
     /// missing) never replaces another question already up, such as a price to approve or a provider to allow: that one
     /// stays and comes forward instead, and the close waits on the creator. `waiting` runs once that question is answered
-    /// (a revert the file's change on disk started, which no one would start again): it asks again then.
+    /// (a revert the file's change on disk started, which no one would start again): it asks again then. `waitsFor` says
+    /// why the action has to wait right now, checked when the creator confirms and before anything is discarded: the
+    /// question then stays with that reason under it, and the draft and its takes stay too (#114 L2).
     func confirmDiscardPaidWork(_ reason: CloseReason, keep: (@MainActor () -> Void)? = nil, waiting: (@MainActor () -> Void)? = nil,
-                                perform: @escaping @MainActor () -> Void) {
+                                waitsFor: (@MainActor () -> String?)? = nil, perform: @escaping @MainActor () -> Void) {
         if reason == .close || reason == .revert, let shown = task.confirm, shown.confirm.id != "discardPaidWork" {
             bringQuestionForward(shown.confirm.id)
             if let waiting {
@@ -186,7 +188,12 @@ extension RewriteSession {
                 keep?()
             },
             confirm: PanelAction(id: "discardPaidWork", title: title) { [weak self] in
-                guard let self, isOpen, task.confirm?.confirm.id == "discardPaidWork" else { return }
+                guard let self, isOpen, let shown = task.confirm, shown.confirm.id == "discardPaidWork" else { return }
+                if let wait = waitsFor?() {
+                    task.ask(PanelConfirm(question: shown.question, cancel: shown.cancel, confirm: shown.confirm, owner: shown.owner, detail: wait))
+                    editor.announce(wait)
+                    return
+                }
                 task.dismissConfirm()
                 // The user let the paid work go: it is not offered back after a relaunch either.
                 forgetSavedProposal()

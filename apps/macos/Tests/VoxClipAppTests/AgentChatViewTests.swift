@@ -8,7 +8,8 @@ import Testing
 import VoxClipTestSupport
 @testable import VoxClip
 
-private struct ChatTestKeys: ProviderKeyStore {
+/// A key store with no keys, so chat tests never reach the keychain.
+struct ChatTestKeys: ProviderKeyStore {
     func hasKey(for provider: String) async -> Bool { false }
     func save(_ value: String, for provider: String) async throws { throw SecretError.disabled }
 }
@@ -1660,8 +1661,12 @@ private struct ChatTestKeys: ProviderKeyStore {
         }
         // A message with a position-only mark went out before the decision, and an earlier message wasn't sent.
         chat.pictureUnavailable(.clip(editor.renderedActiveClipID))
-        chat.session?.onUnsent?([.init(order: 99, request: .init(text: "Make it shorter."))])
-        let quoted = AgentChatSession.notSentNotice(["Make it shorter."])
+        #if DEBUG
+        chat.sessionForTesting?.onUnsent?([.init(order: 99, request: .init(text: "Make it shorter."))])
+        let quoted: String? = AgentChatSession.notSentNotice(["Make it shorter."])
+        #else
+        let quoted: String? = nil
+        #endif
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
         #expect(chat.quote == quoted)
         switch decision {
@@ -1740,9 +1745,14 @@ private struct ChatTestKeys: ProviderKeyStore {
         let second = try #require(cards.last?.id)
         #expect(first != second)
         func refused() {
-            #expect(editor.chatDecisionReason(first) == "Stop the running turn to change this proposal.")
+            let reason = "Stop the running turn to change this proposal."
+            #expect(editor.chatDecisionReason(first) == reason)
+            editor.announcements = []
             editor.removeClip(first)
             editor.dismiss(second)
+            editor.keep(second)
+            // A refused decision says why (#114 NM2).
+            #expect(editor.announcements == [reason, reason, reason])
             #expect(editor.project.edits.clips.contains { $0.id == first })
             #expect(editor.project.edits.clips.contains { $0.id == second })
         }

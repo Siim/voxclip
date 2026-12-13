@@ -662,7 +662,13 @@ import VoxClipCore
             case 40, 41: return editor.capabilities.edit && selectedClipID.map(editor.isSuggestion) == true
             case 42: return editor.capabilities.edit && !editor.suggestedClips.isEmpty
             case 49: return editor.finding
-            case 43, 44: return selectedClipID.map { !editor.isSuggestion($0) } == true && editor.capabilities.edit
+            case 43: return selectedClipID.map { !editor.isSuggestion($0) } == true && editor.capabilities.edit
+            case 44:
+                guard let id = selectedClipID else { item.toolTip = nil; return false }
+                // Remove on a clip the chat still proposes waits while a turn can publish, and says why (#114 NM2).
+                let reason = editor.chatDecisionReason(id)
+                item.toolTip = reason
+                return !editor.isSuggestion(id) && editor.capabilities.edit && reason == nil
             case 45:
                 guard let id = selectedClipID else { item.toolTip = nil; return false }
                 item.toolTip = editor.exportRecordingReason([.clip(id)])
