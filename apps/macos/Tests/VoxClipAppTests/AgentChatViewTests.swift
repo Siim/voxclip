@@ -1747,12 +1747,16 @@ struct ChatTestKeys: ProviderKeyStore {
         func refused() {
             let reason = "Stop the running turn to change this proposal."
             #expect(editor.chatDecisionReason(first) == reason)
+            #if DEBUG
             editor.announcements = []
+            #endif
             editor.removeClip(first)
             editor.dismiss(second)
             editor.keep(second)
+            #if DEBUG
             // A refused decision says why (#114 NM2).
             #expect(editor.announcements == [reason, reason, reason])
+            #endif
             #expect(editor.project.edits.clips.contains { $0.id == first })
             #expect(editor.project.edits.clips.contains { $0.id == second })
         }
