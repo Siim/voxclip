@@ -205,12 +205,13 @@ public enum BillingRecency {
     public private(set) var binding: AgentChatBinding?
     /// The binding of the latest busy period, nil until the first one: what the last check's status was about.
     public private(set) var lastBinding: AgentChatBinding?
-    /// What the latest check found a binding's billing to be (#112): its connector, key and CLI path, the label, and its
-    /// number on `BillingRecency`, so the app can tell whether it is newer than its own probe of that connector and CLI path.
-    /// Billing isn't part of the key.
+    /// What the latest check found a binding's billing to be (#112): its connector, key and CLI path, the sign-in it found
+    /// (nil when it couldn't tell) and its label, and its number on `BillingRecency`, so the app can weigh it against its own
+    /// probe of that connector and CLI path and a priced prepare's finding. Billing isn't part of the key.
     public struct CheckedBilling: Equatable, Sendable {
         public let connector: ConnectorID
         public let key: String
+        public let signIn: CLISignIn?
         public let label: String
         public let sequence: UInt64
         public let cliPath: String
@@ -2095,7 +2096,7 @@ public enum BillingRecency {
         let label = AgentChatBinding.billingLabel(connector.id, signIn: signIn)
         if binding?.connectorID == connector.id { binding?.billing = label }
         if let checked = binding ?? lastBinding, checked.connectorID == connector.id {
-            checkedBilling = .init(connector: connector.id, key: checked.key, label: label, sequence: BillingRecency.next(),
+            checkedBilling = .init(connector: connector.id, key: checked.key, signIn: signIn, label: label, sequence: BillingRecency.next(),
                                    cliPath: checked.cliPath)
         }
         guard let signIn else { return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in.")) }
