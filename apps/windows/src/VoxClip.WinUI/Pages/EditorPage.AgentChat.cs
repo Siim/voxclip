@@ -60,6 +60,8 @@ public sealed partial class EditorPage
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
         chat.CurrentBinding = () => ResolveChatBinding().Bound is { } bound ? (bound.Binding, bound.Provider.ShortName) : null;
         chat.ConnectorBinding = ChatConnectorBinding;
+        chat.CliPathOf = id => chatProviders.FirstOrDefault(entry => entry.Id == id) is { } entry
+            ? App.Services.Get("llm.cliPath." + entry.WireId, "") : "";
         chat.ReadLiveContext = () => new(ViewModel.Project.Edits.ActiveClipId, ViewModel.SourceTime, CapLeft: ViewModel.VideoSpendBudget.Remaining);
         // The chat's one session (#112): made here, never replaced, closed only when the page goes. The provider is read at
         // each idle → busy edge.
@@ -247,6 +249,8 @@ public sealed partial class EditorPage
                 probingChat = false;
                 if (status is ConnectorStatus.Ready) chat.ConnectorReady();
                 chat.Provider = PresentChatAgent(provider, connector);
+                // The probe completed: what it found is the newest word on this connector and CLI path (#112).
+                chat.ProbeCompleted();
                 chat.Agents = chatProviders.Where(SupportsChat).Select(entry => PresentChatAgent(entry, entry.Id == provider.Id ? connector : null)).ToArray();
                 chatView?.SetAgents(chat.Agents);
             }

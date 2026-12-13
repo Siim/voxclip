@@ -2183,9 +2183,123 @@ public sealed class AgentChatTests
         Assert.Equal("billing unknown", chat.ShownAgent?.Billing);
         Assert.Single(cli.Requests);
 
-        // Idle, the picker's own probe wins once it changes: a newer probe isn't hidden by the older check (#112).
-        choice.Billing = "billed to your key";
+        // Idle, the newer of the app's completed probe and the chat's check wins (#112): a key probe, then a plan probe,
+        // shows the plan, never the older check's "billing unknown".
+        void Probe(string billing, bool usesKey)
+        {
+            choice.Billing = billing;
+            chat.Provider = new AgentChatAgent(ConnectorId.ClaudeCode, "Claude Code", billing, UsesApiKey: usesKey);
+            chat.ProbeCompleted();
+        }
+        Probe("billed to your key", true);
         Assert.Equal("billed to your key", chat.ShownAgent?.Billing);
+        Probe("on your plan", false);
+        Assert.Equal("on your plan", chat.ShownAgent?.Billing);
+    }
+
+    [Fact]
+    public async Task ARowsAllowAfterSettingsMovedItsBindingGrantsNothingAndTheRowOffersTheNewOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cli = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            await release.Task.WaitAsync(token);
+            return Completion(model);
+        });
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            PrepareSkill = (_, _) => throw new InvalidOperationException("Nothing is drafted here."),
+            OpenSkill = _ => { },
+        };
+        new Choice(cli, "Claude Code").Wire(chat, () => project);
+        chat.Agents = [new(ConnectorId.OpenAI, "OpenAI key", "billed to your key")];
+        var baseUrl = "https://api.openai.com/v1";
+        chat.ConnectorBinding = (id, model) => new(id, model, BaseUrl: baseUrl);
+        var thread = project.AgentThread ?? new AgentThread($"agent-{project.Id}", AgentMode.Propose, []);
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
+        var finished = new AgentTurn("turn-openai", AgentTurnKind.Agent, at, new("Tighten on OpenAI", []), "openai", "gpt-x", "Done.", [],
+            AgentTurnState.Pending, [], [], []) { CompletedAt = at };
+        var running = finished with { Id = "turn-openai-running", State = AgentTurnState.Running, CompletedAt = null };
+        project = project with { AgentThread = thread with { Turns = [.. thread.Turns, finished, running] } };
+        chat.UpdateProject();
+        AgentSkillDraftRow Row(string id) => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == id).SkillDraft);
+
+        var sending = chat.SendAsync("Tighten the open clip", ct);
+        try
+        {
+            await WaitUntilAsync(() => cli.Requests.Count == 1, ct);
+            // A running turn can't be drafted yet, so its row offers no Allow (#112).
+            Assert.Null(Row("turn-openai-running").Allow);
+            var shown = Assert.IsType<AgentChatViewModel.PricedOffer>(Row("turn-openai").Offer);
+
+            // Settings point OpenAI elsewhere while the chat works, before the click (#112): the click grants nothing, and
+            // the row now offers the binding it would really send to.
+            baseUrl = "https://proxy.example/v1";
+            Assert.False(chat.AllowPriced(shown));
+            Assert.False(chat.KeyApproved(shown.Binding));
+            var now = Assert.IsType<AgentChatViewModel.PricedOffer>(Row("turn-openai").Offer);
+            Assert.NotEqual(shown.Binding.Key, now.Binding.Key);
+            Assert.False(chat.KeyApproved(now.Binding));
+            Assert.True(chat.AllowPriced(now));
+            Assert.True(chat.KeyApproved(now.Binding));
+            Assert.Null(Row("turn-openai").Offer);
+        }
+        finally { release.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        // With the skill library gone, the draft can't follow: no Allow either.
+        baseUrl = "https://elsewhere.example/v1";
+        chat.Refresh();
+        Assert.NotNull(Row("turn-openai").Offer);
+        chat.PrepareSkill = null;
+        chat.Refresh();
+        Assert.Null(Row("turn-openai").Offer);
+    }
+
+    [Fact]
+    public async Task APricedPrepareAfterAStalePlanProbeOffersAllowOnTheRow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
+        var cli = new ScriptedConnector([done]) { AuthMethod = "plan" };
+        AgentChatViewModel? chatRef = null;
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
+        {
+            // As the page does: the quote is prepared only for a ready binding.
+            PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
+                chatRef!.ReadyBinding(turn.Connector, turn.Model)),
+            OpenSkill = _ => { },
+        };
+        chatRef = chat;
+        var choice = new Choice(cli, "Claude Code", "on your plan");
+        choice.Wire(chat, () => project);
+        await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        // The app's probe: the plan.
+        chat.Provider = new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false);
+        chat.ProbeCompleted();
+        var turn = project.AgentThread!.Turns[^1];
+        AgentSkillDraftRow Row() => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == turn.Id).SkillDraft);
+        Assert.Null(Row().Offer);
+
+        // The CLI now bills to a key, which the probe hasn't seen; the draft's own check finds it (#112): nothing is priced or
+        // sent, and the row offers Allow for that exact binding.
+        cli.AuthMethod = "api_key";
+        await chat.PrepareSkillAsync(turn, ct);
+        Assert.Null(Row().Price);
+        var offer = Assert.IsType<AgentChatViewModel.PricedOffer>(Row().Offer);
+        Assert.Equal(AgentSkillDraft.KeyApprovalReason, Row().Reason);
+        Assert.True(chat.AllowPriced(offer));
+        Assert.Null(Row().Offer);
+        Assert.Single(cli.Requests);
+
+        // A newer probe of the same CLI path replaces what the prepare found.
+        chat.Provider = new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false);
+        chat.ProbeCompleted();
+        Assert.Null(Row().Reason);
     }
 
     [Fact]
@@ -2404,7 +2518,7 @@ public sealed class AgentChatTests
         Assert.Null(Row().Price);
         Assert.Equal(["model-y"], models);
 
-        await chat.AllowPricedAsync(onX.Connector, onX.Model, ct);
+        Assert.True(chat.AllowPriced(Assert.IsType<AgentChatViewModel.PricedOffer>(Row().Offer)));
         Assert.Null(Row().Allow);
         Assert.Null(Row().Reason);
         await chat.PrepareSkillAsync(onX, ct);

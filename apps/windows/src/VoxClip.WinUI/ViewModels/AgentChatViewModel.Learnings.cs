@@ -67,7 +67,10 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
     AgentChatBinding? ILearningsChat.RequestBinding(string connector, string model) => RequestBinding(connector, model);
     PricedBinding ILearningsChat.Priced(string connector, string model) => PricedBindingFor(connector, model);
     string ILearningsChat.PricedLabel(string connector, string model) => PricedLabel(connector, model);
-    Task ILearningsChat.AllowPricedAsync(string connector, string model, CancellationToken ct) => AllowPricedAsync(connector, model, ct);
+    AgentChatViewModel.PricedOffer? ILearningsChat.Offer(string connector, string model) => PricedOfferFor(connector, model);
+    bool ILearningsChat.AllowPriced(AgentChatViewModel.PricedOffer offer) => AllowPriced(offer);
+    void ILearningsChat.NoteNeedsApproval(AgentChatBinding? binding) => NoteNeedsApproval(binding);
+    string? ILearningsChat.AllowRefusalReason(string connector, string model) => AllowRefusalReason(connector, model);
     Task<JsonObject> ILearningsChat.SendEditAsync(AgentSkillDraft.Prepared prepared, AgentSkillDraft.Dispatch dispatch, CancellationToken ct) =>
         prepared.SendEditAsync(true, session, ct, dispatch);
     MakeItBudget? ILearningsChat.Cap => cap();

@@ -4,7 +4,8 @@ using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.App.ViewModels;
 
-internal sealed record AgentSkillDraftRow(string? Reason, decimal? Price, string? PriceReason, bool Busy, string? Error, string? Allow = null);
+internal sealed record AgentSkillDraftRow(string? Reason, decimal? Price, string? PriceReason, bool Busy, string? Error, string? Allow = null,
+    AgentChatViewModel.PricedOffer? Offer = null, string? AllowReason = null);
 
 /// <summary>What a priced action can do with the binding it really sends to (#112): exactly one of these.</summary>
 internal abstract record PricedBinding
@@ -23,7 +24,6 @@ internal sealed partial class AgentChatViewModel
     private string? skillDraftError;
     private bool skillDraftBusy;
     private AgentSkillDraft.Prepared? skillDraftQuote;
-    private readonly Dictionary<ConnectorId, bool?> cliUsesApiKey = [];
 
     internal Func<AgentTurn, CancellationToken, Task<AgentSkillDraft.Prepared>>? PrepareSkill { get; set; }
     internal Action<string>? OpenSkill { get; set; }
@@ -40,11 +40,15 @@ internal sealed partial class AgentChatViewModel
     {
         if (turn.Kind != AgentTurnKind.Agent) return null;
         var reason = SkillReasonFor(turn);
-        // The draft's own binding asks first, on its row (#112); Save as skill then shows the price.
-        var allow = PricedBindingFor(turn.Connector, turn.Model) is PricedBinding.NeedsApproval ? PricedLabel(turn.Connector, turn.Model) : null;
+        // The draft's own binding asks first, on its row (#112); Save as skill then shows the price. Allow shows only where
+        // the draft could follow: a finished turn on a known connector, with the skill library there.
+        var offer = AgentSkillDraft.CanDraft(turn) && Enum.TryParse<ConnectorId>(turn.Connector.Replace("-", ""), true, out _) &&
+            PrepareSkill is not null && OpenSkill is not null ? PricedOfferFor(turn.Connector, turn.Model) : null;
+        var allow = offer is null ? null : PricedLabel(turn.Connector, turn.Model);
+        var refused = AllowRefusalReason(turn.Connector, turn.Model);
         return turn.Id == skillDraftTurn
-            ? new(reason, skillDraftQuote?.MaximumUsd, SkillPriceReason, skillDraftBusy, skillDraftError, allow)
-            : new(reason, null, null, false, null, allow);
+            ? new(reason, skillDraftQuote?.MaximumUsd, SkillPriceReason, skillDraftBusy, skillDraftError, allow, offer, refused)
+            : new(reason, null, null, false, null, allow, offer, refused);
     }
 
     private string? SkillReasonFor(AgentTurn turn)
@@ -71,7 +75,12 @@ internal sealed partial class AgentChatViewModel
             cancellationToken.ThrowIfCancellationRequested();
             if (prepared.MaximumUsd is not null)
             {
-                if (!KeyApproved(prepared.Binding)) throw new SkillEditorStore.EditException(AgentSkillDraft.KeyApprovalReason);
+                if (!KeyApproved(prepared.Binding))
+                {
+                    // The real check found a key: the row offers Allow for that binding from now on (#112).
+                    NoteNeedsApproval(prepared.Binding);
+                    throw new SkillEditorStore.EditException(AgentSkillDraft.KeyApprovalReason);
+                }
                 skillDraftQuote = prepared;
             }
             else await OpenDraftAsync(prepared, false, cancellationToken);

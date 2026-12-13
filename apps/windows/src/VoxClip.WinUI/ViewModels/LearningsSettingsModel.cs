@@ -48,8 +48,14 @@ internal interface ILearningsChat
             : new PricedBinding.Unavailable($"{connector} · {model} isn’t available now.");
     /// <summary>The name the learning line's Allow uses: the binding's connector and model.</summary>
     string PricedLabel(string connector, string model) => $"{connector} · {model}";
-    /// <summary>The learning line's own Allow: this thread allows that exact binding (#112).</summary>
-    Task AllowPricedAsync(string connector, string model, CancellationToken ct) => Task.CompletedTask;
+    /// <summary>The Allow a priced learning's line shows now, or null (#112).</summary>
+    AgentChatViewModel.PricedOffer? Offer(string connector, string model) => null;
+    /// <summary>The learning line's own Allow: this thread allows exactly the binding the line showed (#112).</summary>
+    bool AllowPriced(AgentChatViewModel.PricedOffer offer) => false;
+    /// <summary>A priced prepare found this binding billed to a key the thread hasn't allowed (#112).</summary>
+    void NoteNeedsApproval(AgentChatBinding? binding) { }
+    /// <summary>Why this line's Allow ended the banner's hold instead of releasing it, or null (#112).</summary>
+    string? AllowRefusalReason(string connector, string model) => null;
     /// <summary>A priced learning's edit: the Core sends it only when this thread approved its own binding (#112).</summary>
     Task<JsonObject> SendEditAsync(AgentSkillDraft.Prepared prepared, AgentSkillDraft.Dispatch dispatch, CancellationToken ct);
     MakeItBudget? Cap { get; }
@@ -285,16 +291,31 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         };
     }
 
-    /// <summary>The binding a priced rule still needs this thread to allow, named, or null (#112): its line then shows Allow.</summary>
-    internal string? NeededApproval(Learning learning) =>
-        learning.State != LearningState.Approved && Quote is null && Busy is null && OpenChat(learning.ProjectId) is { } chat &&
-        chat.Priced(learning.Connector, learning.Model) is PricedBinding.NeedsApproval ? chat.PricedLabel(learning.Connector, learning.Model) : null;
+    // The Allow each line last showed, so a click grants exactly what the creator saw (#112).
+    private readonly Dictionary<string, AgentChatViewModel.PricedOffer> shownOffers = new(StringComparer.Ordinal);
 
-    /// <summary>The learning line's own Allow (#112): its project's chat allows that exact binding; Approve then prices it.</summary>
-    internal async Task AllowAsync(string id, CancellationToken ct = default)
+    /// <summary>The binding a priced rule still needs this thread to allow, named, or null (#112): its line then shows Allow.
+    /// Only where Approve could follow: never on an approved, declined or still-checking rule.</summary>
+    internal string? NeededApproval(Learning learning)
     {
-        if (Learnings.FirstOrDefault(item => item.Id == id) is not { } learning || OpenChat(learning.ProjectId) is not { } chat) return;
-        await chat.AllowPricedAsync(learning.Connector, learning.Model, ct);
+        shownOffers.Remove(learning.Id);
+        if (learning.State is LearningState.Approved or LearningState.Declined || CheckingReason(learning) is not null || Quote is not null ||
+            Busy is not null || OpenChat(learning.ProjectId) is not { } chat || chat.Offer(learning.Connector, learning.Model) is not { } offer)
+            return null;
+        shownOffers[learning.Id] = offer;
+        return chat.PricedLabel(learning.Connector, learning.Model);
+    }
+
+    /// <summary>The learning line's own Allow (#112): its project's chat allows exactly the binding the line showed; Approve
+    /// then prices it. When anything changed since, nothing is granted and the line shows what it needs now.</summary>
+    internal Task AllowAsync(string id, CancellationToken ct = default)
+    {
+        if (Learnings.FirstOrDefault(item => item.Id == id) is { } learning && OpenChat(learning.ProjectId) is { } chat &&
+            shownOffers.TryGetValue(id, out var offer) && chat.AllowPriced(offer) &&
+            chat.AllowRefusalReason(learning.Connector, learning.Model) is { } refused)
+            rowErrors[id] = refused;
+        Changed?.Invoke();
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -381,6 +402,8 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
                 // A priced quote is kept only for a binding this thread allowed; otherwise the line says what to do.
                 if (prepared.Binding is null || chat?.KeyApproved(prepared.Binding) != true)
                 {
+                    // The real check found a key: the line offers Allow for that binding from now on (#112).
+                    chat?.NoteNeedsApproval(prepared.Binding);
                     rowErrors[learning.Id] = chat is null ? OpenProjectReason : AgentSkillDraft.KeyApprovalReason;
                     return;
                 }

@@ -719,6 +719,13 @@ public sealed class LearningsSettingsTests
             Assert.Null(fixture.Model.Quote);
             Assert.Empty(models);
 
+            // Declined, the rule can't be approved from here, so its line offers no Allow; Undo brings it back (#112).
+            fixture.Model.Decline(fixture.Learning.Id);
+            Assert.Equal(LearningState.Declined, Current().State);
+            Assert.Null(Row().Allow);
+            fixture.Model.UndoDecline(fixture.Learning.Id);
+            Assert.Equal("Claude Code · fixture", Row().Allow);
+
             await fixture.Model.AllowAsync(fixture.Learning.Id, Cancellation);
             Assert.Null(Row().Allow);
             Assert.Null(fixture.Model.ApproveReason(Current()));
