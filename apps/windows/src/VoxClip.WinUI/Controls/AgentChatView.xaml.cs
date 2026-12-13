@@ -260,6 +260,31 @@ public sealed partial class AgentChatView : UserControl
         return false;
     }
 
+    // After a quote row leaves (#112): the next row's Edit takes focus, its Dismiss while Edit waits for the composer, or the
+    // composer when no row is left.
+    private void FocusQuoteRow(string? key)
+    {
+        if (key is null)
+        {
+            FocusComposer();
+            return;
+        }
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if ((FindAction(ThreadRows, $"Chat.Quote.{key}.edit") ?? FindAction(ThreadRows, $"Chat.Quote.{key}.dismiss")) is { } button)
+                button.Focus(FocusState.Programmatic);
+            else FocusComposer();
+        });
+
+        static Button? FindAction(DependencyObject element, string actionId)
+        {
+            if (element is Button { IsEnabled: true } button && AutomationProperties.GetAutomationId(button) == actionId) return button;
+            for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+                if (FindAction(VisualTreeHelper.GetChild(element, index), actionId) is { } child) return child;
+            return null;
+        }
+    }
+
     private void RestoreActionFocus(int index, AgentChatTurnRow row, string actionId, FocusState state)
     {
         if (ThreadRows.XamlRoot is not { } root) return;
@@ -291,9 +316,9 @@ public sealed partial class AgentChatView : UserControl
         panel.Children.Add(text);
         panel.Children.Add(DetailLine(entry.Reason));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        buttons.Children.Add(ActionButton("Edit", row.EditReason, () => model.EditQuoted(entry.Key),
+        buttons.Children.Add(ActionButton("Edit", row.EditReason, () => { if (model.EditQuoted(entry.Key)) FocusComposer(); },
             $"Edit: {entry.Request.Text}", $"Chat.Quote.{entry.Key}.edit"));
-        buttons.Children.Add(ActionButton("Dismiss", null, () => model.DismissQuoted(entry.Key),
+        buttons.Children.Add(ActionButton("Dismiss", null, () => { if (model.DismissQuoted(entry.Key)) FocusQuoteRow(model.QuoteFocusKey); },
             $"Dismiss: {entry.Request.Text}", $"Chat.Quote.{entry.Key}.dismiss"));
         panel.Children.Add(buttons);
         if (row.EditReason is { } reason) panel.Children.Add(Line(reason, small: true));

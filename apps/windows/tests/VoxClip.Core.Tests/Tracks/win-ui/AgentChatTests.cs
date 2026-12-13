@@ -1586,6 +1586,9 @@ public sealed class AgentChatTests
             var runOn = Assert.IsType<AgentQueueRunOn>(chat.QueueRunOn);
             Assert.True(chat.StepRunning);
 
+            // Nothing says the caught request stopped once Run on has started it again (TW4).
+            var spoken = new List<string>();
+            chat.Announced += (_, line) => { lock (spoken) spoken.Add(line.Text); };
             await chat.RunQueueStepAsync(runOn.Binding, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             checking.SetResult();
             await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
@@ -1595,6 +1598,7 @@ public sealed class AgentChatTests
             Assert.Equal(2, connector.Requests.Count);
             Assert.Empty(chat.QuoteRows);
             Assert.False(chat.StepRunning);
+            lock (spoken) Assert.DoesNotContain(spoken, line => line.EndsWith(" stopped.", StringComparison.Ordinal));
         }
         finally { checking.TrySetResult(); }
     }
@@ -1990,6 +1994,8 @@ public sealed class AgentChatTests
                     Assert.True(chat.EditQuoted(first.Key));
                     Assert.Equal(("Keep the music low", clip1), (chat.Draft, chat.Aim));
                     Assert.Equal([captions], chat.Attachments);
+                    // The move is said; focus follows it into the composer (TW3).
+                    Assert.Equal(AgentChatViewModel.EditedAnnouncement("Keep the music low"), spoken[^1]);
                     // The composer holds a draft now: the other entry's Edit is disabled, with its reason.
                     Assert.Equal(AgentChatViewModel.EditBlockedReason, Assert.Single(chat.QuoteRows).EditReason);
                     var resend = Assert.IsType<AgentRequest>(chat.TakeDraft());
@@ -2025,6 +2031,12 @@ public sealed class AgentChatTests
                     Assert.True(chat.DismissQuoted(first.Key));
                     Assert.Equal(["And trim the pause"], QuoteTexts(chat));
                     Assert.Equal("", chat.Draft);
+                    // The dismissal is said, and focus goes to the next entry's Edit; after the last one, to the composer (TW3).
+                    Assert.Equal(AgentChatViewModel.DismissedAnnouncement("Keep the music low"), spoken[^1]);
+                    Assert.Equal(chat.QuoteRows[0].Entry.Key, chat.QuoteFocusKey);
+                    Assert.True(chat.DismissQuoted(chat.QuoteRows[0].Entry.Key));
+                    Assert.Null(chat.QuoteFocusKey);
+                    Assert.Equal(AgentChatViewModel.DismissedAnnouncement("And trim the pause"), spoken[^1]);
                     break;
                 case QuoteExit.KeepUnrelated:
                     // Keep or Discard elsewhere sets only the transient line: the quote stays.
@@ -2601,6 +2613,60 @@ public sealed class AgentChatTests
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
         Assert.Equal(3, connector.Requests.Count);
         Assert.Contains("Polish Clip 1", CurrentPromptMessage(connector.Requests[^1].Instruction), StringComparison.Ordinal);
+    }
+
+    /// <summary>M8 (#112): Try Again is a new send, so it takes a fresh place in the quote. Refused by its check, it is quoted
+    /// after a steer quoted since the original attempt, never before it.</summary>
+    [Fact]
+    public async Task ATryAgainRefusedByItsCheckIsQuotedAfterWhatCameSince()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var failA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var down = false;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, _, _) => { await failA.Task; throw new InvalidOperationException("The agent failed."); },
+            async (_, model, _) =>
+            {
+                await releaseB.Task;
+                return new RawCompletion(null, JsonNode.Parse("""{"say":"Working","calls":[],"done":false}"""), model, new StopKind.Complete(), null, null);
+            },
+        })
+        {
+            StatusProbe = (_, _) => Task.FromResult<ConnectorStatus>(Volatile.Read(ref down)
+                ? new ConnectorStatus.Unavailable("Down for a moment.") : new ConnectorStatus.Ready()),
+        };
+        var project = FiveQuestions();
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            var first = chat.SendAsync("Polish Clip 1", ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 1, ct);
+            chat.SetAim(AgentAim.Clip("fq-clip-2"));
+            await chat.SendAsync("Polish Clip 2", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => connector.Requests.Count == 2, ct);
+            // A steer to Clip 2, then Stop on Clip 2's row: the steer was never delivered, so it is quoted.
+            await chat.SendAsync(new AgentRequest("Keep it short", [], AgentAim.Clip("fq-clip-2")), steer: true, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var clip2 = project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Polish Clip 2");
+            chat.Stop(clip2.Id);
+            releaseB.SetResult();
+            await WaitUntilAsync(() => QuoteTexts(chat).Contains("Keep it short"), ct);
+
+            // Clip 1 fails last. Try Again while the agent is down: its check refuses it, and it is quoted after the steer.
+            failA.SetResult();
+            await first.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.True(chat.Notice?.Action == "Try Again", $"{chat.Session!.Status} · {chat.Notice?.Text}");
+            Volatile.Write(ref down, true);
+            await chat.RetryAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(["Keep it short", "Polish Clip 1"], QuoteTexts(chat));
+            Assert.Equal(2, connector.Requests.Count);
+        }
+        finally { failA.TrySetResult(); releaseB.TrySetResult(); }
     }
 
     [Fact]

@@ -464,19 +464,33 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var entry = quote[index];
         quote.RemoveAt(index);
         announcedQuote.Remove(entry.Key);
-        PutInComposer(EditedRequest(entry));
+        var moved = EditedRequest(entry);
+        PutInComposer(moved);
         Refresh();
+        // Focus goes to the composer with it, and the move is said (#112).
+        Announced?.Invoke(this, new(EditedAnnouncement(moved.Text), "chat.message"));
         return true;
     }
 
-    /// <summary>Removes one entry from the quote; the others and the composer stay as they are (#112).</summary>
+    /// <summary>Removes one entry from the quote; the others and the composer stay as they are (#112). Focus goes to the next
+    /// entry's Edit (<see cref="QuoteFocusKey"/>), or to the composer after the last one, and the dismissal is said.</summary>
     internal bool DismissQuoted(string key)
     {
-        if (quote.RemoveAll(item => item.Key == key) == 0) return false;
+        if (quote.FindIndex(item => item.Key == key) is var index && index < 0) return false;
+        var entry = quote[index];
+        quote.RemoveAt(index);
         announcedQuote.Remove(key);
+        QuoteFocusKey = index < quote.Count ? quote[index].Key : null;
         Refresh();
+        Announced?.Invoke(this, new(DismissedAnnouncement(entry.Request.Text), "chat.message"));
         return true;
     }
+
+    /// <summary>The quote entry whose Edit takes focus after the last Dismiss, or null for the composer (#112).</summary>
+    internal string? QuoteFocusKey { get; private set; }
+
+    internal static string EditedAnnouncement(string text) => $"Moved to the composer: “{text}”.";
+    internal static string DismissedAnnouncement(string text) => $"Dismissed: “{text}”.";
 
     internal void Refresh()
     {
@@ -992,8 +1006,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal Task WaitUntilIdleAsync(CancellationToken ct = default) => session?.WaitUntilIdleAsync(ct) ?? Task.CompletedTask;
 
-    // Try Again resends the request whose run failed (#112), not the last one seen running.
-    internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && active.FailedRequest is { } request
+    // Try Again resends the request whose run failed (#112), not the last one seen running. It is a new send, so it drops the
+    // failed attempt's acceptance and takes a fresh place in the quote.
+    internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && active.FailedRequest is { } failed &&
+        failed with { Acceptance = null } is var request
         ? DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct))) : Task.CompletedTask;
     internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
         ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
