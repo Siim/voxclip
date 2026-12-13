@@ -168,13 +168,14 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>The binding of the latest busy period, null until the first one: what the last check's status was about
     /// (#112).</summary>
     private AgentChatBinding? lastBinding;
-    private CheckedBilling? checkedBilling;
+    // The newest check of each connector and CLI path (#112): a check of one agent never replaces or hides another's.
+    private readonly Dictionary<string, CheckedBilling> checkedBillings = new(StringComparer.Ordinal);
 
     /// <summary>The binding pinned for the current busy period; null while idle (#112). While busy the app shows it.</summary>
     public AgentChatBinding? Binding { get { lock (gate) return binding; } }
 
     /// <summary>The binding of the latest busy period, null until the first one: what the last check's status was about
-    /// (#112). Its billing is <see cref="LastCheckedBilling"/>'s.</summary>
+    /// (#112). Its billing is what <see cref="CheckedBillingFor"/> found for its connector and CLI path.</summary>
     public AgentChatBinding? LastBinding { get { lock (gate) return lastBinding; } }
 
     /// <summary>What the latest check found a binding's billing to be (#112): its connector, key and CLI path, the label, its
@@ -205,8 +206,16 @@ public sealed partial class AgentChatSession : IDisposable
         lock (gate) return neededApprovals.TryGetValue(key, out var at) ? at : null;
     }
 
-    /// <summary>The latest <see cref="CheckedBilling"/>, or null before any check classified a sign-in.</summary>
-    public CheckedBilling? LastCheckedBilling { get { lock (gate) return checkedBilling; } }
+    /// <summary>The recency number of the newest check of any agent, 0 before one (#112): the app reads it to tell that a
+    /// sign-in answer changed.</summary>
+    public long LatestCheckSequence { get { lock (gate) return checkedBillings.Count == 0 ? 0 : checkedBillings.Values.Max(check => check.Sequence); } }
+
+    /// <summary>What the newest check of <paramref name="connector"/> at <paramref name="cliPath"/> found, or null before one
+    /// classified it (#112).</summary>
+    public CheckedBilling? CheckedBillingFor(ConnectorId connector, string cliPath)
+    {
+        lock (gate) return checkedBillings.GetValueOrDefault($"{connector}:{cliPath}");
+    }
 
     private AgentRequest? failedRequest;
     /// <summary>The request whose run produced the failure the status shows, for Try Again (#112); null without one.</summary>
@@ -1840,7 +1849,8 @@ public sealed partial class AgentChatSession : IDisposable
             if (refusedAtStart)
             {
                 if (refusedTurnId is not null) RemovePersistedQueuedTurn(refusedTurnId);
-                SetPreflightStatus(new SessionStatus.Stopped());
+                // Relaunched by a Run on since the Stop (SM6): it starts again, so no Stopped is said over it.
+                if (!fallbackNext.Any(item => item.Id == entry.Id)) SetPreflightStatus(new SessionStatus.Stopped());
             }
             if (heldAtStart || stopHeldSaved) OnChange?.Invoke();
             if (staleResume || fullAtStart || heldAtStart) RefreshStatusAndNotify();
@@ -2570,7 +2580,8 @@ public sealed partial class AgentChatSession : IDisposable
             var label = AgentChatBinding.BillingLabel(connector.Id, usesKey);
             if (binding is { } pinned && pinned.ConnectorId == connector.Id) binding = pinned with { Billing = label };
             if ((binding ?? lastBinding) is { } checkedBinding && checkedBinding.ConnectorId == connector.Id)
-                checkedBilling = new(connector.Id, checkedBinding.Key, label, NextBillingRecency(), checkedBinding.CliPath, usesKey);
+                checkedBillings[$"{connector.Id}:{checkedBinding.CliPath}"] =
+                    new(connector.Id, checkedBinding.Key, label, NextBillingRecency(), checkedBinding.CliPath, usesKey);
             if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
             return usesKey == true && !KeyApprovedLocked
                 ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadIdLocked, lastBinding?.Key ?? ""))
