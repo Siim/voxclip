@@ -3227,6 +3227,38 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await a.requests.count == 1)
     }
 
+    /// M1's Mac twin (#112): Run on while the composer's Stop is still unwinding a request it caught in its check. The first
+    /// click reaches the chat: the caught request starts again once, the one queued behind it runs once.
+    @Test(.timeLimit(.minutes(1))) func runOnWhileAStoppedCheckUnwindsReachesTheChatOnTheFirstClick() async throws {
+        actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
+        let checking = ParallelGate()
+        let checks = Checks()
+        let done = reply([])
+        let connector = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            if await checks.next() == 1 { await checking.wait() }
+            return .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close(); checking.open() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        let sending = Task { await chat.send("Tighten Clip 1") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await checks.count >= 1 })
+        await chat.send("Then trim Clip 1")
+        chat.stop()
+        let runOn = try #require(chat.queueRunOn)
+        chat.resumeQueued(binding: runOn.binding)
+        checking.open()
+        await sending.value
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 2 })
+        await chat.waitUntilIdle()
+        #expect(chat.queueRunOn == nil && chat.quote.isEmpty)
+        #expect(await connector.requests.count == 2)
+    }
+
     @Test func aNewerCheckThatFindsTheKeyKeepsTheRowsAllow() async throws {
         let done = reply([])
         let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done])
