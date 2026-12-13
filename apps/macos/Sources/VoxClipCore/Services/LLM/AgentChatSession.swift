@@ -391,6 +391,9 @@ public enum BillingRecency {
         /// A fresh request's own text until its first connector send (#112). A run stopped before that send ends stopped,
         /// and this comes back in the quote, so its input is never lost.
         var unsentRequest: AgentTurn.Request?
+        /// The saved queued row the request was admitted from, if any (#112): its refusal names it, so a reload that brings
+        /// that row back replaces the quoted copy.
+        var unsentSourceTurnID: String?
 
         init(run: Run, startedAt: Date) {
             self.run = run
@@ -1614,6 +1617,7 @@ public enum BillingRecency {
             live = LiveRun(run: run, startedAt: now())
             live.task = runningTask
             live.unsentRequest = pending.request
+            live.unsentSourceTurnID = pending.turnID
         } else {
             let nextEntries: [AgentChatScheduler.Entry]
             if approvalNeeded == nil && !awaitingResume {
@@ -1722,8 +1726,11 @@ public enum BillingRecency {
                     // A stop hands back every steer and answer it caught before they went out, in the quote (#112), even
                     // when it landed after the turn finished: nothing goes to the agent after Stop. A fresh request stopped
                     // before it ever reached the connector comes back too: its row ends stopped and empty.
-                    if let unsent = live.unsentRequest { refuse(unsent, reason: Self.stoppedBeforeSentReason) }
+                    if let unsent = live.unsentRequest {
+                        refuse(unsent, reason: Self.stoppedBeforeSentReason, sourceTurnID: live.unsentSourceTurnID)
+                    }
                     live.unsentRequest = nil
+                    live.unsentSourceTurnID = nil
                     for req in undelivered { refuseSteer(req, from: live, reason: Self.stoppedBeforeSentReason) }
                 } else {
                     var place = 0

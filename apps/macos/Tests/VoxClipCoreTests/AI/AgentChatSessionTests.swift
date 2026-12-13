@@ -211,6 +211,44 @@ import VoxClipTestSupport
         #expect(await connector.requests.count == 1)
     }
 
+    /// N2 (#112): a saved queued row run on, then stopped after admission while its mark is recaptured, before anything
+    /// went out. Its refusal names the saved row, so a revert to the version with that row holds it once and nothing else.
+    @Test(.timeLimit(.minutes(1))) func aSavedRowStoppedWhileItsMarkIsCapturedNamesItsRowForARevert() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let connector = ScriptedConnector(replies: [reply("Done.")])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        var project = session.project
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: replay.request,
+                      connector: "claude-code", model: "fixture", state: .queued),
+        ])
+        session.reloadProject(project)
+        let saved = session.project
+        try #require(session.queuedRequests.map(\.request.text) == [replay.request.text])
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let capturing = Mutex(false)
+        session.markedFrame = { _ in
+            capturing.withLock { $0 = true }
+            for await _ in released { break }
+            return image
+        }
+
+        #expect(session.resumeQueued() == nil)
+        try #require(await TestDeadline.until { capturing.withLock { $0 } })
+        session.stop()
+        release.yield()
+        release.finish()
+        await session.waitUntilIdle()
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.sourceTurnID) == ["t1"])
+        session.reloadProject(saved)
+        #expect(session.queuedRequests.map(\.request.text) == [replay.request.text])
+        #expect(await connector.requests.isEmpty)
+    }
+
     @Test func markedFrameReachesOnlyImageCapableSelectedConnector() async throws {
         struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
