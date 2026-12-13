@@ -277,12 +277,14 @@ struct ChatTestKeys: ProviderKeyStore {
         let other = try #require(editor.project.edits.clips.first { $0.id != editor.renderedActiveClipID })
         let sending = Task { await chat.send("Tidy this clip.") }
         for await _ in entered { break }
-        // As after Ask again on a turn whose mark is on another clip: the message waits behind the running turn.
+        // As after Ask again on a turn whose mark is on another clip. r16 (#112): another clip runs in parallel, so the
+        // message starts while the composer moves on.
         chat.aim = try #require(AgentAim.mark(other.id, seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
         await chat.send("Blur this.")
         chat.aim = try #require(editor.chatWordAim(["w12"]))
         release.yield(())
         await sending.value
+        await chat.waitUntilIdle()
         let requests = await connector.requests
         #expect(requests.count == 2)
         #expect(requests.last?.images.isEmpty == true)
@@ -1662,13 +1664,14 @@ struct ChatTestKeys: ProviderKeyStore {
         // A message with a position-only mark went out before the decision, and an earlier message wasn't sent.
         chat.pictureUnavailable(.clip(editor.renderedActiveClipID))
         #if DEBUG
-        chat.sessionForTesting?.onUnsent?([.init(order: 99, request: .init(text: "Make it shorter."))])
+        chat.quoteForTesting([.init(request: .init(text: "Make it shorter."), reason: AgentChatSession.stoppedBeforeSentReason,
+                                    key: "unsent-99", sequence: 99)])
         let quoted: String? = AgentChatSession.notSentNotice(["Make it shorter."])
         #else
         let quoted: String? = nil
         #endif
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
-        #expect(chat.quote == quoted)
+        #expect(chat.quoteNotice == quoted)
         switch decision {
         case .clipKeep: chat.keepClip(try #require(chat.clipCards(for: turn).first))
         case .sidebarKeep: editor.keep(card.id)
@@ -1685,7 +1688,7 @@ struct ChatTestKeys: ProviderKeyStore {
             chat.undoClip(try #require(chat.clipCards(for: turn).first))
             #expect(!editor.project.edits.clips.contains { $0.id == card.id })
             #expect(chat.notice == nil)
-            #expect(chat.quote == quoted)
+            #expect(chat.quoteNotice == quoted)
             // One undo step: undoing it brings the kept clip back.
             undo.undo()
             #expect(editor.project.edits.clips.contains { $0.id == card.id })
@@ -1705,7 +1708,7 @@ struct ChatTestKeys: ProviderKeyStore {
         default: #expect(chat.pendingCount == 0)
         }
         #expect(chat.notice == nil)
-        #expect(chat.quote == quoted)
+        #expect(chat.quoteNotice == quoted)
     }
 
     /// #114 K5: Remove and Dismiss on a clip the chat still proposes are the chat's decisions, so they wait while a turn can
@@ -2965,13 +2968,15 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.queueRunOn == nil)
     }
 
-    @Test func aSettingsChangeWhileAQuestionIsOpenLeavesItsAnswerWithTheAgentThatAsked() async throws {
+    /// r16: a question ends its turn (#114), so it keeps no agent. A Settings change while it is open applies at once, and
+    /// the answer goes to the new agent carrying the question.
+    @Test func aSettingsChangeWhileAQuestionIsOpenSendsItsAnswerToTheNewAgent() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
-            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
         ])
-        let old = ScriptedConnector(replies: [asking, reply([])])
-        let new = ScriptedConnector(id: .codex, replies: [reply([])])
+        let old = ScriptedConnector(replies: [asking])
+        let new = ScriptedConnector(id: .codex, replies: [reply([]), reply([])])
         let editor = try open(old)
         defer { editor.close() }
         editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? new : old }
@@ -2979,21 +2984,18 @@ struct ChatTestKeys: ProviderKeyStore {
         await chat.send("Tighten the open clip")
         let question = try #require(chat.openQuestions.first)
 
-        // The default changes in Settings while the question is open: the busy period keeps its agent (#112).
         editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
-        #expect(chat.shownProvider?.id == ConnectorID.claudeCode.rawValue)
-        await chat.answerQuestion(turnID: question.turnID, answer: "Crisp")
-        await chat.waitUntilIdle()
-        #expect(await old.requests.count == 2)
-        #expect(await new.requests.isEmpty)
-        #expect(chat.turns.first { $0.request.text == "Tighten the open clip" }?.state == .kept)
-
-        // Idle again: the first request after reads Settings.
         #expect(chat.shownProvider?.id == ConnectorID.codex.rawValue)
+        #expect(await chat.answer("Crisp", to: question.turn))
+        await chat.waitUntilIdle()
+        #expect(await old.requests.count == 1)
+        #expect(await new.requests.first?.instruction.contains("You asked: \u{201C}Pick a tone\u{201D} My answer: Crisp") == true)
+        #expect(chat.openQuestions.isEmpty)
+
         await chat.send("Trim the pause")
         await chat.waitUntilIdle()
-        #expect(await new.requests.count == 1)
-        #expect(await old.requests.count == 2)
+        #expect(await new.requests.count == 2)
+        #expect(await old.requests.count == 1)
     }
 
     @Test func aSettingsChangeWhileBusyAppliesAtTheNextIdleEdge() async throws {
@@ -3067,24 +3069,18 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await seat.requests.count == 1)
     }
 
-    @Test func anOpenQuestionKeepsItsAgentUntilItIsAnsweredOrStopped() async throws {
+    /// r16: a question ends its turn (#114), so an open question holds no agent: the provider can change at once.
+    @Test func anOpenQuestionLeavesTheAgentFreeToChange() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
-            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
         ])
         let editor = try open(ScriptedConnector(replies: [asking]))
         defer { editor.close() }
         let chat = editor.agentChat
         await chat.send("Tighten the open clip")
-        let question = try #require(chat.openQuestions.first)
+        #expect(chat.openQuestions.count == 1)
         let replacement = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
-        #expect(chat.providerReason(replacement) == AgentChatViewModel.agentQuestionReason)
-        #expect(chat.agentChangeReason == AgentChatViewModel.agentQuestionReason)
-        chat.selectProvider(replacement)
-        chat.switchToClaudeCode()
-        #expect(chat.provider?.id == ConnectorID.claudeCode.rawValue)
-
-        chat.stopQuestion(turnID: question.turnID, scopeLabel: chat.scopeLabel(question.scope))
         #expect(chat.providerReason(replacement) == nil)
         #expect(chat.agentChangeReason == nil)
     }
@@ -3121,53 +3117,60 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await a.requests.count == 1)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aStopDuringAnAnswersCheckQuotesTheSteerAndTheAnswerWithItsQuestion() async throws {
-        let reply = ParallelGate()
+    /// r16 (decisions 1 and 2): a question ends its turn, so a steer sent while it ran is quoted as soon as the question
+    /// arrives. Stop during the answer's check then holds the answer behind Run on with its question: its card says so, and
+    /// Run on sends it carrying "You asked:".
+    @Test(.timeLimit(.minutes(1))) func aStopDuringAnAnswersCheckHoldsTheAnswerWithItsQuestionAfterTheQuotedSteer() async throws {
+        let replied = ParallelGate()
         let check = ParallelGate()
         let checks = Mutex(0)
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
             "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
         ])
-        let a = ScriptedConnector(script: [{ _, model in await reply.wait(); return RawCompletion(object: asking, model: model, stop: .complete) }],
+        let done = reply([])
+        let a = ScriptedConnector(script: [{ _, model in await replied.wait(); return RawCompletion(object: asking, model: model, stop: .complete) },
+                                           { _, model in RawCompletion(object: done, model: model, stop: .complete) }],
                                   availability: {
-            if checks.withLock({ $0 += 1; return $0 }) > 1 { await check.wait() }
+            if checks.withLock({ $0 += 1; return $0 }) == 2 { await check.wait() }
             return .ready
         })
         let editor = try open(a)
-        defer { editor.close(); reply.open(); check.open() }
+        defer { editor.close(); replied.open(); check.open() }
         let chat = editor.agentChat
         let running = Task { await chat.send("Tighten the open clip") }
         try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
         let captions = AgentTurn.Context(kind: .panel, panel: "captions")
         await chat.send("Keep the music low", steer: true, context: [captions])
-        reply.open()
+        replied.open()
         await running.value
-        let question = try #require(chat.openQuestions.first)
-        let answering = Task { await chat.answerQuestion(turnID: question.turnID, answer: "Crisp") }
-        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.withLock { $0 } >= 2 })
+        #expect(chat.quote.map(\.request.text) == ["Keep the music low"])
+        #expect(chat.quote.first?.reason == AgentChatSession.askedFirstReason && chat.quote.first?.request.context == [captions])
 
-        // Stop during the answer's check (#112): the steer, accepted first, and then the answer are quoted; nothing comes
-        // back into the composer by itself.
+        let question = try #require(chat.openQuestions.first)
+        let answering = Task { await chat.answer("Crisp", to: question.turn) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.withLock { $0 } >= 2 })
         chat.stop()
         check.open()
-        await answering.value
+        _ = await answering.value
         await chat.waitUntilIdle()
-        #expect(chat.quote.map(\.request.text) == ["Keep the music low", "Crisp"])
-        #expect(chat.quote.first?.request.context == [captions])
-        let answer = try #require(chat.quote.last)
-        #expect(answer.key == question.answerKey && answer.question == "Pick a tone")
-        #expect(chat.draft.isEmpty)
-
-        // The question ended with the Stop: Edit brings the answer back as a request that carries the question, as #114 sends
-        // it, and the steer's Edit then waits for the composer.
-        #expect(chat.editQuoted(key: answer.key))
-        #expect(chat.draft == AgentChatViewModel.answerMessage(question: "Pick a tone", answer: "Crisp"))
-        #expect(chat.quote.count == 1 && chat.quoteEditReason == AgentChatViewModel.editBlockedReason)
+        #expect(chat.quote.map(\.request.text) == ["Keep the music low"])
+        #expect(chat.queuedBubbles.contains { $0.text == "Crisp" })
+        #expect(chat.questionReason(for: question) == AgentChatViewModel.answerHeldReason)
+        #expect(chat.answerableQuestions.isEmpty && chat.draft.isEmpty)
         #expect(await a.requests.count == 1)
+
+        let runOn = try #require(chat.queueRunOn)
+        chat.resumeQueued(binding: runOn.binding)
+        await chat.waitUntilIdle()
+        #expect(await a.requests.count == 2)
+        #expect(await a.requests.last?.instruction.contains("You asked: \u{201C}Pick a tone\u{201D} My answer: Crisp") == true)
+        #expect(chat.openQuestions.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func anAnswerReturnedWhileApprovalIsNeededIsQuotedAsTheAnswer() async throws {
+    /// r16 (decision 1): an answer sent while the thread needs approval waits as an ordinary queued row with its question;
+    /// its card says a message for the clip is waiting, and after Allow it goes out carrying "You asked:".
+    @Test(.timeLimit(.minutes(1))) func anAnswerSentWhileApprovalIsNeededWaitsWithItsQuestion() async throws {
         let gate = ParallelGate()
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
@@ -3177,6 +3180,8 @@ struct ChatTestKeys: ProviderKeyStore {
         let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, script: [
             { _, model in RawCompletion(object: asking, model: model, stop: .complete) },
             { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
         ])
         let editor = try open(a)
         defer { editor.close(); gate.open() }
@@ -3191,25 +3196,28 @@ struct ChatTestKeys: ProviderKeyStore {
         await chat.send("Trim Clip 2", aim: .clip("fq-clip-2"))
         try #require(await TestDeadline.until { chat.approvalBanner != nil })
 
-        // The creator points at a moment on Clip 1 and sends from the composer (#112): the chat takes it as the question's
-        // answer and returns it at once. The chip points elsewhere than the asking turn, so it is quoted as the answer.
+        // The creator points at a moment on Clip 1 and sends from the composer: the only open question on Clip 1 takes it.
         chat.aim = .moment("fq-clip-1", seconds: 1)
         chat.draft = "Crisp"
         await chat.submitDraft()
-        let entry = try #require(chat.quote.first)
-        #expect(chat.quote.count == 1 && entry.key == question.answerKey && entry.questionTurnID == question.turnID)
-        #expect(entry.request.aim == .clip("fq-clip-1") && entry.reason == AgentChatSession.answerAfterApprovalReason)
-        #expect(chat.draft.isEmpty)
+        #expect(chat.quote.isEmpty && chat.draft.isEmpty)
+        #expect(chat.queuedBubbles.contains { $0.text == "Crisp" })
+        #expect(chat.questionReason(for: question) == "A message for this clip is waiting to go out.")
 
-        // Once the question has ended, Edit brings it back carrying the question.
-        chat.stopQuestion(turnID: question.turnID, scopeLabel: chat.scopeLabel(question.scope))
-        #expect(chat.editQuoted(key: entry.key))
-        #expect(chat.draft == AgentChatViewModel.answerMessage(question: "Pick a tone", answer: "Crisp"))
         gate.open()
         _ = await running.value
+        await a.setAuthMethod(CLISignIn.plan.rawValue)
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: true)
+        await chat.waitUntilIdle()
+        let instructions = await a.requests.map(\.instruction)
+        #expect(instructions.contains { $0.contains("You asked: \u{201C}Pick a tone\u{201D} My answer: Crisp") })
+        #expect(chat.openQuestions.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func suggestedAnswersWhoseCheckFailsShareOneEntryUnderTheirQuestionAnnouncedEachTime() async throws {
+    /// r16 (decisions 1 and 2): an answer is an ordinary request, so each suggested answer whose check fails is its own
+    /// quote entry, announced once; the question stays open, and a later answer still carries it.
+    @Test(.timeLimit(.minutes(1))) func suggestedAnswersWhoseCheckFailsAreEachQuotedAndTheQuestionStaysOpen() async throws {
         let checks = Mutex(0)
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
@@ -3229,30 +3237,32 @@ struct ChatTestKeys: ProviderKeyStore {
         await chat.send("Tighten the open clip")
         let question = try #require(chat.openQuestions.first)
 
-        // Two different suggested answers, both refused after the chat took them (#112): one entry under the question holds
-        // the newer, each was announced, the question is open again, and the composer is untouched.
         for answer in ["Crisp", "Warm"] {
-            await chat.answerQuestion(turnID: question.turnID, answer: answer)
+            // The chat takes each answer; its check then fails, so the answer is quoted (the call says it wasn't sent).
+            _ = await chat.answer(answer, to: question.turn)
             await chat.waitUntilIdle()
+            // The failed check disabled Send (#112); a probe that finds the agent ready brings the card back.
+            chat.providerProbed(try #require(chat.provider), result: .ready)
         }
-        let entry = try #require(chat.quote.first)
-        #expect(chat.quote.count == 1)
-        #expect(entry.key == question.answerKey && entry.request.text == "Warm")
-        #expect(entry.reason == AgentChatSession.checkFailedReason && entry.question == "Pick a tone")
+        #expect(chat.quote.map(\.request.text) == ["Crisp", "Warm"])
+        #expect(chat.quote.allSatisfy { $0.reason == AgentChatSession.checkFailedReason })
         #if DEBUG
-        let crisp = AgentChatViewModel.QuoteEntry(key: entry.key, request: .init(text: "Crisp"), reason: entry.reason, sequence: 0)
-        #expect(editor.announcements.filter { $0 == AgentChatViewModel.quoteAnnouncement(crisp) }.count == 1)
-        #expect(editor.announcements.filter { $0 == AgentChatViewModel.quoteAnnouncement(entry) }.count == 1)
+        for entry in chat.quote {
+            #expect(editor.announcements.filter { $0 == AgentChatViewModel.quoteAnnouncement(entry) }.count == 1)
+        }
         #endif
-        #expect(chat.draft.isEmpty && chat.openQuestions.count == 1)
+        #expect(chat.draft.isEmpty && chat.openQuestions.map(\.turn) == [question.turn])
 
-        // Answering from the card doesn't touch the entry; once the question has ended, Edit carries the question along.
-        await chat.answerQuestion(turnID: question.turnID, answer: "Crisp")
+        // Answering from the card doesn't touch the entries, and the answer carries the question.
+        let quoted = chat.quote
+        #expect(await chat.answer("Crisp", to: question.turn))
         await chat.waitUntilIdle()
         #expect(chat.openQuestions.isEmpty)
-        #expect(chat.quote == [entry])
-        #expect(chat.editQuoted(key: entry.key))
-        #expect(chat.draft == AgentChatViewModel.answerMessage(question: "Pick a tone", answer: "Warm"))
+        #expect(chat.quote == quoted)
+        #expect(await a.requests.last?.instruction.contains("You asked: \u{201C}Pick a tone\u{201D} My answer: Crisp") == true)
+        let warm = try #require(quoted.last)
+        #expect(chat.editQuoted(key: warm.key))
+        #expect(chat.draft == "Warm")
         #expect(await a.requests.count == 2)
     }
 
@@ -3457,17 +3467,19 @@ struct ChatTestKeys: ProviderKeyStore {
         await chat.submitDraft()
         await chat.waitUntilIdle()
 
-        // The send became the open question's answer and its check failed after the chat took it (#112): it is quoted under
-        // the question, attachment and all, and the composer stays empty.
+        // The send became the open question's answer and its check failed after the chat took it (#112): it is quoted,
+        // attachment and all, the composer stays empty, and the question stays open (r16: an answer is an ordinary request).
         let entry = try #require(chat.quote.first)
-        #expect(chat.quote.count == 1 && entry.key == question.answerKey)
+        #expect(chat.quote.count == 1)
+        #expect(chat.openQuestions.map(\.turn) == [question.turn])
         #expect(entry.request.text == "Crisp, and keep it short" && entry.request.context == [captions])
         #expect(chat.draft.isEmpty)
 
-        // The question is open again: Edit brings the answer back as it was. Sent again while the agent is still down, it is
-        // quoted again under the same question, never twice.
+        // Edit brings the answer back as it was. Once a probe finds the agent ready (#112: the failed check disabled Send),
+        // it is sent again while the agent is still down at its own check, and quoted again, never twice.
         #expect(chat.editQuoted(key: entry.key))
         #expect(chat.draft == "Crisp, and keep it short" && chat.attachments == [captions])
+        chat.providerProbed(try #require(chat.provider), result: .ready)
         await chat.submitDraft()
         await chat.waitUntilIdle()
         #expect(chat.quote.map(\.request.text) == ["Crisp, and keep it short"] && chat.draft.isEmpty)
@@ -3824,24 +3836,25 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await keyed.requests.isEmpty)
     }
 
-    /// N4 (#112): while a question pins the agent, a new probe of the same CLI path that finds a key is one answer for the
-    /// label and the row.
-    @Test(.timeLimit(.minutes(1))) func aNewProbeWhileAQuestionPinsTheAgentIsOneAnswerForLabelAndRow() async throws {
+    /// N4 (#112), r16: while a running turn pins the agent (a question no longer does, #114), a new probe of the same CLI
+    /// path that finds a key is one answer for the label and the row.
+    @Test(.timeLimit(.minutes(1))) func aNewProbeWhileARunPinsTheAgentIsOneAnswerForLabelAndRow() async throws {
         let done = reply([])
-        let asking: JSONValue = .object([
-            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
-            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        let gate = ParallelGate()
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, script: [
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
         ])
-        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, asking])
         let editor = try open(a)
-        defer { editor.close() }
+        defer { editor.close(); gate.open() }
         let chat = editor.agentChat
         editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
         await chat.send("Tighten the open clip")
         await chat.waitUntilIdle()
         let turn = try #require(editor.project.agentThread?.turns.last)
-        await chat.send("Ask me first")
-        try #require(chat.openQuestions.count == 1 && chat.busy)
+        let running = Task { await chat.send("Trim the pause") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await a.requests.count == 2 })
+        try #require(chat.busy)
         #expect(chat.agentLabel.hasSuffix("on your plan") && chat.skillDraftOffer(for: turn) == nil)
 
         // Detect runs again for that same path and finds a key: the label and the row say the same.
@@ -3849,6 +3862,8 @@ struct ChatTestKeys: ProviderKeyStore {
         editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.apiKey.rawValue
         #expect(chat.agentLabel.hasSuffix("billed to your key"))
         #expect(chat.skillDraftOffer(for: turn) != nil)
+        gate.open()
+        _ = await running.value
     }
 
     enum RefusedAllowEnd: CaseIterable { case bannerComesAndGoes, revert }
@@ -3947,7 +3962,9 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.connectorDisabledReason != nil)
     }
 
-    @Test func aQuestionAloneStillOffersTheComposerStop() async throws {
+    /// r16 (decision 1): a question ends its turn (#114), so a question alone keeps nothing busy: there is no Stop to offer,
+    /// the agent is free, and the card stays answerable.
+    @Test func aQuestionAloneOffersNoStopAndLeavesTheCardAnswerable() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
             "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
@@ -3957,10 +3974,8 @@ struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         await chat.send("Tighten the open clip")
         #expect(!chat.openQuestions.isEmpty && !chat.isRunning)
-        // Busy only because a question is open (#112): the composer's Stop is still there, and one press reaches idle.
-        #expect(chat.stopAvailable)
-        chat.stopFromComposer()
-        #expect(chat.openQuestions.isEmpty && chat.agentChangeReason == nil && !chat.stopAvailable)
+        #expect(!chat.stopAvailable && chat.agentChangeReason == nil)
+        #expect(chat.answerableQuestions.count == 1)
     }
 
     @Test func aSettingsChangeWhileBusyKeepsTheLabelsAndGatesOnThePinnedAgent() async throws {
@@ -4001,25 +4016,28 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.disabledReason == "For chat, use a server on this Mac or choose another connector.")
     }
 
-    @Test func anAnswerToAQuestionThatClosedComesBackWithItsReason() async throws {
+    /// r16 (decision 1): a later request on the question's clip closes it. Its card stays under its turn, disabled with why,
+    /// and an answer from it sends nothing.
+    @Test func aClosedQuestionsCardSaysWhyAndSendsNothing() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
             "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
         ])
-        let connector = ScriptedConnector(replies: [asking])
+        let connector = ScriptedConnector(replies: [asking, reply([])])
         let editor = try open(connector)
         defer { editor.close() }
         let chat = editor.agentChat
         await chat.send("Tighten the open clip")
-        let question = try #require(chat.openQuestions.first)
-        chat.stopQuestion(turnID: question.turnID, scopeLabel: chat.scopeLabel(question.scope))
-
-        // The question closed before the answer arrived (#112): nothing is sent and the answer comes back with why, as a
-        // request that carries the question it answered.
-        await chat.answerQuestion(turnID: question.turnID, answer: "Crisp")
-        #expect(chat.notice == AgentChatSession.questionClosedReason && chat.quote.isEmpty)
-        #expect(chat.draft == AgentChatViewModel.answerMessage(question: "Pick a tone", answer: "Crisp"))
-        #expect(await connector.requests.count == 1)
+        let asked = try #require(chat.turns.last)
+        #expect(chat.openQuestions.count == 1)
+        await chat.send("Trim the pause")
+        await chat.waitUntilIdle()
+        #expect(chat.openQuestions.isEmpty)
+        let card = try #require(chat.questionCard(for: asked))
+        #expect(chat.questionReason(for: card) == "A later request came after this question.")
+        #expect(!(await chat.answer("Crisp", to: card.turn)))
+        #expect(await connector.requests.count == 2)
+        #expect(chat.quote.isEmpty)
     }
 
     @Test func oneStopReachesIdleSoThePickerIsFreeAndTheFollowerWaitsForRunOn() async throws {
@@ -4232,7 +4250,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(asked.state != .running)
         #expect(asked.completedAt != nil)
         #expect(asked.summary == "Before I start: Open on the result?")
-        #expect(chat.liveTurnID == nil)
+        #expect(chat.runningTurnIDs.isEmpty)
     }
 
     @Test func transcribingDisablesTheComposerAtTheDisplayedProgress() async throws {
@@ -4685,7 +4703,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.keepCardReason(row1) == nil)
         #expect(chat.reviseCardReason(row1) == nil)
         #expect(chat.undoReason(t1.id, change: change1.id) == nil)
-        #expect(chat.keepCardReason(row2) == AgentChatViewModel.runningEditReason)
+        #expect(chat.keepCardReason(row2) == "Stop the running turn to change this proposal.")
         #expect(chat.undoReason(t2.id, change: change2.id) != nil)
 
         chat.undo(t1.id, change: change1.id)
@@ -4845,29 +4863,6 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(TranscriptTextView.Coordinator.Content(model: editor) == before)
     }
 
-    @Test func aPausedQuestionHasItsOwnStopThatEndsItFreesItsSlotAndIsAnnounced() async throws {
-        let qReply: JSONValue = .object([
-            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
-            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
-        ])
-        let editor = try openFiveQuestions(ScriptedConnector(replies: [qReply]))
-        defer { editor.close() }
-        let chat = editor.agentChat
-        chat.aim = .clip("fq-clip-1")
-        await chat.send("Tighten Clip 1")
-        let question = try #require(chat.openQuestions.first)
-        let label = chat.scopeLabel(question.scope)
-
-        chat.stopQuestion(turnID: question.turnID, scopeLabel: label)
-        try #require(await TestDeadline.until { chat.openQuestions.isEmpty })
-        let turn = try #require(chat.turns.first { $0.id == question.turnID })
-        #expect(turn.state == .stopped)
-        #expect(turn.request.text == "Tighten Clip 1")
-        #if DEBUG
-        #expect(editor.announcements.contains("Stopped \(label)."))
-        #endif
-        #expect(!chat.isRunning)
-    }
 
     @Test func questionOnClipOneKeepsInboxNeedsYouAccurateWhileClipTwoRuns() async throws {
         let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
@@ -4902,24 +4897,27 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.openQuestions.count == 1)
         #expect(chat.needsYouCount == 1)
 
-        // Send a /skill on Clip 1 while Question 1 is open -> queued, never answers or stops Question 1.
-        await chat.send("/\(skill.name)", skill: skill)
-        #expect(chat.openQuestions.count == 1)
-        #expect(chat.queuedBubbles.count == 1)
-        #expect(chat.queuedBubbles.first?.skillName == skill.name)
-
-        // Clip 2 runs and completes in parallel while Clip 1 waits on its question.
+        // Clip 2 runs and completes in parallel; another clip's turn leaves Clip 1's question open and answerable (r16).
         chat.aim = .clip(clip2)
         await chat.send("Polish Clip 2")
         await chat.waitUntilIdle()
         #expect(chat.turns.contains { $0.request.text == "Polish Clip 2" && $0.state == .kept })
         #expect(chat.openQuestions.count == 1)
+        #expect(chat.needsYouCount == 1)
 
-        // Answer Question 1 -> Clip 1 finishes and then the queued /skill runs.
-        let paused = try #require(chat.openQuestions.first)
-        await chat.answerQuestion(turnID: paused.turnID, answer: "Crisp")
+        // Answer Question 1 from its card: the chip on Clip 2 stays, and the answer goes to Clip 1.
+        let card = try #require(chat.openQuestions.first)
+        #expect(await chat.answer("Crisp", to: card.turn))
         await chat.waitUntilIdle()
         #expect(chat.openQuestions.isEmpty)
+        #expect(chat.needsYouCount == 0)
+        #expect(chat.aim == .clip(clip2))
+        #expect(chat.turns.last?.request.aim == .clip(clip1))
+
+        // Then the /skill on Clip 1 runs as its own turn (r16: a skill sent after the answer, never as one).
+        chat.aim = .clip(clip1)
+        await chat.send("/\(skill.name)", skill: skill)
+        await chat.waitUntilIdle()
         #expect(chat.queuedBubbles.isEmpty)
         #expect(chat.turns.last?.request.skill == skill)
     }
@@ -5266,11 +5264,11 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.clipNumber(lateID) == 2)
 
         let chat = editor.agentChat
-        // 1. Pause a question on the earlier clip -> question label must be Clip 1.
+        // 1. A question on the earlier clip -> question label must be Clip 1.
         chat.aim = .clip(earlyID)
         await chat.send("Ask early clip")
-        let paused = try #require(chat.openQuestions.first)
-        #expect(chat.scopeLabel(paused.scope) == "Clip 1")
+        let asked = try #require(chat.openQuestions.first)
+        #expect(chat.scopeLabel(asked.scope) == "Clip 1")
 
         // 2. Start a running turn on the later clip -> Working row must be Clip 2.
         chat.aim = .clip(lateID)
@@ -5279,7 +5277,8 @@ struct ChatTestKeys: ProviderKeyStore {
         let lateRow = try #require(chat.workingRows.first)
         #expect(lateRow.scopeLabel == "Clip 2")
 
-        // 3. Queue a follow-up on the later clip -> Queued row must be Clip 2, and queue a skill on early clip -> Clip 1.
+        // 3. Queue a follow-up and a skill on the later clip -> both Queued rows must be Clip 2. r16: a skill queues only
+        // behind a running same-clip turn (#114), so the earlier clip's label is the question's.
         await chat.send("Follow up late clip")
         let lateQueued = try #require(chat.queuedBubbles.first { $0.text == "Follow up late clip" })
         #expect(lateQueued.scopeLabel == "Clip 2")
@@ -5287,11 +5286,11 @@ struct ChatTestKeys: ProviderKeyStore {
 
         let library = SkillLibrary.load(shared: try SharedResources.locate().root, data: dataRoot)
         let skill = try #require(library.entries.first { $0.resolved != nil }?.resolved)
-        chat.aim = .clip(earlyID)
         await chat.send("/\(skill.name)", skill: skill)
-        let earlyQueued = try #require(chat.queuedBubbles.first { $0.skillName == skill.name })
-        #expect(earlyQueued.scopeLabel == "Clip 1")
-        #expect(earlyQueued.workingRowLabel == "Queued · Clip 1")
+        let lateSkill = try #require(chat.queuedBubbles.first { $0.skillName == skill.name })
+        #expect(lateSkill.scopeLabel == "Clip 2")
+        #expect(lateSkill.workingRowLabel == "Queued · Clip 2")
+        #expect(chat.openQuestions.map { chat.scopeLabel($0.scope) } == ["Clip 1"])
 
         releaseLate.open()
         await running.value
@@ -5604,7 +5603,7 @@ struct ChatTestKeys: ProviderKeyStore {
         await hold.arm()
         let revising = Task { await chat.send("Make the opening tighter.") }
         _ = await checking.next()
-        #expect(chat.revisingChange == row.cursor)
+        #expect(chat.revisingChanges == [row.cursor])
         release.yield()
         await revising.value
 
@@ -5613,7 +5612,7 @@ struct ChatTestKeys: ProviderKeyStore {
         let tidying = Task { await chat.send("Tidy the ending.", aim: .clip(clip)) }
         _ = await checking.next()
         #expect(chat.isRunning)
-        #expect(chat.revisingChange == nil)
+        #expect(chat.revisingChanges.isEmpty)
         release.yield()
         await tidying.value
     }
@@ -5769,10 +5768,12 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.reviewQuestion == nil)
 
         await chat.send("Add a warm music bed.")
-        let reused = try #require(chat.turns.last)
-        #expect(reused.id == asked.id)
+        // r16: #112's session never hands a turn ID out twice, so the next turn can't take the asking turn's ID; either way
+        // no card attaches to it.
+        let next = try #require(chat.turns.last)
+        #expect(next.id != asked.id || next.createdAt != asked.createdAt)
         #expect(await connector.requests.last?.instruction.contains("You asked:") == false)
-        #expect(chat.question(for: reused) == nil)
+        #expect(chat.question(for: next) == nil)
         #expect(chat.reviewQuestion == nil)
         #expect(chat.needsYouCount == chat.waitingReviewRows.count)
     }
@@ -5871,7 +5872,7 @@ struct ChatTestKeys: ProviderKeyStore {
         let running = Task { await chat.send("Tighten the opening.") }
         for await _ in entered { break }
         let turn = try #require(editor.project.agentThread?.turns.last)
-        #expect(chat.setUpReason == "Stop the running turn to switch the AI.")
+        #expect(chat.agentChangeReason == AgentChatViewModel.agentRunningReason)
         chat.switchToClaudeCode()
         chat.setUp(.claudeCode)
         #expect(chat.provider?.id == selected)
@@ -5949,9 +5950,10 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.last?.instruction.contains("You asked:") == false)
     }
 
-    /// #114 W2: Stop while an answer is checked, with a message queued behind it, quotes that message back and leaves
-    /// nothing waiting: the card answers again, and its answer carries the question.
-    @Test func aStoppedAnswerLeavesTheCardAnswerable() async throws {
+    /// #114 W2, r16 (decision 1): Stop while an answer is checked holds the answer behind Run on with its question. The
+    /// card is disabled and says why; removing the held row makes it answerable again, and its next answer carries the
+    /// question.
+    @Test func aStoppedAnswerHoldsTheCardUntilItsRowIsRemoved() async throws {
         let (checking, checkStarted) = AsyncStream<Void>.makeStream()
         let (checked, finishCheck) = AsyncStream<Void>.makeStream()
         final class Count: @unchecked Sendable {
@@ -5972,24 +5974,28 @@ struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let chat = editor.agentChat
         await chat.send("Tighten the opening.")
-        guard case .question = chat.status else { Issue.record("Expected a question, got \(chat.status)"); return }
         let asked = try #require(chat.turns.last)
-        let answering = Task { await chat.answer("Yes") }
+        let card = try #require(chat.questionCard(for: asked))
+        let answering = Task { await chat.answer("Yes", to: card.turn) }
         for await _ in checking { break }
-        await chat.send("Make it shorter.")
         chat.stop()
         finishCheck.yield(())
         finishCheck.finish()
-        await answering.value
-        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
-        #expect(chat.questionReason(for: asked) == nil)
-        #expect(chat.reviewQuestion?.text == "Open on the result?")
+        _ = await answering.value
+        await chat.waitUntilIdle()
+        #expect(chat.quote.isEmpty)
+        let held = try #require(chat.queuedBubbles.first { $0.text == "Yes" })
+        #expect(chat.questionReason(for: card) == AgentChatViewModel.answerHeldReason)
+        #expect(chat.answerableQuestions.isEmpty)
+        #expect(!(await chat.answer("No", to: card.turn)))
 
-        await chat.answer("No")
+        #expect(chat.removeQueued(id: held.id))
+        #expect(chat.questionReason(for: card) == nil)
+        #expect(await chat.answer("No", to: card.turn))
+        await chat.waitUntilIdle()
         let requests = await connector.requests
         #expect(requests.count == 2)
-        #expect(requests.last?.instruction.contains("You asked: “Open on the result?” My answer: No") == true)
-        #expect(requests.contains { $0.instruction.contains("Make it shorter.") } == false)
+        #expect(requests.last?.instruction.contains("You asked: \u{201C}Open on the result?\u{201D} My answer: No") == true)
     }
 
     #if DEBUG
@@ -6090,9 +6096,9 @@ struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let chat = editor.agentChat
         let provider = try #require(chat.provider)
-        chat.applyConnectorStatus(.ready, for: provider)
+        chat.providerProbed(provider, result: .ready)
         #expect(chat.reviewQuestion?.text == "Open on the result?")
-        chat.applyConnectorStatus(.ready, for: provider)
+        chat.providerProbed(provider, result: .ready)
         #expect(editor.announcements.filter { $0.hasSuffix(" asks: Open on the result?") }.count == 1)
     }
 
@@ -6111,8 +6117,8 @@ struct ChatTestKeys: ProviderKeyStore {
     }
     #endif
 
-    /// #114 A4: the quote of a message queued behind a stopped chip outlasts the chip's own send.
-    @Test func aQuoteOutlastsTheStoppedChipSend() async throws {
+    /// #114 A4, r16: a message queued behind a stopped chip outlasts the chip's own send as a held row (#112).
+    @Test func aMessageQueuedBehindAStoppedChipSendIsHeld() async throws {
         let (checking, checkStarted) = AsyncStream<Void>.makeStream()
         let (checked, finishCheck) = AsyncStream<Void>.makeStream()
         final class Count: @unchecked Sendable {
@@ -6138,8 +6144,12 @@ struct ChatTestKeys: ProviderKeyStore {
         finishCheck.yield(())
         finishCheck.finish()
         await using.value
-        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
-        #expect(chat.turns.isEmpty)
+        // r16 (decision 2): Stop holds what hadn't gone out. The chip's request and the message behind it are held rows
+        // behind Run on; nothing is quoted.
+        #expect(chat.quote.isEmpty)
+        #expect(chat.turns.isEmpty && chat.queuedBubbles.count == 2)
+        #expect(chat.queuedBubbles.last?.text == "Make it shorter.")
+        #expect(chat.queueRunOn != nil)
     }
 
     /// Holds the connector's check each time a test arms it, so a chip send waits in its check (#114 round 12).
@@ -6167,16 +6177,12 @@ struct ChatTestKeys: ProviderKeyStore {
         }
     }
 
-    /// Sends `text` while a chip waits in its check, then stops: the chip's request is dropped and `text` is quoted (#114 A4).
-    private func quoteBehindAChip(_ chat: AgentChatViewModel, gate: CheckGate, text: String) async throws {
-        let round = gate.arm()
-        let chip = try #require(chat.chips.first { $0.id == "shape-showreel" })
-        let using = Task { await chat.useChip(chip) }
-        for await _ in round.entered { break }
-        await chat.send(text)
-        chat.stop()
-        round.release.yield(())
-        await using.value
+    #if DEBUG
+    /// Puts `text` in the quote as a request the session handed back. r16: a Stop now holds what hadn't gone out (#112), so
+    /// the notice tests below take their quote entry from the session's hand-back seam.
+    private func quoteAnUnsentRequest(_ chat: AgentChatViewModel, text: String) {
+        chat.quoteForTesting([.init(request: .init(text: text), reason: AgentChatSession.stoppedBeforeSentReason, key: "unsent-\(text)",
+                                    sequence: 1)])
     }
 
     /// #114 C3, XT1: a refusal under the quote is a passing line. A successful decision removes it, and the quote stays until
@@ -6188,7 +6194,7 @@ struct ChatTestKeys: ProviderKeyStore {
                                                 availability: { await gate.check() }))
         defer { editor.close() }
         let chat = editor.agentChat
-        try await quoteBehindAChip(chat, gate: gate, text: "Make it shorter.")
+        quoteAnUnsentRequest(chat, text: "Make it shorter.")
         await chat.send("Make two clips.")
         let turn = try #require(chat.turns.last)
         #expect(turn.state == .pending)
@@ -6197,9 +6203,9 @@ struct ChatTestKeys: ProviderKeyStore {
         chat.keep(turn.id)
         #expect(chat.turns.last?.state == .kept)
         #expect(chat.notice == nil)
-        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
-        chat.dismissQuote()
-        #expect(chat.quote == nil)
+        #expect(chat.quoteNotice == AgentChatSession.notSentNotice(["Make it shorter."]))
+        #expect(chat.dismissQuoted(key: try #require(chat.quote.first).key))
+        #expect(chat.quoteNotice == nil)
     }
 
     /// #114 XT2: a missing-words notice under the quote clears when the creator picks new words, and the quote stays.
@@ -6208,7 +6214,7 @@ struct ChatTestKeys: ProviderKeyStore {
         let editor = try open(ScriptedConnector(script: [], availability: { await gate.check() }))
         defer { editor.close() }
         let chat = editor.agentChat
-        try await quoteBehindAChip(chat, gate: gate, text: "Make it shorter.")
+        quoteAnUnsentRequest(chat, text: "Make it shorter.")
         chat.aim = try #require(editor.chatWordAim(["w12"]))
         var next = editor.project
         next.transcript?.words.removeAll { $0.id == "w12" }
@@ -6216,19 +6222,29 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == "The words you pointed at are gone. Aiming at the clip.")
         chat.aim = try #require(editor.chatWordAim(["w13"]))
         #expect(chat.notice == nil)
-        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
+        #expect(chat.quoteNotice == AgentChatSession.notSentNotice(["Make it shorter."]))
     }
+    #endif
 
-    /// #114 C5: two requests that weren't sent are both quoted, even when they say the same thing.
-    @Test func twoUnsentRequestsWithTheSameWordsAreBothQuoted() async throws {
+    /// #114 C5, r16: two requests that weren't sent are both kept, even when they say the same thing: Stop holds each as its
+    /// own row (#112).
+    @Test func twoUnsentRequestsWithTheSameWordsAreBothHeld() async throws {
         let gate = CheckGate()
         let editor = try open(ScriptedConnector(script: [], availability: { await gate.check() }))
         defer { editor.close() }
         let chat = editor.agentChat
-        try await quoteBehindAChip(chat, gate: gate, text: "Shorten this.")
-        try await quoteBehindAChip(chat, gate: gate, text: "Shorten this.")
-        #expect(chat.quote == AgentChatSession.notSentNotice(["Shorten this.", "Shorten this."]))
-        #expect(chat.turns.isEmpty)
+        let round = gate.arm()
+        let chip = try #require(chat.chips.first { $0.id == "shape-showreel" })
+        let using = Task { await chat.useChip(chip) }
+        for await _ in round.entered { break }
+        await chat.send("Shorten this.")
+        await chat.send("Shorten this.")
+        chat.stop()
+        round.release.yield(())
+        await using.value
+        #expect(chat.quote.isEmpty)
+        let held = chat.queuedBubbles.filter { $0.text == "Shorten this." }
+        #expect(held.count == 2 && Set(held.map(\.id)).count == 2)
     }
 
     /// #114 T5, round 8: a typed answer with a picture mark, a word selection and a second clip meets the key approval.
@@ -6333,7 +6349,7 @@ struct ChatTestKeys: ProviderKeyStore {
         chat.reviseChangeCard(row)
         let revising = Task { await chat.send("Make the opening tighter.") }
         for await _ in entered { break }
-        #expect(chat.revisingChange == row.cursor)
+        #expect(chat.revisingChanges == [row.cursor])
         let clip = try #require(editor.project.edits.clips.first?.id)
         await chat.send("Tidy the ending.", aim: .clip(clip))
         await hold.arm()
@@ -6341,7 +6357,7 @@ struct ChatTestKeys: ProviderKeyStore {
         var checking = checks.makeAsyncIterator()
         _ = await checking.next()
         #expect(chat.isRunning)
-        #expect(chat.revisingChange == nil)
+        #expect(chat.revisingChanges.isEmpty)
         releaseCheck.yield()
         await revising.value
     }
@@ -6934,4 +6950,23 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.changePreviewCursor == nil)
         #expect(editor.agentPreviewMode == .proposed)
     }
+}
+
+/// #114's single-question names, read through r16's per-question cards (#112). Each test that uses them asks one question at
+/// a time.
+@MainActor extension AgentChatViewModel {
+    fileprivate func question(for turn: AgentTurn) -> AgentChatSession.Question? { questionCard(for: turn)?.question }
+    fileprivate func questionReason(for turn: AgentTurn) -> String? {
+        guard let card = questionCard(for: turn) else { return "A later request came after this question." }
+        return questionReason(for: card)
+    }
+    /// The question the inbox offers: the first answerable card's.
+    fileprivate var reviewQuestion: AgentChatSession.Question? { answerableQuestions.first?.question }
+    /// A card's answer, on the one open question.
+    fileprivate func answer(_ text: String) async {
+        guard let card = openQuestions.first else { return }
+        _ = await answer(text, to: card.turn)
+    }
+    /// #114's one-line quote: the not-sent notice over every quoted request.
+    fileprivate var quoteNotice: String? { quote.isEmpty ? nil : AgentChatSession.notSentNotice(quote.map(\.request.text)) }
 }

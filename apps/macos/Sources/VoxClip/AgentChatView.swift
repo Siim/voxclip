@@ -452,7 +452,7 @@ import VoxClipCore
     let turn: AgentTurn
 
     var body: some View {
-        if let card = chat.openQuestion(for: turn) { AgentChatQuestion(chat: chat, card: card, scopeLabel: chat.scopeLabel(card.scope)) }
+        if let card = chat.questionCard(for: turn) { AgentChatQuestion(chat: chat, card: card, scopeLabel: chat.scopeLabel(card.scope)) }
     }
 }
 

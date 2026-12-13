@@ -243,6 +243,8 @@ import VoxClipMedia
     #if DEBUG
     /// Test seam: the attached session, so a test can stand in for one of its callbacks (#114 NM3).
     var sessionForTesting: AgentChatSession? { session }
+    /// Test seam: requests the session handed back, as its change callback passes them to the quote (#112).
+    func quoteForTesting(_ items: [AgentChatSession.RefusedRequest]) { addToQuote(items) }
     #endif
 
     init(editor: EditorModel) {
@@ -483,13 +485,10 @@ import VoxClipMedia
     /// The saved rows of the requests the chat holds queued or held, in its order; nil without a session (#112).
     var queuedTurnIDs: [String]? { session?.queuedTurnIDs }
 
-    /// The open question a turn ended with, if any: the card under that turn shows it. The project decides: only a copy of
-    /// the turn that ended with the question has a card, and only while no later turn on its scope came after it (#114 W5,
-    /// #112).
-    func openQuestion(for turn: AgentTurn) -> AgentChatActivity.OpenQuestion? {
-        let key = AgentChatSession.TurnKey(turn)
-        return openQuestions.first { $0.turn == key }
-    }
+    /// The question a turn ended with in this chat, if any: the card under that turn shows it, disabled once a later turn on
+    /// its scope came after it. The project decides: only a copy of the turn that ended with the question has a card (#114
+    /// W5, #112).
+    func questionCard(for turn: AgentTurn) -> AgentChatActivity.OpenQuestion? { session?.askedCard(for: turn) }
 
     /// A stopped answer waits behind Run on, holding its card (#112).
     static let answerHeldReason = "Your answer waits behind Run on. Run on, or remove it to answer again."
@@ -1116,6 +1115,8 @@ import VoxClipMedia
         validateWordAim()
         validateMarkAim()
         session?.updateProject(editor.project)
+        // The cards follow the project the chat now has: an Undo to before a question takes its card away (#114 W5).
+        refreshActivity()
         announceAnswerableQuestion()
         if effectAdjustment != nil && adjustingEffectCard == nil { endEffectAdjustment() }
     }
@@ -1600,6 +1601,8 @@ import VoxClipMedia
     func selectProvider(_ provider: ProviderChoice) {
         guard provider.id != self.provider?.id, providerReason(provider) == nil, Self.supports(provider) else { return }
         selectedProviderID = provider.id
+        // A card the last agent's check kept from answering can answer with this one: say it once (#114 A2).
+        announceAnswerableQuestion()
     }
 
     /// The editor's live context, read by the session at each admission and step (#112).
@@ -1692,7 +1695,8 @@ import VoxClipMedia
     private func announceAnswerableQuestion() {
         for card in answerableQuestions where announcedQuestions.insert(card.turn).inserted {
             let agent = turns.first { AgentChatSession.TurnKey($0) == card.turn }?.displayAgent ?? "Claude"
-            editor.announce("\(agent) asks about \(scopeLabel(card.scope)): \(card.question.text)")
+            // #114's words; each card's own header names its clip.
+            editor.announce("\(agent) asks: \(card.question.text)")
         }
     }
 
