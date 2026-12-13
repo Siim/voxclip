@@ -1780,6 +1780,63 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(!editor.project.edits.clips.contains { $0.id == first || $0.id == second })
     }
 
+    #if DEBUG
+    /// #114 RM2: the bare Delete key on a pending chat clip's Explorer row reaches Remove while a turn runs, so the refusal
+    /// says why. The Clip menu still shows Remove Clip disabled, with the reason as its tooltip.
+    @Test func theDeleteKeySaysWhyAPendingChatClipStays() async throws {
+        let (running, runStarted) = AsyncStream<Void>.makeStream()
+        let (ran, finishRun) = AsyncStream<Void>.makeStream()
+        let proposals = reply([proposal("First", word: 14)])
+        let seed = try open(ScriptedConnector(script: [
+            { _, model in RawCompletion(object: proposals, model: model, stop: .complete) },
+            { _, model in
+                runStarted.yield(())
+                for await _ in ran { break }
+                return RawCompletion(object: Self.doneReply, model: model, stop: .complete)
+            }
+        ]), syntheticWords: true)
+        _ = NSApplication.shared
+        let shell = WorkspaceShell(app: seed.app)
+        await shell.attachForTesting(seed.document, selection: .fullTake, preview: DemoPreviewEngine())
+        let editor = try #require(shell.editor)
+        defer { editor.close(); seed.close() }
+        editor.mediaResolved = true; editor.refresh()
+        let controller = MainWindowController(shell: shell)
+        defer { controller.window?.close() }
+        shell.app.shell = shell
+        let delegate = AppDelegate(model: shell.app)
+        delegate.commandWindowForTesting = controller.window
+        let chat = editor.agentChat
+        await chat.send("Make a clip")
+        let turn = try #require(chat.turns.last)
+        let clip = try #require(chat.clipCards(for: turn).first?.id)
+        shell.choose(.clip(clip))
+        editor.focusedPane = .sidebar
+        let action = NSSelectorFromString("performEditorCommand:")
+        let delete = String(UnicodeScalar(NSDeleteCharacter)!)
+        let item = NSMenuItem(title: "Remove Clip", action: action, keyEquivalent: delete)
+        item.keyEquivalentModifierMask = []
+        item.tag = 44
+        let sending = Task { await chat.send("Read the clips") }
+        for await _ in running { break }
+        let reason = "Stop the running turn to change this proposal."
+        #expect(!delegate.validateMenuItem(item), "the menu shows it disabled")
+        #expect(item.toolTip == reason)
+        delegate.commandEventForTesting = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: delete, charactersIgnoringModifiers: delete, isARepeat: false, keyCode: 51))
+        editor.announcements = []
+        #expect(delegate.validateMenuItem(item), "the key reaches Remove")
+        _ = delegate.perform(action, with: item)
+        #expect(editor.announcements == [reason])
+        #expect(editor.project.edits.clips.contains { $0.id == clip })
+        delegate.commandEventForTesting = nil
+        finishRun.yield(())
+        finishRun.finish()
+        await sending.value
+        #expect(delegate.validateMenuItem(item) && item.toolTip == nil)
+    }
+    #endif
+
     @Test func clipCardsFollowProposedClipsInThreadOrder() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]), syntheticWords: true)
         defer { editor.close() }

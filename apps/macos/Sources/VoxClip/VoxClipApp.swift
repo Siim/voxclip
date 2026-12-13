@@ -665,10 +665,12 @@ import VoxClipCore
             case 43: return selectedClipID.map { !editor.isSuggestion($0) } == true && editor.capabilities.edit
             case 44:
                 guard let id = selectedClipID else { item.toolTip = nil; return false }
-                // Remove on a clip the chat still proposes waits while a turn can publish, and says why (#114 NM2).
+                // Remove on a clip the chat still proposes waits while a turn can publish, and says why (#114 NM2): the menu shows
+                // it disabled with the reason, and the bare Delete key reaches Remove, which refuses and says it aloud (RM2).
                 let reason = editor.chatDecisionReason(id)
                 item.toolTip = reason
-                return !editor.isSuggestion(id) && editor.capabilities.edit && reason == nil
+                let fromKey = !MenuCommandIndex.isInvoking && commandEvent?.type == .keyDown
+                return !editor.isSuggestion(id) && editor.capabilities.edit && (reason == nil || fromKey)
             case 45:
                 guard let id = selectedClipID else { item.toolTip = nil; return false }
                 item.toolTip = editor.exportRecordingReason([.clip(id)])
