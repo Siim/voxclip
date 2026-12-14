@@ -6602,9 +6602,6 @@ struct ChatTestKeys: ProviderKeyStore {
         await chat.waitUntilIdle()
     }
 
-    /// r19 (W1 U2): a pending marked steer never moves its row. Clip 2 has a question open; a send on Clip 1 is steered with
-    /// a picture mark on Clip 2. A hand edit during the picture capture, then Stop before the steer goes out, and Undo of the
-    /// edit: the steer is quoted, the stopped row keeps Clip 1, and Clip 2's card stays answerable.
     #if DEBUG
     /// r19 (W2): an answer that fails before it goes out offers no Try Again or Continue on the Mac, so its card answers again
     /// at once (r18 V4), nothing keeps the failed answer to send later, and the next answer goes out once with its question.
@@ -6640,6 +6637,9 @@ struct ChatTestKeys: ProviderKeyStore {
     #endif
 
     #if DEBUG
+    /// r19 (W1 U2): a pending marked steer never moves its row. Clip 2 has a question open; a send on Clip 1 is steered with
+    /// a picture mark on Clip 2. A hand edit during the picture capture, then Stop before the steer goes out, and Undo of the
+    /// edit: the steer is quoted, the stopped row keeps Clip 1, and Clip 2's card stays answerable.
     @Test(.timeLimit(.minutes(1))) func aMarkedSteerStoppedDuringItsCaptureNeverMovesTheRowThroughUndo() async throws {
         let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
         let (entered, started) = AsyncStream<Void>.makeStream()
@@ -6707,6 +6707,74 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.questionReason(for: card) == nil)
     }
     #endif
+
+    /// r20 Z1 (X1, CREATORVIEW3): a steer delivered at the gate is on the row while its request is out. Clip 2 has a question
+    /// open; a send on Clip 1 is steered to Clip 2 and the next check passes. While step 2's reply is held, the transcript,
+    /// the Working row and the clip highlight say Clip 2 and Clip 2's card is closed. A hand edit there, Stop and Undo keep
+    /// the row on Clip 2.
+    @Test(.timeLimit(.minutes(1))) func aDeliveredSteerIsOnTheRowAndTheWorkingRowWhileItsRequestIsOut() async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let (firstEntered, firstStarted) = AsyncStream<Void>.makeStream()
+        let (firstReleased, firstRelease) = AsyncStream<Void>.makeStream()
+        let (secondEntered, secondStarted) = AsyncStream<Void>.makeStream()
+        let (secondReleased, secondRelease) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(working, entered: firstStarted, released: firstReleased),
+                                                   held(working, entered: secondStarted, released: secondReleased),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        #expect(card.scope == .clip("fq-clip-2"))
+        chat.aim = .clip("fq-clip-1")
+        let sending = Task { await chat.send("Trim the pauses.") }
+        for await _ in firstEntered { break }
+        let row = try #require(editor.project.agentThread?.turns.last)
+        #expect(row.request.aim == .clip("fq-clip-1"))
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Work on this clip instead.", steer: true)
+        chat.clearAim()
+        firstRelease.yield(())
+        firstRelease.finish()
+        for await _ in secondEntered { break }
+        var spins = 0
+        while chat.turns.first(where: { $0.id == row.id })?.request.aim != .clip("fq-clip-2"), spins < 200 {
+            spins += 1
+            await Task.yield()
+        }
+        #expect(chat.turns.first { $0.id == row.id }?.request.aim == .clip("fq-clip-2"))
+        #expect(!chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(chat.workingRows.map(\.id) == [row.id])
+        #expect(chat.workingRows.map(\.scopeLabel) == [chat.scopeLabel(.clip("fq-clip-2"))])
+        #expect(chat.activeWorkerClipIDs == ["fq-clip-2"])
+        // A hand edit while that request is out, then Stop and Undo.
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        chat.syncProject()
+        chat.stop()
+        secondRelease.yield(())
+        secondRelease.finish()
+        await sending.value
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 3)
+        #expect(editor.project.agentThread?.turns.first { $0.id == row.id }?.request.aim == .clip("fq-clip-2"))
+        undo.undo()
+        #expect(!editor.project.edits.cutWordIds.contains(word))
+        let restored = try #require(editor.project.agentThread?.turns.first { $0.id == row.id })
+        #expect(restored.request.aim == .clip("fq-clip-2"))
+        #expect(!chat.openQuestions.contains { $0.turn == card.turn })
+    }
 
     /// #114 W2, r16 (decision 1): Stop while an answer is checked holds the answer behind Run on with its question. The
     /// card is disabled and says why; removing the held row makes it answerable again, and its next answer carries the
