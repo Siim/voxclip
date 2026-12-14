@@ -713,8 +713,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
+            // Try Again shows only while there is a request to resend; one the quote took back is resent from there (r21 A2).
             Status.Failed failure => new(failure.Message.Replace("claude-code", "Claude Code", StringComparison.Ordinal)
-                .Replace("codex", "Codex", StringComparison.Ordinal), "Try Again"),
+                .Replace("codex", "Codex", StringComparison.Ordinal), session?.FailedRequest is null ? null : "Try Again"),
             Status.ModelUnavailable failure => new($"{failure.Model} isn't available. Pick another in the agent menu. Your project and paid output are intact.", "AI Settings…"),
             null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
             _ => null,
