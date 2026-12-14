@@ -21551,6 +21551,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private SyncPromotio
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ToolBounds(VoxClip.Core.Services.LLM.AgentChatSession+Run)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Unordered(VoxClip.Core.Domain.Shared.ProjectEdits)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private WaitForEntryAsync(string,VoxClip.Core.Services.LLM.AgentChatScope,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private YieldsToEarlierLocked(VoxClip.Core.Services.LLM.AgentChatScheduler+Entry)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private get_ApprovalBannerLocked()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private get_HasApprovalWaitersLocked()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private get_IsBusyLocked()

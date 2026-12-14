@@ -1638,6 +1638,23 @@ public sealed partial class AgentChatSession : IDisposable
         }
     }
 
+    /// <summary>Whether a request that passed its check must wait for an earlier-accepted request now waiting on an
+    /// overlapping scope (r21 A1).</summary>
+    /// <summary>Whether the gate must commit the delivered aim: it differs from the saved aim, or the row as it is now doesn't
+    /// carry it, because an Undo restored an older row or took it away (r20 Z1, r21 A4).</summary>
+    private bool RowNeedsCommitLocked(LiveRun live)
+    {
+        var delivered = live.Run.Turn.Request.Aim;
+        if (SavedAimLocked(live.Run.Turn) != delivered) return true;
+        var row = project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == live.Run.Turn.Id);
+        return row is null || row.Request.Aim != delivered;
+    }
+
+    private bool YieldsToEarlierLocked(AgentChatScheduler.Entry entry) =>
+        pendingRequests.TryGetValue(entry.Id, out var mine) && mine.Request.Acceptance is { } number &&
+        scheduler.Queued.Any(other => !other.IsResume && other.Scope.Overlaps(entry.Scope) &&
+            pendingRequests.TryGetValue(other.Id, out var waiting) && waiting.Request.Acceptance < number);
+
     private async Task RunEntryAsync(AgentChatScheduler.Entry entry, CancellationTokenSource cts)
     {
         try
@@ -1781,6 +1798,7 @@ public sealed partial class AgentChatSession : IDisposable
             var fullAtStart = false;
             var reservedRow = false;
             var heldAtStart = false;
+            var yielded = false;
             var stopHeldSaved = false;
             string? refusedTurnId = null;
             // The commit gate keeps a save that is publishing a proposal from overwriting the row reserved here.
@@ -1802,6 +1820,17 @@ public sealed partial class AgentChatSession : IDisposable
                     fallbackNext = HoldForApprovalLocked(entry.Id, held);
                     heldAtStart = true;
                     ReleaseCancellationLocked(entry.Id, cts);
+                }
+                else if (YieldsToEarlierLocked(entry))
+                {
+                    // On each scope, requests start in the order they were accepted (r21 A1): a checked request yields to an
+                    // earlier-accepted one now waiting on an overlapping scope, such as a steer converted while this check
+                    // was out. It goes back to its own place with its ID, number and authorization, and the earlier one
+                    // starts first. Nothing admitted is ever moved.
+                    scheduler.RequeueFront(entry.Id);
+                    ReleaseCancellationLocked(entry.Id, cts);
+                    fallbackNext = scheduler.Schedule();
+                    yielded = true;
                 }
                 else if (resumingRuns.Remove(entry.Id, out var resuming))
                 {
@@ -1930,7 +1959,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (!fallbackNext.Any(item => item.Id == entry.Id)) SetPreflightStatus(new SessionStatus.Stopped());
             }
             if (heldAtStart || stopHeldSaved) Notify(OnChange);
-            if (staleResume || fullAtStart || heldAtStart) RefreshStatusAndNotify();
+            if (staleResume || fullAtStart || heldAtStart || yielded) RefreshStatusAndNotify();
 
             if (live is null)
             {

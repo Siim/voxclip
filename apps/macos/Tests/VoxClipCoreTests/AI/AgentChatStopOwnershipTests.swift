@@ -442,9 +442,9 @@ import VoxClipTestSupport
         #expect(session.takeRefusedRequests().isEmpty)
     }
 
-    /// G7: after a revert rebuilds the queue, every waiting request takes a fresh number in the rebuilt order, so the
-    /// quote lists them in that order even when one payload was reused from memory.
-    @Test(.timeLimit(.minutes(1))) func aRevertRenumbersTheRebuiltQueueInItsOrder() async throws {
+    /// G7, r21 A1: a revert never renumbers. A request removed from the queue comes back with the number it was accepted
+    /// with, so the rebuilt queue and the quote list the requests in the order they were accepted.
+    @Test(.timeLimit(.minutes(1))) func aRevertKeepsTheRebuiltQueueInAcceptanceOrder() async throws {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
         let created = Date(timeIntervalSince1970: 1_795_790_000)
@@ -704,6 +704,122 @@ import VoxClipTestSupport
         #expect(reopened.resumeQueued() == nil)
         await reopened.waitUntilIdle()
         #expect(await sentTexts(again, order) == order)
+    }
+
+    /// r21 A1 (AA2, BB2): a check that passes without Stop still starts in acceptance order. With `steerFirst`, the steer S
+    /// (taken by the Clip 1 run) was accepted before B, the Clip 2 request whose check is out when S converts: B's check
+    /// passes, B yields, and S goes first. Otherwise B was accepted first and goes first. Either way the agent gets them in
+    /// the order a file saved while the check was out says.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func aPassedCheckStartsInTheSavedOrder(steerFirst: Bool) async throws {
+        let r1 = Gate(), r2 = Gate()
+        let steer = "Keep the music low", waiting = "Then trim the ending"
+        let order = steerFirst ? [steer, waiting] : [waiting, steer]
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            let text = Self.message(request)
+            if text.contains("Tighten clip one") { await r1.wait() }
+            if text.contains("Tighten clip two") { await r2.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let hold = CheckHold()
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 6), availability: { await hold.check() })
+        let (session, clips) = try session(connector, stepBudget: 1)
+        let one = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R1") { await connector.requests.count == 1 }
+        if steerFirst { #expect(await session.steer(.init(text: steer, aim: .clip(clips.clip2))) == nil) }
+        let two = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(clips.clip2))) }
+        try await waitUntil("R2") { await connector.requests.count == 2 }
+        let queued = Task { await session.send(.init(text: waiting, aim: .clip(clips.clip2))) }
+        try await waitUntil("queued") { session.queuedRequests.count == 1 }
+        await hold.arm()
+        await r2.open()
+        for await _ in hold.held { break }
+        if !steerFirst { #expect(await session.steer(.init(text: steer, aim: .clip(clips.clip2))) == nil) }
+        await r1.open()
+        try await waitUntil("steer converted") {
+            session.project.agentThread?.turns.contains { $0.request.text == steer && $0.state == .queued } == true
+        }
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(queuedRowTexts(saved) == order)
+        #expect(waitingTexts(session) == order)
+        await hold.release.open()
+        await one.value
+        await two.value
+        _ = await queued.value
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, order) == order)
+    }
+
+    /// r21 A1 (AA3): File › Revert between two conversions keeps the steers in the order they were accepted. S1 (on the
+    /// Clip 1 run) and S2 (on the Clip 2 run) both aim at Clip 3, where a long run works. Clip 1 ends and S1 converts; the
+    /// file saved then is reverted to; Clip 2 ends and S2 converts. The queue, the file and Run on all go S1, S2.
+    @Test(.timeLimit(.minutes(1))) func aRevertBetweenConversionsKeepsTheSteersInAcceptanceOrder() async throws {
+        let r1 = Gate(), r2 = Gate(), r3 = Gate()
+        let steers = ["Add the title", "Change that title to blue"]
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            let text = Self.message(request)
+            if text.contains("Tighten clip one") { await r1.wait() }
+            if text.contains("Tighten clip two") { await r2.wait() }
+            if text.contains("Rework clip three") { await r3.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 5))
+        let (session, clips) = try session(connector, stepBudget: 1)
+        let one = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R1") { await connector.requests.count == 1 }
+        #expect(await session.steer(.init(text: steers[0], aim: .clip(clips.clip3))) == nil)
+        let two = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(clips.clip2))) }
+        try await waitUntil("R2") { await connector.requests.count == 2 }
+        #expect(await session.steer(.init(text: steers[1], aim: .clip(clips.clip3))) == nil)
+        let three = Task { await session.send(.init(text: "Rework clip three", aim: .clip(clips.clip3))) }
+        try await waitUntil("R3") { await connector.requests.count == 3 }
+        await r1.open()
+        try await waitUntil("S1 converted") { session.queuedTurnIDs.count == 1 }
+        session.reloadProject(try ProjectJSON.decode(ProjectJSON.encode(session.project)))
+        await r2.open()
+        try await waitUntil("S2 converted") { session.queuedTurnIDs.count == 2 }
+        #expect(waitingTexts(session) == steers)
+        #expect(queuedRowTexts(try ProjectJSON.decode(ProjectJSON.encode(session.project))) == steers)
+        await r3.open()
+        await one.value
+        await two.value
+        await three.value
+        await session.waitUntilIdle()
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, steers) == steers)
+    }
+
+    /// r21 A1 (ORDER1): File › Revert while a steer still waits on its run never lets it pass a request on its clip that was
+    /// queued before it. Q waits behind the Clip 2 run; S steers that run; the file is reverted to; the run ends without
+    /// taking S. Run on sends Q, then S.
+    @Test(.timeLimit(.minutes(1))) func aRevertNeverLetsAnAttachedSteerPassAnEarlierRequest() async throws {
+        let r2 = Gate()
+        let order = ["Then trim the ending", "Keep the music low"]
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten clip two") { await r2.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 4))
+        let (session, clips) = try session(connector, stepBudget: 1)
+        let running = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(clips.clip2))) }
+        try await waitUntil("R") { await connector.requests.count == 1 }
+        let queued = Task { await session.send(.init(text: order[0], aim: .clip(clips.clip2))) }
+        try await waitUntil("Q queued") { session.queuedRequests.count == 1 }
+        #expect(await session.steer(.init(text: order[1], aim: .clip(clips.clip2))) == nil)
+        session.reloadProject(try ProjectJSON.decode(ProjectJSON.encode(session.project)))
+        await r2.open()
+        await running.value
+        try await waitUntil("S converted") { session.queuedTurnIDs.count == 2 }
+        #expect(waitingTexts(session) == order)
+        #expect(queuedRowTexts(try ProjectJSON.decode(ProjectJSON.encode(session.project))) == order)
+        #expect(session.resumeQueued() == nil)
+        _ = await queued.value
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, order) == order)
     }
 
     @MainActor private final class SessionBox { var session: AgentChatSession? }

@@ -395,6 +395,9 @@ public enum BillingRecency {
     }
 
     private var pendingRequests: [String: PendingRequest] = [:]
+    /// The acceptance number each saved queued row was given in this session (r21 A1), kept after the request leaves the
+    /// queue, so a Revert that brings the row back returns it to its place instead of numbering it again.
+    private var rowAcceptance: [String: UInt64] = [:]
     /// The questions turns ended with in this session, by turn instance. The answer options live only here; each card stays
     /// with its turn while it is open (#114 round 9, #112).
     public private(set) var questions: [TurnKey: Question] = [:]
@@ -710,6 +713,7 @@ public enum BillingRecency {
             // and a number an earlier session left on an in-memory row means nothing to this one.
             var request = turn.request
             request.acceptance = nextSequence()
+            rowAcceptance[turn.id] = request.acceptance
             pendingRequests[turn.id] = .init(request: request, turnID: turn.id)
             entryEpochs[turn.id] = stopEpoch
             scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope), order: request.acceptance)
@@ -852,6 +856,7 @@ public enum BillingRecency {
         }.min { $0.0 < $1.0 }?.1
         guard (try? save(queuedTurn, queuedBefore: before)) != nil else { return false }
         pendingRequests[requestID]?.turnID = turnID
+        rowAcceptance[turnID] = pending.request.acceptance
         return true
     }
 
@@ -942,14 +947,15 @@ public enum BillingRecency {
     /// An explicit document reload (File › Revert, #112), its one owner.
     ///
     /// Invariant: after a reload, every request the session still owns (`liveTurnIDs`, every started state) keeps its live
-    /// row exactly once; the not-started queue is in the file's order; and no request is sent twice.
+    /// row exactly once; the not-started queue is in acceptance order; and no request is sent twice.
     ///
     /// The live rows are recorded again into the reloaded file, which gets the chat thread back if it had none; a live row
     /// the file can't take ends its owner instead of leaving it without a row. Queued
     /// requests haven't started, so they aren't live: the queue is rebuilt from the file's queued rows in file order,
     /// reusing a waiting request's own payload when its row matches, then any request that was waiting unheld and that the
-    /// file doesn't have, in its current order (a held set is replaced by the file's). Restored rows take acceptance
-    /// numbers in that order. The rebuilt queue waits behind Run on.
+    /// file doesn't have, in its current order (a held set is replaced by the file's). A request the session already knew
+    /// keeps its acceptance number, and a row it numbered before and removed gets that number back; a row new to it takes a
+    /// fresh one after every known number, in file order, and the saved waiting rows follow that order (r21 A1). The rebuilt queue waits behind Run on.
     public func reloadProject(_ live: Project) {
         guard live.id == project.id else { return }
         let liveIDs = liveTurnIDs
@@ -987,20 +993,20 @@ public enum BillingRecency {
             if let turnID = pending.turnID { waiting[turnID] = entry.id }
             current.append(entry.id)
         }
-        // A request promoted or in its check keeps its slot but takes its file row's place in the one waiting order (r20 Z3).
-        let promoted = Dictionary(scheduler.running.compactMap { entry in pendingRequests[entry.id]?.turnID.map { ($0, entry.id) } },
-                                  uniquingKeysWith: { first, _ in first })
+        // Acceptance numbers are given once per request and never renumbered (r21 A1): a request the session already holds
+        // keeps its own, as do a promoted check and the steers still on a run; a row it numbered before and removed gets its
+        // number back; a row new to the session takes a fresh number after every known one, in file order.
         var order: [String] = []
+        var fresh: Set<String> = []
         var fileRows: Set<String> = []
-        for turn in (project.agentThread?.turns ?? []) where turn.state == .queued {
-            if let requestID = promoted[turn.id] {
-                order.append(requestID)
-                continue
-            }
-            guard !liveIDs.contains(turn.id) else { continue }
+        for turn in (project.agentThread?.turns ?? []) where turn.state == .queued && !liveIDs.contains(turn.id) {
             let requestID = waiting.removeValue(forKey: turn.id) ?? turn.id
+            let known = pendingRequests[requestID]?.request
             // A reopened row is an ordinary request: what only the session knew about it (an answer, a steer's row) goes.
-            pendingRequests[requestID] = .init(request: pendingRequests[requestID]?.request ?? turn.request, turnID: turn.id)
+            var request = known ?? turn.request
+            if known?.acceptance == nil { request.acceptance = rowAcceptance[turn.id] }
+            pendingRequests[requestID] = .init(request: request, turnID: turn.id)
+            if request.acceptance == nil { fresh.insert(requestID) }
             order.append(requestID)
             fileRows.insert(turn.id)
         }
@@ -1017,21 +1023,29 @@ public enum BillingRecency {
         }
         for requestID in order {
             guard var pending = pendingRequests[requestID] else { continue }
-            // Every waiting request takes a fresh acceptance number in the rebuilt order, a reused payload included (G7).
-            let number = nextSequence()
-            pending.request.acceptance = number
-            pendingRequests[requestID] = pending
-            if promoted.values.contains(requestID) {
-                scheduler.reorder(id: requestID, order: number)
-                continue
+            if fresh.contains(requestID) || pending.request.acceptance == nil {
+                pending.request.acceptance = nextSequence()
+                pendingRequests[requestID] = pending
+                if let turnID = pending.turnID { rowAcceptance[turnID] = pending.request.acceptance }
             }
             entryEpochs[requestID] = stopEpoch
             let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
-            scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope), order: number)
+            scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope), order: pending.request.acceptance)
             if pending.turnID == nil, !persistQueuedRequest(requestID) {
                 _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
                 pendingRequests.removeValue(forKey: requestID)
                 refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
+            }
+        }
+        // The saved order is acceptance order (r21 A1): waiting rows the file has in another order take this one. Only a
+        // reorder of the same rows, so none is dropped.
+        let ordered = queuedTurnIDs
+        if let thread = project.agentThread {
+            let saved = thread.turns.filter { $0.state == .queued }.map(\.id)
+            if saved != ordered && Set(saved) == Set(ordered) {
+                project = AgentTurns.replacingQueuedRows(project, with: ordered.compactMap { id in thread.turns.first { $0.id == id } },
+                                                         thread: thread)
+                projectRevision &+= 1
             }
         }
         awaitingResume = !scheduler.queued.isEmpty
@@ -1501,6 +1515,16 @@ public enum BillingRecency {
         if !settled.isEmpty { launch(settled) }
     }
 
+    /// Whether a request that passed its check must wait for an earlier-accepted request now waiting on an overlapping scope
+    /// (r21 A1).
+    private func yieldsToEarlier(_ entry: AgentChatScheduler.Entry) -> Bool {
+        guard let mine = pendingRequests[entry.id]?.request.acceptance else { return false }
+        return scheduler.queued.contains { other in
+            !other.isResume && other.scope.overlaps(entry.scope)
+                && (pendingRequests[other.id]?.request.acceptance).map { $0 < mine } == true
+        }
+    }
+
     private func runEntry(_ entry: AgentChatScheduler.Entry) async {
         let blocker = heldBlocker(await preflight())
         let wasStopping = preflightStoppingIDs.remove(entry.id) != nil
@@ -1564,6 +1588,22 @@ public enum BillingRecency {
                 clearApprovalIfIdle()
             }
             if let shown { setPreflightStatus(shown) } else { refreshStatusAndNotify() }
+            if !nextEntries.isEmpty {
+                launch(nextEntries)
+                refreshStatusAndNotify()
+            }
+            finishIdleIfNeeded()
+            return
+        }
+
+        // On each scope, requests start in the order they were accepted (r21 A1): a checked request yields to an
+        // earlier-accepted one now waiting on an overlapping scope, such as a steer converted while this check was out. It
+        // goes back to its own place with its ID, number and authorization, and the earlier one starts first. Nothing
+        // admitted is ever moved.
+        if resumingRuns[entry.id] == nil, yieldsToEarlier(entry) {
+            scheduler.requeueFront(id: entry.id)
+            let nextEntries = scheduler.schedule()
+            refreshStatusAndNotify()
             if !nextEntries.isEmpty {
                 launch(nextEntries)
                 refreshStatusAndNotify()

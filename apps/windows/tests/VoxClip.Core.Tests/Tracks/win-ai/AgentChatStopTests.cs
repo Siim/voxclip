@@ -527,6 +527,60 @@ public sealed class AgentChatStopTests
         Assert.Equal(order, SentTexts(again, order));
     }
 
+    /// <summary>r21 A1 (BB2, AA2): a check that passes without Stop still starts in acceptance order. With
+    /// <paramref name="steerFirst"/>, the steer S (taken by the Clip 1 run) was accepted before Q, the Clip 2 request whose
+    /// check is out when S converts: Q's check passes, Q yields and S goes first. Otherwise Q was accepted first and goes
+    /// first. Either way the agent gets them in the order a file saved while the check was out says.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APassedCheckStartsInTheSavedOrder(bool steerFirst)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var (project, clip1) = Clips();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        const string steer = "Keep the music low", waiting = "Then trim the ending";
+        string[] order = steerFirst ? [steer, waiting] : [waiting, steer];
+        var r1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var r2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ScriptedConnector.Reply reply = async (request, model, token) =>
+        {
+            var message = MessageOf(request);
+            if (message.Contains("Tighten clip one", StringComparison.Ordinal)) await r1.Task.WaitAsync(token);
+            if (message.Contains("Tighten clip two", StringComparison.Ordinal)) await r2.Task.WaitAsync(token);
+            return Completion(Done(), model);
+        };
+        var hold = new CheckHold();
+        var connector = new ScriptedConnector([.. Enumerable.Repeat(reply, 6)]) { StatusProbe = (_, token) => hold.CheckAsync(token) };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        Task<string?>? one = null, two = null, queued = null;
+        try
+        {
+            one = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+            await UntilAsync(() => connector.Requests.Count == 1);
+            if (steerFirst) Assert.Null(await session.SteerAsync(Ask(steer, clip2), Cancellation).WaitAsync(Bound, Cancellation));
+            two = session.SendAsync(Ask("Tighten clip two", clip2), Cancellation);
+            await UntilAsync(() => connector.Requests.Count == 2);
+            queued = session.SendAsync(Ask(waiting, clip2), Cancellation);
+            await UntilAsync(() => session.QueuedRequests.Count == 1);
+            hold.Arm();
+            r2.TrySetResult();
+            await hold.Held.Task.WaitAsync(Bound, Cancellation);
+            if (!steerFirst) Assert.Null(await session.SteerAsync(Ask(steer, clip2), Cancellation).WaitAsync(Bound, Cancellation));
+            r1.TrySetResult();
+            await UntilAsync(() => session.Project.AgentThread!.Turns.Any(turn => turn.Request.Text == steer && turn.State == AgentTurnState.Queued));
+            var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+            Assert.Equal(order, QueuedRowTexts(saved));
+            Assert.Equal(order, session.QueuedTurnIds.Select(id => session.Project.AgentThread!.Turns.First(turn => turn.Id == id).Request.Text));
+        }
+        finally { hold.Release.TrySetResult(); r1.TrySetResult(); r2.TrySetResult(); }
+        await one!.WaitAsync(Bound, Cancellation);
+        await two!.WaitAsync(Bound, Cancellation);
+        await queued!.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(order, SentTexts(connector, order));
+    }
+
     [Fact]
     public async Task SavedRequestsTakeTheirOrderFromTheFileBeforeAnyNewSend()
     {

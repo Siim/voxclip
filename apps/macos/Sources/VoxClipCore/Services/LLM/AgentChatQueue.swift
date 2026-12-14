@@ -159,16 +159,6 @@ public struct AgentChatScheduler {
         queued.insert(entry, at: place(of: mine))
     }
 
-    /// Moves a waiting entry, queued or promoted, to `number` in acceptance order (a reload renumbers in file order).
-    public mutating func reorder(id: String, order number: UInt64) {
-        guard order[id] != nil else { return }
-        lastOrder = max(lastOrder, number)
-        order[id] = number
-        guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
-        let entry = queued.remove(at: index)
-        queued.insert(entry, at: place(of: number))
-    }
-
     private func place(of number: UInt64) -> Int {
         queued.firstIndex { order[$0.id].map { $0 > number } ?? false } ?? queued.count
     }
