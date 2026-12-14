@@ -4978,6 +4978,49 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.contains { $0.request.text == "Crisp" && $0.request.aim == .clip("fq-clip-1") })
     }
 
+    /// r17 (TESTS3 twin): questions with the same words on two clips each keep their own card and spoken clip label, and
+    /// both answer, in either order: each answer goes to its own clip with its own "You asked:", and then nothing is open.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func duplicateQuestionsOnDifferentClipsAnswerEachOnItsOwnClip(reverse: Bool) async throws {
+        let qReply: JSONValue = .object([
+            "say": .string("Pick a tone."), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let okReply = reply([])
+        let step: ScriptedConnector.Reply = { request, model in
+            let answered = Self.currentPromptMessage(request.instruction).contains("You asked:")
+            return .init(object: answered ? okReply : qReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Ask Clip 1")
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Ask Clip 2")
+        chat.clearAim()
+        let cards = chat.openQuestions
+        #expect(cards.map { chat.scopeLabel($0.scope) } == ["Clip 1", "Clip 2"])
+        #expect(chat.answerableQuestions.count == 2)
+        #if DEBUG
+        let asks = editor.announcements.filter { $0.hasSuffix(": Pick a tone") }
+        #expect(asks.count == 2)
+        #expect(asks.first?.contains(" asks about Clip 1: ") == true)
+        #expect(asks.last?.contains(" asks about Clip 2: ") == true)
+        #endif
+        let order = reverse ? [(cards[1], "Warm"), (cards[0], "Crisp")] : [(cards[0], "Crisp"), (cards[1], "Warm")]
+        for (card, answer) in order {
+            #expect(await chat.answer(answer, to: card.turn))
+            await chat.waitUntilIdle()
+            let sent = await connector.requests.last?.instruction ?? ""
+            #expect(sent.contains("You asked: “Pick a tone” My answer: \(answer)"))
+            let row = try #require(chat.turns.last { $0.request.text == answer })
+            #expect(row.request.aim == card.scope.clipID.map { AgentAim.clip($0) })
+        }
+        #expect(chat.openQuestions.isEmpty)
+    }
+
     @Test func questionOnClipOneKeepsInboxNeedsYouAccurateWhileClipTwoRuns() async throws {
         let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
         let qReply: JSONValue = .object([
@@ -5732,6 +5775,35 @@ struct ChatTestKeys: ProviderKeyStore {
     }
 
     /// Holds the next status check once it is armed.
+    /// r17 (P12): two steers with the same words, stopped together, are two quote entries with their own keys; Dismiss on one
+    /// and Edit on the other each act on their own entry.
+    @Test(.timeLimit(.minutes(1))) func twoIdenticalSteersStoppedTogetherAreTwoEntries() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released)])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Keep the joke.", steer: true)
+        await chat.send("Keep the joke.", steer: true)
+        chat.stop()
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.quote.map(\.request.text) == ["Keep the joke.", "Keep the joke."])
+        let keys = chat.quote.map(\.key)
+        #expect(Set(keys).count == 2)
+        #expect(chat.dismissQuoted(key: keys[0]))
+        #expect(chat.quote.map(\.key) == [keys[1]])
+        #expect(chat.editQuoted(key: keys[1]))
+        #expect(chat.quote.isEmpty)
+        #expect(chat.draft == "Keep the joke.")
+        #expect(await connector.requests.count == 1)
+    }
+
     /// The opening question as it is said: it names its clip, as the card's header does (r17 R11).
     nonisolated private static func asksOpenOnTheResult(_ line: String) -> Bool {
         line.contains(" asks about Clip ") && line.hasSuffix(": Open on the result?")
