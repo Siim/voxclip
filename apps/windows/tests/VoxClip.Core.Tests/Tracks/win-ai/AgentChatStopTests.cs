@@ -783,6 +783,73 @@ public sealed class AgentChatStopTests
         else Assert.Equal(all, SentTexts(connector, all));
     }
 
+    /// <summary>r22 B4 (DD2): a caller's cancellation and a passing check race. B checks at once on a free Clip 2 with its own
+    /// token; the Clip 1 run converts the earlier steer S meanwhile. B's token is cancelled, and while the cancellation is
+    /// starting, B's check passes and B yields to S. The cancellation still takes B out with its saved row and quotes it once;
+    /// only S is sent on Clip 2, even after S finishes.</summary>
+    [Fact]
+    public async Task ACancellationRacingAYieldStillTakesTheRequestOut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var (project, clip1) = Clips();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        const string steer = "Keep the music low", direct = "Tighten clip two";
+        var r1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        ScriptedConnector.Reply reply = async (request, model, token) =>
+        {
+            if (MessageOf(request).Contains("Tighten clip one", StringComparison.Ordinal)) await r1.Task.WaitAsync(token);
+            return Completion(Done(), model);
+        };
+        var connector = new ScriptedConnector([.. Enumerable.Repeat(reply, 6)])
+        {
+            StatusProbe = async (_, token) =>
+            {
+                if (Interlocked.Increment(ref checks) == 2)
+                {
+                    bHeld.TrySetResult();
+                    await bCheck.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        using var own = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
+        Task<string?>? one = null, two = null;
+        try
+        {
+            one = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+            await UntilAsync(() => connector.Requests.Count == 1);
+            Assert.Null(await session.SteerAsync(Ask(steer, clip2), Cancellation).WaitAsync(Bound, Cancellation));
+            two = session.SendAsync(Ask(direct, clip2), own.Token);
+            await bHeld.Task.WaitAsync(Bound, Cancellation);
+            r1.TrySetResult();
+            await UntilAsync(() => QueuedRowTexts(session.Project).Contains(steer));
+            var raced = 0;
+            session.CancellingRequest = _ =>
+            {
+                if (Interlocked.Exchange(ref raced, 1) == 1) return;
+                // The barrier: B's check passes and B yields before the cancellation decides anything.
+                bCheck.TrySetResult();
+                Assert.True(SpinWait.SpinUntil(() => session.QueuedRequests.Any(queued => queued.Request.Text == direct), Bound));
+            };
+            await Task.Run(own.Cancel, Cancellation);
+            session.CancellingRequest = null;
+            Assert.Equal(1, raced);
+        }
+        finally { r1.TrySetResult(); bCheck.TrySetResult(); }
+        await one!.WaitAsync(Bound, Cancellation);
+        try { await two!.WaitAsync(Bound, Cancellation); } catch (OperationCanceledException) { }
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal([steer], SentTexts(connector, [steer, direct]));
+        var quoted = session.TakeRefusedRequests().Where(item => item.Request.Text == direct).ToArray();
+        Assert.Equal(AgentChatSession.StoppedBeforeSentReason, Assert.Single(quoted).Reason);
+        Assert.DoesNotContain(direct, QueuedRowTexts(session.Project));
+        Assert.Empty(session.QueuedRequests);
+    }
+
     [Fact]
     public async Task SavedRequestsTakeTheirOrderFromTheFileBeforeAnyNewSend()
     {

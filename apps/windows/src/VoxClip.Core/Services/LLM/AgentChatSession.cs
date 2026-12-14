@@ -1030,40 +1030,53 @@ public sealed partial class AgentChatSession : IDisposable
     /// once, in the order it was accepted, before anyone is told (r17 R13).</summary>
     private bool RemoveQueued(string id, bool quote)
     {
-        IReadOnlyList<AgentChatScheduler.Entry> started;
-        string? removedTurnId = null;
-        lock (gate)
-        {
-            bool removed;
-            if (awaitingResume)
-            {
-                removed = scheduler.RemoveQueuedWithoutScheduling(id);
-                started = [];
-            }
-            else
-            {
-                var result = scheduler.RemoveQueued(id);
-                removed = result.Removed;
-                started = result.Started;
-            }
-            if (!removed) return false;
-            if (pendingRequests.Remove(id, out var pending))
-            {
-                removedTurnId = pending.TurnId;
-                if (quote) RefuseLocked(pending.Request, StoppedBeforeSentReason);
-            }
-            // A removed resume leaves its turn an ordinary stopped row (#112).
-            resumingRuns.Remove(id);
-            entryEpochs.Remove(id);
-            EndHoldIfNoVisibleRowsLocked();
-            ClearApprovalIfIdleLocked();
-            started = [.. started, .. scheduler.Schedule()];
-            RegisterLaunchLocked(started);
-        }
-        if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
-        Launch(started);
-        RefreshStatusAndNotify();
+        RemovedQueued? removed;
+        lock (gate) removed = RemoveQueuedLocked(id, quote);
+        if (removed is null) return false;
+        FinishRemoveQueued(removed);
         return true;
+    }
+
+    /// <summary>What a queued request's removal leaves to do outside the gate: its saved row goes, and the next work starts.</summary>
+    private sealed record RemovedQueued(IReadOnlyList<AgentChatScheduler.Entry> Started, string? TurnId);
+
+    private RemovedQueued? RemoveQueuedLocked(string id, bool quote)
+    {
+        IReadOnlyList<AgentChatScheduler.Entry> started;
+        bool removed;
+        if (awaitingResume)
+        {
+            removed = scheduler.RemoveQueuedWithoutScheduling(id);
+            started = [];
+        }
+        else
+        {
+            var result = scheduler.RemoveQueued(id);
+            removed = result.Removed;
+            started = result.Started;
+        }
+        if (!removed) return null;
+        string? removedTurnId = null;
+        if (pendingRequests.Remove(id, out var pending))
+        {
+            removedTurnId = pending.TurnId;
+            if (quote) RefuseLocked(pending.Request, StoppedBeforeSentReason, pending.TurnId);
+        }
+        // A removed resume leaves its turn an ordinary stopped row (#112).
+        resumingRuns.Remove(id);
+        entryEpochs.Remove(id);
+        EndHoldIfNoVisibleRowsLocked();
+        ClearApprovalIfIdleLocked();
+        started = [.. started, .. scheduler.Schedule()];
+        RegisterLaunchLocked(started);
+        return new(started, removedTurnId);
+    }
+
+    private void FinishRemoveQueued(RemovedQueued removed)
+    {
+        if (removed.TurnId is not null) RemovePersistedQueuedTurn(removed.TurnId);
+        Launch(removed.Started);
+        RefreshStatusAndNotify();
     }
 
     /// <summary>
@@ -1407,39 +1420,45 @@ public sealed partial class AgentChatSession : IDisposable
 
     private void StopEntry(string requestId, bool cancelActiveStepToken)
     {
-        HarnessHttp? harnessToDispose = null;
-        CancellationTokenSource? harnessCts = null;
-        CancellationTokenSource? runCts = null;
-        var changed = false;
-        lock (gate)
+        StoppedEntry? stopped;
+        lock (gate) stopped = StopEntryLocked(requestId, cancelActiveStepToken);
+        FinishStopEntry(stopped);
+    }
+
+    /// <summary>What stopping a checking or running request leaves to do outside the gate: its harness and tokens.</summary>
+    private sealed record StoppedEntry(HarnessHttp? Harness, CancellationTokenSource? HarnessCancellation, CancellationTokenSource? RunCancellation);
+
+    private StoppedEntry? StopEntryLocked(string requestId, bool cancelActiveStepToken)
+    {
+        if (preflightingIds.Contains(requestId))
         {
-            if (preflightingIds.Contains(requestId))
-            {
-                preflightStoppingIds.Add(requestId);
-                entryCancellations.TryGetValue(requestId, out runCts);
-                changed = true;
-            }
-            else if (activeRuns.TryGetValue(requestId, out var live))
-            {
-                live.Stopping = true;
-                harnessToDispose = live.ActiveHarness;
-                harnessCts = live.HarnessCancellation;
-                runCts = cancelActiveStepToken ? live.RunCancellation : null;
-                changed = true;
-            }
-            else if (scheduler.Running.Any(entry => entry.Id == requestId) &&
-                     (pendingRequests.ContainsKey(requestId) || resumingRuns.ContainsKey(requestId)))
-            {
-                // Started but not yet launched, or between its check and its run: it must never start.
-                cancelledRequestIds.Add(requestId);
-                entryCancellations.TryGetValue(requestId, out runCts);
-                changed = true;
-            }
+            preflightStoppingIds.Add(requestId);
+            entryCancellations.TryGetValue(requestId, out var checkCts);
+            return new(null, null, checkCts);
         }
-        harnessToDispose?.Dispose();
-        try { harnessCts?.Cancel(); } catch (ObjectDisposedException) { }
-        try { runCts?.Cancel(); } catch (ObjectDisposedException) { }
-        if (changed) RefreshStatusAndNotify();
+        if (activeRuns.TryGetValue(requestId, out var live))
+        {
+            live.Stopping = true;
+            return new(live.ActiveHarness, live.HarnessCancellation, cancelActiveStepToken ? live.RunCancellation : null);
+        }
+        if (scheduler.Running.Any(entry => entry.Id == requestId) &&
+            (pendingRequests.ContainsKey(requestId) || resumingRuns.ContainsKey(requestId)))
+        {
+            // Started but not yet launched, or between its check and its run: it must never start.
+            cancelledRequestIds.Add(requestId);
+            entryCancellations.TryGetValue(requestId, out var startCts);
+            return new(null, null, startCts);
+        }
+        return null;
+    }
+
+    private void FinishStopEntry(StoppedEntry? stopped)
+    {
+        if (stopped is null) return;
+        stopped.Harness?.Dispose();
+        try { stopped.HarnessCancellation?.Cancel(); } catch (ObjectDisposedException) { }
+        try { stopped.RunCancellation?.Cancel(); } catch (ObjectDisposedException) { }
+        RefreshStatusAndNotify();
     }
 
     /// Ties the caller's token to this one request for as long as the session knows it.
@@ -1465,12 +1484,25 @@ public sealed partial class AgentChatSession : IDisposable
         pendingRequests.ContainsKey(requestId) || preflightingIds.Contains(requestId) || activeRuns.ContainsKey(requestId) ||
         resumingRuns.ContainsKey(requestId) || scheduler.Running.Any(entry => entry.Id == requestId);
 
+    /// <summary>Test seam: runs as a caller's cancellation starts, before it decides anything (r22 B4).</summary>
+    internal Action<string>? CancellingRequest { get; set; }
+
     private void CancelRequest(string requestId)
     {
         // The caller's cancellation touches only its own request: one still queued leaves with its saved row and comes back
-        // in the quote (#114 A6, r17 R13). Closing unbinds the tokens first, so it never takes this path.
-        if (RemoveQueued(requestId, quote: true)) return;
-        StopEntry(requestId, cancelActiveStepToken: true);
+        // in the quote (#114 A6, r17 R13). Closing unbinds the tokens first, so it never takes this path. Queued or running
+        // is one decision under the gate (r22 B4), so a check that passes and yields meanwhile can't fall between the two;
+        // the saved row, the tokens and the notices are handled after it.
+        CancellingRequest?.Invoke(requestId);
+        RemovedQueued? removed = null;
+        StoppedEntry? stopped = null;
+        lock (gate)
+        {
+            removed = RemoveQueuedLocked(requestId, quote: true);
+            if (removed is null) stopped = StopEntryLocked(requestId, cancelActiveStepToken: true);
+        }
+        if (removed is not null) FinishRemoveQueued(removed);
+        else FinishStopEntry(stopped);
         FinishIdleIfNeeded();
     }
 

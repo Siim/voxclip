@@ -1121,13 +1121,7 @@ public enum BillingRecency {
             // A parallel or queued submission gets the first one's cancellation handling. Its launched task can't
             // run before this main-actor code returns, so it stops before anything is sent. The caller's cancellation
             // touches only its own request: one still queued leaves with its saved row and comes back in the quote (#114 A6).
-            let cancelled = pendingRequests[requestID]
-            if removeQueued(id: requestID) {
-                if let cancelled { refuse(cancelled.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: cancelled.turnID) }
-                refreshStatusAndNotify()
-            } else {
-                stopEntry(id: requestID)
-            }
+            cancelForCaller(id: requestID)
         }
         return nil
     }
@@ -1420,9 +1414,23 @@ public enum BillingRecency {
         }
     }
 
+    /// The caller's own cancellation (#114 A6, r22 B4): a request still waiting in the queue, one that passed its check and
+    /// yielded included, leaves with its saved row and comes back in the quote once; one checking or running stops.
+    private func cancelForCaller(id requestID: String) {
+        if pendingRequests[requestID] != nil, scheduler.queued.contains(where: { $0.id == requestID }) {
+            let cancelled = pendingRequests[requestID]
+            if removeQueued(id: requestID), let cancelled {
+                refuse(cancelled.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: cancelled.turnID)
+                refreshStatusAndNotify()
+            }
+            return
+        }
+        stopEntry(id: requestID)
+    }
+
     private func waitForEntry(requestID: String, scope: AgentChatScope) async {
         if Task.isCancelled {
-            stopEntry(id: requestID)
+            cancelForCaller(id: requestID)
         }
         let shouldWait = Task.isCancelled ? isEntryRunning(requestID) : isScopeRunning(scope, requestID: requestID)
         guard shouldWait else { return }
@@ -1440,7 +1448,7 @@ public enum BillingRecency {
                 for waiter in self.entryWaiters where waiter.requestID == requestID {
                     waiter.cancelled = true
                 }
-                self.stopEntry(id: requestID)
+                self.cancelForCaller(id: requestID)
                 self.finishIdleIfNeeded()
             }
         }

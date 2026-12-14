@@ -912,6 +912,49 @@ import VoxClipTestSupport
         #expect(full ? !sent.contains(direct) : sent == all)
     }
 
+    /// r22 B4 (CC5): a caller's cancellation reaches a request that yielded. A held request S is removed and B is sent from
+    /// idle on the same clip, so its caller waits while B checks. A revert brings S back with its earlier number and Run on
+    /// releases it. B passes and yields to S; once S is out, B's caller cancels. B leaves with its saved row and comes back in
+    /// the quote once, and it isn't sent, even after S finishes.
+    @Test(.timeLimit(.minutes(1))) func aCallerCancellationAfterAYieldTakesTheRequestOut() async throws {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Saved S", aim: .clip(clips.clip1)),
+                      connector: "claude-code", model: "fixture", state: .queued),
+        ])
+        let bCheck = Gate(), s = Gate()
+        let checks = Count()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Saved S") { await s.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 4), availability: {
+            if await checks.next() == 1 { await bCheck.wait() }
+            return .ready
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let original = session.project
+        #expect(session.removeQueued(id: try #require(session.queuedRequests.first).id))
+        let sending = Task { await session.send(.init(text: "Tighten B", aim: .clip(clips.clip1))) }
+        try await waitUntil("B checking") { await checks.value == 1 }
+        session.reloadProject(original)
+        #expect(session.resumeQueued() == nil)
+        await bCheck.open()
+        try await waitUntil("S out") { await connector.requests.count == 1 }
+        #expect(waitingTexts(session) == ["Tighten B"])
+        sending.cancel()
+        _ = await sending.value
+        await s.open()
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, ["Saved S", "Tighten B"]) == ["Saved S"])
+        let quoted = session.takeRefusedRequests().filter { $0.request.text == "Tighten B" }
+        #expect(quoted.map(\.reason) == [AgentChatSession.stoppedBeforeSentReason])
+        #expect(!queuedRowTexts(session.project).contains("Tighten B"))
+        #expect(session.queuedRequests.isEmpty)
+    }
+
     /// r21 A1 (AA3): File › Revert between two conversions keeps the steers in the order they were accepted. S1 (on the
     /// Clip 1 run) and S2 (on the Clip 2 run) both aim at Clip 3, where a long run works. Clip 1 ends and S1 converts; the
     /// file saved then is reverted to; Clip 2 ends and S2 converts. The queue, the file and Run on all go S1, S2.
