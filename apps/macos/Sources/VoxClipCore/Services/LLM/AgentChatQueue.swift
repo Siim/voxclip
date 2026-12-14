@@ -112,16 +112,11 @@ public struct AgentChatScheduler {
     /// While set, nothing is promoted: the session can't launch an entry yet (spending approval pending, or a queue
     /// waiting for explicit Resume).
     public var holdsPromotion = false
-    /// The order each entry was first queued in, so a check sent back to the queue returns to its own place. Converted
-    /// steers arrive in the tier ahead of every other request, as the queue runs them (r19 W4).
-    private var arrival: [String: Arrival] = [:]
-    private var nextArrival = 0
-
-    private struct Arrival: Comparable {
-        let tier: Int
-        let order: Int
-        static func < (lhs: Arrival, rhs: Arrival) -> Bool { (lhs.tier, lhs.order) < (rhs.tier, rhs.order) }
-    }
+    /// Each waiting entry's place in the one order every waiting row runs, saves and reopens in (r20 Z3): the session's
+    /// acceptance number, which a converted steer keeps from its steer. A check sent back to the queue returns to its own
+    /// place. An entry queued without a number takes the next one after every number seen.
+    private var order: [String: UInt64] = [:]
+    private var lastOrder: UInt64 = 0
 
     public init(maxConcurrent: Int = defaultMaxConcurrent) {
         self.maxConcurrent = max(1, maxConcurrent)
@@ -144,8 +139,8 @@ public struct AgentChatScheduler {
     }
 
     @discardableResult
-    public mutating func enqueue(_ entry: Entry) -> [Entry] {
-        enqueueWithoutScheduling(entry)
+    public mutating func enqueue(_ entry: Entry, order number: UInt64? = nil) -> [Entry] {
+        enqueueWithoutScheduling(entry, order: number)
         return schedule()
     }
 
@@ -155,12 +150,27 @@ public struct AgentChatScheduler {
         return schedule()
     }
 
-    public mutating func enqueueWithoutScheduling(_ entry: Entry) {
-        if arrival[entry.id] == nil {
-            arrival[entry.id] = Arrival(tier: 1, order: nextArrival)
-            nextArrival += 1
-        }
-        queued.append(entry)
+    /// Queues `entry` at its place in acceptance order: ahead of the first waiting entry accepted after it, behind the
+    /// held Continues at the front.
+    public mutating func enqueueWithoutScheduling(_ entry: Entry, order number: UInt64? = nil) {
+        let mine = number ?? lastOrder &+ 1
+        lastOrder = max(lastOrder, mine)
+        order[entry.id] = mine
+        queued.insert(entry, at: place(of: mine))
+    }
+
+    /// Moves a waiting entry, queued or promoted, to `number` in acceptance order (a reload renumbers in file order).
+    public mutating func reorder(id: String, order number: UInt64) {
+        guard order[id] != nil else { return }
+        lastOrder = max(lastOrder, number)
+        order[id] = number
+        guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
+        let entry = queued.remove(at: index)
+        queued.insert(entry, at: place(of: number))
+    }
+
+    private func place(of number: UInt64) -> Int {
+        queued.firstIndex { order[$0.id].map { $0 > number } ?? false } ?? queued.count
     }
 
     public mutating func enqueueFrontWithoutScheduling(_ entry: Entry) {
@@ -172,27 +182,26 @@ public struct AgentChatScheduler {
     public mutating func requeueFront(id: String) {
         guard let index = running.firstIndex(where: { $0.id == id }) else { return }
         let entry = running.remove(at: index)
-        guard let mine = arrival[id] else {
+        guard let mine = order[id] else {
             queued.insert(entry, at: 0)
             return
         }
-        let place = queued.firstIndex { arrival[$0.id].map { $0 > mine } ?? false } ?? queued.count
-        queued.insert(entry, at: place)
+        queued.insert(entry, at: place(of: mine))
     }
 
-    /// `entries` with those that have an arrival in the order they first arrived, each in one of their own places; the
-    /// rest stay where they are (r18 S8). A check promoted past a blocked entry keeps its place in the saved order, and a
-    /// converted steer keeps its place ahead of the creator's requests (r19 W4).
-    public func inArrivalOrder(_ entries: [Entry]) -> [Entry] {
-        let slots = entries.indices.filter { arrival[entries[$0].id] != nil }
-        let arrived = slots.map { entries[$0] }.sorted { arrival[$0.id]! < arrival[$1.id]! }
+    /// `entries` with those that have a place in acceptance order sorted by it, each in one of their own slots; the rest
+    /// stay where they are (r18 S8). A check promoted past a blocked entry keeps its place in the saved order, and a
+    /// converted steer takes its steer's place among every other waiting request (r20 Z3).
+    public func inAcceptanceOrder(_ entries: [Entry]) -> [Entry] {
+        let slots = entries.indices.filter { order[entries[$0].id] != nil }
+        let arrived = slots.map { entries[$0] }.sorted { order[$0.id]! < order[$1.id]! }
         var ordered = entries
         for (slot, entry) in zip(slots, arrived) { ordered[slot] = entry }
         return ordered
     }
 
     public mutating func clearQueued() {
-        for entry in queued { arrival[entry.id] = nil }
+        for entry in queued { order[entry.id] = nil }
         queued.removeAll()
     }
 
@@ -201,7 +210,7 @@ public struct AgentChatScheduler {
         guard let index = queued.firstIndex(where: { $0.id == id && !$0.isResume }) else {
             return (false, [])
         }
-        arrival[queued.remove(at: index).id] = nil
+        order[queued.remove(at: index).id] = nil
         return (true, schedule())
     }
 
@@ -210,7 +219,7 @@ public struct AgentChatScheduler {
         guard let index = queued.firstIndex(where: { $0.id == id && !$0.isResume }) else {
             return false
         }
-        arrival[queued.remove(at: index).id] = nil
+        order[queued.remove(at: index).id] = nil
         return true
     }
 
@@ -218,20 +227,8 @@ public struct AgentChatScheduler {
     @discardableResult
     public mutating func removeQueuedResume(id: String) -> Bool {
         guard let index = queued.firstIndex(where: { $0.id == id && $0.isResume }) else { return false }
-        arrival[queued.remove(at: index).id] = nil
+        order[queued.remove(at: index).id] = nil
         return true
-    }
-
-    /// Puts an entry into the queue at `index` without scheduling, keeping a run's converted steers in their own order. It
-    /// arrives in the steers' tier: the steers still queued take fresh arrivals in their queue order, after the ones already
-    /// promoted, so the saved order is the order the queue runs them in (r19 W4).
-    public mutating func insertQueuedWithoutScheduling(_ entry: Entry, at index: Int) {
-        queued.insert(entry, at: min(max(index, 0), queued.count))
-        arrival[entry.id] = Arrival(tier: 0, order: nextArrival)
-        for steer in queued where arrival[steer.id]?.tier == 0 {
-            arrival[steer.id] = Arrival(tier: 0, order: nextArrival)
-            nextArrival += 1
-        }
     }
 
     public mutating func updateQueuedEntry(id: String, scope: AgentChatScope) {
@@ -259,7 +256,7 @@ public struct AgentChatScheduler {
     public mutating func close() {
         running.removeAll()
         queued.removeAll()
-        arrival.removeAll()
+        order.removeAll()
     }
 
     @discardableResult
@@ -311,7 +308,7 @@ public struct AgentChatScheduler {
     }
 
     private mutating func removeActive(id: String) {
-        arrival[id] = nil
+        order[id] = nil
         if let index = running.firstIndex(where: { $0.id == id }) { running.remove(at: index) }
     }
 }

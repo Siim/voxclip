@@ -193,7 +193,7 @@ public enum BillingRecency {
     public var queuedTurnIDs: [String] {
         // Only saved requests not admitted yet are ordered: an admitted run never takes a waiting row's place (r19 W4).
         let waiting = (scheduler.running + scheduler.queued).filter { pendingRequests[$0.id]?.turnID != nil }
-        return scheduler.inArrivalOrder(waiting).compactMap { pendingRequests[$0.id]?.turnID }
+        return scheduler.inAcceptanceOrder(waiting).compactMap { pendingRequests[$0.id]?.turnID }
     }
 
     /// The answer as it goes out: it carries the question it answers (#114 round 8).
@@ -698,10 +698,13 @@ public enum BillingRecency {
         guard !queuedTurns.isEmpty else { return }
         for turn in queuedTurns {
             let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
-            // Saved requests take acceptance numbers in file order before any new send (#112); none are written back.
-            pendingRequests[turn.id] = .init(request: accepted(turn.request), turnID: turn.id)
+            // Saved requests take fresh acceptance numbers in file order before any new send (#112); none are written back,
+            // and a number an earlier session left on an in-memory row means nothing to this one.
+            var request = turn.request
+            request.acceptance = nextSequence()
+            pendingRequests[turn.id] = .init(request: request, turnID: turn.id)
             entryEpochs[turn.id] = stopEpoch
-            scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope))
+            scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope), order: request.acceptance)
         }
         awaitingResume = true
     }
@@ -831,9 +834,14 @@ public enum BillingRecency {
         let turnID = pending.turnID ?? allocateTurnID()
         let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: pending.request,
                                    connector: connector.id.rawValue, model: model, state: .queued)
-        // The file keeps the queue's order (#112): the row goes before the saved row of the next request queued after it.
-        let later = scheduler.queued.drop { $0.id != requestID }.dropFirst()
-        let before = later.lazy.compactMap { self.pendingRequests[$0.id]?.turnID }.first
+        // The file keeps the one waiting order (#112, r20 Z3): the row goes before the saved row of the next waiting request
+        // accepted after it, queued, promoted or in its check.
+        let mine = pending.request.acceptance ?? .max
+        let before = (scheduler.running + scheduler.queued).compactMap { entry -> (UInt64, String)? in
+            guard entry.id != requestID, let other = pendingRequests[entry.id], let row = other.turnID,
+                  let number = other.request.acceptance, number > mine else { return nil }
+            return (number, row)
+        }.min { $0.0 < $1.0 }?.1
         guard (try? save(queuedTurn, queuedBefore: before)) != nil else { return false }
         pendingRequests[requestID]?.turnID = turnID
         return true
@@ -971,9 +979,17 @@ public enum BillingRecency {
             if let turnID = pending.turnID { waiting[turnID] = entry.id }
             current.append(entry.id)
         }
+        // A request promoted or in its check keeps its slot but takes its file row's place in the one waiting order (r20 Z3).
+        let promoted = Dictionary(scheduler.running.compactMap { entry in pendingRequests[entry.id]?.turnID.map { ($0, entry.id) } },
+                                  uniquingKeysWith: { first, _ in first })
         var order: [String] = []
         var fileRows: Set<String> = []
-        for turn in (project.agentThread?.turns ?? []) where turn.state == .queued && !liveIDs.contains(turn.id) {
+        for turn in (project.agentThread?.turns ?? []) where turn.state == .queued {
+            if let requestID = promoted[turn.id] {
+                order.append(requestID)
+                continue
+            }
+            guard !liveIDs.contains(turn.id) else { continue }
             let requestID = waiting.removeValue(forKey: turn.id) ?? turn.id
             // A reopened row is an ordinary request: what only the session knew about it (an answer, a steer's row) goes.
             pendingRequests[requestID] = .init(request: pendingRequests[requestID]?.request ?? turn.request, turnID: turn.id)
@@ -994,11 +1010,16 @@ public enum BillingRecency {
         for requestID in order {
             guard var pending = pendingRequests[requestID] else { continue }
             // Every waiting request takes a fresh acceptance number in the rebuilt order, a reused payload included (G7).
-            pending.request.acceptance = nextSequence()
+            let number = nextSequence()
+            pending.request.acceptance = number
             pendingRequests[requestID] = pending
+            if promoted.values.contains(requestID) {
+                scheduler.reorder(id: requestID, order: number)
+                continue
+            }
             entryEpochs[requestID] = stopEpoch
             let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
-            scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope))
+            scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope), order: number)
             if pending.turnID == nil, !persistQueuedRequest(requestID) {
                 _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
                 pendingRequests.removeValue(forKey: requestID)
@@ -1048,10 +1069,10 @@ public enum BillingRecency {
         let started: [AgentChatScheduler.Entry]
         if approvalNeeded != nil || awaitingResume {
             // Nothing new starts while the thread needs spending approval or the saved queue waits for Run on.
-            scheduler.enqueueWithoutScheduling(entry)
+            scheduler.enqueueWithoutScheduling(entry, order: stamped.acceptance)
             started = []
         } else {
-            started = scheduler.enqueue(entry)
+            started = scheduler.enqueue(entry, order: stamped.acceptance)
         }
         if !started.contains(where: { $0.id == requestID }) && !persistQueuedRequest(requestID) {
             // Never keep a queued request that would vanish on close: refuse it before anything is sent.
@@ -1770,9 +1791,8 @@ public enum BillingRecency {
                     // main's dropsUnsent). Queued work and a key hold's steers, which wait for Allow, are untouched.
                     for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.checkFailedReason) }
                 } else {
-                    // Converted steers go ahead of the creator's queued requests but behind steer rows already waiting, so
-                    // steers keep the order they were accepted in across promotion waves (#114 W3, #112).
-                    var place = scheduler.queued.prefix { pendingRequests[$0.id]?.steer != nil }.count
+                    // A converted steer keeps its steer's acceptance number and waits at that place among every waiting
+                    // request, whichever run finished first (r20 Z3).
                     for (index, steer) in undelivered.enumerated() {
                         // The gate before each steer: a Stop from the previous steer's save sends the rest to the quote, and
                         // the steers already saved stay held rows behind Run on.
@@ -1788,10 +1808,8 @@ public enum BillingRecency {
                         pendingRequests[reqID] = .init(request: stamped, turnID: nil, steer: steer)
                         // A steer turned into a request inherits its run's epoch.
                         entryEpochs[reqID] = live.epoch
-                        scheduler.insertQueuedWithoutScheduling(.init(id: reqID, scope: scope), at: place)
-                        if persistQueuedRequest(reqID) {
-                            place += 1
-                        } else {
+                        scheduler.enqueueWithoutScheduling(.init(id: reqID, scope: scope), order: stamped.acceptance)
+                        if !persistQueuedRequest(reqID) {
                             _ = scheduler.removeQueuedWithoutScheduling(id: reqID)
                             pendingRequests.removeValue(forKey: reqID)
                             entryEpochs.removeValue(forKey: reqID)

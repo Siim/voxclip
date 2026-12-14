@@ -119,10 +119,11 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     private readonly int maxConcurrent = Math.Max(1, maxConcurrent);
     private readonly List<Entry> running = [];
     private readonly List<Entry> queued = [];
-    // The order each entry was first queued in, so a check sent back to the queue returns to its own place. Converted steers
-    // arrive in the tier ahead of every other request, as the queue runs them (r19 W4).
-    private readonly Dictionary<string, (int Tier, int Order)> arrival = new(StringComparer.Ordinal);
-    private int nextArrival;
+    // Each waiting entry's place in the one order every waiting row runs, saves and reopens in (r20 Z3): the session's
+    // acceptance number, which a converted steer keeps from its steer. A check sent back to the queue returns to its own
+    // place. An entry queued without a number takes the next one after every number seen.
+    private readonly Dictionary<string, long> order = new(StringComparer.Ordinal);
+    private long lastOrder;
 
     /// While set, nothing is promoted: the session can't launch an entry yet (spending approval pending, or a queue
     /// waiting for explicit Resume).
@@ -145,16 +146,26 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     public Entry? ActiveOwner(string clipId, string excludingId) =>
         running.FirstOrDefault(entry => entry.Id != excludingId && entry.Scope is AgentChatScope.Clip clip && clip.ClipId == clipId);
 
-    public IReadOnlyList<Entry> Enqueue(Entry entry)
+    public IReadOnlyList<Entry> Enqueue(Entry entry, long? number = null)
     {
-        EnqueueWithoutScheduling(entry);
+        EnqueueWithoutScheduling(entry, number);
         return Schedule();
     }
 
-    public void EnqueueWithoutScheduling(Entry entry)
+    /// <summary>Queues <paramref name="entry"/> at its place in acceptance order: ahead of the first waiting entry accepted
+    /// after it, behind the held Continues at the front.</summary>
+    public void EnqueueWithoutScheduling(Entry entry, long? number = null)
     {
-        arrival.TryAdd(entry.Id, (1, nextArrival++));
-        queued.Add(entry);
+        var mine = number ?? lastOrder + 1;
+        lastOrder = Math.Max(lastOrder, mine);
+        order[entry.Id] = mine;
+        queued.Insert(PlaceOf(mine), entry);
+    }
+
+    private int PlaceOf(long number)
+    {
+        var place = queued.FindIndex(entry => order.TryGetValue(entry.Id, out var other) && other > number);
+        return place < 0 ? queued.Count : place;
     }
 
     public IReadOnlyList<Entry> EnqueueFront(Entry entry)
@@ -164,17 +175,6 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     }
 
     public void EnqueueFrontWithoutScheduling(Entry entry) => queued.Insert(0, entry);
-
-    /// <summary>Puts an entry into the queue at <paramref name="index"/> without scheduling, keeping a run's converted steers in
-    /// their own order. It arrives in the steers' tier: the steers still queued take fresh arrivals in their queue order, after
-    /// the ones already promoted, so the saved order is the order the queue runs them in (r19 W4).</summary>
-    public void InsertQueuedWithoutScheduling(Entry entry, int index)
-    {
-        queued.Insert(Math.Clamp(index, 0, queued.Count), entry);
-        arrival[entry.Id] = (0, nextArrival);
-        foreach (var steer in queued)
-            if (arrival.TryGetValue(steer.Id, out var placed) && placed.Tier == 0) arrival[steer.Id] = (0, nextArrival++);
-    }
 
     /// <summary>
     /// Sends an active entry back to the queue ahead of everything queued after it, so checks held together keep the
@@ -191,29 +191,24 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         }
     }
 
-    /// <summary><paramref name="entries"/> with those that have an arrival in the order they first arrived, each in one of
-    /// their own places; the rest stay where they are (r18 S8). A check promoted past a blocked entry keeps its place in the
-    /// saved order, and a converted steer keeps its place ahead of the creator's requests (r19 W4).</summary>
-    public IReadOnlyList<Entry> InArrivalOrder(IReadOnlyList<Entry> entries)
+    /// <summary><paramref name="entries"/> with those that have a place in acceptance order sorted by it, each in one of their
+    /// own slots; the rest stay where they are (r18 S8). A check promoted past a blocked entry keeps its place in the saved
+    /// order, and a converted steer takes its steer's place among every other waiting request (r20 Z3).</summary>
+    public IReadOnlyList<Entry> InAcceptanceOrder(IReadOnlyList<Entry> entries)
     {
-        var slots = Enumerable.Range(0, entries.Count).Where(index => arrival.ContainsKey(entries[index].Id)).ToArray();
-        var arrived = slots.Select(index => entries[index]).OrderBy(entry => arrival[entry.Id]).ToArray();
+        var slots = Enumerable.Range(0, entries.Count).Where(index => order.ContainsKey(entries[index].Id)).ToArray();
+        var arrived = slots.Select(index => entries[index]).OrderBy(entry => order[entry.Id]).ToArray();
         var ordered = entries.ToArray();
         for (var index = 0; index < slots.Length; index++) ordered[slots[index]] = arrived[index];
         return ordered;
     }
 
-    private int RequeuePlace(string id)
-    {
-        if (!arrival.TryGetValue(id, out var mine)) return 0;
-        var place = queued.FindIndex(entry => arrival.TryGetValue(entry.Id, out var other) && other.CompareTo(mine) > 0);
-        return place < 0 ? queued.Count : place;
-    }
+    private int RequeuePlace(string id) => order.TryGetValue(id, out var mine) ? PlaceOf(mine) : 0;
 
     public IReadOnlyList<Entry> ClearQueued()
     {
         var removed = queued.ToArray();
-        foreach (var entry in removed) arrival.Remove(entry.Id);
+        foreach (var entry in removed) order.Remove(entry.Id);
         queued.Clear();
         return removed;
     }
@@ -222,7 +217,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     {
         var index = queued.FindIndex(entry => entry.Id == id && !entry.IsResume);
         if (index < 0) return (false, []);
-        arrival.Remove(queued[index].Id);
+        order.Remove(queued[index].Id);
         queued.RemoveAt(index);
         return (true, Schedule());
     }
@@ -232,7 +227,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     {
         var index = queued.FindIndex(entry => entry.Id == id && entry.IsResume);
         if (index < 0) return false;
-        arrival.Remove(queued[index].Id);
+        order.Remove(queued[index].Id);
         queued.RemoveAt(index);
         return true;
     }
@@ -241,7 +236,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     {
         var index = queued.FindIndex(entry => entry.Id == id && !entry.IsResume);
         if (index < 0) return false;
-        arrival.Remove(queued[index].Id);
+        order.Remove(queued[index].Id);
         queued.RemoveAt(index);
         return true;
     }
@@ -271,7 +266,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     {
         running.Clear();
         queued.Clear();
-        arrival.Clear();
+        order.Clear();
     }
 
     public IReadOnlyList<Entry> Schedule()
@@ -325,7 +320,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     private void RemoveActive(string id)
     {
-        arrival.Remove(id);
+        order.Remove(id);
         var index = running.FindIndex(entry => entry.Id == id);
         if (index >= 0) running.RemoveAt(index);
     }

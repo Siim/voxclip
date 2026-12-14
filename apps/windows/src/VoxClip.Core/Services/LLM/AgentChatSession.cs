@@ -218,7 +218,7 @@ public sealed partial class AgentChatSession : IDisposable
         {
             // Only saved requests not admitted yet are ordered: an admitted run never takes a waiting row's place (r19 W4).
             lock (gate)
-                return [.. scheduler.InArrivalOrder([.. scheduler.Running.Concat(scheduler.Queued)
+                return [.. scheduler.InAcceptanceOrder([.. scheduler.Running.Concat(scheduler.Queued)
                         .Where(entry => pendingRequests.TryGetValue(entry.Id, out var pending) && pending.TurnId is not null)])
                     .Select(entry => pendingRequests[entry.Id].TurnId!)];
         }
@@ -826,10 +826,12 @@ public sealed partial class AgentChatSession : IDisposable
         foreach (var turn in queuedTurns)
         {
             var scope = AgentChatScope.Resolve(turn.Request, project, OpenClipIdLocked);
-            // Saved requests take acceptance numbers in file order before any new send (#112); none are written back.
-            pendingRequests[turn.Id] = new(AcceptedLocked(turn.Request), turn.Id);
+            // Saved requests take fresh acceptance numbers in file order before any new send (#112); none are written back,
+            // and a number an earlier session left on an in-memory row means nothing to this one.
+            var request = turn.Request with { Acceptance = NextSequence() };
+            pendingRequests[turn.Id] = new(request, turn.Id);
             entryEpochs[turn.Id] = stopEpoch;
-            scheduler.EnqueueWithoutScheduling(new(turn.Id, scope));
+            scheduler.EnqueueWithoutScheduling(new(turn.Id, scope), request.Acceptance);
         }
         awaitingResume = true;
     }
@@ -911,11 +913,11 @@ public sealed partial class AgentChatSession : IDisposable
                 if (approvalNeeded is not null || awaitingResume)
                 {
                     // Nothing new starts while the thread needs spending approval or the saved queue waits for Run on.
-                    scheduler.EnqueueWithoutScheduling(entry);
+                    scheduler.EnqueueWithoutScheduling(entry, stamped.Acceptance);
                 }
                 else
                 {
-                    started = scheduler.Enqueue(entry);
+                    started = scheduler.Enqueue(entry, stamped.Acceptance);
                 }
                 // Its check is registered with the promotion, so a Stop from onAccepted below finds and holds it (#112).
                 RegisterLaunchLocked(started);
@@ -2300,9 +2302,8 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                     if (undelivered.Length > 0 && !stopping && asked is null && !checkFailed && !chatFullAtGate)
                     {
-                        // Converted steers go ahead of the creator's queued requests but behind steer rows already waiting,
-                        // so steers keep the order they were accepted in across promotion waves (#114 W3, #112).
-                        var place = scheduler.Queued.TakeWhile(entry => pendingRequests.TryGetValue(entry.Id, out var waiting) && waiting.Steer is not null).Count();
+                        // A converted steer keeps its steer's acceptance number and waits at that place among every waiting
+                        // request, whichever run finished first (r20 Z3).
                         for (var idx = undelivered.Length - 1; idx >= 0; idx--)
                         {
                             var open = OpenClipIdLocked;
@@ -2314,7 +2315,7 @@ public sealed partial class AgentChatSession : IDisposable
                             pendingRequests[reqId] = new(stamped, null, Steer: item);
                             // A steer turned into a request inherits its run's epoch.
                             entryEpochs[reqId] = live.Epoch;
-                            scheduler.InsertQueuedWithoutScheduling(new(reqId, scope), place);
+                            scheduler.EnqueueWithoutScheduling(new(reqId, scope), stamped.Acceptance);
                             if (PersistQueuedLocked(reqId)) steeringSaved = true;
                             else
                             {
@@ -2848,10 +2849,16 @@ public sealed partial class AgentChatSession : IDisposable
         var turnId = pending.TurnId ?? AllocateTurnIdLocked();
         var queuedTurn = new AgentTurn(turnId, AgentTurnKind.Agent, now(), pending.Request,
             LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], [], []);
-        // The file keeps the queue's order (#112): the row goes before the saved row of the next request queued after it.
-        var before = scheduler.Queued.SkipWhile(entry => entry.Id != requestId).Skip(1)
-            .Select(entry => pendingRequests.TryGetValue(entry.Id, out var later) ? later.TurnId : null)
-            .FirstOrDefault(id => id is not null);
+        // The file keeps the one waiting order (#112, r20 Z3): the row goes before the saved row of the next waiting request
+        // accepted after it, queued, promoted or in its check.
+        var mine = pending.Request.Acceptance ?? long.MaxValue;
+        var before = scheduler.Running.Concat(scheduler.Queued)
+            .Where(entry => entry.Id != requestId)
+            .Select(entry => pendingRequests.TryGetValue(entry.Id, out var other) ? other : null)
+            .Where(other => other is { TurnId: not null, Request.Acceptance: { } number } && number > mine)
+            .OrderBy(other => other!.Request.Acceptance)
+            .Select(other => other!.TurnId)
+            .FirstOrDefault();
         try { RecordLocked(queuedTurn, before); }
         catch (Exception) { return false; }
         pendingRequests[requestId] = pending with { TurnId = turnId };

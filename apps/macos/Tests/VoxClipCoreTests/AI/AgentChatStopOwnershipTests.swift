@@ -7,7 +7,7 @@ import VoxClipTestSupport
 /// after its owner's transition. Each table case presses the composer's Stop once from inside one notification the
 /// notify-site audit lists. Windows runs the same cases.
 @Suite(.offlineFixtures) @MainActor struct AgentChatStopOwnershipTests {
-    private struct Clips: Decodable { let project: String; let clip1: String; let clip2: String }
+    private struct Clips: Decodable { let project: String; let clip1: String; let clip2: String; let clip3: String }
     private static let done: JSONValue = .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
     private static let reading: JSONValue = .object(["say": .string("Reading the clip."), "calls": .array([]), "done": .bool(false)])
     private static let asking: JSONValue = .object([
@@ -500,9 +500,10 @@ import VoxClipTestSupport
         #expect(await a.requests.count == 3)
     }
 
-    /// r19 (W4): converted steers keep their place. On Clip 1, R1 runs and B is queued behind it; R2 runs on Clip 2. Two
-    /// steers R1 ends without taking, A1 and A2, become requests ahead of B, as the scheduler runs them. While A1 checks beside R2,
-    /// the saved order is A1, A2, B; the restored file keeps it, and a reopen with Run on sends them in that order.
+    /// r19 (W4), r20 (Z3): converted steers keep their place in acceptance order. On Clip 1, R1 runs and B is queued behind
+    /// it; R2 runs on Clip 2. Two steers R1 ends without taking, A1 and A2, become requests at their steers' places, behind
+    /// B, which was accepted first. While B checks beside R2, the saved order is B, A1, A2; the restored file keeps it, and a
+    /// reopen with Run on sends them in that order.
     @Test(.timeLimit(.minutes(1))) func convertedSteersKeepTheirPlaceInTheSavedAndReopenedOrder() async throws {
         let r1 = Gate(), r2 = Gate(), check = Gate()
         let checks = Count()
@@ -514,7 +515,7 @@ import VoxClipTestSupport
             if text.contains("Tighten clip two") { await r2.wait() }
             return .init(object: done, model: model, stop: .complete)
         }
-        // The first check after R1's steers became requests is A1's: it waits.
+        // The first check after R1's steers became requests is B's: it waits.
         let box = SessionBox()
         let a = ScriptedConnector(script: Array(repeating: reply, count: 6), availability: {
             let converted = await MainActor.run { box.session?.project.agentThread?.turns.contains { $0.request.text == "Keep the music low" } == true }
@@ -540,7 +541,7 @@ import VoxClipTestSupport
         func texts(_ ids: [String], in project: Project) -> [String] {
             ids.compactMap { id in project.agentThread?.turns.first { $0.id == id }?.request.text }
         }
-        let order = ["Keep the music low", "And trim the pause", "Then trim the ending"]
+        let order = ["Then trim the ending", "Keep the music low", "And trim the pause"]
         #expect(texts(session.queuedTurnIDs, in: session.project) == order)
         // An Undo writes the saved queued rows in this order; the file keeps it and a reopen runs it.
         let rows = session.queuedTurnIDs.compactMap { id in session.project.agentThread?.turns.first { $0.id == id } }
@@ -562,6 +563,147 @@ import VoxClipTestSupport
         await reopened.waitUntilIdle()
         let sent = await b.requests.map(Self.message)
         #expect(sent.map { message in order.first { message.contains("\"\($0)\"") } ?? message } == order)
+    }
+
+    /// The texts of `texts` the connector was sent, in the order it was sent them.
+    private func sentTexts(_ connector: ScriptedConnector, _ texts: [String]) async -> [String] {
+        await connector.requests.map(Self.message).compactMap { message in texts.first { message.contains("\"\($0)\"") } }
+    }
+
+    private func queuedRowTexts(_ project: Project) -> [String] {
+        (project.agentThread?.turns ?? []).filter { $0.state == .queued }.map(\.request.text)
+    }
+
+    private func waitingTexts(_ session: AgentChatSession) -> [String] {
+        session.queuedTurnIDs.compactMap { id in session.project.agentThread?.turns.first { $0.id == id }?.request.text }
+    }
+
+    /// r20 Z3 (X4): two conversion waves wait for the same clip in the order their steers were accepted. S1 steers the Clip 1
+    /// run and S2 the Clip 2 run, both aimed at Clip 3, where a long run then starts. Clip 2 ends first, then Clip 1: the
+    /// queue, the saved file and the runs after Clip 3 frees all go S1, S2.
+    @Test(.timeLimit(.minutes(1))) func twoConversionWavesWaitInTheOrderTheirSteersWereAccepted() async throws {
+        let r1 = Gate(), r2 = Gate(), r3 = Gate()
+        let steers = ["Add the title", "Change that title to blue"]
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            let text = Self.message(request)
+            if text.contains("Tighten clip one") { await r1.wait() }
+            if text.contains("Tighten clip two") { await r2.wait() }
+            if text.contains("Rework clip three") { await r3.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 5))
+        // One step each, so a run ends without taking its steers.
+        let (session, clips) = try session(connector, stepBudget: 1)
+        let one = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R1") { await connector.requests.count == 1 }
+        #expect(await session.steer(.init(text: steers[0], aim: .clip(clips.clip3))) == nil)
+        let two = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(clips.clip2))) }
+        try await waitUntil("R2") { await connector.requests.count == 2 }
+        #expect(await session.steer(.init(text: steers[1], aim: .clip(clips.clip3))) == nil)
+        let three = Task { await session.send(.init(text: "Rework clip three", aim: .clip(clips.clip3))) }
+        try await waitUntil("R3") { await connector.requests.count == 3 }
+        await r2.open()
+        try await waitUntil("S2 converted") { session.queuedTurnIDs.count == 1 }
+        await r1.open()
+        try await waitUntil("S1 converted") { session.queuedTurnIDs.count == 2 }
+        #expect(waitingTexts(session) == steers)
+        #expect(queuedRowTexts(try ProjectJSON.decode(ProjectJSON.encode(session.project))) == steers)
+        await r3.open()
+        await one.value
+        await two.value
+        await three.value
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, steers) == steers)
+    }
+
+    /// Holds the next connector check once armed, and says when it is held.
+    private actor CheckHold {
+        private var armed = false
+        let release = Gate()
+        let held: AsyncStream<Void>
+        private let signal: AsyncStream<Void>.Continuation
+        init() {
+            let stream = AsyncStream<Void>.makeStream()
+            held = stream.stream
+            signal = stream.continuation
+        }
+        func arm() { armed = true }
+        func check() async -> ConnectorStatus {
+            if armed {
+                armed = false
+                signal.yield(())
+                await release.wait()
+            }
+            return .ready
+        }
+    }
+
+    /// r20 Z3 (X5, Y3): a check Stop catches and a converted steer wait in acceptance order, live, in the saved file and
+    /// after a reopen. With `steerFirst`, the steer S (aimed at Clip 2, taken by the Clip 1 run) is accepted before B, the
+    /// Clip 2 request promoted into its check (X5); otherwise that request is accepted first (Y3). With `reverting`, File ›
+    /// Revert reloads the saved file while the check is out. Stop catches the check; Run on, and a save, reopen and Run on,
+    /// send the same order.
+    @Test(.timeLimit(.minutes(1)), arguments: [(true, false), (false, false), (true, true), (false, true)])
+    func aCaughtCheckAndAConvertedSteerKeepOneOrderThroughStopAndReopen(steerFirst: Bool, reverting: Bool) async throws {
+        let r1 = Gate(), r2 = Gate()
+        let steer = "Keep the music low", waiting = "Then trim the ending"
+        let order = steerFirst ? [steer, waiting] : [waiting, steer]
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            let text = Self.message(request)
+            if text.contains("Tighten clip one") { await r1.wait() }
+            if text.contains("Tighten clip two") { await r2.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let hold = CheckHold()
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 6), availability: { await hold.check() })
+        let (session, clips) = try session(connector, stepBudget: 1)
+        let one = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R1") { await connector.requests.count == 1 }
+        // The steer aims at Clip 2 before anything runs there, so the Clip 1 run takes it.
+        if steerFirst { #expect(await session.steer(.init(text: steer, aim: .clip(clips.clip2))) == nil) }
+        let two = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(clips.clip2))) }
+        try await waitUntil("R2") { await connector.requests.count == 2 }
+        let queued = Task { await session.send(.init(text: waiting, aim: .clip(clips.clip2))) }
+        try await waitUntil("queued") { session.queuedRequests.count == 1 }
+        // Clip 2's run ends; the waiting request is promoted into a check that stays out.
+        await hold.arm()
+        await r2.open()
+        for await _ in hold.held { break }
+        // Without a run on Clip 2, a steer goes to the Clip 1 run (Y3: accepted after the check's request).
+        if !steerFirst { #expect(await session.steer(.init(text: steer, aim: .clip(clips.clip2))) == nil) }
+        await r1.open()
+        try await waitUntil("steer converted") {
+            session.project.agentThread?.turns.contains { $0.request.text == steer && $0.state == .queued } == true
+        }
+        #expect(waitingTexts(session) == order)
+        if reverting {
+            session.reloadProject(try ProjectJSON.decode(ProjectJSON.encode(session.project)))
+            #expect(waitingTexts(session) == order)
+        }
+        session.stop()
+        await hold.release.open()
+        await one.value
+        await two.value
+        _ = await queued.value
+        await session.waitUntilIdle()
+        #expect(waitingTexts(session) == order)
+        // The saved file as it is, with no Undo rewriting its rows first.
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(queuedRowTexts(saved) == order)
+        let sentBefore = await connector.requests.count
+        #expect(session.resumeQueued() == nil)
+        try await waitUntil("Run on") { await connector.requests.count == sentBefore + 2 }
+        await session.waitUntilIdle()
+        #expect(Array(await sentTexts(connector, order).suffix(2)) == order)
+
+        let again = ScriptedConnector(script: Array(repeating: reply, count: 3))
+        let reopened = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: again, model: "fixture")
+        #expect(waitingTexts(reopened) == order)
+        #expect(reopened.resumeQueued() == nil)
+        await reopened.waitUntilIdle()
+        #expect(await sentTexts(again, order) == order)
     }
 
     @MainActor private final class SessionBox { var session: AgentChatSession? }
