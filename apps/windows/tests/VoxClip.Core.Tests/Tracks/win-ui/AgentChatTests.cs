@@ -2742,18 +2742,27 @@ public sealed class AgentChatTests
         _ = done;
     }
 
-    /// <summary>N4 and N6 (#112): while a question pins the agent, a new probe of the same CLI path that finds a key is one
-    /// answer for the label, the agent menu's selected entry and the row.</summary>
+    /// <summary>N4 and N6 (#112), r17 (LOST1121): while a running turn pins the agent (a question no longer does, #114), a new
+    /// probe of the same CLI path that finds a key is one answer for the label, the agent menu's selected entry and the
+    /// row.</summary>
     [Fact]
-    public async Task ANewProbeWhileAQuestionPinsTheAgentIsOneAnswerForLabelMenuAndRow()
+    public async Task ANewProbeWhileARunPinsTheAgentIsOneAnswerForLabelMenuAndRow()
     {
-        var cli = new ScriptedConnector([
-            JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""),
-            JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}"""),
-        ]) { AuthMethod = "plan" };
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var cli = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(done, model)),
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(done, model);
+            },
+        }) { AuthMethod = "plan" };
         var ct = TestContext.Current.CancellationToken;
         var project = FiveQuestions();
-        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""");
         AgentChatViewModel? chatRef = null;
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
         {
@@ -2770,19 +2779,24 @@ public sealed class AgentChatTests
         await chat.SendAsync("Tighten the open clip", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         var turn = project.AgentThread!.Turns[^1];
-        await chat.SendAsync("Ask me first", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        await WaitUntilAsync(() => chat.OpenQuestions.Count == 1, ct);
-        Assert.Equal("on your plan", chat.ShownAgent?.Billing);
-        Assert.Null(Row(turn).Offer);
+        var running = chat.SendAsync("Trim the pause", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.True(chat.Session!.IsRunning);
+            Assert.Equal("on your plan", chat.ShownAgent?.Billing);
+            Assert.Null(Row(turn).Offer);
 
-        // A new probe of that same path finds a key: the label, the menu's selected entry and the row say the same.
-        cli.AuthMethod = "api_key";
-        chat.Provider = new(ConnectorId.ClaudeCode, "Claude Code", "billed to your key", UsesApiKey: true);
-        chat.ProbeCompleted();
-        Assert.Equal("billed to your key", chat.ShownAgent?.Billing);
-        Assert.Equal("billed to your key", chat.AgentMenuBilling(new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false)));
-        Assert.NotNull(Row(turn).Offer);
-        _ = done;
+            // A new probe of that same path finds a key: the label, the menu's selected entry and the row say the same.
+            cli.AuthMethod = "api_key";
+            chat.Provider = new(ConnectorId.ClaudeCode, "Claude Code", "billed to your key", UsesApiKey: true);
+            chat.ProbeCompleted();
+            Assert.Equal("billed to your key", chat.ShownAgent?.Billing);
+            Assert.Equal("billed to your key", chat.AgentMenuBilling(new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false)));
+            Assert.NotNull(Row(turn).Offer);
+        }
+        finally { release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
     }
 
     [Fact]
@@ -6303,6 +6317,105 @@ public sealed class AgentChatTests
         Assert.Equal(AgentChatSession.NotSentNotice([Steer()]), QuoteText(chat));
     }
 
+    /// <summary>r17 (TESTS4, twin of the Mac aStoppedAnswerHoldsTheCardUntilItsRowIsRemoved): Stop while an answer is checked
+    /// holds the answer behind Run on. The card is disabled and says why, and the inbox lists none; removing the held row
+    /// makes it answerable again, and its next answer carries the question.</summary>
+    [Fact]
+    public async Task AStoppedAnswerHoldsTheCardUntilItsRowIsRemoved()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector([asking, done])
+        {
+            StatusProbe = async (count, token) =>
+            {
+                if (count == 2)
+                {
+                    checking.TrySetResult();
+                    await finishCheck.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync("Tighten the opening.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var card = Assert.Single(chat.OpenQuestions).Turn;
+        var answering = chat.AnswerQuestionAsync(card, "Crisp", ct);
+        try
+        {
+            await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.StopFromComposer();
+        }
+        finally { finishCheck.TrySetResult(); }
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Empty(chat.QuoteRows);
+        var held = Assert.Single(chat.QueuedBubbles, bubble => bubble.Text == "Crisp");
+        Assert.Equal(AgentChatViewModel.AnswerHeldReason, chat.QuestionReason(card));
+        Assert.Empty(chat.AnswerableQuestions);
+        Assert.Empty(chat.InboxQuestions);
+        await chat.AnswerQuestionAsync(card, "Warm", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Single(connector.Requests);
+
+        Assert.True(chat.RemoveQueued(held.Id));
+        Assert.Null(chat.QuestionReason(card));
+        await chat.AnswerQuestionAsync(card, "Warm", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("You asked: \u201CPick a tone\u201D My answer: Warm", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.Empty(chat.OpenQuestions);
+    }
+
+    /// <summary>r17 (P12 twin): two steers with the same words, stopped together, are two quote entries with their own keys;
+    /// Dismiss on one and Edit on the other each act on their own entry.</summary>
+    [Fact]
+    public async Task TwoIdenticalSteersStoppedTogetherAreTwoEntries()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(done, model);
+            },
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var running = chat.SendAsync("Tighten the opening.", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.SendAsync(new AgentRequest("Keep the joke.", []), steer: true, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.SendAsync(new AgentRequest("Keep the joke.", []), steer: true, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.StopFromComposer();
+        }
+        finally { release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(["Keep the joke.", "Keep the joke."], chat.QuoteRows.Select(row => row.Entry.Request.Text));
+        var keys = chat.QuoteRows.Select(row => row.Entry.Key).ToArray();
+        Assert.Equal(2, keys.Distinct().Count());
+        Assert.True(chat.DismissQuoted(keys[0]));
+        Assert.Equal([keys[1]], chat.QuoteRows.Select(row => row.Entry.Key));
+        Assert.True(chat.EditQuoted(keys[1]));
+        Assert.Empty(chat.QuoteRows);
+        Assert.Equal("Keep the joke.", chat.Draft);
+        Assert.Single(connector.Requests);
+    }
+
     /// <summary>r17 (R10, LOSTMAIN1): Try Again starts from a fresh passing line, as a send and Continue do, so a busy
     /// message from an earlier attempt doesn't outlive a retry that went through.</summary>
     [Fact]
@@ -8060,9 +8173,12 @@ public sealed class AgentChatTests
     }
 
     /// <summary>Questions with the same words on two clips each keep their own card, clip label and announcement (#112;
-    /// r16, decision 1: one open question per scope).</summary>
-    [Fact]
-    public async Task DuplicateQuestionsOnDifferentClipsAlwaysShowAndSpeakClipLabel()
+    /// r16, decision 1: one open question per scope). r17 (TESTS3): both answer, in either order: each answer goes to its
+    /// own clip with its own "You asked:", and then nothing is open.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DuplicateQuestionsOnDifferentClipsAlwaysShowAndSpeakClipLabel(bool reverse)
     {
         var ct = TestContext.Current.CancellationToken;
         const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
@@ -8077,8 +8193,10 @@ public sealed class AgentChatTests
                 ["answers"] = new JsonArray("Crisp", "Warm"),
             },
         };
-        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
-            Task.FromResult(new RawCompletion(null, sameQuestionReply, model, new StopKind.Complete(), null, null)));
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+            Task.FromResult(CurrentPromptMessage(request.Instruction).Contains("You asked:", StringComparison.Ordinal)
+                ? Completion(model)
+                : new RawCompletion(null, sameQuestionReply.DeepClone(), model, new StopKind.Complete(), null, null)));
 
         var editor = new EditorViewModel(FiveQuestions());
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
@@ -8134,6 +8252,19 @@ public sealed class AgentChatTests
         Assert.Contains("AgentChatViewModel.PresentQuestion", inboxView);
         Assert.Contains("AutomationProperties.SetName(heading, presented.SpokenHeader)", inboxView);
         Assert.Contains("accessibleName: option.SpokenName", inboxView);
+
+        var cards = chat.OpenQuestions.ToArray();
+        var order = reverse ? new[] { (Card: cards[1], Answer: "Warm"), (Card: cards[0], Answer: "Crisp") }
+            : [(Card: cards[0], Answer: "Crisp"), (Card: cards[1], Answer: "Warm")];
+        foreach (var (card, answer) in order)
+        {
+            await chat.AnswerQuestionAsync(card.Turn, answer, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Contains($"You asked: \u201CPick a tone\u201D My answer: {answer}", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+            var row = editor.Project.AgentThread!.Turns.Last(turn => turn.Request.Text == answer);
+            Assert.Equal(AgentAim.Clip(card.Scope.TargetClipId!), row.Request.Aim);
+        }
+        Assert.Empty(chat.OpenQuestions);
     }
 
     [Fact]

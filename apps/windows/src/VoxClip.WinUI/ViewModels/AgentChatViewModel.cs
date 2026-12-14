@@ -16,9 +16,6 @@ namespace VoxClip.App.ViewModels;
 internal enum AgentChatSteps { Show, HideSuccessful, Hide }
 
 internal sealed record AgentChatNotice(string Text, string? Action = null);
-/// <summary>What the chat didn't send: “Not sent: “…””, with an inline Dismiss. It is its own transcript item, so it never
-/// hides another notice's action (#114 C2, C3).</summary>
-internal sealed record AgentChatQuote(string Text);
 /// <summary>A question card under the turn that asked it. Why it can't answer now is part of the card, so its transcript row
 /// renders again, with its accessible state, when that changes (#114 V2).</summary>
 internal sealed record AgentChatQuestionCard(AgentChatSession.TurnKey Turn, AgentChatSession.Question Question, string? Reason,
