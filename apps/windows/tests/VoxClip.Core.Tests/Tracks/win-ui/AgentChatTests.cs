@@ -5893,6 +5893,83 @@ public sealed class AgentChatTests
         finally { stepped.TrySetResult(); framed.TrySetResult(); }
     }
 
+    /// <summary>r20 Z1 (Y1, CREATORVIEW3): a steer delivered at the gate is on the row while its request is out. Clip 2 has a
+    /// question open; a send on Clip 1 is steered to Clip 2 and the next check passes. While step 2's reply is held, the
+    /// transcript, the Working row and the clip highlight say Clip 2 and Clip 2's card is closed. A hand edit there, Stop
+    /// and Undo keep the row on Clip 2.</summary>
+    [Fact]
+    public async Task ADeliveredSteerIsOnTheRowAndTheWorkingRowWhileItsRequestIsOut()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var working = JsonNode.Parse("""{"say":"Working.","calls":[],"done":false}""")!;
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector([
+            (_, model, _) => Task.FromResult(new RawCompletion(null, asking, model, new StopKind.Complete(), null, null)),
+            async (_, model, token) =>
+            {
+                firstEntered.TrySetResult();
+                await firstRelease.Task.WaitAsync(token);
+                return new RawCompletion(null, working, model, new StopKind.Complete(), null, null);
+            },
+            async (_, model, token) =>
+            {
+                secondEntered.TrySetResult();
+                await secondRelease.Task.WaitAsync(token);
+                return new RawCompletion(null, working, model, new StopKind.Complete(), null, null);
+            },
+            (_, model, _) => Task.FromResult(new RawCompletion(null, done, model, new StopKind.Complete(), null, null))]);
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        chat.AttachSession(session);
+        chat.SetAim(AgentAim.Clip("fq-clip-2"));
+        await chat.SendAsync("Tighten the opening.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.UpdateProject();
+        var card = Assert.Single(chat.OpenQuestions);
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        var sending = chat.SendAsync("Trim the pauses.", ct);
+        try
+        {
+            await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var row = editor.Project.AgentThread!.Turns[^1];
+            Assert.Equal(AgentAim.Clip("fq-clip-1"), row.Request.Aim);
+            await chat.SendAsync(new AgentRequest("Work on this clip instead.", [], AgentAim.Clip("fq-clip-2")), steer: true, ct: ct)
+                .WaitAsync(TimeSpan.FromSeconds(5), ct);
+            firstRelease.TrySetResult();
+            await secondEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            for (var spins = 0; spins < 200 && editor.Project.AgentThread!.Turns.Single(turn => turn.Id == row.Id).Request.Aim
+                     != AgentAim.Clip("fq-clip-2"); spins++)
+                await Task.Delay(10, ct);
+            Assert.Equal(AgentAim.Clip("fq-clip-2"), editor.Project.AgentThread!.Turns.Single(turn => turn.Id == row.Id).Request.Aim);
+            Assert.DoesNotContain(chat.OpenQuestions, open => open.Turn == card.Turn);
+            Assert.Equal([row.Id], chat.WorkingRows.Select(line => line.Id));
+            Assert.Equal([chat.ScopeLabel(new AgentChatScope.Clip("fq-clip-2"))], chat.WorkingRows.Select(line => line.ScopeLabel));
+            Assert.Equal(["fq-clip-2"], chat.ActiveWorkerClipIds);
+            // A hand edit while that request is out, then Stop and Undo.
+            Assert.True(editor.Apply(new EditOperation.Correct("fq-3", "hand edit")));
+            chat.UpdateProject();
+            chat.StopFromComposer();
+            secondRelease.TrySetResult();
+            await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(3, connector.Requests.Count);
+            Assert.Equal(AgentAim.Clip("fq-clip-2"), editor.Project.AgentThread!.Turns.Single(turn => turn.Id == row.Id).Request.Aim);
+
+            editor.Undo();
+            chat.UpdateProject();
+            Assert.False(editor.Project.Edits.Corrections.ContainsKey("fq-3"));
+            Assert.Equal(AgentAim.Clip("fq-clip-2"), editor.Project.AgentThread!.Turns.Single(turn => turn.Id == row.Id).Request.Aim);
+            Assert.DoesNotContain(chat.OpenQuestions, open => open.Turn == card.Turn);
+        }
+        finally { firstRelease.TrySetResult(); secondRelease.TrySetResult(); }
+    }
+
     /// <summary>r18 (T4): a chat-decision Undo restores the snapshot's own rows: a stale Running row no run owns and two
     /// Queued rows, beside live ones. The running row ends Stopped, and of the queued rows only the one still waiting comes
     /// back, which is all that serializes.</summary>
