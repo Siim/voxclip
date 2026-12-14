@@ -213,9 +213,9 @@ public sealed partial class EditorViewModel : ObservableObject
         }
     }
     private AgentChatViewModel? chat;
-    // A chat refresh only ever takes the warning off the editor's line, never puts it back over a newer notice (r21 A5).
-    private void ChatChanged(object? sender, EventArgs args) => ClearStaleRestoreNotice();
-    private void TranscriptToggled(object? sender, EventArgs args) => MoveRestoreNotice();
+    // The restore warning's InfoBar follows the chat's warning and where the transcript is (r23 C1).
+    private void ChatChanged(object? sender, EventArgs args) => OnPropertyChanged(nameof(ShowsRestoreWarning));
+    private void TranscriptToggled(object? sender, EventArgs args) => OnPropertyChanged(nameof(ShowsRestoreWarning));
     internal Task SaveProjectWorkAsync() => SaveProjectWork?.Invoke() ?? Task.CompletedTask;
 
     internal IDisposable? TryHoldProjectWork()
@@ -303,13 +303,9 @@ public sealed partial class EditorViewModel : ObservableObject
         set
         {
             if (!SetProperty(ref notice, value)) return;
-            // Every editor line but the restore warning itself counts, so the warning knows what came after it (r22 B3).
-            if (!string.IsNullOrEmpty(value) && value != RestoreRoomNotice) noticesPosted++;
             OnPropertyChanged(nameof(HasEditorNotice));
         }
     }
-    private long noticesPosted;
-    private long noticesPostedAtRefusal = -1;
     public bool Busy { get => busy || LlmRuns.IsBusy; set { if (SetProperty(ref busy, value)) { OnPropertyChanged(nameof(CanFindClips)); OnPropertyChanged(nameof(CanExport)); } } }
     public bool CanFindClips => HasTranscript && !Busy && !IsLeaving;
     public bool HasTranscript => state is not null;
@@ -969,52 +965,41 @@ public sealed partial class EditorViewModel : ObservableObject
         {
             if (chatShown == value) return;
             chatShown = value;
-            MoveRestoreNotice();
+            OnPropertyChanged(nameof(ShowsRestoreWarning));
         }
     }
     private bool chatShown = true;
 
-    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). Each refusal puts the warning on
-    /// the line the creator can see, over what was there: the chat's line, or the editor's while the chat's transcript is
-    /// hidden (the chat column is closed or its Changes tab is up), reopened even if the creator closed it (r20 Z5, Z7, r21
-    /// A5). Without a chat, the editor's line says it.</summary>
+    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). The warning has elements of its
+    /// own (r23 C1): the chat's row while its transcript shows, and the editor's restore InfoBar while it is hidden (the chat
+    /// column is closed or its Changes tab is up). Each refusal opens it, even after a dismiss, and says it once. It never
+    /// touches the editor's notice or the chat's passing line. Without a chat, the editor's InfoBar says it.</summary>
     private void RestoreDidNotFit()
     {
-        noticesPostedAtRefusal = noticesPosted;
-        if (Chat is { } current)
+        if (Chat is { } current) current.RestoreDidNotFit(RestoreRoomNotice);
+        else
         {
-            current.RestoreDidNotFit(RestoreRoomNotice);
-            if (TranscriptHidden) ShowEditorNotice(RestoreRoomNotice);
-            return;
+            restoreWarningOpen = true;
+            Announce(RestoreRoomNotice);
         }
-        ShowEditorNotice(RestoreRoomNotice);
+        // Raised even when it already said so, so an InfoBar the creator closed opens again.
+        OnPropertyChanged(nameof(ShowsRestoreWarning));
     }
 
     private bool TranscriptHidden => !ChatShown || Chat?.ShowChanges == true;
 
-    /// <summary>Puts <paramref name="text"/> on the editor's line and opens it again even when it already says that text and
-    /// the creator closed it.</summary>
-    private void ShowEditorNotice(string text)
-    {
-        if (Notice == text) OnPropertyChanged(nameof(HasEditorNotice));
-        else Notice = text;
-    }
+    /// <summary>Whether the editor's restore InfoBar is open: the chat's warning while its transcript is hidden, or, without a
+    /// chat, the editor's own (r23 C1).</summary>
+    public bool ShowsRestoreWarning => Chat is { } current ? TranscriptHidden && current.RestoreWarningOpen : restoreWarningOpen;
+    public string RestoreWarningText => RestoreRoomNotice;
+    private bool restoreWarningOpen;
 
-    /// <summary>The transcript was hidden or shown: a warning the chat's line shows moves to the editor's line while it is
-    /// hidden, opened even if the creator closed it, and back when it shows (r20 Z5, Z7, r21 A5). Newest goes by order, not
-    /// by an empty line: the editor's own line wins only when it was posted after the refusal, and an older one, closed or
-    /// not, gives way (r22 B3).</summary>
-    private void MoveRestoreNotice()
+    /// <summary>The creator closed the restore InfoBar: it stays closed, whatever the layout does, until the next refusal.</summary>
+    internal void DismissRestoreWarning()
     {
-        if (Chat is not { } current) return;
-        if (TranscriptHidden && current.ShowsRestoreWarning && noticesPosted == noticesPostedAtRefusal) ShowEditorNotice(RestoreRoomNotice);
-        else ClearStaleRestoreNotice();
-    }
-
-    /// <summary>Takes the warning off the editor's line once the chat has dropped it or its transcript shows.</summary>
-    private void ClearStaleRestoreNotice()
-    {
-        if (Notice == RestoreRoomNotice && Chat is { } current && (current.RestoreWarning is null || !TranscriptHidden)) Notice = "";
+        if (Chat is { } current) current.DismissRestoreWarning();
+        else restoreWarningOpen = false;
+        OnPropertyChanged(nameof(ShowsRestoreWarning));
     }
 
     private void MoveHistory(Stack<History> from, Stack<History> to)

@@ -70,7 +70,7 @@ public sealed partial class AgentChatView : UserControl
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
         HideStepsItem.IsChecked = model.Steps == AgentChatSteps.Hide;
         List<object> next = [.. model.Turns];
-        if (next.Count == 0 && model.Notice is null && model.QuoteRows.Count == 0 && model.QueuedBubbles.Count == 0)
+        if (next.Count == 0 && model.Notice is null && model.RestoreWarningLine is null && model.QuoteRows.Count == 0 && model.QueuedBubbles.Count == 0)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
         // Each open question sits under the turn that asked it, one card per question; the card carries its reason, so its row
         // renders again when that changes (#114 round 8, V2, V6; #112).
@@ -80,6 +80,8 @@ public sealed partial class AgentChatView : UserControl
         // What wasn't sent has a row per request, apart from the transient notice, so neither hides the other (#112).
         foreach (var quoted in model.QuoteRows) next.Add(quoted);
         if (model.Notice is { } notice) next.Add(notice);
+        // The restore warning has its own row, never the passing line (r23 C1).
+        if (model.RestoreWarningLine is { } warning) next.Add(warning);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
         // A focused question card button keeps focus when its card renders again, and focus goes to the composer when the
@@ -242,6 +244,15 @@ public sealed partial class AgentChatView : UserControl
                 break;
             case AgentChatViewModel.AgentQuoteRow quoted:
                 RenderQuoteRow(panel, quoted);
+                break;
+            case AgentChatRestoreWarning warning:
+                var restoreBar = new InfoBar
+                {
+                    Message = warning.Text, Severity = InfoBarSeverity.Warning, IsOpen = true, IsClosable = true,
+                };
+                AutomationProperties.SetAutomationId(restoreBar, "Chat.RestoreWarning");
+                restoreBar.CloseButtonClick += (_, _) => model.DismissRestoreWarning();
+                panel.Children.Add(restoreBar);
                 break;
             case AgentChatNotice notice:
                 var noticeLine = Line(notice.Text);

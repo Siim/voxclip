@@ -16,6 +16,8 @@ namespace VoxClip.App.ViewModels;
 internal enum AgentChatSteps { Show, HideSuccessful, Hide }
 
 internal sealed record AgentChatNotice(string Text, string? Action = null);
+/// <summary>The restore warning's own row in the chat (r23 C1), apart from the passing line.</summary>
+internal sealed record AgentChatRestoreWarning(string Text);
 /// <summary>A question card under the turn that asked it. Why it can't answer now is part of the card, so its transcript row
 /// renders again, with its accessible state, when that changes (#114 V2).</summary>
 internal sealed record AgentChatQuestionCard(AgentChatSession.TurnKey Turn, AgentChatSession.Question Question, string? Reason,
@@ -415,16 +417,16 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// own edit posts stays. The quote stays (#114 I5, J4, YW1).</summary>
     internal bool Decide(Func<bool> decision)
     {
-        var (line, generation, warning) = (localNotice, noticeGeneration, restoreWarning);
+        var (line, generation) = (localNotice, noticeGeneration);
         ClearNotice();
         if (decision())
         {
+            // A decision that succeeds clears the restore warning; one that fails leaves it (r20 Z5, r23 C1).
+            ClearRestoreWarning();
             Refresh();
             return true;
         }
         if (localNotice is null) (localNotice, noticeGeneration) = (line, generation);
-        // A decision that fails doesn't clear the restore warning, wherever it shows (r20 Z5).
-        restoreWarning ??= warning;
         Refresh();
         return false;
     }
@@ -436,29 +438,46 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         noticeGeneration = null;
     }
 
-    /// <summary>The restore warning (r17 R4, r19 W5, r20 Z5, r21 A5): Undo or Redo changed nothing because the chat from then
-    /// can't fit. Each refusal sets it, says it again and retires the older passing line, so it is the newest line; a later
-    /// line, such as a Run on refusal or a lease line, shows over it without dropping it. A send, a decision that succeeds or a
-    /// Run on that goes ahead clears it; a decision that fails puts it back.</summary>
+    /// <summary>The restore warning (r17 R4, r23 C1): Undo or Redo changed nothing because the chat from then can't fit. It has
+    /// elements of its own, a row in the chat while the transcript shows and an InfoBar on the editor while it is hidden, and
+    /// never shares the chat's passing line or the editor's notice. Each refusal sets it, opens it even after a dismiss and
+    /// says it once. A dismiss hides it until the next refusal. A send, a decision that succeeds or a Run on that goes ahead
+    /// clears it; nothing else does.</summary>
     private string? restoreWarning;
+    private bool restoreWarningDismissed;
     internal string? RestoreWarning => restoreWarning;
 
-    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4): the restore warning says so on the
-    /// chat's line and is announced, every time (r20 Z5, Z7, r21 A5).</summary>
+    /// <summary>Whether the warning is up and not dismissed. Where it shows goes by the transcript: the chat's row while it
+    /// shows, the editor's InfoBar while it is hidden.</summary>
+    internal bool RestoreWarningOpen => restoreWarning is not null && !restoreWarningDismissed;
+
+    /// <summary>The chat's own row for the warning, after the passing line; null while it is cleared or dismissed.</summary>
+    internal AgentChatRestoreWarning? RestoreWarningLine => RestoreWarningOpen ? new(restoreWarning!) : null;
+
+    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4): the restore warning opens, even
+    /// after a dismiss, and is announced once for this refusal (r20 Z5, Z7, r23 C1).</summary>
     internal void RestoreDidNotFit(string text)
     {
         restoreWarning = text;
-        localNotice = null;
-        noticeGeneration = null;
+        restoreWarningDismissed = false;
         Announced?.Invoke(this, new(text, "chat.restore"));
         Refresh();
     }
 
-    /// <summary>Whether the chat's passing line shows the restore warning now, alone or beside the session's action line
-    /// (Continue, Try Again), with no newer line over it. It is noted when the line is composed, never read back from the
-    /// rendered text (r22 B3).</summary>
-    internal bool ShowsRestoreWarning => restoreWarning is not null && restoreWarningShown;
-    private bool restoreWarningShown;
+    /// <summary>The creator closed the warning, on the chat's row or the editor's InfoBar: it stays hidden, whatever the
+    /// layout does, until the next refusal (r23 C1).</summary>
+    internal void DismissRestoreWarning()
+    {
+        if (!RestoreWarningOpen) return;
+        restoreWarningDismissed = true;
+        Refresh();
+    }
+
+    private void ClearRestoreWarning()
+    {
+        restoreWarning = null;
+        restoreWarningDismissed = false;
+    }
 
     /// <summary>A reset of the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back
     /// first, so the reset belongs to the aim as it is now, and it shows until that aim moves on (#114 ZM1, YW1).</summary>
@@ -469,10 +488,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         noticeGeneration = aimGeneration;
     }
 
-    /// <summary>Clears the passing line after a decision or at a new send; the quote stays (#114 C3, XT1, D3).</summary>
+    /// <summary>Clears the passing line after a decision or at a new send; the quote and the restore warning stay (#114 C3,
+    /// XT1, D3; r23 C1).</summary>
     private void ClearNotice()
     {
-        restoreWarning = null;
         localNotice = null;
         noticeGeneration = null;
     }
@@ -737,8 +756,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         // A passing line never hides the session's action, such as Continue: both show, with that action (#114 C2).
         // A reset of the composer's aim shows only while that aim hasn't moved since (#114 F3, YM1, ZM1).
         var posted = localNotice is { } local && (noticeGeneration is not { } generation || generation == aimGeneration) ? local : null;
-        var shown = posted ?? (restoreWarning is { } warning ? new AgentChatNotice(warning) : null);
-        restoreWarningShown = posted is null && restoreWarning is not null;
+        var shown = posted;
         Notice = shown is { } line && sessionNotice is { Action: not null } acting
             ? acting with { Text = $"{line.Text}\n{acting.Text}" }
             : shown ?? sessionNotice;
@@ -925,7 +943,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         }, answering);
         // A send starts from a fresh passing line; the line its own aim check posted stays with it (#114 D3).
         if (!ReferenceEquals(localNotice, sendNotice)) ClearNotice();
-        restoreWarning = null;
+        ClearRestoreWarning();
         sendNotice = null;
         if (dispatching || current.IsRunning)
         {
@@ -1010,7 +1028,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             else
             {
                 stopRequested = false;
-                restoreWarning = null;
+                ClearRestoreWarning();
             }
             Refresh();
             return Task.CompletedTask;
@@ -1023,7 +1041,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                 Refresh();
                 return;
             }
-            restoreWarning = null;
+            ClearRestoreWarning();
             Refresh();
             await active.WaitUntilIdleAsync(ct);
         });
@@ -1119,7 +1137,12 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (string.IsNullOrWhiteSpace(answer) || session is not { } current || TakeAnswer(turn, answer) is not { } request) return;
         var turnId = turn.Id;
-        Task Submit() => ShowRefusalAsync(request, current.SubmitAsync(request, ct, answering: turn));
+        // An answer is a send: it clears the restore warning as it goes (r23 C1).
+        Task Submit()
+        {
+            ClearRestoreWarning();
+            return ShowRefusalAsync(request, current.SubmitAsync(request, ct, answering: turn));
+        }
         // An answer skips the lease only while this chat holds it, not because another request is starting or running.
         if (HoldsChatLease)
         {
@@ -1203,8 +1226,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (SendReason is not null || session is not { } active || active.FailedRequest is not { } failed) return Task.CompletedTask;
         // Try Again starts from a fresh passing line, as a send and Continue do, so a busy message from an earlier attempt
-        // doesn't outlive it (r17 R10, as main).
+        // doesn't outlive it (r17 R10, as main). It is a send, so it clears the restore warning too (r23 C1).
         ClearNotice();
+        ClearRestoreWarning();
         var request = failed with { Acceptance = null };
         return DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct)));
     }
@@ -1352,6 +1376,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             ClearNotice();
             if (!ReferenceEquals(next, current) && replaceProject(next, name))
             {
+                // A decision that lands clears the restore warning (r23 C1).
+                ClearRestoreWarning();
                 var applied = project();
                 if (session is { } active)
                 {

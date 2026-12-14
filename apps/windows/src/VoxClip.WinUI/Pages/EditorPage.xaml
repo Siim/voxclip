@@ -248,6 +248,9 @@
                     <Grid x:Name="TranscriptPane" Grid.Row="1" RowSpacing="{StaticResource VcSpacingRowGap}">
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <StackPanel>
+                            <InfoBar x:Name="RestoreWarning" IsOpen="{x:Bind ViewModel.ShowsRestoreWarning, Mode=OneWay}"
+                                Message="{x:Bind ViewModel.RestoreWarningText}" Severity="Warning" Margin="12,4"
+                                CloseButtonClick="RestoreWarningClosed" AutomationProperties.AutomationId="Editor.RestoreWarning"/>
                             <StackPanel x:Name="UnappliedRewrites" Spacing="4" Margin="12,4" Visibility="Collapsed"/>
                             <Button x:Name="TranscriptReloadPreview" Content="Reload Preview" Click="ReloadPreviewClicked" Visibility="Collapsed"
                                 Margin="12,4" AutomationProperties.AutomationId="Transcript.ReloadPreview"/>
