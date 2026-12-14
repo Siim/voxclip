@@ -1664,6 +1664,36 @@ import VoxClipTestSupport
         #expect(requests.last?.instruction.contains("Make it shorter.") == true)
         #expect(requests.contains { $0.instruction.contains("Keep the joke.") } == false)
     }
+
+    /// r17 (R13, Q2): the caller's own cancellation of a request still queued takes it out with its saved row and quotes it
+    /// once, in the order it was accepted. Nothing is held, and another caller's request behind it still runs.
+    @Test(.timeLimit(.minutes(1))) func cancellingAQueuedRequestsOwnCallerQuotesOnlyItAndTheRequestBehindRuns() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let gated = gatedScript([done("Tightened."), done("Titled.")], gate: 0)
+        let connector = ScriptedConnector(script: gated.script)
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture")
+        let running = Task { await session.send(.init(text: "Tighten the opening.")) }
+        for await _ in gated.entered { break }
+        // B's caller is cancelled once B is accepted and queued behind A.
+        let own = Task { await session.send(.init(text: "Make it shorter."), onAccepted: { withUnsafeCurrentTask { $0?.cancel() } }) }
+        _ = await own.value
+        await session.send(.init(text: "Add a title."))
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == ["Make it shorter."])
+        #expect(refused.map(\.reason) == [AgentChatSession.stoppedBeforeSentReason])
+        #expect(!session.needsResume)
+        #expect(session.queuedRequests.map(\.request.text) == ["Add a title."])
+        #expect(session.project.agentThread?.turns.contains { $0.request.text == "Make it shorter." } == false)
+        gated.release.yield(())
+        await running.value
+        await session.waitUntilIdle()
+        #expect(session.takeRefusedRequests().isEmpty)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("Add a title.") == true)
+        #expect(requests.contains { $0.instruction.contains("Make it shorter.") } == false)
+    }
 }
 
 /// One row of the reentrant-notification table (#114 H4): the operation whose first notification reenters, what the

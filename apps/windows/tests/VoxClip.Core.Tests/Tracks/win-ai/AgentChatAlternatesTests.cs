@@ -1598,6 +1598,70 @@ public sealed class AgentChatAlternatesTests
         Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("Keep the joke.", StringComparison.Ordinal));
     }
 
+    /// <summary>r17 (R13, Q2): the caller's own cancellation of a request still queued takes it out with its saved row and
+    /// quotes it once, in the order it was accepted. Nothing is held, and another caller's request behind it still runs.</summary>
+    [Fact]
+    public async Task CancellingAQueuedRequestsOwnTokenQuotesOnlyItAndTheRequestBehindRuns()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = Gated([Done("Tightened."), Done("Titled.")], 0);
+        var connector = new ScriptedConnector(gated.Script);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new QuotedRequests(session, joined: false);
+        var running = session.SendAsync(new AgentRequest("Tighten the opening.", []), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        using var own = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        try
+        {
+            await session.SendAsync(new AgentRequest("Make it shorter.", []), own.Token);
+            await session.SendAsync(new AgentRequest("Add a title.", []), cancellation);
+            var told = new List<string>();
+            session.OnChange = () => told.AddRange(session.TakeRefusedRequests().Select(item => item.Request.Text));
+            own.Cancel();
+            session.OnChange = null;
+            // The quote is there before anyone is told.
+            Assert.Equal(["Make it shorter."], told);
+            Assert.False(session.NeedsResume);
+            Assert.Equal(["Add a title."], session.QueuedRequests.Select(queued => queued.Request.Text));
+            Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Make it shorter.");
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Empty(notices);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("Add a title.", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("Make it shorter.", StringComparison.Ordinal));
+    }
+
+    /// <summary>r17 (R13): one token shared by a running request and the one queued behind it stops the first and quotes the
+    /// second, as main did; nothing is held.</summary>
+    [Fact]
+    public async Task ASharedCallerTokenStopsTheRunningRequestAndQuotesTheQueuedOne()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = Gated([Done("Tightened.")], 0);
+        var connector = new ScriptedConnector(gated.Script);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new QuotedRequests(session, joined: false);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var running = session.SendAsync(new AgentRequest("Tighten the opening.", []), caller.Token);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SendAsync(new AgentRequest("Make it shorter.", []), caller.Token);
+            caller.Cancel();
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(["Make it shorter."], notices);
+        Assert.Equal([AgentChatSession.StoppedBeforeSentReason], notices.Reasons);
+        Assert.False(session.NeedsResume);
+        Assert.Empty(session.QueuedRequests);
+        Assert.Single(connector.Requests);
+    }
+
     /// <summary>#114 C4, I3: an acceptance callback that throws changes nothing: the request goes out once, nothing is quoted
     /// and the next send goes out alone.</summary>
     [Fact]

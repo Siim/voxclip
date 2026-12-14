@@ -937,7 +937,11 @@ public sealed partial class AgentChatSession : IDisposable
         return Task.FromResult<string?>(null);
     }
 
-    public bool RemoveQueued(string id)
+    public bool RemoveQueued(string id) => RemoveQueued(id, quote: false);
+
+    /// <summary>Takes a queued request out with its saved row. × removes it silently; the caller's own cancellation quotes it
+    /// once, in the order it was accepted, before anyone is told (r17 R13).</summary>
+    private bool RemoveQueued(string id, bool quote)
     {
         IReadOnlyList<AgentChatScheduler.Entry> started;
         string? removedTurnId = null;
@@ -956,7 +960,11 @@ public sealed partial class AgentChatSession : IDisposable
                 started = result.Started;
             }
             if (!removed) return false;
-            if (pendingRequests.Remove(id, out var pending)) removedTurnId = pending.TurnId;
+            if (pendingRequests.Remove(id, out var pending))
+            {
+                removedTurnId = pending.TurnId;
+                if (quote) RefuseLocked(pending.Request, StoppedBeforeSentReason);
+            }
             // A removed resume leaves its turn an ordinary stopped row (#112).
             resumingRuns.Remove(id);
             entryEpochs.Remove(id);
@@ -1371,7 +1379,9 @@ public sealed partial class AgentChatSession : IDisposable
 
     private void CancelRequest(string requestId)
     {
-        if (RemoveQueued(requestId)) return;
+        // The caller's cancellation touches only its own request: one still queued leaves with its saved row and comes back
+        // in the quote (#114 A6, r17 R13). Closing unbinds the tokens first, so it never takes this path.
+        if (RemoveQueued(requestId, quote: true)) return;
         StopEntry(requestId, cancelActiveStepToken: true);
         FinishIdleIfNeeded();
     }
