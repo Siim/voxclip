@@ -418,16 +418,33 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// <summary>Shows the one passing line; a new line replaces the old one and the quote stays (#114 C3).</summary>
     private void PostNotice(string text, string? action = null)
     {
+        ClearElsewhere();
         localNotice = new(text, action);
         noticeGeneration = null;
     }
 
+    /// <summary>Clears a passing line shown outside the chat (r19 W5).</summary>
+    private Action? clearElsewhere;
+
     /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). The passing line says so, and a
-    /// later send or successful decision clears it like any other line (r18 S7).</summary>
-    internal void RestoreDidNotFit(string text)
+    /// later send or successful decision clears it like any other line (r18 S7). With the chat hidden, the editor's line says
+    /// it instead (r19 W5): <paramref name="shownElsewhere"/> clears that line on the same transitions.</summary>
+    internal void RestoreDidNotFit(string text, Action? shownElsewhere = null)
     {
-        PostNotice(text);
+        if (shownElsewhere is null) PostNotice(text);
+        else
+        {
+            ClearElsewhere();
+            clearElsewhere = shownElsewhere;
+        }
         Refresh();
+    }
+
+    private void ClearElsewhere()
+    {
+        var clear = clearElsewhere;
+        clearElsewhere = null;
+        clear?.Invoke();
     }
 
     /// <summary>A reset of the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back
@@ -435,6 +452,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void PostReset(string text)
     {
         NoteAim();
+        ClearElsewhere();
         localNotice = new(text);
         noticeGeneration = aimGeneration;
     }
@@ -442,6 +460,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// <summary>Clears the passing line after a decision or at a new send; the quote stays (#114 C3, XT1, D3).</summary>
     private void ClearNotice()
     {
+        ClearElsewhere();
         localNotice = null;
         noticeGeneration = null;
     }

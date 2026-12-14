@@ -5615,9 +5615,12 @@ public sealed class AgentChatTests
 
     /// <summary>r18 (S7's twin): when Undo can't fit the chat from then, the chat's passing line says so, and a later decision
     /// clears it like any other line. 198 rows hold purchases and never give way. The Keep frees one pending row, whose place
-    /// the saved row of a request held for key approval takes, so undoing the Keep can't fit.</summary>
-    [Fact]
-    public async Task ARestoreThatCantFitSaysSoUntilTheNextDecision()
+    /// the saved row of a request held for key approval takes, so undoing the Keep can't fit. r19 (W5): with the chat column
+    /// hidden the editor's line says it instead, and the same decision clears it there.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARestoreThatCantFitSaysSoUntilTheNextDecision(bool chatShown)
     {
         var ct = TestContext.Current.CancellationToken;
         var bought = Enumerable.Range(0, 198).Select(index => new AgentTurn($"b{index}", AgentTurnKind.Agent,
@@ -5642,13 +5645,16 @@ public sealed class AgentChatTests
         await chat.SendAsync(new AgentRequest("Tighten the opening.", []), ct: ct);
         Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
         Assert.DoesNotContain(editor.Project.AgentThread!.Turns, turn => turn.Id == "p1");
+        editor.ChatShown = chatShown;
         editor.Undo();
         Assert.DoesNotContain(editor.Project.AgentThread!.Turns, turn => turn.Id == "p1");
-        Assert.Equal(EditorViewModel.RestoreRoomNotice, chat.Notice?.Text);
-        Assert.NotEqual(EditorViewModel.RestoreRoomNotice, editor.Notice);
+        Assert.Equal(chatShown ? EditorViewModel.RestoreRoomNotice : null, chat.Notice?.Text);
+        Assert.Equal(chatShown ? "" : EditorViewModel.RestoreRoomNotice, editor.Notice);
+        Assert.Equal(!chatShown, editor.HasEditorNotice);
         chat.Keep("p2");
         Assert.Equal(AgentTurnState.Kept, editor.Project.AgentThread!.Turns.Single(turn => turn.Id == "p2").State);
         Assert.NotEqual(EditorViewModel.RestoreRoomNotice, chat.Notice?.Text);
+        Assert.NotEqual(EditorViewModel.RestoreRoomNotice, editor.Notice);
     }
 
     /// <summary>r18 (WINFIXES3), r17 R1 in the chat: a promoted marked steer stopped while its frame is taken comes back in

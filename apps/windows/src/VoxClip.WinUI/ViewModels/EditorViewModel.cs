@@ -927,12 +927,22 @@ public sealed partial class EditorViewModel : ObservableObject
     /// <summary>Why Undo or Redo changed nothing (r17 R4): the chat's history from then, with its queue, can't fit.</summary>
     internal const string RestoreRoomNotice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
 
-    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). The chat's passing line says why,
-    /// so a later send or decision clears it like any other line (r18 S7); without a chat the editor's line says it.</summary>
+    /// <summary>Whether the chat column is shown, so a chat line that must be seen goes where the creator is looking (r19 W5).
+    /// The page sets it.</summary>
+    internal bool ChatShown { get; set; } = true;
+
+    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). The chat's passing line says why
+    /// while the chat is shown, so a later send or decision clears it like any other line (r18 S7). With the chat hidden, or
+    /// without a chat, the editor's line says it (r19 W5), and the chat's next line, send or decision clears it there too.</summary>
     private void RestoreDidNotFit()
     {
-        if (Chat is { } chat) chat.RestoreDidNotFit(RestoreRoomNotice);
-        else Notice = RestoreRoomNotice;
+        if (Chat is { } chat && ChatShown)
+        {
+            chat.RestoreDidNotFit(RestoreRoomNotice);
+            return;
+        }
+        Notice = RestoreRoomNotice;
+        Chat?.RestoreDidNotFit(RestoreRoomNotice, shownElsewhere: () => { if (Notice == RestoreRoomNotice) Notice = ""; });
     }
 
     private void MoveHistory(Stack<History> from, Stack<History> to)

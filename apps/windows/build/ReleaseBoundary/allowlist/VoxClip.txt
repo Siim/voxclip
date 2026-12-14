@@ -4626,6 +4626,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatLeaseGate
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatLeaseUsers
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatVisible
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chosenMode
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private clearElsewhere
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private cliProbes
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private clockProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private composerAim
@@ -4829,7 +4830,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RequestBindi
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RequestConnector(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ResolveChangeUndo(bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RespondAsync(VoxClip.Core.Services.LLM.AgentChatApproval,bool,System.Threading.CancellationToken)
-member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RestoreDidNotFit(string)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RestoreDidNotFit(string,System.Action)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ResumeQueuedAsync(string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RetryAsync(System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Review(VoxClip.App.ViewModels.AgentProposalChange,bool)
@@ -5044,6 +5045,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private AnnounceSessi
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private BillingFinding(VoxClip.Core.Services.LLM.AgentChatBinding)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ChipResolvesInside(VoxClip.Core.Services.LLM.AgentChatScope)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClearEffectAdjustmentState()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClearElsewhere()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClearNotice()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private CliUsesKey(VoxClip.Core.Services.LLM.AgentChatBinding,System.Nullable`1<bool>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClipCardsFor(VoxClip.Core.Domain.Editing.AgentTurn)
@@ -6705,6 +6707,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanEditPart
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanRemovePart()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CaptionDrag()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_Chat()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ChatShown()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeAllowsThinTranscript()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeReviewTarget()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeReviewUnavailable()
@@ -6794,6 +6797,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_Timeline
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_AgentChatPinnedTurnIds(System.Func`1<System.Collections.Generic.IReadOnlySet`1<string>>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_AgentChatPublishReason(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_Chat(VoxClip.App.ViewModels.AgentChatViewModel)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal set_ChatShown(bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_EffectAssets(VoxClip.App.ViewModels.PlanAssetServices)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_EffectPrices(VoxClip.Core.Domain.VoiceLab.VoiceLabPriceCatalog)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_EffectVision(VoxClip.Core.Domain.Autopilot.IAskClaudeVision)
