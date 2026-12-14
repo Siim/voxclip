@@ -989,6 +989,59 @@ import VoxClipTestSupport
         #expect(await sentTexts(connector, [q]) == [q])
     }
 
+    /// r23 C2 (CANCELIDENTITY1, EE1): the file wins. Version A has Q queued behind R1; Q then runs and version B has it
+    /// finished. R2 works on the same clip; a revert to A brings Q back held, Run on releases it behind R2, and a revert to B
+    /// finds Q's row finished: Q leaves the queue without a queued row, a send or a quote, and a save and reopen agree.
+    @Test(.timeLimit(.minutes(1))) func aRevertToAVersionWhereTheRequestRanDropsItFromTheQueue() async throws {
+        let r1 = Gate(), r2 = Gate()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            let text = Self.message(request)
+            if text.contains("Tighten clip one") { await r1.wait() }
+            if text.contains("Shorten clip one") { await r2.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 6))
+        let (session, clips) = try session(connector)
+        let q = "Then trim the ending"
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R1") { await connector.requests.count == 1 }
+        #expect(await session.send(.init(text: q, aim: .clip(clips.clip1))) == nil)
+        let versionA = session.project
+        let rowID = try #require(session.queuedTurnIDs.first)
+        await r1.open()
+        await first.value
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, [q]) == [q])
+        let versionB = session.project
+        #expect(versionB.agentThread?.turns.first { $0.id == rowID }.map { $0.state != .queued } == true)
+
+        let second = Task { await session.send(.init(text: "Shorten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R2") { await connector.requests.count == 3 }
+        session.reloadProject(versionA)
+        #expect(session.queuedTurnIDs == [rowID])
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        session.reloadProject(versionB)
+        #expect(session.queuedRequests.isEmpty)
+        #expect(queuedRowTexts(session.project).isEmpty)
+        #expect(session.project.agentThread?.turns.filter { $0.id == rowID }.count == 1)
+        #expect(session.project.agentThread?.turns.first { $0.id == rowID }?.state != .queued)
+        await r2.open()
+        await second.value
+        await session.waitUntilIdle()
+        #expect(session.needsResume == false)
+        #expect(await sentTexts(connector, [q]) == [q])
+        #expect(session.takeRefusedRequests().isEmpty)
+
+        // A save and reopen agree: no queued row, Q's one finished row, and nothing goes out.
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(queuedRowTexts(saved).isEmpty)
+        #expect(saved.agentThread?.turns.filter { $0.id == rowID }.count == 1)
+        let reopened = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        #expect(reopened.queuedRequests.isEmpty && !reopened.needsResume)
+        #expect(await sentTexts(connector, [q]) == [q])
+    }
+
     /// r21 A1 (AA3): File › Revert between two conversions keeps the steers in the order they were accepted. S1 (on the
     /// Clip 1 run) and S2 (on the Clip 2 run) both aim at Clip 3, where a long run works. Clip 1 ends and S1 converts; the
     /// file saved then is reverted to; Clip 2 ends and S2 converts. The queue, the file and Run on all go S1, S2.

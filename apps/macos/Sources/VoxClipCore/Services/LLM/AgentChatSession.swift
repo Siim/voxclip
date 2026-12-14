@@ -849,8 +849,10 @@ public enum BillingRecency {
     private func persistQueuedRequest(_ requestID: String) -> Bool {
         guard let pending = pendingRequests[requestID] else { return false }
         // A row an Undo or a sync removed while the request was promoted or checking is saved again under its own ID (r17 R3),
-        // so a held request never lives only in memory.
-        if let saved = pending.turnID, project.agentThread?.turns.contains(where: { $0.id == saved }) == true { return true }
+        // so a held request never lives only in memory. Only a queued row counts as saved (r23 C2): any other row under that
+        // ID is saved again as queued, since the request waits.
+        if let saved = pending.turnID,
+           project.agentThread?.turns.contains(where: { $0.id == saved && $0.state == .queued }) == true { return true }
         let turnID = pending.turnID ?? allocateTurnID()
         let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: pending.request,
                                    connector: connector.id.rawValue, model: model, state: .queued)
@@ -1027,8 +1029,14 @@ public enum BillingRecency {
         // never gets two rows. Whether it is saved again goes by its row missing from the file.
         var missing: Set<String> = []
         for requestID in current where !order.contains(requestID) {
-            guard pendingRequests[requestID] != nil else { continue }
+            guard let pending = pendingRequests[requestID] else { continue }
             if held { pendingRequests.removeValue(forKey: requestID); continue }
+            // The file wins (r23 C2): a row it has under the request's ID that isn't queued means the request ran in that
+            // version, so it leaves the queue without going out again or coming back in the quote.
+            if let row = pending.turnID, project.agentThread?.turns.contains(where: { $0.id == row }) == true {
+                pendingRequests.removeValue(forKey: requestID)
+                continue
+            }
             missing.insert(requestID)
             order.append(requestID)
         }
