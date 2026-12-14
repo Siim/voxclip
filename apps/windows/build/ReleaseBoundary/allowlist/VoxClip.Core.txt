@@ -21387,6 +21387,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field private projectRevisi
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private prompt
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private provider
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private questions
+member VoxClip.Core.Services.LLM.AgentChatSession :: field private reachedConnectorTurnIds
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private refusedRequests
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private requestBindings
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private resumableRun
@@ -21408,6 +21409,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field public StoppedBeforeS
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public UncheckedConnectorReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal AimedChange(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal AnswerMessage(string,string)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method internal NeverSent(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal get_AssertsObserverFailures()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal get_LastRequestMetrics()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal set_AssertsObserverFailures(bool)
@@ -21459,6 +21461,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private Fixed(VoxCli
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private HandBackAim(VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private HandBackSteersLocked(VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private HasOtherActive(string)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private HasRunningRequestsLocked(VoxClip.Core.Services.LLM.AgentChatScope)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private HasWaitingRequestsLocked(VoxClip.Core.Services.LLM.AgentChatScope)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private HeldBlocker(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private History(string)
@@ -21506,6 +21509,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private RegisterLaun
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ReleaseApprovalLocked(VoxClip.Core.Services.LLM.AgentChatApproval,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatScheduler+Entry>&)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ReleaseCancellationLocked(string,System.Threading.CancellationTokenSource)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RemovePersistedQueuedTurn(string)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private RemoveQueued(string,bool)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ReportObserverFailure(System.Exception)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RequeueStoppedLocked(string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RequireAimedChange(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project)
@@ -21565,6 +21569,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method public Close()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public Dispose()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public Ended(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Services.LLM.AgentChatSession+Question)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public GetActivity(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatActivity+Worker>)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public HasRunningRequests(VoxClip.Core.Services.LLM.AgentChatScope)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public HasWaitingRequests(VoxClip.Core.Services.LLM.AgentChatScope)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public IsAnswerWaiting(VoxClip.Core.Services.LLM.AgentChatSession+TurnKey)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public IsApproved(VoxClip.Core.Services.LLM.AgentChatBinding)
