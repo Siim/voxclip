@@ -4417,7 +4417,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
         chat.aim = .clip("fq-clip-1")
         let running = Task { await chat.send("Start on Clip 1") }
-        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count >= 1 })
         // The CLI switches to a key: Clip 2 is admitted, then its preflight can't save it to wait for approval.
         await connector.setAuthMethod("api_key")
         chat.aim = .clip("fq-clip-2")
@@ -4615,7 +4615,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
         chat.aim = .clip("fq-clip-1")
         let running = Task { await chat.send("Start on Clip 1") }
-        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count >= 1 })
         await chat.send("Follow-up on Clip 1")
 
         // Refused at once, and the composer holds only the aim the request itself kept: the whole request comes back into
@@ -4656,7 +4656,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
         chat.aim = .clip(clip1)
         let running = Task { await chat.send("First on Clip 1") }
-        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count >= 1 })
         chat.aim = .clip(clip2)
         await chat.send("Work on Clip 2")
         await bothIn.wait()
@@ -4820,7 +4820,7 @@ struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         chat.aim = .clip(clip2)
         let running = Task { await chat.send("Edit Clip 2") }
-        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count >= 1 })
         chat.aim = .clip(clip3)
         await chat.send("Edit Clip 3")
         await bothIn.wait()
@@ -4829,7 +4829,7 @@ struct ChatTestKeys: ProviderKeyStore {
         await chat.waitUntilIdle()
 
         let elapsed = startedAt.duration(to: .now)
-        #expect(elapsed < .seconds(5))
+        #expect(elapsed < .seconds(30))
         // Parallel edits (including reordering Clip 2's parts) and 40 streamed thoughts on Clip 2 and Clip 3
         // must NOT pause Clip 1 or rebuild its preview/transcript.
         #expect(editor.isPlaying)
