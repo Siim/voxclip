@@ -515,8 +515,9 @@ import VoxClipMedia
     /// closed and names where that answer works, even after a steer moved it to another clip (r21 A3).
     func questionReason(for card: AgentChatActivity.OpenQuestion) -> String? {
         // While the card's own answer runs, the card names where it works, even once that answer's row closed the question
-        // (r22 B5); when the answer ends, the closed reason takes over.
-        if let answering = session?.answeringScope(for: card.turn) { return workingReason(answering, card: card) }
+        // (r22 B5); when the answer ends, the closed reason takes over. A closed chat names nothing: its editor may be gone
+        // while the answer's run winds down.
+        if !closed, let answering = session?.answeringScope(for: card.turn) { return workingReason(answering, card: card) }
         guard openQuestions.contains(where: { $0.turn == card.turn }) else { return "A later request came after this question." }
         if let disabledReason { return disabledReason }
         if let session, session.isAnswerWaiting(for: card.turn), session.needsResume { return Self.answerHeldReason }

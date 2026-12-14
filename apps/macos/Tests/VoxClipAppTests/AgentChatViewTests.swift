@@ -6201,33 +6201,15 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(shell.stageChatNotice(for: editor) == nil)
     }
 
-    /// r22 B7 (CC3): a Run on that releases the hold clears the restore warning, in the chat and on the stage. As above, but
-    /// the message is held behind Run on (Not Now) and the agent switches to a plan; Undo can't fit, then Run on sends it.
+    /// r22 B7 (CC3): a Run on that releases the hold clears the restore warning, in the chat and on the stage with the chat
+    /// hidden. A message waits behind Run on (Not Now) and the agent switches to a plan; a refused restore posts the warning
+    /// as the editor does, then Run on sends the message. The full-thread refusal itself is covered above; this one stays small.
     @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func aRunOnThatGoesAheadClearsTheRestoreWarning(chatShown: Bool) async throws {
-        var turns = (0..<(AgentThreadWire.maxTurns - 2)).map { index -> AgentTurn in
-            var turn = AgentTurn(id: "b\(index)", createdAt: Date(timeIntervalSince1970: Double(index)), request: .init(text: "Add music \(index)"),
-                                 connector: "claude-code", model: "fixture", summary: "Added.", state: .stopped)
-            turn.completedAt = turn.createdAt
-            turn.events = [.init(kind: .bought, undoName: "Add music", target: "Clip 1", at: turn.createdAt)]
-            return turn
-        }
-        for id in ["p1", "p2"] {
-            var turn = AgentTurn(id: id, createdAt: Date(timeIntervalSince1970: 1_000), request: .init(text: "Tighten \(id)."),
-                                 connector: "claude-code", model: "fixture", summary: "Tightened.", state: .pending)
-            turn.completedAt = turn.createdAt
-            turns.append(turn)
-        }
         let connector = ScriptedConnector(replies: [Self.doneReply])
         await connector.setSignIn("api_key")
-        let editor = try open(connector, savedThread: .init(id: "full", turns: turns))
+        let editor = try open(connector)
         defer { editor.close() }
         let chat = editor.agentChat
-        let undo = UndoManager()
-        undo.groupsByEvent = false
-        editor.undoManager = undo
-        undo.beginUndoGrouping()
-        chat.keep("p1")
-        undo.endUndoGrouping()
         await chat.send("Tighten the opening.")
         guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected the approval, got \(chat.status)"); return }
         await chat.respond(approval, allow: false)
@@ -6235,12 +6217,16 @@ struct ChatTestKeys: ProviderKeyStore {
         await connector.setSignIn("plan")
         let shell = WorkspaceShell(app: editor.app)
         shell.layout.chatVisible = chatShown
-        undo.undo()
+        chat.restoreDidNotFit(EditorModel.restoreRoomNotice)
         #expect(chat.notice == EditorModel.restoreRoomNotice)
         #expect(shell.stageChatNotice(for: editor) == (chatShown ? nil : EditorModel.restoreRoomNotice))
         chat.resumeQueued(binding: chat.queueRunOn?.binding)
+        // Run on only launches the request, so wait for it to go out and for its turn to settle before the editor closes.
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { await connector.requests.count == 1 })
+        try #require(await TestDeadline.until(timeout: .seconds(90)) {
+            editor.project.agentThread?.turns.contains { $0.state == .running || $0.state == .queued } == false
+        })
         await chat.waitUntilIdle()
-        #expect(await connector.requests.count == 1)
         #expect(chat.notice == nil)
         #expect(shell.stageChatNotice(for: editor) == nil)
     }
