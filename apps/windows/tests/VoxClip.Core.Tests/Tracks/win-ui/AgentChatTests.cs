@@ -5970,6 +5970,58 @@ public sealed class AgentChatTests
         finally { firstRelease.TrySetResult(); secondRelease.TrySetResult(); }
     }
 
+    /// <summary>r20 Z4 (X6): an answer that went out keeps its card closed. Clip 1's card is answered; while the answer's
+    /// first step is out, a steer moves the run to Clip 2 and goes out with step 2, and the run finishes. Clip 1's card
+    /// stays closed and a second click on it sends no second answer.</summary>
+    [Fact]
+    public async Task AnAnswerThatWentOutKeepsItsCardClosedAfterASteerMovesItsRow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var working = JsonNode.Parse("""{"say":"Working.","calls":[],"done":false}""")!;
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector([
+            (_, model, _) => Task.FromResult(new RawCompletion(null, asking, model, new StopKind.Complete(), null, null)),
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return new RawCompletion(null, working, model, new StopKind.Complete(), null, null);
+            },
+            (_, model, _) => Task.FromResult(new RawCompletion(null, done, model, new StopKind.Complete(), null, null)),
+            (_, model, _) => Task.FromResult(new RawCompletion(null, done, model, new StopKind.Complete(), null, null))]);
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        chat.AttachSession(session);
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        await chat.SendAsync("Tighten the opening.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.UpdateProject();
+        var card = Assert.Single(chat.OpenQuestions);
+        var answering = chat.AnswerQuestionAsync(card.Turn, "Crisp", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.SendAsync(new AgentRequest("Do the other clip too.", [], AgentAim.Clip("fq-clip-2")), steer: true, ct: ct)
+                .WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+        finally { release.TrySetResult(); }
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.UpdateProject();
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Equal(AgentAim.Clip("fq-clip-2"), editor.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Crisp").Request.Aim);
+        Assert.DoesNotContain(chat.OpenQuestions, open => open.Turn == card.Turn);
+        await chat.AnswerQuestionAsync(card.Turn, "Warm", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        // The closed card sends nothing: no second request answers that question.
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.DoesNotContain(chat.OpenQuestions, open => open.Turn == card.Turn);
+    }
+
     /// <summary>r18 (T4): a chat-decision Undo restores the snapshot's own rows: a stale Running row no run owns and two
     /// Queued rows, beside live ones. The running row ends Stopped, and of the queued rows only the one still waiting comes
     /// back, which is all that serializes.</summary>
