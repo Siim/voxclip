@@ -1655,16 +1655,17 @@ import VoxClipMedia
                 let previousStatus = self.status
                 let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
                 self.status = session.status
-                self.refreshActivity()
                 self.next = session.next
                 // The one observer of the answerable questions looks again after everything below (#114 A2).
                 defer { self.announceAnswerableQuestion() }
-                self.addToQuote(session.takeRefusedRequests())
                 let projectChanged = session.projectRevision != self.syncedSessionProjectRevision
                 if projectChanged {
                     self.syncedSessionProjectRevision = session.projectRevision
                     self.update(session.project, name: "Chat proposal")
                 }
+                // Everything said here comes after the project update (#114 decision 4, r17 R11): the activity, then the
+                // progress and stop lines, then the quote, and last the question.
+                self.refreshActivity()
                 // A turn that finishes while another clip's turn still runs saves the project: its learning shows then.
                 if case .running = session.status, !projectChanged {} else { self.refreshLearnings() }
                 if let turn = self.turns.last {
@@ -1674,6 +1675,7 @@ import VoxClipMedia
                         self.editor.announce("\(turn.displayAgent) offered \(presentation.title.replacingOccurrences(of: " · ", with: ", ")).")
                     }
                 }
+                self.addToQuote(session.takeRefusedRequests())
             }
             self.session = session
             refreshActivity()
@@ -1706,11 +1708,16 @@ import VoxClipMedia
     /// send or approval settling, a project sync, a session update, a connector check and a provider choice. It says each
     /// question once, the first time its card can answer, with its clip; one a later request closed at once is never said
     /// (#114 V8, W4, A2; #112).
+    /// #114's words, naming the clip as the card's header does, so two clips' questions are told apart (r17 R11): "Claude
+    /// asks about Clip 1: …". A question on the full take keeps "Claude asks: …".
+    static func questionAnnouncement(agent: String, scopeLabel: String, question: String) -> String {
+        scopeLabel == "All" ? "\(agent) asks: \(question)" : "\(agent) asks about \(scopeLabel): \(question)"
+    }
+
     private func announceAnswerableQuestion() {
         for card in answerableQuestions where announcedQuestions.insert(card.turn).inserted {
             let agent = turns.first { AgentChatSession.TurnKey($0) == card.turn }?.displayAgent ?? "Claude"
-            // #114's words; each card's own header names its clip.
-            editor.announce("\(agent) asks: \(card.question.text)")
+            editor.announce(Self.questionAnnouncement(agent: agent, scopeLabel: scopeLabel(card.scope), question: card.question.text))
         }
     }
 

@@ -5732,6 +5732,37 @@ struct ChatTestKeys: ProviderKeyStore {
     }
 
     /// Holds the next status check once it is armed.
+    /// The opening question as it is said: it names its clip, as the card's header does (r17 R11).
+    nonisolated private static func asksOpenOnTheResult(_ line: String) -> Bool {
+        line.contains(" asks about Clip ") && line.hasSuffix(": Open on the result?")
+    }
+
+    /// r17 (R11, LOSTMAIN3): after Stop with a steer waiting, the stop line is said first and then the quote, as on main, so
+    /// the stop line never cuts the quote off.
+    #if DEBUG
+    @Test(.timeLimit(.minutes(1))) func stopWithAWaitingSteerSaysTheStopLineThenTheQuote() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released)])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Keep the joke.", steer: true)
+        editor.announcements = []
+        chat.stop()
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        let said = editor.announcements
+        #expect(said.count >= 2)
+        #expect(said.dropLast().last?.hasSuffix(" stopped.") == true)
+        #expect(said.last?.contains("Keep the joke.") == true)
+    }
+    #endif
+
     nonisolated private static let openingQuestion: JSONValue = .object([
         "say": .string("Before I start:"), "done": .bool(false), "calls": .array([]),
         "question": .object(["text": .string("Open on the result?"), "answers": .array([.string("Yes"), .string("No")])])])
@@ -6155,7 +6186,7 @@ struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         await chat.send("Tighten the opening.")
         guard case .question = chat.status else { Issue.record("Expected a question"); return }
-        let asks: (String) -> Bool = { $0.hasSuffix(" asks: Open on the result?") }
+        let asks: (String) -> Bool = { Self.asksOpenOnTheResult($0) }
         #expect(editor.announcements.filter(asks).count == 1)
         let original = chat.provider?.id
         let others = chat.providers.filter { $0.id != original && AgentChatViewModel.supports($0) }
@@ -6367,7 +6398,7 @@ struct ChatTestKeys: ProviderKeyStore {
         await running.value
         #expect(chat.turns.last?.request.text == "Add a warm music bed.")
         #expect(chat.reviewQuestion == nil)
-        #expect(editor.announcements.contains { $0.contains(" asks: ") } == false)
+        #expect(editor.announcements.contains { $0.contains(" asks") } == false)
     }
     #endif
 
@@ -6438,7 +6469,7 @@ struct ChatTestKeys: ProviderKeyStore {
         release.finish()
         await running.value
         #expect(chat.reviewQuestion == nil)
-        #expect(editor.announcements.contains { $0.hasSuffix(" asks: Open on the result?") } == false)
+        #expect(editor.announcements.contains { Self.asksOpenOnTheResult($0) } == false)
         return editor
     }
 
@@ -6451,7 +6482,7 @@ struct ChatTestKeys: ProviderKeyStore {
         chat.providerProbed(provider, result: .ready)
         #expect(chat.reviewQuestion?.text == "Open on the result?")
         chat.providerProbed(provider, result: .ready)
-        #expect(editor.announcements.filter { $0.hasSuffix(" asks: Open on the result?") }.count == 1)
+        #expect(editor.announcements.filter { Self.asksOpenOnTheResult($0) }.count == 1)
     }
 
     /// #114 A2: a question its connector kept from answering is said once when the creator picks a ready AI.
@@ -6465,7 +6496,7 @@ struct ChatTestKeys: ProviderKeyStore {
         editor.app.connectorOverride = { _ in ScriptedConnector(replies: [Self.doneReply]) }
         chat.selectProvider(replacement)
         #expect(chat.reviewQuestion?.text == "Open on the result?")
-        #expect(editor.announcements.filter { $0.hasSuffix(" asks: Open on the result?") }.count == 1)
+        #expect(editor.announcements.filter { Self.asksOpenOnTheResult($0) }.count == 1)
     }
     #endif
 
