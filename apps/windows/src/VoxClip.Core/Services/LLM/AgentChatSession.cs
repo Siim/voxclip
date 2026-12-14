@@ -213,10 +213,11 @@ public sealed partial class AgentChatSession : IDisposable
     {
         get
         {
+            // Only saved requests not admitted yet are ordered: an admitted run never takes a waiting row's place (r19 W4).
             lock (gate)
-                return [.. scheduler.InArrivalOrder([.. scheduler.Running, .. scheduler.Queued])
-                    .Select(entry => pendingRequests.TryGetValue(entry.Id, out var pending) ? pending.TurnId : null)
-                    .OfType<string>()];
+                return [.. scheduler.InArrivalOrder([.. scheduler.Running.Concat(scheduler.Queued)
+                        .Where(entry => pendingRequests.TryGetValue(entry.Id, out var pending) && pending.TurnId is not null)])
+                    .Select(entry => pendingRequests[entry.Id].TurnId!)];
         }
     }
 

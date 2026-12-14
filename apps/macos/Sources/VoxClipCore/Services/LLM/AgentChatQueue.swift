@@ -112,9 +112,16 @@ public struct AgentChatScheduler {
     /// While set, nothing is promoted: the session can't launch an entry yet (spending approval pending, or a queue
     /// waiting for explicit Resume).
     public var holdsPromotion = false
-    /// The order each entry was first queued in, so a check sent back to the queue returns to its own place.
-    private var arrival: [String: Int] = [:]
+    /// The order each entry was first queued in, so a check sent back to the queue returns to its own place. Converted
+    /// steers arrive in the tier ahead of every other request, as the queue runs them (r19 W4).
+    private var arrival: [String: Arrival] = [:]
     private var nextArrival = 0
+
+    private struct Arrival: Comparable {
+        let tier: Int
+        let order: Int
+        static func < (lhs: Arrival, rhs: Arrival) -> Bool { (lhs.tier, lhs.order) < (rhs.tier, rhs.order) }
+    }
 
     public init(maxConcurrent: Int = defaultMaxConcurrent) {
         self.maxConcurrent = max(1, maxConcurrent)
@@ -150,7 +157,7 @@ public struct AgentChatScheduler {
 
     public mutating func enqueueWithoutScheduling(_ entry: Entry) {
         if arrival[entry.id] == nil {
-            arrival[entry.id] = nextArrival
+            arrival[entry.id] = Arrival(tier: 1, order: nextArrival)
             nextArrival += 1
         }
         queued.append(entry)
@@ -174,10 +181,11 @@ public struct AgentChatScheduler {
     }
 
     /// `entries` with those that have an arrival in the order they first arrived, each in one of their own places; the
-    /// rest stay where they are (r18 S8). A check promoted past a blocked entry keeps its place in the saved order.
+    /// rest stay where they are (r18 S8). A check promoted past a blocked entry keeps its place in the saved order, and a
+    /// converted steer keeps its place ahead of the creator's requests (r19 W4).
     public func inArrivalOrder(_ entries: [Entry]) -> [Entry] {
         let slots = entries.indices.filter { arrival[entries[$0].id] != nil }
-        let arrived = slots.map { entries[$0] }.sorted { (arrival[$0.id] ?? 0) < (arrival[$1.id] ?? 0) }
+        let arrived = slots.map { entries[$0] }.sorted { arrival[$0.id]! < arrival[$1.id]! }
         var ordered = entries
         for (slot, entry) in zip(slots, arrived) { ordered[slot] = entry }
         return ordered
@@ -214,9 +222,16 @@ public struct AgentChatScheduler {
         return true
     }
 
-    /// Puts an entry into the queue at `index` without scheduling, keeping a run's converted steers in their own order.
+    /// Puts an entry into the queue at `index` without scheduling, keeping a run's converted steers in their own order. It
+    /// arrives in the steers' tier: the steers still queued take fresh arrivals in their queue order, after the ones already
+    /// promoted, so the saved order is the order the queue runs them in (r19 W4).
     public mutating func insertQueuedWithoutScheduling(_ entry: Entry, at index: Int) {
         queued.insert(entry, at: min(max(index, 0), queued.count))
+        arrival[entry.id] = Arrival(tier: 0, order: nextArrival)
+        for steer in queued where arrival[steer.id]?.tier == 0 {
+            arrival[steer.id] = Arrival(tier: 0, order: nextArrival)
+            nextArrival += 1
+        }
     }
 
     public mutating func updateQueuedEntry(id: String, scope: AgentChatScope) {

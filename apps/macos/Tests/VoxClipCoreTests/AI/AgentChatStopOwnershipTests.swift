@@ -499,4 +499,77 @@ import VoxClipTestSupport
         await session.waitUntilIdle()
         #expect(await a.requests.count == 3)
     }
+
+    /// r19 (W4): converted steers keep their place. On Clip 1, R1 runs and B is queued behind it; R2 runs on Clip 2. Two
+    /// steers R1 ends without taking, A1 and A2, become requests ahead of B, as the scheduler runs them. While A1 checks beside R2,
+    /// the saved order is A1, A2, B; the restored file keeps it, and a reopen with Run on sends them in that order.
+    @Test(.timeLimit(.minutes(1))) func convertedSteersKeepTheirPlaceInTheSavedAndReopenedOrder() async throws {
+        let r1 = Gate(), r2 = Gate(), check = Gate()
+        let checks = Count()
+        let (entered, checking) = AsyncStream<Void>.makeStream()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            let text = Self.message(request)
+            if text.contains("Tighten clip one") { await r1.wait() }
+            if text.contains("Tighten clip two") { await r2.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        // The first check after R1's steers became requests is A1's: it waits.
+        let box = SessionBox()
+        let a = ScriptedConnector(script: Array(repeating: reply, count: 6), availability: {
+            let converted = await MainActor.run { box.session?.project.agentThread?.turns.contains { $0.request.text == "Keep the music low" } == true }
+            if converted, await checks.next() == 1 {
+                checking.yield(())
+                await check.wait()
+            }
+            return .ready
+        })
+        // One step each, so R1 ends without taking its steers.
+        let (session, clips) = try session(a, stepBudget: 1)
+        box.session = session
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R1") { await a.requests.count == 1 }
+        let queued = Task { await session.send(.init(text: "Then trim the ending", aim: .clip(clips.clip1))) }
+        try await waitUntil("B queued") { session.queuedRequests.count == 1 }
+        let parallel = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(clips.clip2))) }
+        try await waitUntil("R2") { await a.requests.count == 2 }
+        #expect(await session.steer(.init(text: "Keep the music low", aim: .clip(clips.clip1))) == nil)
+        #expect(await session.steer(.init(text: "And trim the pause", aim: .clip(clips.clip1))) == nil)
+        await r1.open()
+        for await _ in entered { break }
+        func texts(_ ids: [String], in project: Project) -> [String] {
+            ids.compactMap { id in project.agentThread?.turns.first { $0.id == id }?.request.text }
+        }
+        let order = ["Keep the music low", "And trim the pause", "Then trim the ending"]
+        #expect(texts(session.queuedTurnIDs, in: session.project) == order)
+        // An Undo writes the saved queued rows in this order; the file keeps it and a reopen runs it.
+        let rows = session.queuedTurnIDs.compactMap { id in session.project.agentThread?.turns.first { $0.id == id } }
+        let restored = AgentTurns.replacingQueuedRows(AgentTurns.recoveringAfterRelaunch(session.project, keeping: []), with: rows,
+                                                      thread: session.project.agentThread)
+        let reopenedProject = try ProjectJSON.decode(ProjectJSON.encode(restored))
+        #expect(reopenedProject.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == order)
+        await check.open()
+        await r2.open()
+        await running.value
+        await parallel.value
+        _ = await queued.value
+        await session.waitUntilIdle()
+
+        let b = ScriptedConnector(script: Array(repeating: reply, count: 3))
+        let reopened = try AgentChatSession(project: reopenedProject, shared: SharedResources.locate(), connector: b, model: "fixture")
+        #expect(texts(reopened.queuedTurnIDs, in: reopened.project) == order)
+        #expect(reopened.resumeQueued() == nil)
+        await reopened.waitUntilIdle()
+        let sent = await b.requests.map(Self.message)
+        #expect(sent.map { message in order.first { message.contains("\"\($0)\"") } ?? message } == order)
+    }
+
+    @MainActor private final class SessionBox { var session: AgentChatSession? }
+
+    /// The message a request carries, read from its instruction.
+    private nonisolated static func message(_ request: LLMRequest) -> String {
+        let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+        guard let range = request.instruction.range(of: marker) else { return request.instruction }
+        return String(request.instruction[range.upperBound...].prefix { $0 != "\n" })
+    }
 }

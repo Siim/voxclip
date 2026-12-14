@@ -190,7 +190,9 @@ public enum BillingRecency {
     /// saved place (r18 S8). A restored snapshot's queued rows are replaced by these, so Undo never brings back a request
     /// that ran or was removed, and never drops one that still waits.
     public var queuedTurnIDs: [String] {
-        scheduler.inArrivalOrder(scheduler.running + scheduler.queued).compactMap { pendingRequests[$0.id]?.turnID }
+        // Only saved requests not admitted yet are ordered: an admitted run never takes a waiting row's place (r19 W4).
+        let waiting = (scheduler.running + scheduler.queued).filter { pendingRequests[$0.id]?.turnID != nil }
+        return scheduler.inArrivalOrder(waiting).compactMap { pendingRequests[$0.id]?.turnID }
     }
 
     /// The answer as it goes out: it carries the question it answers (#114 round 8).

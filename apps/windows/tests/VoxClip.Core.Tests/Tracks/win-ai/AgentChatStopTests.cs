@@ -267,6 +267,99 @@ public sealed class AgentChatStopTests
         Assert.Equal(3, a.Requests.Count);
     }
 
+    /// <summary>r19 (W4, Astra-W3): converted steers keep their place. On Clip 1, R1 runs and B is queued behind it; R2 runs on
+    /// Clip 2. Two steers R1 ends without taking, A1 and A2, become requests ahead of B, as the scheduler runs them. While A1
+    /// checks beside R2, the saved order is A1, A2, B; the restored file keeps it, and a reopen with Run on sends them in that
+    /// order.</summary>
+    [Fact]
+    public async Task ConvertedSteersKeepTheirPlaceInTheSavedAndReopenedOrder()
+    {
+        var clips = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var (project, clip1) = Clips();
+        var clip2 = clips["clip2"]!.GetValue<string>();
+        string[] order = ["Keep the music low", "And trim the pause", "Then trim the ending"];
+        static string Message(LlmRequest request)
+        {
+            const string marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n";
+            var at = request.Instruction.IndexOf(marker, StringComparison.Ordinal);
+            if (at < 0) return request.Instruction;
+            var tail = request.Instruction[(at + marker.Length)..];
+            var end = tail.IndexOf('\n');
+            return end < 0 ? tail : tail[..end];
+        }
+        string Text(string message) => order.FirstOrDefault(text => message.Contains($"\"{text}\"", StringComparison.Ordinal)) ?? message;
+        var r1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var r2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ScriptedConnector.Reply reply = async (request, model, token) =>
+        {
+            var message = Message(request);
+            if (message.Contains("Tighten clip one", StringComparison.Ordinal)) await r1.Task.WaitAsync(token);
+            if (message.Contains("Tighten clip two", StringComparison.Ordinal)) await r2.Task.WaitAsync(token);
+            return Completion(Done(), model);
+        };
+        AgentChatSession? session = null;
+        var held = 0;
+        // The first check after R1's steers became requests is A1's: it waits.
+        var a = new ScriptedConnector([.. Enumerable.Repeat(reply, 6)])
+        {
+            StatusProbe = async (_, token) =>
+            {
+                var converted = session?.Project.AgentThread?.Turns.Any(turn => turn.Request.Text == order[0]) == true;
+                if (converted && Interlocked.Increment(ref held) == 1)
+                {
+                    checking.TrySetResult();
+                    await release.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        // One step each, so R1 ends without taking its steers.
+        session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture", stepBudget: 1);
+        async Task UntilAsync(Func<bool> condition)
+        {
+            var deadline = DateTime.UtcNow + Bound;
+            while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
+            Assert.True(condition());
+        }
+        IEnumerable<string> Texts(IReadOnlyList<string> ids, Project of) =>
+            ids.Select(id => of.AgentThread!.Turns.First(turn => turn.Id == id).Request.Text);
+        Project reopenedProject;
+        var running = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        Task<string?>? queued = null, parallel = null;
+        try
+        {
+            await UntilAsync(() => a.Requests.Count == 1);
+            queued = session.SendAsync(Ask(order[2], clip1), Cancellation);
+            await UntilAsync(() => session.QueuedRequests.Count == 1);
+            parallel = session.SendAsync(Ask("Tighten clip two", clip2), Cancellation);
+            await UntilAsync(() => a.Requests.Count == 2);
+            Assert.Null(await session.SteerAsync(Ask(order[0], clip1), Cancellation).WaitAsync(Bound, Cancellation));
+            Assert.Null(await session.SteerAsync(Ask(order[1], clip1), Cancellation).WaitAsync(Bound, Cancellation));
+            r1.TrySetResult();
+            await checking.Task.WaitAsync(Bound, Cancellation);
+            Assert.Equal(order, Texts(session.QueuedTurnIds, session.Project));
+            // An Undo writes the saved queued rows in this order; the file keeps it and a reopen runs it.
+            var rows = session.QueuedTurnIds.Select(id => session.Project.AgentThread!.Turns.First(turn => turn.Id == id)).ToArray();
+            var restored = AgentTurns.ReplacingQueuedRows(AgentTurns.RecoveringAfterRelaunch(session.Project), rows, session.Project.AgentThread);
+            reopenedProject = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(restored));
+            Assert.Equal(order, reopenedProject.AgentThread!.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Request.Text));
+        }
+        finally { r1.TrySetResult(); r2.TrySetResult(); release.TrySetResult(); }
+        await running.WaitAsync(Bound, Cancellation);
+        await parallel!.WaitAsync(Bound, Cancellation);
+        await queued!.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+
+        var b = new ScriptedConnector([.. Enumerable.Repeat(reply, 3)]);
+        var reopened = new AgentChatSession(reopenedProject, FixtureLoader.SharedRoot, b, "fixture");
+        Assert.Equal(order, Texts(reopened.QueuedTurnIds, reopened.Project));
+        Assert.Null(reopened.ResumeQueued());
+        await reopened.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(order, b.Requests.Select(request => Text(Message(request))));
+    }
+
     [Fact]
     public async Task SavedRequestsTakeTheirOrderFromTheFileBeforeAnyNewSend()
     {
