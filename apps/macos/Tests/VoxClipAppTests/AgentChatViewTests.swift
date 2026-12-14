@@ -3818,6 +3818,68 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await a.requests.count == 1)
     }
 
+    /// r23 C2 (EE1, CANCELIDENTITY1): version A has Q waiting behind R1; Q then runs and version B has it finished. While R2
+    /// works on the same clip, a revert to A brings Q back held, Run on releases it behind R2, and a revert to B finds Q
+    /// finished: no bubble, no quote, no second send, and the document and its saved file agree.
+    @Test(.timeLimit(.minutes(1))) func revertingToAVersionWhereTheRequestRanLeavesNoPhantomInTheQueue() async throws {
+        let r1 = ParallelGate(), r2 = ParallelGate()
+        let done = reply([])
+        // The request's own message, not the history a later request carries.
+        @Sendable func message(_ request: LLMRequest) -> String {
+            let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+            guard let range = request.instruction.range(of: marker) else { return request.instruction }
+            return String(request.instruction[range.upperBound...].prefix { $0 != "\n" })
+        }
+        let step: ScriptedConnector.Reply = { request, model in
+            if message(request).contains("Tighten Clip 1") { await r1.wait() }
+            if message(request).contains("Shorten Clip 1") { await r2.wait() }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 6))
+        let editor = try open(connector)
+        defer { editor.close(); r1.open(); r2.open() }
+        let chat = editor.agentChat
+        let q = "Then trim the ending"
+        let first = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 1 })
+        await chat.send(q, aim: .clip("fq-clip-1"))
+        try #require(chat.queuedBubbles.map(\.text) == [q])
+        let versionA = editor.project
+        r1.open()
+        await first.value
+        await chat.waitUntilIdle()
+        let versionB = editor.project
+        let rowID = try #require(versionA.agentThread?.turns.first { $0.state == .queued && $0.request.text == q }?.id)
+        try #require(versionB.agentThread?.turns.first { $0.id == rowID }.map { $0.state != .queued } == true)
+
+        let second = Task { await chat.send("Shorten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 3 })
+        editor.document.replaceProject(versionA)
+        editor.reloadFromDocument(previousProjectID: versionA.id)
+        #expect(chat.queuedBubbles.map(\.text) == [q])
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        editor.document.replaceProject(versionB)
+        editor.reloadFromDocument(previousProjectID: versionB.id)
+        #expect(chat.queuedBubbles.isEmpty)
+        #expect(chat.queueRunOn == nil)
+        #expect(editor.project.agentThread?.turns.filter { $0.id == rowID }.count == 1)
+        #expect(editor.project.agentThread?.turns.contains { $0.state == .queued } == false)
+        r2.open()
+        await second.value
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.filter { message($0).contains("\"\(q)\"") }.count == 1)
+        #expect(chat.quote.isEmpty)
+        #expect(chat.notice != AgentChatSession.chatFullReason)
+
+        // The saved file agrees: Q's one finished row and nothing waiting, so a reopen holds nothing.
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        #expect(saved.agentThread?.turns.filter { $0.id == rowID }.count == 1)
+        #expect(saved.agentThread?.turns.contains { $0.state == .queued } == false)
+        let reopened = try open(connector, savedThread: saved.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.isEmpty && reopened.agentChat.queueRunOn == nil)
+    }
+
     /// M3 (#112): a saved row refused into the quote, then Revert to the version that still has it. The file wins: one held
     /// row, no quote entry for it, and Run on sends it once.
     @Test(.timeLimit(.minutes(1))) func revertingToAVersionWithAQuotedRowKeepsOneHeldCopy() async throws {
