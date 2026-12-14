@@ -501,8 +501,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         ReleaseChatLeaseIfIdle();
         AnnounceActivityStep();
         AnnounceSessionChange(current);
-        if (refusalNotice is not null) Announced?.Invoke(this, new(refusalNotice, "chat.message"));
+        // #114 D5: the quote speaks on its own activity, queued, so Narrator says every batch in order and "Message queued."
+        // can't replace one.
+        if (refusalNotice is not null) Announced?.Invoke(this, new(refusalNotice, UnsentActivity, Queue: true));
     }
+
+    /// <summary>The Narrator activity the quote's "Not sent" lines speak on (#114 D5).</summary>
+    internal const string UnsentActivity = "chat.unsent";
 
     internal const string LeaseBusyReason = "Another AI request on this project is still running. Try again when it finishes.";
 
@@ -889,21 +894,21 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         var sequence = request.Acceptance ?? session?.NextSequence() ?? quote.Count + 1;
         var entry = new QuoteEntry("refused-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), request, refusal, sequence);
-        string said;
+        AgentChatAnnouncement said;
         if (ComposerTakes(entry.Request))
         {
             refusalsRestored++;
             PutInComposer(entry.Request);
-            said = refusal;
+            said = new(refusal, "chat.message");
         }
         else
         {
             AddToQuote([entry]);
-            said = QuoteAnnouncement(entry);
+            said = new(QuoteAnnouncement(entry), UnsentActivity, Queue: true);
         }
         PostNotice(refusal);
         Refresh();
-        Announced?.Invoke(this, new(said, "chat.message"));
+        Announced?.Invoke(this, said);
     }
 
     internal bool NeedsResumeQueued => session?.NeedsResume ??
@@ -997,8 +1002,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         ReleaseChatLeaseIfIdle();
     }
 
-    // Gives the lease back once the chat is idle and no page action or dispatch uses it. An open question keeps it, as on
-    // main, so another AI job can't take the project meanwhile (#112).
+    // Gives the lease back once the chat is idle and no page action or dispatch uses it (#112). A question ends its turn, so
+    // an open question keeps nothing; its answer takes the lease again like any request.
     private void ReleaseChatLeaseIfIdle(bool force = false)
     {
         IDisposable? release;
@@ -1122,8 +1127,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && active.FailedRequest is { } failed &&
         failed with { Acceptance = null } is var request
         ? DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct))) : Task.CompletedTask;
-    internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
-        ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
+    internal Task ContinueAsync(CancellationToken ct)
+    {
+        if (SendReason is not null || session is not { } active) return Task.CompletedTask;
+        // Continue starts from a fresh passing line, as a send does, so a busy error doesn't outlive it (#114 D4).
+        ClearNotice();
+        return DispatchAsync(() => active.ResumeAsync(ct: ct));
+    }
     // An approval click goes straight to the session, as on Mac: it applies to the thread, so another clip's check or a
     // dispatch waiting for idle never drops it. Each start the answer launches takes the chat's lease itself.
     internal async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct)

@@ -47,8 +47,9 @@ internal sealed partial class AgentChatViewModel
                 .Concat(rows.Where(row => ReviewDoneOpen && row.State != AgentReviewState.NeedsYou && !row.IsSafe)).ToArray();
         }
     }
-    internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou)
-        + (OpenQuestions.Count > 0 ? OpenQuestions.Count : (Question is null ? 0 : 1));
+    /// <summary>The inbox count: the proposals waiting on the creator and the question cards they can answer now (#114 V7,
+    /// #112).</summary>
+    internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + AnswerableQuestions.Count;
     internal string? ReviewClipTitle => project().Edits is { ActiveClipId: { } id } edits ? edits.Clips.FirstOrDefault(clip => clip.Id == id)?.Title : null;
     internal Func<AgentReviewLevel> ReadReviewLevel { get; set; } = () => AgentReviewLevel.Balanced;
     internal Action<AgentReviewLevel>? WriteReviewLevel { get; set; }
