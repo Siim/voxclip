@@ -148,6 +148,17 @@ public sealed partial class AgentChatSession : IDisposable
         scheduler.Running.Where(entry => !activeRuns.ContainsKey(entry.Id)).Concat(scheduler.Queued).Any(entry => entry.Scope.Overlaps(scope))
         || approvalStoppedRuns.Any(item => item.Run.Scope.Overlaps(scope));
 
+    /// <summary>Whether a request admitted and running overlaps <paramref name="scope"/> (r17 R5). A question on that scope
+    /// waits for it as for a waiting request: an Undo can restore a snapshot without the running answer's row, and the card
+    /// must not answer twice.</summary>
+    public bool HasRunningRequests(AgentChatScope scope)
+    {
+        lock (gate) return HasRunningRequestsLocked(scope);
+    }
+
+    private bool HasRunningRequestsLocked(AgentChatScope scope) =>
+        scheduler.Running.Any(entry => activeRuns.ContainsKey(entry.Id) && entry.Scope.Overlaps(scope));
+
     /// <summary>The aims of the requests being checked or worked on (#114 R8, #112): each running turn's as its steers
     /// retarget it, and each request still checking its agent.</summary>
     public IReadOnlyList<AgentAim> WorkingAims
@@ -896,7 +907,8 @@ public sealed partial class AgentChatSession : IDisposable
         var open = OpenQuestionsLocked(null);
         if (card is { } key) return open.FirstOrDefault(item => item.Turn == key) is { } carded ? new(carded.Turn, carded.Question) : null;
         var overlapping = open.Where(item => item.Scope.Overlaps(scope)).ToArray();
-        return overlapping is [var only] && !HasWaitingRequestsLocked(only.Scope) ? new(only.Turn, only.Question) : null;
+        return overlapping is [var only] && !HasWaitingRequestsLocked(only.Scope) && !HasRunningRequestsLocked(only.Scope)
+            ? new(only.Turn, only.Question) : null;
     }
 
     /// <summary>Whether a request that is running or checking could still publish over this change's clips: the change card

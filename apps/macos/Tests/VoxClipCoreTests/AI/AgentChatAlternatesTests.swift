@@ -1448,6 +1448,35 @@ import VoxClipTestSupport
         #expect(lines.contains { $0.hasPrefix("Couldn't make this change:") && $0.contains(refusal) })
     }
 
+    /// r17 (R5, MACPATHS1): while a card's answer runs, a sync that drops its row (as an Undo restore does) leaves the
+    /// question reading open, but a request is running on its clip: a message typed meanwhile never answers it again.
+    @Test(.timeLimit(.minutes(1))) func aTypedMessageNeverAnswersAQuestionWhoseAnswerRunsAfterASyncDropsItsRow() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let section = replay.answerAfterChange
+        let gated = gatedScript([section[ai: "question"], done("Opened on the takeaway."), done("Warmer now.")], gate: 1)
+        let connector = ScriptedConnector(script: gated.script)
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString), aim: .clip("clip-main")))
+        let card = try #require(session.openQuestions.first)
+        let snapshot = session.project
+        let answering = Task { await session.send(.init(text: "Takeaway", aim: .clip("clip-main")), answering: card.turn) }
+        for await _ in gated.entered { break }
+        session.updateProject(snapshot)
+        #expect(session.openQuestions.map(\.turn) == [card.turn])
+        #expect(session.hasRunningRequests(in: card.scope))
+        await session.send(.init(text: "Make it warmer.", aim: .clip("clip-main")))
+        // It waits as an ordinary message, not as a second answer to the card.
+        #expect(!session.isAnswerWaiting(for: card.turn))
+        gated.release.yield(())
+        await answering.value
+        await session.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 3)
+        #expect(requests.last?.instruction.contains("Make it warmer.") == true)
+        #expect(requests.last?.instruction.contains("You asked:") == false)
+    }
+
     /// r17 (R6, P7): a question stays on the clip of the request that asked it. A steer to another clip, accepted while the
     /// asking reply was on its way, never went out: it comes back in the quote, and the answer goes to the asking clip.
     @Test(.timeLimit(.minutes(1))) func aCrossClipSteerDuringAnAskingReplyLeavesTheQuestionOnItsClip() async throws {

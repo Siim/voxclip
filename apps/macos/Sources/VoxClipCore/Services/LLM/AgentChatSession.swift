@@ -152,6 +152,12 @@ public enum BillingRecency {
         return waiting.contains { $0.scope.overlaps(scope) } || approvalStoppedRuns.contains { $0.run.scope.overlaps(scope) }
     }
 
+    /// Whether a request admitted and running overlaps `scope` (r17 R5). A question on that scope waits for it as for a waiting
+    /// request: an Undo can restore a snapshot without the running answer's row, and the card must not answer twice.
+    public func hasRunningRequests(in scope: AgentChatScope) -> Bool {
+        scheduler.running.contains { activeRuns[$0.id] != nil && $0.scope.overlaps(scope) }
+    }
+
     /// The aims of the requests being checked or worked on (#114 R8, #112): each running turn's as its steers retarget it,
     /// and each request still checking its agent.
     public var workingAims: [AgentAim] {
@@ -1036,7 +1042,8 @@ public enum BillingRecency {
         let open = openQuestions
         if let card { return open.first { $0.turn == card }.map { AskedQuestion(turn: $0.turn, question: $0.question) } }
         let overlapping = open.filter { $0.scope.overlaps(scope) }
-        guard overlapping.count == 1, let only = overlapping.first, !hasWaitingRequests(in: only.scope) else { return nil }
+        guard overlapping.count == 1, let only = overlapping.first, !hasWaitingRequests(in: only.scope),
+              !hasRunningRequests(in: only.scope) else { return nil }
         return AskedQuestion(turn: only.turn, question: only.question)
     }
 

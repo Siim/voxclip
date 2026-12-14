@@ -596,6 +596,40 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal([section["expectedNotice"]!.GetValue<string>()], notices);
     }
 
+    /// <summary>r17 (R5, MACPATHS1): while a card's answer runs, a sync that drops its row (as a restore can) leaves the
+    /// question reading open, but a request is running on its clip: a message typed meanwhile never answers it again.</summary>
+    [Fact]
+    public async Task ATypedMessageNeverAnswersAQuestionWhoseAnswerRunsAfterASyncDropsItsRow()
+    {
+        var section = Section("answerAfterChange");
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = Gated(new[] { section["question"], Done("Opened on the takeaway."), Done("Warmer now.") }, 1);
+        var connector = new ScriptedConnector(gated.Script);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), [], AgentAim.Clip("clip-main")), cancellation)
+            .WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        var card = Assert.Single(session.OpenQuestions);
+        var snapshot = session.Project;
+        var answering = session.SendAsync(new AgentRequest("Takeaway", [], AgentAim.Clip("clip-main")), cancellation, answering: card.Turn);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            session.UpdateProject(snapshot);
+            Assert.Equal([card.Turn], session.OpenQuestions.Select(open => open.Turn));
+            Assert.True(session.HasRunningRequests(card.Scope));
+            await session.SendAsync(new AgentRequest("Make it warmer.", [], AgentAim.Clip("clip-main")), cancellation);
+            // It waits as an ordinary message, not as a second answer to the card.
+            Assert.False(session.IsAnswerWaiting(card.Turn));
+        }
+        finally { gated.Release.TrySetResult(); }
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        for (var tries = 0; tries < 500 && connector.Requests.Count < 3; tries++) await Task.Delay(10, cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Contains("Make it warmer.", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("You asked:", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+    }
+
     /// <summary>r17 (R6, P7): a question stays on the clip of the request that asked it. A steer to another clip, accepted
     /// while the asking reply was on its way, never went out: it comes back in the quote, and the answer goes to the asking
     /// clip.</summary>
