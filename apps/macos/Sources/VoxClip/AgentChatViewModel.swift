@@ -1546,6 +1546,16 @@ import VoxClipMedia
         editor.app.unregisterChat(self, project: learningProject)
         closed = true
         endEffectAdjustment()
+        if let session {
+            // Every reader of the editor goes first (r23 C4): a run the close stops can still be finishing its preparation,
+            // and it then reads the session's own defaults, never this chat or its editor.
+            session.readContext = nil
+            session.readReviewLevel = nil
+            session.markedFrame = nil
+            session.onMarkCut = nil
+            session.onPicturesCapped = nil
+            session.onPictureUnavailable = nil
+        }
         session?.close()
         session = nil
         activity = .idle()

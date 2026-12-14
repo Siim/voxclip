@@ -86,6 +86,106 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await unchosen.requests.isEmpty)
     }
 
+    /// r23 C4 (EE4): the document closes while an ordinary idle Send waits for its marked picture, and the editor is released
+    /// while the chat itself lives on. When the picture comes back, the stopped run builds nothing: it never reads the released
+    /// editor (that would trap on `unowned`), announces nothing and sends nothing.
+    @Test func closingTheDocumentWhileASendAwaitsItsPictureNeverReadsTheReleasedEditor() async throws {
+        let done = JSONValue.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])
+        let connector = ScriptedConnector(replies: [done])
+        await connector.setImageSupport(true)
+        let (shell, document) = try await openInShell(connector)
+        let (entered, capturing) = AsyncStream<Void>.makeStream()
+        // A capture still decoding its frame finishes when it finishes: the hold ignores the run's cancellation.
+        let captureHeld = ParallelGate()
+        weak var closedEditor: EditorModel?
+        let chat: AgentChatViewModel
+        let sending: Task<Void, Never>
+        do {
+            let editor = try #require(shell.editor)
+            closedEditor = editor
+            chat = editor.agentChat
+            let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+            let mark = try #require(AgentAim.mark(editor.renderedActiveClipID, seconds: 1, shape: shape, project: editor.project))
+            chat.frameMarks.remember(.init(aim: mark, previous: .clip(editor.renderedActiveClipID), capture: {
+                capturing.yield(())
+                await captureHeld.wait()
+                throw CancellationError()
+            }))
+            chat.aim = mark
+            chat.draft = "Blur this."
+            sending = Task { await chat.submitDraft(steer: false) }
+        }
+        for await _ in entered { break }
+        let session = try #require(chat.sessionForTesting)
+        // The unsaved-document review closes the project: the shell detaches and drops the last owner of the editor.
+        shell.documentWillClose(document)
+        #expect(shell.editor == nil && document.editorModel == nil)
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { closedEditor == nil })
+        captureHeld.open()
+        await sending.value
+        // The stopped run winds down after the sender: wait for it to leave the session.
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { !session.isRunning })
+        #expect(await connector.requests.isEmpty)
+        // The composer's sender keeps the chat, not its editor; the chat outlives the run here as it does in the app.
+        withExtendedLifetime(chat) {}
+    }
+
+    /// r23 C4 (LIFETIME1): the editor closes during a run while its Send is still outstanding, and only the sender keeps the
+    /// chat. The reply that comes back afterwards winds the run down without reading the released editor, and nothing else is
+    /// sent. No wait for the turn to settle before the close.
+    @Test func closingTheEditorDuringARunNeverReadsItAgain() async throws {
+        let read = JSONValue.object(["tool": .string("read_clips"), "args": .object([:])])
+        let readStep = JSONValue.object(["say": .string("Reading the clip."), "calls": .array([read]), "done": .bool(false)])
+        let done = JSONValue.object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let replyHeld = ParallelGate()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                await replyHeld.wait()
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: done, model: model, stop: .complete) }
+        ])
+        let (shell, document) = try await openInShell(connector)
+        weak var closedEditor: EditorModel?
+        let chat: AgentChatViewModel
+        let sending: Task<Void, Never>
+        do {
+            let editor = try #require(shell.editor)
+            closedEditor = editor
+            chat = editor.agentChat
+            chat.draft = "Tidy this clip."
+            sending = Task { await chat.submitDraft(steer: false) }
+        }
+        for await _ in entered { break }
+        let session = try #require(chat.sessionForTesting)
+        shell.documentWillClose(document)
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { closedEditor == nil })
+        replyHeld.open()
+        await sending.value
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { !session.isRunning })
+        #expect(await connector.requests.count == 1)
+        withExtendedLifetime(chat) {}
+    }
+
+    /// An editor the shell owns, as an opened document's is, so closing the document releases it (r23 C4).
+    private func openInShell(_ connector: ScriptedConnector) async throws -> (WorkspaceShell, VoxClipDocument) {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        app.set("llm.connector", .string(connector.id.rawValue))
+        let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/projects/clip-from-long-take.voxclip")
+        let document = VoxClipDocument(project: try ProjectJSON.decode(Data(contentsOf: fixture)), demo: true)
+        let shell = WorkspaceShell(app: app)
+        await shell.attachForTesting(document, selection: .fullTake)
+        let editor = try #require(shell.editor)
+        editor.mediaResolved = true
+        editor.refresh()
+        return (shell, document)
+    }
+
     /// #114 H1: a steer whose marked frame was cut goes out with its clip, and the line says so about that queued message.
     /// It doesn't follow the composer: pointing at another mark, clearing it or restoring it leaves the line as it is.
     @Test func steerWhoseMarkedFrameWasCutSaysItWentWithItsClip() async throws {
