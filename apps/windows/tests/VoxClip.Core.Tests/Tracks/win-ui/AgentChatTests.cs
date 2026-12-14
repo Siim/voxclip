@@ -5493,6 +5493,84 @@ public sealed class AgentChatTests
         Assert.Empty(fresh.Requests);
     }
 
+    /// <summary>r17 (R3, Q1): Ctrl-Z while a queued request is in its check keeps that request's saved row. Stop then holds it
+    /// behind Run on with its row in the project, so after a reopen it is there once and Run on sends it once.</summary>
+    [Fact]
+    public async Task UndoDuringAQueuedRequestsCheckKeepsItsSavedRowThroughStopAndReopen()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(done, model);
+            },
+            (_, model, _) => Task.FromResult(Completion(done, model)),
+        })
+        {
+            // The second check is the queued request's own, once it is promoted.
+            StatusProbe = async (count, token) =>
+            {
+                if (count == 2)
+                {
+                    checking.TrySetResult();
+                    await finishCheck.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var editor = new EditorViewModel(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var running = chat.SendAsync(new AgentRequest("Tighten the opening.", []), ct: ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.SendAsync(new AgentRequest("Make it shorter.", []), ct: ct);
+            chat.UpdateProject();
+            var cuts = editor.Project.Edits.CutWordIds;
+            Assert.True(editor.ReplaceProject(editor.Project with { Edits = editor.Project.Edits with { CutWordIds = [.. cuts, "w3"] } }, "Cut word"));
+            release.TrySetResult();
+            // The send may return only once the queue drains, so wait for the promoted request's check instead.
+            await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            editor.Undo();
+            chat.Stop();
+        }
+        finally
+        {
+            release.TrySetResult();
+            finishCheck.TrySetResult();
+        }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.UpdateProject();
+        Assert.Single(editor.Project.AgentThread!.Turns, turn => turn.State == AgentTurnState.Queued && turn.Request.Text == "Make it shorter.");
+        Assert.Equal(["Make it shorter."], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        Assert.NotNull(chat.QueueRunOn);
+        Assert.Single(connector.Requests);
+
+        // Reopened from what it saved, the held row is there once and Run on sends it once.
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
+        var reopenedEditor = new EditorViewModel(saved);
+        var reopened = new AgentChatViewModel(() => reopenedEditor.Project, reopenedEditor.ReplaceChatProject);
+        reopenedEditor.Chat = reopened;
+        var fresh = new ScriptedConnector([done]);
+        reopened.AttachSession(new AgentChatSession(reopenedEditor.Project, FixtureLoader.SharedRoot, fresh, "fixture"));
+        Assert.Equal(["Make it shorter."], reopened.QueuedBubbles.Select(bubble => bubble.Text));
+        await reopened.ResumeQueuedAsync(reopened.QueueRunOn?.Binding, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await reopened.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Contains("Make it shorter.", Assert.Single(fresh.Requests).Instruction, StringComparison.Ordinal);
+    }
+
     /// <summary>#114 round 7 (control): a snapshot taken while a turn ran, restored after it finished, never brings the turn
     /// back running: no session runs it any more.</summary>
     [Fact]
