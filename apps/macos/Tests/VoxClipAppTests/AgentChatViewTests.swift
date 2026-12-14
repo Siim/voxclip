@@ -6594,6 +6594,78 @@ struct ChatTestKeys: ProviderKeyStore {
         await chat.waitUntilIdle()
     }
 
+    /// r19 (W1 U2): a pending marked steer never moves its row. Clip 2 has a question open; a send on Clip 1 is steered with
+    /// a picture mark on Clip 2. A hand edit during the picture capture, then Stop before the steer goes out, and Undo of the
+    /// edit: the steer is quoted, the stopped row keeps Clip 1, and Clip 2's card stays answerable.
+    #if DEBUG
+    @Test(.timeLimit(.minutes(1))) func aMarkedSteerStoppedDuringItsCaptureNeverMovesTheRowThroughUndo() async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(working, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        await connector.setImageSupport(true)
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        #expect(card.scope == .clip("fq-clip-2"))
+        let session = try #require(chat.sessionForTesting)
+        let (capturing, capture) = AsyncStream<Void>.makeStream()
+        let (captured, finishCapture) = AsyncStream<Void>.makeStream()
+        session.markedFrame = { _ in
+            capture.yield()
+            for await _ in captured { break }
+            return nil
+        }
+        chat.aim = .clip("fq-clip-1")
+        let sending = Task { await chat.send("Trim the pauses.") }
+        for await _ in entered { break }
+        let row = try #require(editor.project.agentThread?.turns.last)
+        #expect(row.request.aim == .clip("fq-clip-1"))
+        let mark = try #require(AgentAim.mark("fq-clip-2", seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)),
+                                              project: editor.project))
+        chat.aim = mark
+        await chat.send("Blur this.", steer: true)
+        chat.clearAim()
+        release.yield(())
+        release.finish()
+        for await _ in capturing { break }
+        // A hand edit while the marked picture is taken, then Stop before the steer goes out.
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        chat.syncProject()
+        chat.stop()
+        finishCapture.yield()
+        finishCapture.finish()
+        await sending.value
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 2)
+        #expect(chat.quote.map(\.request.text) == ["Blur this."])
+        #expect(editor.project.agentThread?.turns.first { $0.id == row.id }?.request.aim == .clip("fq-clip-1"))
+
+        undo.undo()
+        #expect(!editor.project.edits.cutWordIds.contains(word))
+        let restored = try #require(editor.project.agentThread?.turns.first { $0.id == row.id })
+        #expect(restored.request.aim == .clip("fq-clip-1"))
+        #expect(restored.state == .stopped)
+        #expect(chat.quote.map(\.request.text) == ["Blur this."])
+        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(chat.questionReason(for: card) == nil)
+    }
+    #endif
+
     /// #114 W2, r16 (decision 1): Stop while an answer is checked holds the answer behind Run on with its question. The
     /// card is disabled and says why; removing the held row makes it answerable again, and its next answer carries the
     /// question.
