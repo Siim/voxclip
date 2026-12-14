@@ -5613,6 +5613,68 @@ public sealed class AgentChatTests
         Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("My answer: Warm", StringComparison.Ordinal));
     }
 
+    /// <summary>r18 (WINFIXES3), r17 R1 in the chat: a promoted marked steer stopped while its frame is taken comes back in
+    /// the quote. Dismissed, it is gone from the quote, and its text still never goes out in the next request.</summary>
+    [Fact]
+    public async Task ADismissedStoppedSteerNeverGoesOutWithTheNextMessage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string steer = "Blur the logo.";
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(JsonNode.Parse("""{"say":"Tidied the clip.","calls":[],"done":true}""")!, model);
+            },
+            (_, model, _) => Task.FromResult(Completion(JsonNode.Parse("""{"say":"The ending is already tight.","calls":[],"done":true}""")!, model)),
+        }) { SupportsImages = true };
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        session.MarkedFrame = async (_, token) =>
+        {
+            framing.TrySetResult();
+            await framed.Task.WaitAsync(token);
+            return new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        };
+        chat.AttachSession(session);
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        var sending = chat.SendAsync("Tidy this clip.", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var mark = Assert.IsType<AgentAim>(AgentAim.Mark("fq-clip-1", 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), editor.Project));
+            await chat.SendAsync(new AgentRequest(steer, [], mark), steer: true, ct: ct);
+            // The turn ends at its one step, so the steer goes out as its own request and is stopped while its frame is taken.
+            release.TrySetResult();
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.Stop();
+        }
+        finally
+        {
+            release.TrySetResult();
+            framed.TrySetResult();
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Single(connector.Requests);
+        Assert.Equal([steer], QuoteTexts(chat));
+        Assert.True(chat.DismissQuoted(chat.QuoteRows[0].Entry.Key));
+        Assert.Empty(chat.QuoteRows);
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        await chat.SendAsync("Tighten the ending.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("Tighten the ending.", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(steer, connector.Requests[^1].Instruction, StringComparison.Ordinal);
+    }
+
     /// <summary>r18 (RULEHOLES5): a card blocked by a running request names that request's scope. A full-take question,
     /// open while a Clip 2 request takes its marked picture and hasn't gone out, says Claude is working on Clip 2, not on
     /// the full take.</summary>
