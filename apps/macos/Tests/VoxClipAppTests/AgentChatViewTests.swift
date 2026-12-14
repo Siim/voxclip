@@ -6598,6 +6598,40 @@ struct ChatTestKeys: ProviderKeyStore {
     /// a picture mark on Clip 2. A hand edit during the picture capture, then Stop before the steer goes out, and Undo of the
     /// edit: the steer is quoted, the stopped row keeps Clip 1, and Clip 2's card stays answerable.
     #if DEBUG
+    /// r19 (W2): an answer that fails before it goes out offers no Try Again or Continue on the Mac, so its card answers again
+    /// at once (r18 V4), nothing keeps the failed answer to send later, and the next answer goes out once with its question.
+    @Test(.timeLimit(.minutes(1))) func anAnswerThatFailedBeforeItWentOutLeavesItsCardAnswerable() async throws {
+        struct HostDidNotStart: Error {}
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) },
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        let session = try #require(chat.sessionForTesting)
+        session.preparingRequest = { throw HostDidNotStart() }
+        #expect(await chat.answer("Yes", to: card.turn))
+        await chat.waitUntilIdle()
+        session.preparingRequest = nil
+        #expect(await connector.requests.count == 1)
+        #expect(editor.project.agentThread?.turns.last?.state == .failed)
+        #expect(session.liveTurnIDs(in: .resumable).isEmpty)
+        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(chat.questionReason(for: card) == nil)
+        #expect(await chat.answer("No", to: card.turn))
+        await chat.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("You asked: “Open on the result?” My answer: No") == true)
+        #expect(!chat.openQuestions.contains { $0.turn == card.turn })
+    }
+    #endif
+
+    #if DEBUG
     @Test(.timeLimit(.minutes(1))) func aMarkedSteerStoppedDuringItsCaptureNeverMovesTheRowThroughUndo() async throws {
         let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
         let (entered, started) = AsyncStream<Void>.makeStream()
