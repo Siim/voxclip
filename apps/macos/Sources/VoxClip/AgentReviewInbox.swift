@@ -46,8 +46,12 @@ extension AgentChatViewModel {
     var waitingReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .needsYou } }
     var doneReviewRows: [ReviewRow] { reviewRows.filter { $0.state != .needsYou && ($0.state != .applied || $0.change.check != nil) } }
     var visibleReviewRows: [ReviewRow] { waitingReviewRows + safeReviewRows + (reviewDoneOpen ? doneReviewRows : []) }
-    /// The inbox counts each question the creator can answer now, beside the rows waiting for review (#114 V7, #112).
-    var needsYouCount: Int { waitingReviewRows.count + answerableQuestions.count }
+    /// The question cards the review inbox renders, one per question the creator can answer now (#114 V7, r17 R7). One the
+    /// chat can't answer now, such as an answer waiting for Allow or held by Stop, stays in the transcript, disabled with its
+    /// reason, and isn't listed here.
+    var inboxQuestions: [AgentChatActivity.OpenQuestion] { answerableQuestions }
+    /// The inbox counts the cards it renders, beside the rows waiting for review (#114 V7, #112).
+    var needsYouCount: Int { waitingReviewRows.count + inboxQuestions.count }
     /// Why the creator can't keep, undo or choose now: a turn that can still publish, or a project that can't be edited.
     var reviewEditReason: String? {
         publishReason(to: "change this proposal") ?? (editor.capabilities.edit ? nil : "This project can't be edited.")
@@ -136,7 +140,7 @@ extension AgentChatViewModel {
                     Text("Nothing waits on you.").font(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(chat.waitingReviewRows) { row($0) }
-                ForEach(chat.openQuestions) { card in
+                ForEach(chat.inboxQuestions) { card in
                     AgentChatQuestion(chat: chat, card: card, inbox: true, scopeLabel: chat.scopeLabel(card.scope))
                 }
                 Divider()

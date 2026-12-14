@@ -6107,8 +6107,14 @@ struct ChatTestKeys: ProviderKeyStore {
     }
 
     /// #114 V7: while an answer waits for the key approval, the question can't be answered again: the inbox neither shows
-    /// nor counts it, and its card says why.
+    /// nor counts it, and its card says why. r17 (R7, P8): the inbox renders the list it counts.
     @Test func anAnswerWaitingForApprovalTakesTheQuestionOutOfTheInbox() async throws {
+        let inbox = try String(contentsOfFile: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxClip/AgentReviewInbox.swift").path, encoding: .utf8)
+        #expect(inbox.contains("ForEach(chat.inboxQuestions)"))
+        #expect(!inbox.contains("ForEach(chat.openQuestions)"))
+        #expect(inbox.contains("waitingReviewRows.count + inboxQuestions.count"))
         let connector = ScriptedConnector(replies: [Self.openingQuestion, Self.doneReply])
         let editor = try open(connector)
         defer { editor.close() }
@@ -6117,11 +6123,15 @@ struct ChatTestKeys: ProviderKeyStore {
         guard case .question = chat.status else { Issue.record("Expected a question"); return }
         let asked = try #require(chat.turns.last)
         #expect(chat.needsYouCount == chat.waitingReviewRows.count + 1)
+        #expect(chat.inboxQuestions.map(\.turn) == [.init(asked)])
         await connector.setSignIn("api_key")
         await chat.answer("Yes")
         guard case .approvalRequired = chat.status else { Issue.record("Expected the approval, got \(chat.status)"); return }
         #expect(chat.reviewQuestion == nil)
+        #expect(chat.inboxQuestions.isEmpty)
         #expect(chat.needsYouCount == chat.waitingReviewRows.count)
+        // The transcript keeps the card, disabled with its reason.
+        #expect(chat.questionCard(for: asked) != nil)
         #expect(chat.questionReason(for: asked) != nil)
         await chat.answer("No")
         #expect(await connector.requests.count == 1)
@@ -6316,6 +6326,9 @@ struct ChatTestKeys: ProviderKeyStore {
         let held = try #require(chat.queuedBubbles.first { $0.text == "Yes" })
         #expect(chat.questionReason(for: card) == AgentChatViewModel.answerHeldReason)
         #expect(chat.answerableQuestions.isEmpty)
+        // r17 (R7): the inbox renders and counts none, and the transcript keeps the card.
+        #expect(chat.inboxQuestions.isEmpty && chat.needsYouCount == chat.waitingReviewRows.count)
+        #expect(chat.questionCard(for: asked) != nil)
         #expect(!(await chat.answer("No", to: card.turn)))
 
         #expect(chat.removeQueued(id: held.id))
