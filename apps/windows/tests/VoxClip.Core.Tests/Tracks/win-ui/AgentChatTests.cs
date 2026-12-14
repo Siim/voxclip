@@ -5756,6 +5756,63 @@ public sealed class AgentChatTests
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
     }
 
+    /// <summary>r19 (W2): an answer that failed before it went out holds its card while Try Again offers it: the card says
+    /// why and can't answer, Try Again sends the answer once with its question, and the card closes. Once Try Again isn't
+    /// offered any more (another request ended after it), the card answers again (r18 V4).</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAnswerThatFailedBeforeItWentOutHoldsItsCardForTryAgain(bool tryAgain)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector([asking, done, done]) { SupportsImages = true };
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        chat.AttachSession(session);
+        chat.SetAim(AgentAim.Clip("fq-clip-2"));
+        await chat.SendAsync("Tighten the opening.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.UpdateProject();
+        var card = Assert.Single(chat.OpenQuestions);
+        session.MarkedFrame = (_, _) => Task.FromException<LlmImage?>(new IOException("The frame couldn't be read."));
+        chat.SetAim(AgentAim.Mark("fq-clip-2", 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), editor.Project));
+        var answer = Assert.IsType<AgentRequest>(chat.TakeAnswer(card.Turn, "Warm"));
+        await chat.SendAsync(answer, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        session.MarkedFrame = null;
+        chat.UpdateProject();
+        Assert.Single(connector.Requests);
+        Assert.Equal(AgentTurnState.Failed, editor.Project.AgentThread!.Turns[^1].State);
+        Assert.Equal("Try Again", chat.Notice?.Action);
+        Assert.Equal(AgentChatViewModel.AnswerAwaitsTryAgainReason, chat.QuestionReason(card.Turn));
+        Assert.DoesNotContain(chat.AnswerableQuestions, open => open.Turn == card.Turn);
+        Assert.Null(chat.TakeAnswer(card.Turn, "Crisp"));
+        if (tryAgain)
+        {
+            await chat.RetryAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.UpdateProject();
+            Assert.Equal(2, connector.Requests.Count);
+            Assert.Contains("You asked: \u201CPick a tone\u201D My answer: Warm", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+            Assert.Equal("A later request came after this question.", chat.QuestionReason(card.Turn));
+            return;
+        }
+        // Another request ends after it: Try Again isn't offered any more, so the card answers again.
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        await chat.SendAsync("Trim the pauses.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.UpdateProject();
+        Assert.NotEqual("Try Again", chat.Notice?.Action);
+        Assert.Null(chat.QuestionReason(card.Turn));
+        var again = Assert.IsType<AgentRequest>(chat.TakeAnswer(card.Turn, "Crisp"));
+        await chat.SendAsync(again, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Contains("You asked: \u201CPick a tone\u201D My answer: Crisp", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("Warm", connector.Requests[^1].Instruction.Split("My answer:")[^1], StringComparison.Ordinal);
+    }
+
     /// <summary>r19 (W1 U2): a pending marked steer never moves its row. Clip 2 has a question open; a send on Clip 1 is
     /// steered with a picture mark on Clip 2. A hand edit during the picture capture, then Stop before the steer goes out,
     /// and Undo of the edit: the steer is quoted, the stopped row keeps Clip 1, and Clip 2's card stays answerable. A hand

@@ -266,6 +266,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     /// <summary>A stopped answer waits behind Run on, holding its card (#112).</summary>
     internal const string AnswerHeldReason = "Your answer waits behind Run on. Run on, or remove it to answer again.";
+    /// <summary>An answer that failed before it went out waits for Try Again, holding its card (r19 W2).</summary>
+    internal const string AnswerAwaitsTryAgainReason = "Your answer is below. Use Try Again to send it.";
 
     /// <summary>Why a question card can't answer now (#114 R2, V7; #112). It answers while its question is open, nothing
     /// running, checking, promoted, queued or held is on its scope, and the chat can send. Another clip running leaves it
@@ -276,6 +278,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (OpenQuestions.FirstOrDefault(card => card.Turn == turn) is not { } open) return "A later request came after this question.";
         if (SendReason is { } reason) return reason;
         if (session is { } waiting && waiting.IsAnswerWaiting(turn) && waiting.NeedsResume) return AnswerHeldReason;
+        if (session?.AnswerAwaitsTryAgain(turn) == true) return AnswerAwaitsTryAgainReason;
         // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5).
         if (session?.RunningScope(open.Scope) is { } running)
             return running is not AgentChatScope.Clip ? "Claude is working on the full take."

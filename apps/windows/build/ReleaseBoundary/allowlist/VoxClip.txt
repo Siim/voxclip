@@ -4577,6 +4577,7 @@ member VoxClip.App.ViewModels.AgentChatTurnRow :: method public set_UndoActions(
 member VoxClip.App.ViewModels.AgentChatTurnRow :: method public set_UndoAllEffectsReason(string)
 member VoxClip.App.ViewModels.AgentChatTurnRow :: method public set_VisibleSteps(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentStep>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal AgentRunningReason
+member VoxClip.App.ViewModels.AgentChatViewModel :: field internal AnswerAwaitsTryAgainReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal AnswerHeldReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal EditBlockedReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal LeaseBusyReason
