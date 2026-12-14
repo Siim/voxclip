@@ -596,7 +596,10 @@ public sealed partial class AgentChatSession
 
         if (proposalHandled)
         {
-            OnChange?.Invoke();
+            // The run holds the committed turn before anyone is told, and an observer that throws changes nothing
+            // (#114 decision 4, r17 R14).
+            run.Turn = turn;
+            Notify(OnChange);
         }
         else
         {

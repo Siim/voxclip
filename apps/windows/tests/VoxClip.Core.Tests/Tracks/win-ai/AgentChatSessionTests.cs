@@ -1240,7 +1240,7 @@ public sealed class AgentChatSessionTests
     }
 
     /// <summary>r16: main's Unsent callback went with #112's single quote owner (decision 2); the quote is read, not told.</summary>
-    public enum Observer { OnChange, OnAccepted, MarkCut, PicturesCapped, PictureUnavailable }
+    public enum Observer { OnChange, OnAccepted, MarkCut, PicturesCapped, PictureUnavailable, Proposal }
 
     /// <summary>#114 I3, I6, decision 1: for every callback the session makes, an observer that throws leaves the session
     /// exactly as a quiet one does. #114 J2, PW3: so does one whose failure can't be logged either, and the next Send sends
@@ -1251,6 +1251,7 @@ public sealed class AgentChatSessionTests
     [InlineData(Observer.MarkCut, false)]
     [InlineData(Observer.PicturesCapped, false)]
     [InlineData(Observer.PictureUnavailable, false)]
+    [InlineData(Observer.Proposal, false)]
     [InlineData(Observer.OnAccepted, true)]
     [InlineData(Observer.OnChange, true)]
     public async Task AThrowingObserverChangesNothing(Observer observer, bool failingLog)
@@ -1305,6 +1306,13 @@ public sealed class AgentChatSessionTests
             {
                 entered.TrySetResult();
                 if (gated) await release.Task.WaitAsync(cancellationToken);
+                // r17 (R14): a proposal step notifies as it commits; a throwing observer keeps the change and its row.
+                if (observer == Observer.Proposal)
+                    return Completion(Reply("Proposed a title.", false, new JsonObject
+                    {
+                        ["tool"] = "propose_timeline",
+                        ["args"] = new JsonObject { ["timelines"] = new JsonArray(new JsonObject { ["clipId"] = clipId, ["title"] = "Paper moon", ["reason"] = "Name the cut." }) },
+                    }), model);
                 return Completion(gated ? First() : Reply("Done."), model);
             },
             (_, model, _) => Task.FromResult(Completion(Reply("Done."), model)),
@@ -1314,7 +1322,7 @@ public sealed class AgentChatSessionTests
         session.Log = log;
         session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(observer == Observer.PictureUnavailable ? null
             : new("Marked", "image/jpeg", [255, 216, 255, 217], 320, 180));
-        if (observer == Observer.OnChange) session.OnChange = Hear;
+        if (observer is Observer.OnChange or Observer.Proposal) session.OnChange = Hear;
         if (observer == Observer.MarkCut) session.MarkCut = _ => Hear();
         if (observer == Observer.PicturesCapped) session.PicturesCapped = (_, _) => Hear();
         if (observer == Observer.PictureUnavailable) session.PictureUnavailable = _ => Hear();
@@ -1348,7 +1356,8 @@ public sealed class AgentChatSessionTests
         }
         return $"heard={heard}{next} requests={connector.Requests.Count} images={string.Join(",", connector.Requests.Select(request => request.Images.Count))} " +
             $"quoted={string.Join("|", quoted)} status={session.Status.GetType().Name} waiting={session.QueuedRequests.Count > 0} " +
-            $"turns={string.Join(",", session.Project.AgentThread?.Turns.Select(turn => turn.State) ?? [])}";
+            $"turns={string.Join(",", session.Project.AgentThread?.Turns.Select(turn => turn.State) ?? [])} " +
+            $"changes={string.Join(",", session.Project.AgentThread?.Turns.Select(turn => $"{turn.Changes.Count}/{turn.Steps.Count(step => step.Ok)}") ?? [])}";
     }
 
     [Fact]
