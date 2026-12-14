@@ -1127,9 +1127,15 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     // Try Again resends the request whose run failed (#112), not the last one seen running. It is a new send, so it drops the
     // failed attempt's acceptance and takes a fresh place in the quote.
-    internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && active.FailedRequest is { } failed &&
-        failed with { Acceptance = null } is var request
-        ? DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct))) : Task.CompletedTask;
+    internal Task RetryAsync(CancellationToken ct)
+    {
+        if (SendReason is not null || session is not { } active || active.FailedRequest is not { } failed) return Task.CompletedTask;
+        // Try Again starts from a fresh passing line, as a send and Continue do, so a busy message from an earlier attempt
+        // doesn't outlive it (r17 R10, as main).
+        ClearNotice();
+        var request = failed with { Acceptance = null };
+        return DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct)));
+    }
     internal Task ContinueAsync(CancellationToken ct)
     {
         if (SendReason is not null || session is not { } active) return Task.CompletedTask;

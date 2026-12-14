@@ -6295,6 +6295,35 @@ public sealed class AgentChatTests
         Assert.Equal(AgentChatSession.NotSentNotice([Steer()]), QuoteText(chat));
     }
 
+    /// <summary>r17 (R10, LOSTMAIN1): Try Again starts from a fresh passing line, as a send and Continue do, so a busy
+    /// message from an earlier attempt doesn't outlive a retry that went through.</summary>
+    [Fact]
+    public async Task RetryClearsAnEarlierBusyMessage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string busy = "Another AI request on this project is still running. Try again when it finishes.";
+        var calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, _) =>
+        {
+            await Task.Yield();
+            if (Interlocked.Increment(ref calls) == 1) throw new InvalidOperationException("The agent dropped the connection.");
+            return new RawCompletion(null, JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""), model, new StopKind.Complete(), null, null);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync("Polish the open clip", ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal("Try Again", chat.Notice?.Action);
+        chat.SetNotice(busy);
+        Assert.Contains(busy, chat.Notice?.Text ?? "", StringComparison.Ordinal);
+        await chat.RetryAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.DoesNotContain(busy, chat.Notice?.Text ?? "", StringComparison.Ordinal);
+    }
+
     /// <summary>A steer quoted by a question, then the message queued behind it runs out of its one step.</summary>
     private static async Task<(AgentChatViewModel Chat, AgentChatSession Session)> BudgetWithAQuoteAsync(params JsonNode[] more)
     {
