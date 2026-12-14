@@ -1924,7 +1924,9 @@ public enum BillingRecency {
             settleUnsaved(live, stopped: false)
         } catch {
             outcome = live.stopping || Task.isCancelled ? .stopped : failure(error, turn: live.run.turn)
-            resumable = outcome != .stopped
+            // A run whose request never reached its connector has nothing to continue (r19 W2): Continue would send it a
+            // second time, after its question's card could already answer again (r18 V4).
+            resumable = outcome != .stopped && !unsentTurnIDs.contains(live.run.turn.id)
             do { try finish(live, status: outcome) }
             catch {
                 saveFailed = true

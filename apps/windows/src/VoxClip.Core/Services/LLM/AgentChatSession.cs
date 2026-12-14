@@ -395,8 +395,21 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     private AgentRequest? failedRequest;
+    /// <summary>The failed run's row, and the question card its request answered, if it was an answer (r19 W2).</summary>
+    private (string TurnId, TurnKey? Answers)? failedRun;
     /// <summary>The request whose run produced the failure the status shows, for Try Again (#112); null without one.</summary>
     public AgentRequest? FailedRequest { get { lock (gate) return lastTerminalStatus is SessionStatus.Failed ? failedRequest : null; } }
+
+    /// <summary>Whether Try Again still offers to send an answer to <paramref name="turn"/>'s question that never went out
+    /// (r19 W2): the failed run answered that card, its request never reached its connector, and its row is still in the
+    /// thread. The card waits for Try Again, so the question is never answered twice. Once Try Again isn't offered any more,
+    /// or the row is gone, the card answers again (r18 V4).</summary>
+    public bool AnswerAwaitsTryAgain(TurnKey turn)
+    {
+        lock (gate)
+            return status is SessionStatus.Failed && FailedRequest is not null && failedRun is { } failed && failed.Answers == turn &&
+                unsentTurnIds.Contains(failed.TurnId) && project.AgentThread?.Turns.Any(row => row.Id == failed.TurnId) == true;
+    }
 
     /// <summary>Whether the thread allowed metered billing for the busy period's own binding, which its requests run on
     /// (#112).</summary>
@@ -704,6 +717,8 @@ public sealed partial class AgentChatSession : IDisposable
         internal AgentChange? AimedChange;
         /// <summary>The question this turn's request answers: it goes out with the answer (#114 round 8).</summary>
         internal string? Question;
+        /// <summary>The card whose question <see cref="Question"/> is (r19 W2).</summary>
+        internal TurnKey? Answers;
         /// <summary>The message's own aim when it was a mark: the mark, or its clip once its frame is cut. It goes out with the
         /// message whatever aim a steer moves the run to, so "this" still has its place (#114 J3).</summary>
         internal AgentAim? OwnAim;
@@ -1844,6 +1859,7 @@ public sealed partial class AgentChatSession : IDisposable
                         var run = new Run(turn, AgentAimBounds.ResolveRange(request.Aim, project), entry.Id, entry.Scope)
                         {
                             Question = answered,
+                            Answers = answered is null ? null : pending.Answers?.Turn,
                             // A steer that waited keeps the row it took when it was accepted (#114 V3).
                             AimedChange = pending.Steer is { } steer ? steer.Row : AimedChange(request.Aim, project),
                             OwnAim = pending.Request.Aim?.Kind == AgentAimKind.Mark ? request.Aim : null,
@@ -2132,7 +2148,9 @@ public sealed partial class AgentChatSession : IDisposable
         catch (Exception error)
         {
             outcome = live.Stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error, live.Run.Turn);
-            resumable = outcome is not SessionStatus.Stopped;
+            // A run whose request never reached its connector has nothing to continue (r19 W2): Continue would send it a
+            // second time, after its question's card could already answer again (r18 V4). Try Again resends it instead.
+            lock (gate) resumable = outcome is not SessionStatus.Stopped && !unsentTurnIds.Contains(live.Run.Turn.Id);
             try { Finish(live, outcome); }
             catch (Exception)
             {
@@ -2268,7 +2286,11 @@ public sealed partial class AgentChatSession : IDisposable
                     // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                     lastTerminalStatus = waitsForApproval ? new SessionStatus.Stopped() : outcome;
                     // Try Again resends the request whose run failed, never another that ran beside it (#112).
-                    if (outcome is SessionStatus.Failed) failedRequest = live.Run.Turn.Request;
+                    if (outcome is SessionStatus.Failed)
+                    {
+                        failedRequest = live.Run.Turn.Request;
+                        failedRun = (live.Run.Turn.Id, live.Run.Answers);
+                    }
                     if (selfResume)
                     {
                         approvalStoppedRuns.Add(live);

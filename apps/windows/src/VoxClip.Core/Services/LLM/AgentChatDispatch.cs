@@ -956,8 +956,8 @@ public sealed partial class AgentChatSession
 
     /// <summary>The one rule for whether a turn's request text never went out (r17 R1, r18 V1). A turn this session admitted
     /// counts until its request crosses the connector gate, whatever its state; one that crossed it never counts. A turn from
-    /// before this session (a reopened file) counts when it was stopped with no reply, no steps and no changes, even if it
-    /// went out before a quit.</summary>
+    /// before this session (a reopened file) counts when it was stopped or failed with no reply, no steps and no changes, even
+    /// if it went out before a quit (r19 W3).</summary>
     internal bool NeverSent(AgentTurn turn)
     {
         lock (gate)
@@ -965,7 +965,8 @@ public sealed partial class AgentChatSession
             if (unsentTurnIds.Contains(turn.Id)) return true;
             if (reachedConnectorTurnIds.Contains(turn.Id)) return false;
         }
-        return turn.State == AgentTurnState.Stopped && turn.Summary.Length == 0 && turn.Steps.Count == 0 && turn.Changes.Count == 0;
+        return turn.State is AgentTurnState.Stopped or AgentTurnState.Failed && turn.Summary.Length == 0 && turn.Steps.Count == 0 &&
+            turn.Changes.Count == 0;
     }
 
     // The thread the agent sees: every turn but the current one and queued rows. A turn whose request never went out (NeverSent)

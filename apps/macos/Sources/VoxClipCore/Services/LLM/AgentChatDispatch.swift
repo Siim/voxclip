@@ -728,12 +728,12 @@ extension AgentChatSession {
 
     /// The one rule for whether a turn's request text never went out (r17 R1, r18 V1). A turn this session admitted counts
     /// until its request crosses the connector gate, whatever its state; one that crossed it never counts. A turn from before
-    /// this session (a reopened file) counts when it was stopped with no reply, no steps and no changes, even if it went out
-    /// before a quit.
+    /// this session (a reopened file) counts when it was stopped or failed with no reply, no steps and no changes, even if it
+    /// went out before a quit (r19 W3).
     func neverSent(_ turn: AgentTurn) -> Bool {
         if unsentTurnIDs.contains(turn.id) { return true }
         if reachedConnectorTurnIDs.contains(turn.id) { return false }
-        return turn.state == .stopped && turn.summary.isEmpty && turn.steps.isEmpty && turn.changes.isEmpty
+        return (turn.state == .stopped || turn.state == .failed) && turn.summary.isEmpty && turn.steps.isEmpty && turn.changes.isEmpty
     }
 
     /// The thread the agent sees: every turn but the current one and queued rows. A turn whose request never went out

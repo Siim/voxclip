@@ -21362,6 +21362,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field private entryEpochs
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private entryWaiters
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private estimatedUSD
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private failedRequest
+member VoxClip.Core.Services.LLM.AgentChatSession :: field private failedRun
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private gate
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private idleWaiters
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private keyApprovedBindings
@@ -21567,6 +21568,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_awaiting
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public .ctor(VoxClip.Core.Domain.Shared.Project,string,System.Func`1<VoxClip.Core.Services.LLM.AgentChatProvision>,int,VoxClip.Core.Services.LLM.AgentChatSession+Context,string,string,System.Func`4<string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessFrame>>,VoxClip.Core.Services.Project.HarnessMusicLibrary,System.Func`4<VoxClip.Core.Domain.Shared.Project,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Text.Json.JsonElement>,System.Func`1<System.DateTimeOffset>,System.Func`3<System.TimeSpan,System.Threading.CancellationToken,System.Threading.Tasks.Task>,VoxClip.Core.Services.LLM.AgentChatWorkers)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public .ctor(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.Effort,int,VoxClip.Core.Domain.Editing.AgentMode,System.Nullable`1<System.ValueTuple`2<System.Decimal,System.Decimal>>,VoxClip.Core.Services.LLM.AgentChatSession+Context,string,string,System.Func`4<string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessFrame>>,VoxClip.Core.Services.Project.HarnessMusicLibrary,System.Func`4<VoxClip.Core.Domain.Shared.Project,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Text.Json.JsonElement>,System.Func`1<System.DateTimeOffset>,System.Func`3<System.TimeSpan,System.Threading.CancellationToken,System.Threading.Tasks.Task>,VoxClip.Core.Services.LLM.AgentChatWorkers)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public Allow(VoxClip.Core.Services.LLM.AgentChatBinding)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public AnswerAwaitsTryAgain(VoxClip.Core.Services.LLM.AgentChatSession+TurnKey)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public AskedCard(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public ChatAvailability(VoxClip.Core.Services.LLM.ConnectorStatus,VoxClip.Core.Services.LLM.ConnectorId,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public CheckedBillingFor(VoxClip.Core.Services.LLM.ConnectorId,string)
@@ -21854,6 +21856,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method publi
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_OutputTokens(System.Nullable`1<long>)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_Replies(int)
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal AimedChange
+member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Answers
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Checked
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal DidMatchRetry
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Feedback

@@ -729,6 +729,64 @@ public sealed class AgentChatSessionTests
         Assert.DoesNotContain(request.Text, sent, StringComparison.Ordinal);
     }
 
+    /// <summary>r19 (W3): after a reopen, a failed turn with no reply, no steps and no changes counts as never sent, as a
+    /// stopped one does: its text never reaches the agent, while a hand edit logged on it still does.</summary>
+    [Fact]
+    public async Task AReopenedFailedTurnThatNeverRepliedNeverGoesOut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector([Reply("Tightened.")]) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        session.MarkedFrame = (_, _) => Task.FromException<LlmImage?>(new IOException("The frame couldn't be read."));
+        await session.SendAsync(request, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        session.MarkedFrame = null;
+        Assert.Empty(connector.Requests);
+        var thread = session.Project.AgentThread!;
+        var index = thread.Turns.ToList().FindLastIndex(turn => turn.State == AgentTurnState.Failed);
+        Assert.Equal("", thread.Turns[index].Summary);
+        var hand = new AgentEvent(AgentEventKind.Hand, "Change the music", "Clip 1", DateTimeOffset.UtcNow);
+        var turns = thread.Turns.ToArray();
+        turns[index] = turns[index] with { Events = [.. turns[index].Events, hand] };
+        session.UpdateProject(session.Project with { AgentThread = thread with { Turns = turns } });
+        var reopenedConnector = new ScriptedConnector([Reply("Opened.")]);
+        var reopened = new AgentChatSession(session.Project, FixtureLoader.SharedRoot, reopenedConnector, "fixture");
+        await reopened.SendAsync(new("Open on the result.", []), Cancellation);
+        var sent = Assert.Single(reopenedConnector.Requests).Instruction;
+        Assert.Contains("Change the music", ThreadHistory(sent), StringComparison.Ordinal);
+        Assert.DoesNotContain(request.Text, sent, StringComparison.Ordinal);
+        Assert.Contains("Open on the result.", sent, StringComparison.Ordinal);
+    }
+
+    /// <summary>r19 (W2): an answer that fails before its connector isn't kept for Continue: Try Again resends it. While Try
+    /// Again offers it, its card waits; Try Again sends it once, with its question, and the question closes.</summary>
+    [Fact]
+    public async Task AnAnswerThatFailsBeforeItsConnectorWaitsForTryAgain()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var connector = new ScriptedConnector([asking, Reply("Made it crisp."), Reply("Made it warm.")]) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        await session.SendAsync(new("Tighten the opening.", [], AgentAim.Clip("clip-2f1c")), Cancellation);
+        var card = Assert.Single(session.OpenQuestions);
+        session.MarkedFrame = (_, _) => Task.FromException<LlmImage?>(new IOException("The frame couldn't be read."));
+        await session.SubmitAsync(request, Cancellation, answering: card.Turn).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        session.MarkedFrame = null;
+        Assert.Single(connector.Requests);
+        Assert.Equal(AgentTurnState.Failed, session.Project.AgentThread!.Turns[^1].State);
+        Assert.True(session.AnswerAwaitsTryAgain(card.Turn));
+        await session.ResumeAsync(Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Single(connector.Requests);
+        var failed = Assert.IsType<AgentRequest>(session.FailedRequest);
+        await session.SubmitAsync(failed with { Acceptance = null }, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains($"You asked: \u201CPick a tone\u201D My answer: {request.Text}", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.False(session.AnswerAwaitsTryAgain(card.Turn));
+        Assert.Empty(session.OpenQuestions);
+    }
+
     /// <summary>r18 (V4, RULEHOLES3): an answer Stop catches after it was admitted but before it reached its connector never
     /// went out, so its stopped row doesn't close its own question: the answer is quoted, the card can answer again, and that
     /// answer carries the question.</summary>

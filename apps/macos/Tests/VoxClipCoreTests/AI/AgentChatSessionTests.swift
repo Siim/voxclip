@@ -553,6 +553,59 @@ import VoxClipTestSupport
         #expect(sent.contains("Tighten the ending."))
         #expect(!sent.contains("Blur the logo."))
     }
+
+    /// r19 (W2): an answer that fails before its connector isn't kept for Continue. Its card answers again (r18 V4), and
+    /// Continue sends nothing, so the question is never answered twice.
+    @Test(.timeLimit(.minutes(1))) func anAnswerThatFailsBeforeItsConnectorIsNeverContinued() async throws {
+        struct HostDidNotStart: Error {}
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let connector = ScriptedConnector(replies: [asking, reply("Made it crisp."), reply("Made it warm.")])
+        let session = try syntheticSession(connector, budget: 1)
+        await session.send(.init(text: "Tighten the opening.", aim: .clip("clip-2f1c")))
+        let card = try #require(session.openQuestions.first)
+        session.preparingRequest = { throw HostDidNotStart() }
+        await session.send(.init(text: "Make it gentle.", aim: .clip("clip-2f1c")), answering: card.turn)
+        session.preparingRequest = nil
+        #expect(await connector.requests.count == 1)
+        #expect(session.project.agentThread?.turns.last?.state == .failed)
+        #expect(session.liveTurnIDs(in: .resumable).isEmpty)
+        #expect(session.openQuestions.map(\.turn) == [card.turn])
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+        await session.send(.init(text: "Crisp", aim: .clip("clip-2f1c")), answering: card.turn)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("You asked: “Pick a tone” My answer: Crisp") == true)
+        #expect(!(requests.last?.instruction.contains("Make it gentle.") ?? true))
+        #expect(session.openQuestions.isEmpty)
+    }
+
+    /// r19 (W3): after a reopen, a failed turn with no reply, no steps and no changes counts as never sent, as a stopped one
+    /// does: its text never reaches the agent, while a hand edit logged on it still does.
+    @Test(.timeLimit(.minutes(1))) func aReopenedFailedTurnThatNeverRepliedNeverGoesOut() async throws {
+        struct HostDidNotStart: Error {}
+        let connector = ScriptedConnector(replies: [reply("Tightened.")])
+        let session = try syntheticSession(connector, budget: 1)
+        session.preparingRequest = { throw HostDidNotStart() }
+        await session.send(.init(text: "Blur the logo."))
+        session.preparingRequest = nil
+        var edited = session.project
+        let index = try #require(edited.agentThread?.turns.lastIndex { $0.state == .failed })
+        #expect(edited.agentThread?.turns[index].summary.isEmpty == true)
+        edited.agentThread?.turns[index].events.append(.init(kind: .hand, undoName: "Change the music", target: "Clip 1", at: Date()))
+        session.updateProject(edited)
+        let reopenedConnector = ScriptedConnector(replies: [reply("Opened.")])
+        let reopened = try AgentChatSession(project: session.project, shared: SharedResources.locate(), connector: reopenedConnector, model: "fixture")
+        await reopened.send(.init(text: "Open on the result."))
+        let sent = try #require(await reopenedConnector.requests.first?.instruction)
+        #expect(Self.threadHistory(sent).contains("Change the music"))
+        #expect(!sent.contains("Blur the logo."))
+        #expect(sent.contains("Open on the result."))
+    }
     #endif
 
     /// r18 (V4, RULEHOLES3): an answer Stop catches after it was admitted but before it reached its connector never went out,
