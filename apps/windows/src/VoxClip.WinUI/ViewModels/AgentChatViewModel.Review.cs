@@ -1,5 +1,6 @@
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
 using System.Globalization;
 
 namespace VoxClip.App.ViewModels;
@@ -49,7 +50,12 @@ internal sealed partial class AgentChatViewModel
     }
     /// <summary>The inbox count: the proposals waiting on the creator and the question cards they can answer now (#114 V7,
     /// #112).</summary>
-    internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + AnswerableQuestions.Count;
+    internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + InboxQuestions.Count;
+
+    /// <summary>The question cards the review inbox renders, one per question the creator can answer now (#114 V7, r17 R7).
+    /// One the chat can't answer now, such as an answer waiting for Allow or held by Stop, stays in the transcript, disabled
+    /// with its reason, and isn't listed here; a focused answer whose card leaves hands focus to the composer.</summary>
+    internal IReadOnlyList<AgentChatActivity.OpenQuestion> InboxQuestions => AnswerableQuestions;
     internal string? ReviewClipTitle => project().Edits is { ActiveClipId: { } id } edits ? edits.Clips.FirstOrDefault(clip => clip.Id == id)?.Title : null;
     internal Func<AgentReviewLevel> ReadReviewLevel { get; set; } = () => AgentReviewLevel.Balanced;
     internal Action<AgentReviewLevel>? WriteReviewLevel { get; set; }

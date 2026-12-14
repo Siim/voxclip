@@ -64,8 +64,9 @@ public sealed partial class AgentChatView
         ReviewPanel.Children.Add(ReviewHeading("Needs you", count));
         if (count == 0) ReviewPanel.Children.Add(Line("Nothing waits on you."));
         foreach (var row in waiting) ReviewPanel.Children.Add(RenderReviewRow(row));
-        // One card per open question, in clip-tab order; each answers its own question on its own clip (#114, #112).
-        foreach (var open in model.OpenQuestions)
+        // One card per answerable question, the list the count reads, in clip-tab order; each answers its own question on its
+        // own clip (#114 V7, #112, r17 R7).
+        foreach (var open in model.InboxQuestions)
             RenderReviewQuestion(ReviewPanel, new(open.Turn, open.Question, model.QuestionReason(open.Turn), open.Scope), true);
         ReviewPanel.Children.Add(new Border { Height = 1, Background = Ui.ThemeBrush(this, "VcTextSecondaryBrush"), Opacity = 0.25 });
         var safeHeader = new Grid();

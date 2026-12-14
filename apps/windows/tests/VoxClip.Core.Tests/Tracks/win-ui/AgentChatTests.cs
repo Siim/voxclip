@@ -5978,18 +5978,24 @@ public sealed class AgentChatTests
     }
 
     /// <summary>#114 V7: while an answer waits for the key approval, the question can't be answered again: the inbox neither
-    /// shows nor counts it, and its card says why.</summary>
+    /// shows nor counts it, and its card says why. r17 (R7, Q3, LOSTMAIN2): the inbox renders the list it counts.</summary>
     [Fact]
     public async Task AnAnswerWaitingForApprovalTakesTheQuestionOutOfTheInbox()
     {
+        var inbox = File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.WinUI", "Controls", "AgentChatView.Inbox.cs"));
+        Assert.Contains("foreach (var open in model.InboxQuestions)", inbox, StringComparison.Ordinal);
+        Assert.DoesNotContain("foreach (var open in model.OpenQuestions)", inbox, StringComparison.Ordinal);
         var (editor, chat, session, connector, _) = await EditorAskedAsync();
         var asked = editor.Project.AgentThread!.Turns[^1];
         Assert.Equal(1, chat.NeedsYouCount - chat.ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou));
+        Assert.Equal([AgentChatSession.TurnKey.Of(asked)], chat.InboxQuestions.Select(open => open.Turn));
         connector.AuthMethod = "api_key";
         await chat.SendAsync(new AgentRequest("Takeaway", []), ct: TestContext.Current.CancellationToken);
         Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
         Assert.Null(chat.Question);
+        Assert.Empty(chat.InboxQuestions);
         Assert.Equal(chat.ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou), chat.NeedsYouCount);
+        // The transcript keeps the card, disabled with its reason.
         Assert.NotNull(chat.QuestionCard(asked)?.Reason);
         Assert.Null(chat.TakeAnswer(AgentChatSession.TurnKey.Of(asked), "Result"));
     }
