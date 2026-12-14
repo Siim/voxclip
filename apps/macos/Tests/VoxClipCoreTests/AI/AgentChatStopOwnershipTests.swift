@@ -955,6 +955,40 @@ import VoxClipTestSupport
         #expect(session.queuedRequests.isEmpty)
     }
 
+    /// r22 B6 (CC2): two reverts never give one queued request two rows. V0 is saved, R starts on Clip 1, Q waits behind it and
+    /// V1 is saved. A revert to V0 keeps Q, unheld, under its own row ID; Run on; a revert to V1 then finds that same row: one
+    /// queued row, one waiting request, and Q is sent once.
+    @Test(.timeLimit(.minutes(1))) func twoRevertsNeverGiveAQueuedRequestTwoRows() async throws {
+        let r = Gate()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten clip one") { await r.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 4))
+        let (session, clips) = try session(connector)
+        let q = "Then trim the ending"
+        let v0 = session.project
+        let running = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R") { await connector.requests.count == 1 }
+        #expect(await session.send(.init(text: q, aim: .clip(clips.clip1))) == nil)
+        let v1 = session.project
+        let rowID = try #require(session.queuedTurnIDs.first)
+        session.reloadProject(v0)
+        #expect(session.queuedRequests.map(\.request.text) == [q])
+        #expect(session.queuedTurnIDs == [rowID])
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        session.reloadProject(v1)
+        #expect(queuedRowTexts(session.project) == [q])
+        #expect(session.queuedRequests.map(\.request.text) == [q])
+        #expect(session.queuedTurnIDs == [rowID])
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        await r.open()
+        await running.value
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, [q]) == [q])
+    }
+
     /// r21 A1 (AA3): File › Revert between two conversions keeps the steers in the order they were accepted. S1 (on the
     /// Clip 1 run) and S2 (on the Clip 2 run) both aim at Clip 3, where a long run works. Clip 1 ends and S1 converts; the
     /// file saved then is reverted to; Clip 2 ends and S2 converts. The queue, the file and Run on all go S1, S2.

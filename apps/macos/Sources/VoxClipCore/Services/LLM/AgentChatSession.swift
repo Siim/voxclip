@@ -1023,10 +1023,13 @@ public enum BillingRecency {
         refusedRequests.removeAll { $0.sourceTurnID.map(fileRows.contains) == true }
         // A request that was waiting unheld and that the file doesn't have keeps its place after the file's rows, saved
         // again; a held one the file dropped leaves with it, since the file's held set replaces the old one.
+        // It keeps its row's ID (r22 B6): a later reload to a file that has that row finds the same request, so one request
+        // never gets two rows. Whether it is saved again goes by its row missing from the file.
+        var missing: Set<String> = []
         for requestID in current where !order.contains(requestID) {
-            guard let pending = pendingRequests[requestID] else { continue }
+            guard pendingRequests[requestID] != nil else { continue }
             if held { pendingRequests.removeValue(forKey: requestID); continue }
-            pendingRequests[requestID]?.turnID = nil
+            missing.insert(requestID)
             order.append(requestID)
         }
         for requestID in order {
@@ -1039,7 +1042,7 @@ public enum BillingRecency {
             entryEpochs[requestID] = stopEpoch
             let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
             scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope), order: pending.request.acceptance)
-            if pending.turnID == nil, !persistQueuedRequest(requestID) {
+            if pending.turnID == nil || missing.contains(requestID), !persistQueuedRequest(requestID) {
                 _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
                 pendingRequests.removeValue(forKey: requestID)
                 refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
