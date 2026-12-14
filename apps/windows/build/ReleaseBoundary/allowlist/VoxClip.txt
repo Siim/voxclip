@@ -4662,6 +4662,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private quote
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private refusalsRestored
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private replaceProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private restoreWarning
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private restoreWarningShown
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private retargetedEffectKeys
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private saveProposal
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private seenCheckSequence
@@ -6435,6 +6436,8 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private makeItNote
 member VoxClip.App.ViewModels.EditorViewModel :: field private matchedRecordingClock
 member VoxClip.App.ViewModels.EditorViewModel :: field private music
 member VoxClip.App.ViewModels.EditorViewModel :: field private notice
+member VoxClip.App.ViewModels.EditorViewModel :: field private noticesPosted
+member VoxClip.App.ViewModels.EditorViewModel :: field private noticesPostedAtRefusal
 member VoxClip.App.ViewModels.EditorViewModel :: field private now
 member VoxClip.App.ViewModels.EditorViewModel :: field private openRecordingVersions
 member VoxClip.App.ViewModels.EditorViewModel :: field private openRewrites

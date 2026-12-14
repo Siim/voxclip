@@ -5615,7 +5615,8 @@ public sealed class AgentChatTests
 
     /// <summary>A chat whose Undo of a Keep can't fit: 198 rows hold purchases and never give way. The Keep frees one pending
     /// row, whose place the saved row of a request held for key approval takes, so undoing the Keep can't fit.</summary>
-    private static async Task<(EditorViewModel Editor, AgentChatViewModel Chat)> ChatWhoseUndoCantFitAsync(CancellationToken ct)
+    private static async Task<(EditorViewModel Editor, AgentChatViewModel Chat)> ChatWhoseUndoCantFitAsync(CancellationToken ct,
+        bool fails = false)
     {
         var bought = Enumerable.Range(0, 198).Select(index => new AgentTurn($"b{index}", AgentTurnKind.Agent,
             DateTimeOffset.UnixEpoch.AddSeconds(index), new($"Add music {index}", []), "claude-code", "fixture", "Added.", [],
@@ -5624,10 +5625,14 @@ public sealed class AgentChatTests
         var pending = new[] { "p1", "p2" }.Select(id => new AgentTurn(id, AgentTurnKind.Agent, DateTimeOffset.UnixEpoch.AddSeconds(1000),
             new($"Tighten {id}.", []), "claude-code", "fixture", "Tightened.", [], AgentTurnState.Pending, [], [], [],
             CompletedAt: DateTimeOffset.UnixEpoch.AddSeconds(1000)));
-        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(Completion(model)))
+        // With fails, the request after the Keep runs on a plan and fails instead of waiting for key approval (r22 B3).
+        Func<LlmRequest, string, CancellationToken, Task<RawCompletion>> answer = (_, model, _) => Task.FromResult(Completion(model));
+        Func<LlmRequest, string, CancellationToken, Task<RawCompletion>> drop = async (_, _, _) =>
         {
-            AuthMethod = "api_key",
+            await Task.Yield();
+            throw new InvalidOperationException("The agent dropped the connection.");
         };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, fails ? drop : answer) { AuthMethod = fails ? "plan" : "api_key" };
         var editor = new EditorViewModel(FiveQuestions() with { AgentThread = new("full", AgentMode.Propose, [.. bought, .. pending]) });
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
             saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
@@ -5637,7 +5642,13 @@ public sealed class AgentChatTests
         chat.AttachSession(session);
         chat.Keep("p1");
         await chat.SendAsync(new AgentRequest("Tighten the opening.", []), ct: ct);
-        Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        if (fails)
+        {
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.UpdateProject();
+            Assert.IsType<AgentChatSession.SessionStatus.Failed>(session.Status);
+        }
+        else Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
         Assert.DoesNotContain(editor.Project.AgentThread!.Turns, turn => turn.Id == "p1");
         return (editor, chat);
     }
@@ -5726,15 +5737,69 @@ public sealed class AgentChatTests
     {
         var ct = TestContext.Current.CancellationToken;
         var (editor, chat) = await ChatWhoseUndoCantFitAsync(ct);
-        var open = editor.HasEditorNotice;
-        editor.PropertyChanged += (_, args) => { if (args.PropertyName == nameof(EditorViewModel.HasEditorNotice)) open = editor.HasEditorNotice; };
+        // r22 (WARNINGS3, DD7): the InfoBar's IsOpen is bound one way to HasEditorNotice, so it changes only when that
+        // property is raised. Its close button sets IsOpen false on the control and runs EditorNoticeClosed, which only
+        // cancels a paid retry. The control itself isn't run here; that check is manual on Windows.
+        var controlOpen = editor.HasEditorNotice;
+        editor.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(EditorViewModel.HasEditorNotice)) controlOpen = editor.HasEditorNotice;
+        };
+        void CloseTheInfoBar()
+        {
+            controlOpen = false;
+            editor.CancelPaidSpotRetry();
+        }
         chat.ShowChanges = true;
         editor.Undo();
-        Assert.True(open);
-        open = false;
+        Assert.True(controlOpen);
+        CloseTheInfoBar();
+        // The model still says the line is there: only a raised change opens the control again.
+        Assert.True(editor.HasEditorNotice);
+        Assert.False(controlOpen);
         editor.Undo();
-        Assert.True(open);
+        Assert.True(controlOpen);
         Assert.Equal(EditorViewModel.RestoreRoomNotice, editor.Notice);
+    }
+
+    /// <summary>r22 B3 (DD5, REGRESSIONS3): an editor line from before the refusal never counts as newer, whether the creator
+    /// closed it or not. A make-clip line is up and closed; a refusal with the transcript in sight puts the warning on the
+    /// chat's line; then the Changes tab hides the transcript, and the warning moves to the editor's line and opens it.</summary>
+    [Fact]
+    public async Task AnOlderClosedEditorLineGivesWayToTheRestoreWarning()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (editor, chat) = await ChatWhoseUndoCantFitAsync(ct);
+        var controlOpen = false;
+        editor.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(EditorViewModel.HasEditorNotice)) controlOpen = editor.HasEditorNotice;
+        };
+        editor.Notice = "Select words to make a clip first.";
+        controlOpen = false;
+        editor.CancelPaidSpotRetry();
+        editor.Undo();
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, chat.Notice?.Text);
+        chat.ShowChanges = true;
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, editor.Notice);
+        Assert.True(controlOpen);
+    }
+
+    /// <summary>r22 B3 (DD5, REGRESSIONS3): the request after the Keep failed, so the chat's line joins the warning with that
+    /// failure and its Try Again. The warning is still on the line, so the Changes tab moves it to the editor's line.</summary>
+    [Fact]
+    public async Task AWarningBesideTryAgainMovesWhenTheTranscriptIsHidden()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (editor, chat) = await ChatWhoseUndoCantFitAsync(ct, fails: true);
+        Assert.Equal("Try Again", chat.Notice?.Action);
+        editor.Undo();
+        Assert.StartsWith(EditorViewModel.RestoreRoomNotice + "\n", chat.Notice?.Text);
+        Assert.Equal("Try Again", chat.Notice?.Action);
+        Assert.True(chat.ShowsRestoreWarning);
+        chat.ShowChanges = true;
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, editor.Notice);
+        Assert.True(editor.HasEditorNotice);
     }
 
     /// <summary>r20 (Z7, Y6): with the chat column up but its Changes tab selected, the transcript is hidden: a refused Undo

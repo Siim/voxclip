@@ -454,8 +454,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    /// <summary>Whether the chat's passing line shows the restore warning now, with no newer line over it.</summary>
-    internal bool ShowsRestoreWarning => restoreWarning is { } warning && Notice?.Text == warning;
+    /// <summary>Whether the chat's passing line shows the restore warning now, alone or beside the session's action line
+    /// (Continue, Try Again), with no newer line over it. It is noted when the line is composed, never read back from the
+    /// rendered text (r22 B3).</summary>
+    internal bool ShowsRestoreWarning => restoreWarning is not null && restoreWarningShown;
+    private bool restoreWarningShown;
 
     /// <summary>A reset of the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back
     /// first, so the reset belongs to the aim as it is now, and it shows until that aim moves on (#114 ZM1, YW1).</summary>
@@ -733,8 +736,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         };
         // A passing line never hides the session's action, such as Continue: both show, with that action (#114 C2).
         // A reset of the composer's aim shows only while that aim hasn't moved since (#114 F3, YM1, ZM1).
-        var shown = localNotice is { } posted && (noticeGeneration is not { } generation || generation == aimGeneration) ? posted
-            : restoreWarning is { } warning ? new AgentChatNotice(warning) : null;
+        var posted = localNotice is { } local && (noticeGeneration is not { } generation || generation == aimGeneration) ? local : null;
+        var shown = posted ?? (restoreWarning is { } warning ? new AgentChatNotice(warning) : null);
+        restoreWarningShown = posted is null && restoreWarning is not null;
         Notice = shown is { } line && sessionNotice is { Action: not null } acting
             ? acting with { Text = $"{line.Text}\n{acting.Text}" }
             : shown ?? sessionNotice;

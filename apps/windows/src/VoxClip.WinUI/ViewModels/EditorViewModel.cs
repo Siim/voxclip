@@ -297,7 +297,19 @@ public sealed partial class EditorViewModel : ObservableObject
     /// <summary>Edited length of the whole take, whatever clip is active; the Full take row's duration.</summary>
     public double FullTakeDuration { get; private set; }
     public bool HasEditorNotice => !string.IsNullOrEmpty(Notice) || pendingPaidSpotRetry is not null;
-    public string Notice { get => notice; set { if (SetProperty(ref notice, value)) OnPropertyChanged(nameof(HasEditorNotice)); } }
+    public string Notice
+    {
+        get => notice;
+        set
+        {
+            if (!SetProperty(ref notice, value)) return;
+            // Every editor line but the restore warning itself counts, so the warning knows what came after it (r22 B3).
+            if (!string.IsNullOrEmpty(value) && value != RestoreRoomNotice) noticesPosted++;
+            OnPropertyChanged(nameof(HasEditorNotice));
+        }
+    }
+    private long noticesPosted;
+    private long noticesPostedAtRefusal = -1;
     public bool Busy { get => busy || LlmRuns.IsBusy; set { if (SetProperty(ref busy, value)) { OnPropertyChanged(nameof(CanFindClips)); OnPropertyChanged(nameof(CanExport)); } } }
     public bool CanFindClips => HasTranscript && !Busy && !IsLeaving;
     public bool HasTranscript => state is not null;
@@ -968,6 +980,7 @@ public sealed partial class EditorViewModel : ObservableObject
     /// A5). Without a chat, the editor's line says it.</summary>
     private void RestoreDidNotFit()
     {
+        noticesPostedAtRefusal = noticesPosted;
         if (Chat is { } current)
         {
             current.RestoreDidNotFit(RestoreRoomNotice);
@@ -988,11 +1001,13 @@ public sealed partial class EditorViewModel : ObservableObject
     }
 
     /// <summary>The transcript was hidden or shown: a warning the chat's line shows moves to the editor's line while it is
-    /// hidden, when nothing newer is there, and back when it shows (r20 Z5, Z7, r21 A5).</summary>
+    /// hidden, opened even if the creator closed it, and back when it shows (r20 Z5, Z7, r21 A5). Newest goes by order, not
+    /// by an empty line: the editor's own line wins only when it was posted after the refusal, and an older one, closed or
+    /// not, gives way (r22 B3).</summary>
     private void MoveRestoreNotice()
     {
         if (Chat is not { } current) return;
-        if (TranscriptHidden && current.ShowsRestoreWarning && string.IsNullOrEmpty(Notice)) Notice = RestoreRoomNotice;
+        if (TranscriptHidden && current.ShowsRestoreWarning && noticesPosted == noticesPostedAtRefusal) ShowEditorNotice(RestoreRoomNotice);
         else ClearStaleRestoreNotice();
     }
 
