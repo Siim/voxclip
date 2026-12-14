@@ -5613,6 +5613,49 @@ public sealed class AgentChatTests
         Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("My answer: Warm", StringComparison.Ordinal));
     }
 
+    /// <summary>r18 (RULEHOLES5): a card blocked by a running request names that request's scope. A full-take question,
+    /// open while a Clip 2 request takes its marked picture and hasn't gone out, says Claude is working on Clip 2, not on
+    /// the full take.</summary>
+    [Fact]
+    public async Task ABlockedCardNamesTheScopeOfTheRequestRunning()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector([asking, done]) { SupportsImages = true };
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        chat.AttachSession(session);
+        chat.SetAim(null);
+        await chat.SendAsync("Tighten the opening.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.UpdateProject();
+        var card = Assert.Single(chat.OpenQuestions);
+        Assert.IsType<AgentChatScope.WholeProject>(card.Scope);
+        session.MarkedFrame = async (_, token) =>
+        {
+            framing.TrySetResult();
+            await framed.Task.WaitAsync(token);
+            return null;
+        };
+        chat.SetAim(AgentAim.Mark("fq-clip-2", 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), editor.Project));
+        var blurring = chat.SendAsync("Blur this.", ct);
+        try
+        {
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(["Clip 2"], chat.WorkingRows.Select(row => row.ScopeLabel));
+            chat.UpdateProject();
+            Assert.Contains(chat.OpenQuestions, open => open.Turn == card.Turn);
+            Assert.Equal("Claude is working on Clip 2.", chat.QuestionReason(card.Turn));
+        }
+        finally { framed.TrySetResult(); }
+        await blurring.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
+
     /// <summary>r17 (R3, Q1): Ctrl-Z while a queued request is in its check keeps that request's saved row. Stop then holds it
     /// behind Run on with its row in the project, so after a reopen it is there once and Run on sends it once.</summary>
     [Fact]

@@ -276,8 +276,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (OpenQuestions.FirstOrDefault(card => card.Turn == turn) is not { } open) return "A later request came after this question.";
         if (SendReason is { } reason) return reason;
         if (session is { } waiting && waiting.IsAnswerWaiting(turn) && waiting.NeedsResume) return AnswerHeldReason;
-        if (session?.HasRunningRequests(open.Scope) == true)
-            return open.Scope is AgentChatScope.Clip ? "Claude is working on this clip." : "Claude is working on the full take.";
+        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5).
+        if (session?.RunningScope(open.Scope) is { } running)
+            return running is not AgentChatScope.Clip ? "Claude is working on the full take."
+                : running == open.Scope ? "Claude is working on this clip." : $"Claude is working on {ScopeLabel(running)}.";
         if (session?.HasWaitingRequests(open.Scope) == true)
             return open.Scope is AgentChatScope.Clip ? "A message for this clip is waiting to go out." : "A message is waiting to go out.";
         return null;
