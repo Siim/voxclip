@@ -6813,6 +6813,67 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(!chat.openQuestions.contains { $0.turn == card.turn })
     }
 
+    /// r21 A3 (AA4, ANSWERSWARNINGS1): a running answer keeps its card closed, even across Undo. Clip 1's card is answered; a
+    /// steer moves the answer to Clip 2 and goes out with step 2. Cmd-Z while step 2 is out restores a snapshot without the
+    /// answer's row, so the question reads open again, but the card stays blocked and names where its answer works. A second
+    /// click sends nothing, and a message typed on Clip 1 waits as an ordinary message rather than answering the question
+    /// again. Nothing else goes out until the answer's step ends.
+    @Test(.timeLimit(.minutes(1))) func undoAfterASteerMovesARunningAnswerKeepsItsCardBlocked() async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let (enteredSecond, startedSecond) = AsyncStream<Void>.makeStream()
+        let (releasedSecond, releaseSecond) = AsyncStream<Void>.makeStream()
+        let finished: ScriptedConnector.Reply = { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(working, entered: started, released: released),
+                                                   held(Self.doneReply, entered: startedSecond, released: releasedSecond),
+                                                   finished, finished])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        // An undoable edit whose snapshot already holds the question.
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        let answering = Task { await chat.answer("Yes", to: card.turn) }
+        for await _ in entered { break }
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Do the other clip too.", steer: true)
+        chat.clearAim()
+        release.yield(())
+        release.finish()
+        for await _ in enteredSecond { break }
+        undo.undo()
+        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(chat.questionReason(for: card)?.hasPrefix("Claude is working on") == true)
+        #expect(chat.answerableQuestions.isEmpty)
+        #expect(!(await chat.answer("No", to: card.turn)))
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Make it warmer.")
+        chat.clearAim()
+        #expect(await connector.requests.count == 3)
+        releaseSecond.yield(())
+        releaseSecond.finish()
+        #expect(await answering.value)
+        await chat.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 4)
+        #expect(!requests.contains { $0.instruction.contains("My answer: No") })
+        #expect(requests.last?.instruction.contains("Make it warmer.") == true)
+        #expect(requests.last?.instruction.contains("You asked:") == false)
+    }
+
     /// #114 W2, r16 (decision 1): Stop while an answer is checked holds the answer behind Run on with its question. The
     /// card is disabled and says why; removing the held row makes it answerable again, and its next answer carries the
     /// question.

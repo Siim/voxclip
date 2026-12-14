@@ -511,13 +511,15 @@ import VoxClipMedia
     /// The one rule for answering a question card (#114 round 9, #112). It answers while its question is open, nothing
     /// running, checking, promoted, queued or held is on its scope, and the chat can send. Another clip running leaves it
     /// open. The transcript, the review inbox and its count all read this, so a second answer can't go out, even after an
-    /// Undo restores a snapshot without the running answer's row (r17 R5).
+    /// Undo restores a snapshot without the running answer's row (r17 R5). While the card's own answer runs, the card stays
+    /// closed and names where that answer works, even after a steer moved it to another clip (r21 A3).
     func questionReason(for card: AgentChatActivity.OpenQuestion) -> String? {
         guard openQuestions.contains(where: { $0.turn == card.turn }) else { return "A later request came after this question." }
         if let disabledReason { return disabledReason }
         if let session, session.isAnswerWaiting(for: card.turn), session.needsResume { return Self.answerHeldReason }
-        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5).
-        if let running = session?.runningScope(overlapping: card.scope) {
+        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5), or where
+        // the card's own answer works now (r21 A3).
+        if let running = session?.runningScope(overlapping: card.scope) ?? session?.answeringScope(for: card.turn) {
             if running.clipID == nil { return "Claude is working on the full take." }
             return running == card.scope ? "Claude is working on this clip." : "Claude is working on \(scopeLabel(running))."
         }
