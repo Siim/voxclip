@@ -688,6 +688,101 @@ public sealed class AgentChatStopTests
         Assert.Equal(order, SentTexts(connector, order));
     }
 
+    /// <summary>r22 B1 (DD1, YIELD1): B starts its check at once on a free Clip 2, so it has no saved row, and C waits behind it.
+    /// While B checks, the Clip 1 run ends and converts the earlier steer S on Clip 2. B passes and yields to S, and is saved as
+    /// it goes back, before C: the file, the waiting rows and a reopen all say S, B, C. With <paramref name="full"/>, the chat
+    /// can't hold B's row, so B comes back with the chat-full reason instead of waiting in memory only, and is never sent.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AYieldedRequestIsSavedBeforeTheNextOne(bool full)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var (project, clip1) = Clips();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        const string steer = "Keep the music low", direct = "Tighten clip two", follower = "Then trim the ending";
+        string[] all = [steer, direct, follower];
+        var r1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        ScriptedConnector.Reply reply = async (request, model, token) =>
+        {
+            if (MessageOf(request).Contains("Tighten clip one", StringComparison.Ordinal)) await r1.Task.WaitAsync(token);
+            return Completion(Done(), model);
+        };
+        var connector = new ScriptedConnector([.. Enumerable.Repeat(reply, 8)])
+        {
+            // Check 2 is B's, check 3 is S's once B has yielded.
+            StatusProbe = async (_, token) =>
+            {
+                switch (Interlocked.Increment(ref checks))
+                {
+                    case 2: bHeld.TrySetResult(); await bCheck.Task.WaitAsync(token); break;
+                    case 3: sHeld.TrySetResult(); await sCheck.Task.WaitAsync(token); break;
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        Task<string?>? one = null, two = null, three = null;
+        try
+        {
+            one = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+            await UntilAsync(() => connector.Requests.Count == 1);
+            Assert.Null(await session.SteerAsync(Ask(steer, clip2), Cancellation).WaitAsync(Bound, Cancellation));
+            two = session.SendAsync(Ask(direct, clip2), Cancellation);
+            await bHeld.Task.WaitAsync(Bound, Cancellation);
+            three = session.SendAsync(Ask(follower, clip2), Cancellation);
+            await UntilAsync(() => session.QueuedRequests.Count == 1);
+            r1.TrySetResult();
+            await UntilAsync(() => QueuedRowTexts(session.Project).Contains(steer));
+            Assert.Equal([steer, follower], QueuedRowTexts(session.Project));
+            if (full)
+            {
+                // The chat fills to 40 bytes under its limit: S and C keep their rows, and B's can't be added.
+                var current = session.Project;
+                var thread = current.AgentThread!;
+                var pad = new AgentTurn("pad", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1), new("", []), "claude-code", "fixture",
+                    "Padded.", [], AgentTurnState.Pending, [], [], [], CompletedAt: DateTimeOffset.FromUnixTimeSeconds(1));
+                var padded = thread with { Turns = [pad, .. thread.Turns] };
+                var size = AgentThreadWire.Size(padded);
+                padded = padded with { Turns = [pad with { Request = new(new string('x', AgentThreadWire.MaxBytes - 40 - size), []) }, .. thread.Turns] };
+                session.UpdateProject(current with { AgentThread = padded });
+            }
+            bCheck.TrySetResult();
+            await sHeld.Task.WaitAsync(Bound, Cancellation);
+            string[] waiting = full ? [steer, follower] : all;
+            var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+            Assert.Equal(waiting, QueuedRowTexts(saved));
+            Assert.Equal(waiting, session.QueuedTurnIds.Select(id => session.Project.AgentThread!.Turns.First(turn => turn.Id == id).Request.Text));
+            if (full)
+            {
+                var refused = Assert.Single(session.TakeRefusedRequests());
+                Assert.Equal((direct, AgentChatSession.ChatFullReason), (refused.Request.Text, refused.Reason));
+            }
+            else
+            {
+                // A reopen of that file sends S, then B, then C.
+                var reopened = new ScriptedConnector([.. Enumerable.Repeat<ScriptedConnector.Reply>((_, model, _) => Task.FromResult(Completion(Done(), model)), 4)]);
+                var again = new AgentChatSession(saved, FixtureLoader.SharedRoot, reopened, "fixture", stepBudget: 1);
+                Assert.Null(again.ResumeQueued());
+                await UntilAsync(() => reopened.Requests.Count == 3);
+                await again.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+                Assert.Equal(all, SentTexts(reopened, all));
+            }
+        }
+        finally { r1.TrySetResult(); bCheck.TrySetResult(); sCheck.TrySetResult(); }
+        await one!.WaitAsync(Bound, Cancellation);
+        await two!.WaitAsync(Bound, Cancellation);
+        await three!.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        if (full) Assert.DoesNotContain(direct, SentTexts(connector, all));
+        else Assert.Equal(all, SentTexts(connector, all));
+    }
+
     [Fact]
     public async Task SavedRequestsTakeTheirOrderFromTheFileBeforeAnyNewSend()
     {

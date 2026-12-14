@@ -1655,8 +1655,6 @@ public sealed partial class AgentChatSession : IDisposable
         }
     }
 
-    /// <summary>Whether a request that passed its check must wait for an earlier-accepted request now waiting on an
-    /// overlapping scope (r21 A1).</summary>
     /// <summary>Whether the gate must commit the delivered aim: it differs from the saved aim, or the row as it is now doesn't
     /// carry it, because an Undo restored an older row or took it away (r20 Z1, r21 A4).</summary>
     private bool RowNeedsCommitLocked(LiveRun live)
@@ -1667,6 +1665,8 @@ public sealed partial class AgentChatSession : IDisposable
         return row is null || row.Request.Aim != delivered;
     }
 
+    /// <summary>Whether a request that passed its check must wait for an earlier-accepted request now waiting on an
+    /// overlapping scope (r21 A1).</summary>
     private bool YieldsToEarlierLocked(AgentChatScheduler.Entry entry) =>
         pendingRequests.TryGetValue(entry.Id, out var mine) && mine.Request.Acceptance is { } number &&
         scheduler.Queued.Any(other => !other.IsResume && other.Scope.Overlaps(entry.Scope) &&
@@ -1816,6 +1816,7 @@ public sealed partial class AgentChatSession : IDisposable
             var reservedRow = false;
             var heldAtStart = false;
             var yielded = false;
+            var yieldSaved = false;
             var stopHeldSaved = false;
             string? refusedTurnId = null;
             // The commit gate keeps a save that is publishing a proposal from overwriting the row reserved here.
@@ -1843,9 +1844,18 @@ public sealed partial class AgentChatSession : IDisposable
                     // On each scope, requests start in the order they were accepted (r21 A1): a checked request yields to an
                     // earlier-accepted one now waiting on an overlapping scope, such as a steer converted while this check
                     // was out. It goes back to its own place with its ID, number and authorization, and the earlier one
-                    // starts first. Nothing admitted is ever moved.
+                    // starts first. Nothing admitted is ever moved. It is saved as it goes back (r22 B1): a request that
+                    // started its check at once had no saved row, and one the chat can't hold comes back with the
+                    // chat-full reason rather than waiting in memory only.
                     scheduler.RequeueFront(entry.Id);
                     ReleaseCancellationLocked(entry.Id, cts);
+                    var hadRow = pendingRequests.TryGetValue(entry.Id, out var waiting) && waiting.TurnId is not null;
+                    if (PersistQueuedLocked(entry.Id)) yieldSaved = !hadRow;
+                    else
+                    {
+                        scheduler.RemoveQueuedWithoutScheduling(entry.Id);
+                        if (pendingRequests.Remove(entry.Id, out var dropped)) RefuseLocked(dropped.Request, ChatFullReason, dropped.TurnId);
+                    }
                     fallbackNext = scheduler.Schedule();
                     yielded = true;
                 }
@@ -1975,7 +1985,7 @@ public sealed partial class AgentChatSession : IDisposable
                 // Relaunched by a Run on since the Stop (SM6): it starts again, so no Stopped is said over it.
                 if (!fallbackNext.Any(item => item.Id == entry.Id)) SetPreflightStatus(new SessionStatus.Stopped());
             }
-            if (heldAtStart || stopHeldSaved) Notify(OnChange);
+            if (heldAtStart || stopHeldSaved || yieldSaved) Notify(OnChange);
             if (staleResume || fullAtStart || heldAtStart || yielded) RefreshStatusAndNotify();
 
             if (live is null)

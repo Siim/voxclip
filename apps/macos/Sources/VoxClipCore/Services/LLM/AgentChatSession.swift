@@ -1616,6 +1616,14 @@ public enum BillingRecency {
         // admitted is ever moved.
         if resumingRuns[entry.id] == nil, yieldsToEarlier(entry) {
             scheduler.requeueFront(id: entry.id)
+            // It is saved as it goes back (r22 B1): a request that started its check at once had no saved row, and one the
+            // chat can't hold comes back with the chat-full reason rather than waiting in memory only.
+            if !persistQueuedRequest(entry.id) {
+                _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
+                if let dropped = pendingRequests.removeValue(forKey: entry.id) {
+                    refuse(dropped.request, reason: Self.chatFullReason, sourceTurnID: dropped.turnID)
+                }
+            }
             let nextEntries = scheduler.schedule()
             refreshStatusAndNotify()
             if !nextEntries.isEmpty {

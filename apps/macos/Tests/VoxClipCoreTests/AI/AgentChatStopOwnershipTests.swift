@@ -838,6 +838,80 @@ import VoxClipTestSupport
         #expect(await sentTexts(connector, order) == order)
     }
 
+    /// r22 B1 (CC1, YIELD1): B starts its check at once on a free Clip 2, so it has no saved row, and C waits behind it. While B
+    /// checks, the Clip 1 run ends and converts the earlier steer S on Clip 2. B passes, yields to S and is saved as it goes
+    /// back, before C: the file, the waiting rows and a reopen all say S, B, C. With `full`, the chat can't hold B's row, so B
+    /// comes back with the chat-full reason instead of waiting in memory only, and is never sent.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aYieldedRequestIsSavedBeforeTheNextOne(full: Bool) async throws {
+        let r1 = Gate(), bCheck = Gate(), sCheck = Gate()
+        let checks = Count()
+        let steer = "Keep the music low", direct = "Tighten clip two", follower = "Then trim the ending"
+        let all = [steer, direct, follower]
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten clip one") { await r1.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        // Check 2 is B's, check 3 is S's once B has yielded.
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 8), availability: {
+            switch await checks.next() {
+            case 2: await bCheck.wait()
+            case 3: await sCheck.wait()
+            default: break
+            }
+            return .ready
+        })
+        let (session, clips) = try session(connector, stepBudget: 1)
+        let one = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R1") { await connector.requests.count == 1 }
+        #expect(await session.steer(.init(text: steer, aim: .clip(clips.clip2))) == nil)
+        let two = Task { await session.send(.init(text: direct, aim: .clip(clips.clip2))) }
+        try await waitUntil("B checking") { await checks.value >= 2 }
+        let three = Task { await session.send(.init(text: follower, aim: .clip(clips.clip2))) }
+        try await waitUntil("C queued") { session.queuedRequests.count == 1 }
+        await r1.open()
+        try await waitUntil("steer converted") { queuedRowTexts(session.project).contains(steer) }
+        #expect(queuedRowTexts(session.project) == [steer, follower])
+        if full {
+            // The chat fills to 40 bytes under its limit: S and C keep their rows, and B's can't be added.
+            var project = session.project
+            var thread = try #require(project.agentThread)
+            var pad = AgentTurn(id: "pad", createdAt: Date(timeIntervalSince1970: 1), request: .init(text: ""), connector: "claude-code",
+                                model: "fixture", summary: "Padded.", state: .pending)
+            pad.completedAt = pad.createdAt
+            thread.turns.insert(pad, at: 0)
+            let size = try AgentThreadWire.size(thread)
+            thread.turns[0].request.text = String(repeating: "x", count: AgentThreadWire.maxBytes - 40 - size)
+            project.agentThread = thread
+            session.updateProject(project)
+        }
+        await bCheck.open()
+        try await waitUntil("S checking") { await checks.value >= 3 }
+        let waiting = full ? [steer, follower] : all
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(queuedRowTexts(saved) == waiting)
+        #expect(waitingTexts(session) == waiting)
+        if full {
+            #expect(session.takeRefusedRequests().map { [$0.request.text, $0.reason] } == [[direct, AgentChatSession.chatFullReason]])
+        } else {
+            // A reopen of that file sends S, then B, then C.
+            let reopened = ScriptedConnector(replies: [done, done, done])
+            let again = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: reopened, model: "fixture",
+                                             stepBudget: 1)
+            #expect(again.resumeQueued() == nil)
+            await again.waitUntilIdle()
+            #expect(await sentTexts(reopened, all) == all)
+        }
+        await sCheck.open()
+        await one.value
+        _ = await two.value
+        _ = await three.value
+        await session.waitUntilIdle()
+        let sent = await sentTexts(connector, all)
+        #expect(full ? !sent.contains(direct) : sent == all)
+    }
+
     /// r21 A1 (AA3): File › Revert between two conversions keeps the steers in the order they were accepted. S1 (on the
     /// Clip 1 run) and S2 (on the Clip 2 run) both aim at Clip 3, where a long run works. Clip 1 ends and S1 converts; the
     /// file saved then is reverted to; Clip 2 ends and S2 converts. The queue, the file and Run on all go S1, S2.
