@@ -687,6 +687,13 @@ public sealed class AgentChatSessionTests
         var turns = thread.Turns.ToArray();
         turns[index] = turns[index] with { Events = [.. turns[index].Events, hand] };
         session.UpdateProject(session.Project with { AgentThread = thread with { Turns = turns } });
+        // The harness request (Claude Code, Codex) gets the same history whole.
+        var next = new AgentTurn("next", AgentTurnKind.Agent, DateTimeOffset.UtcNow, new("Now tighten the ending.", []), "claudeCode", "fixture", "",
+            [], AgentTurnState.Running, [], [], []);
+        var harness = new AgentChatPrompt(FixtureLoader.SharedRoot).HarnessInstruction(next, session.History("next"),
+            JsonSerializer.SerializeToNode(new { kind = "clip" })!, [], AgentReviewLevel.Balanced, claude: false);
+        Assert.Contains("Change the music", harness, StringComparison.Ordinal);
+        Assert.DoesNotContain(request.Text, harness, StringComparison.Ordinal);
 
         await session.SendAsync(new("Now tighten the ending.", []), Cancellation);
         var sent = Assert.Single(connector.Requests).Instruction;

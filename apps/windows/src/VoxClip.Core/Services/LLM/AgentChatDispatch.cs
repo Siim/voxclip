@@ -970,8 +970,8 @@ public sealed partial class AgentChatSession
 
     // The thread the agent sees: every turn but the current one and queued rows. A turn whose request never went out (NeverSent)
     // gives no text: with no events it is left out, and with events it is only {id, events}, so a hand edit logged on it still
-    // reaches the agent (r17 R1, r18 V1). Its events never decide that its text goes out.
-    private JsonArray History(string currentId)
+    // reaches the agent (r17 R1, r18 V1). Its events never decide that its text goes out. Both prompt builders read it.
+    internal JsonArray History(string currentId)
     {
         var turns = (Project.AgentThread?.Turns ?? [])
             .Where(turn => turn.Id != currentId && turn.State != AgentTurnState.Queued && (!NeverSent(turn) || turn.Events.Count > 0))

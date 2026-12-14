@@ -511,9 +511,15 @@ import VoxClipTestSupport
         #expect(edited.agentThread?.turns[index].request.text == replay.request.text)
         edited.agentThread?.turns[index].events.append(.init(kind: .hand, undoName: "Change the music", target: "Clip 1", at: Date()))
         session.updateProject(edited)
-        // Both prompt builders read this history.
+        // Both prompt builders read this history; the harness request (Claude Code, Codex) gets it whole.
         let history = AgentChatPrompt.text(.array(session.history(excluding: "next")))
         #expect(history.contains("Change the music") && !history.contains(replay.request.text))
+        let next = AgentTurn(id: "next", createdAt: Date(), request: .init(text: "Now tighten the ending."), connector: "claudeCode", model: "fixture")
+        let harness = try AgentChatPrompt(shared: SharedResources.locate()).harnessInstruction(
+            turn: next, thread: session.history(excluding: "next"), aim: .object(["kind": .string("clip")]), steering: [],
+            reviewLevel: .balanced, claude: false)
+        #expect(harness.contains("Change the music"))
+        #expect(!harness.contains(replay.request.text))
 
         await session.send(.init(text: "Now tighten the ending."))
         #expect(await connector.requests.count == 1)
