@@ -157,7 +157,14 @@ public enum BillingRecency {
     /// Whether a request admitted and running overlaps `scope` (r17 R5). A question on that scope waits for it as for a waiting
     /// request: an Undo can restore a snapshot without the running answer's row, and the card must not answer twice.
     public func hasRunningRequests(in scope: AgentChatScope) -> Bool {
-        scheduler.running.contains { activeRuns[$0.id] != nil && $0.scope.overlaps(scope) }
+        runningScope(overlapping: scope) != nil
+    }
+
+    /// The scope of a request admitted and running that overlaps `scope`: `scope` itself first, then the full take, then
+    /// another clip (r18 RULEHOLES5). A question card it blocks names it.
+    public func runningScope(overlapping scope: AgentChatScope) -> AgentChatScope? {
+        let running = scheduler.running.filter { activeRuns[$0.id] != nil && $0.scope.overlaps(scope) }.map(\.scope)
+        return running.first { $0 == scope } ?? running.first { $0 == .wholeProject } ?? running.first
     }
 
     /// The aims of the requests being checked or worked on (#114 R8, #112): each running turn's as its steers retarget it,

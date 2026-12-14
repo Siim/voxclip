@@ -161,6 +161,19 @@ public sealed partial class AgentChatSession : IDisposable
     private bool HasRunningRequestsLocked(AgentChatScope scope) =>
         scheduler.Running.Any(entry => activeRuns.ContainsKey(entry.Id) && entry.Scope.Overlaps(scope));
 
+    /// <summary>The scope of a request admitted and running that overlaps <paramref name="scope"/>: that scope itself first,
+    /// then the full take, then another clip (r18 RULEHOLES5). A question card it blocks names it.</summary>
+    public AgentChatScope? RunningScope(AgentChatScope scope)
+    {
+        lock (gate)
+        {
+            var running = scheduler.Running.Where(entry => activeRuns.ContainsKey(entry.Id) && entry.Scope.Overlaps(scope))
+                .Select(entry => entry.Scope).ToArray();
+            return running.FirstOrDefault(item => item == scope)
+                ?? running.FirstOrDefault(item => item is AgentChatScope.WholeProject) ?? running.FirstOrDefault();
+        }
+    }
+
     /// <summary>The aims of the requests being checked or worked on (#114 R8, #112): each running turn's as its steers
     /// retarget it, and each request still checking its agent.</summary>
     public IReadOnlyList<AgentAim> WorkingAims
