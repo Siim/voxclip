@@ -5613,6 +5613,44 @@ public sealed class AgentChatTests
         Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("My answer: Warm", StringComparison.Ordinal));
     }
 
+    /// <summary>r18 (S7's twin): when Undo can't fit the chat from then, the chat's passing line says so, and a later decision
+    /// clears it like any other line. 198 rows hold purchases and never give way. The Keep frees one pending row, whose place
+    /// the saved row of a request held for key approval takes, so undoing the Keep can't fit.</summary>
+    [Fact]
+    public async Task ARestoreThatCantFitSaysSoUntilTheNextDecision()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var bought = Enumerable.Range(0, 198).Select(index => new AgentTurn($"b{index}", AgentTurnKind.Agent,
+            DateTimeOffset.UnixEpoch.AddSeconds(index), new($"Add music {index}", []), "claude-code", "fixture", "Added.", [],
+            AgentTurnState.Stopped, [], [], [new AgentEvent(AgentEventKind.Bought, "Add music", "Clip 1", DateTimeOffset.UnixEpoch)],
+            CompletedAt: DateTimeOffset.UnixEpoch.AddSeconds(index)));
+        var pending = new[] { "p1", "p2" }.Select(id => new AgentTurn(id, AgentTurnKind.Agent, DateTimeOffset.UnixEpoch.AddSeconds(1000),
+            new($"Tighten {id}.", []), "claude-code", "fixture", "Tightened.", [], AgentTurnState.Pending, [], [], [],
+            CompletedAt: DateTimeOffset.UnixEpoch.AddSeconds(1000)));
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(Completion(model)))
+        {
+            AuthMethod = "api_key",
+        };
+        var editor = new EditorViewModel(FiveQuestions() with { AgentThread = new("full", AgentMode.Propose, [.. bought, .. pending]) });
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Chat = chat;
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        chat.AttachSession(session);
+        chat.Keep("p1");
+        await chat.SendAsync(new AgentRequest("Tighten the opening.", []), ct: ct);
+        Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        Assert.DoesNotContain(editor.Project.AgentThread!.Turns, turn => turn.Id == "p1");
+        editor.Undo();
+        Assert.DoesNotContain(editor.Project.AgentThread!.Turns, turn => turn.Id == "p1");
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, chat.Notice?.Text);
+        Assert.NotEqual(EditorViewModel.RestoreRoomNotice, editor.Notice);
+        chat.Keep("p2");
+        Assert.Equal(AgentTurnState.Kept, editor.Project.AgentThread!.Turns.Single(turn => turn.Id == "p2").State);
+        Assert.NotEqual(EditorViewModel.RestoreRoomNotice, chat.Notice?.Text);
+    }
+
     /// <summary>r18 (WINFIXES3), r17 R1 in the chat: a promoted marked steer stopped while its frame is taken comes back in
     /// the quote. Dismissed, it is gone from the quote, and its text still never goes out in the next request.</summary>
     [Fact]

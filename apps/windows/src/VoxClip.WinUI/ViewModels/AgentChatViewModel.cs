@@ -419,6 +419,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         noticeGeneration = null;
     }
 
+    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). The passing line says so, and a
+    /// later send or successful decision clears it like any other line (r18 S7).</summary>
+    internal void RestoreDidNotFit(string text)
+    {
+        PostNotice(text);
+        Refresh();
+    }
+
     /// <summary>A reset of the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back
     /// first, so the reset belongs to the aim as it is now, and it shows until that aim moves on (#114 ZM1, YW1).</summary>
     private void PostReset(string text)

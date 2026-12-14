@@ -927,6 +927,14 @@ public sealed partial class EditorViewModel : ObservableObject
     /// <summary>Why Undo or Redo changed nothing (r17 R4): the chat's history from then, with its queue, can't fit.</summary>
     internal const string RestoreRoomNotice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
 
+    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). The chat's passing line says why,
+    /// so a later send or decision clears it like any other line (r18 S7); without a chat the editor's line says it.</summary>
+    private void RestoreDidNotFit()
+    {
+        if (Chat is { } chat) chat.RestoreDidNotFit(RestoreRoomNotice);
+        else Notice = RestoreRoomNotice;
+    }
+
     private void MoveHistory(Stack<History> from, Stack<History> to)
     {
         if (isLeaving || from.Count == 0 || IsReadOnly && (!ReferenceEquals(from.Peek().State, state) ||
@@ -936,7 +944,7 @@ public sealed partial class EditorViewModel : ObservableObject
         try { thread = RestoreReview(next, project.AgentThread, AgentChatPinnedTurns); }
         catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
         {
-            Notice = RestoreRoomNotice;
+            RestoreDidNotFit();
             return;
         }
         // A restored snapshot never brings back a live turn: one it holds running is stopped unless a run owns it now (a turn
@@ -963,7 +971,7 @@ public sealed partial class EditorViewModel : ObservableObject
             try { thread = AgentTurns.RetainCheckpoints(thread, AgentChatPinnedTurns); }
             catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
             {
-                Notice = RestoreRoomNotice;
+                RestoreDidNotFit();
                 return;
             }
         }
