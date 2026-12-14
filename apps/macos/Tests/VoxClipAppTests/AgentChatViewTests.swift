@@ -6453,6 +6453,44 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(requests.contains { $0.instruction.contains("My answer: No") } == false)
     }
 
+    /// r18 (RULEHOLES5): a card blocked by a running request names that request's scope. Clip 1's question, reopened by Cmd-Z
+    /// while the full take runs, says Claude is working on the full take, not on this clip.
+    @Test(.timeLimit(.minutes(1))) func aBlockedCardNamesTheScopeOfTheRequestRunning() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(Self.doneReply, entered: started, released: released)])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        #expect(card.scope == .clip("fq-clip-1"))
+        // An undoable edit whose snapshot already holds the question.
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        chat.aim = nil
+        let finding = Task { await chat.send("Find clips across the take.") }
+        for await _ in entered { break }
+        #expect(chat.workingRows.map(\.scopeLabel) == ["All"])
+        undo.undo()
+        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(chat.questionReason(for: card) == "Claude is working on the full take.")
+        release.yield(())
+        release.finish()
+        await finding.value
+        await chat.waitUntilIdle()
+    }
+
     /// #114 W2, r16 (decision 1): Stop while an answer is checked holds the answer behind Run on with its question. The
     /// card is disabled and says why; removing the held row makes it answerable again, and its next answer carries the
     /// question.

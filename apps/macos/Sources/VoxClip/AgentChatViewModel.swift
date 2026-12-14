@@ -504,8 +504,10 @@ import VoxClipMedia
         guard openQuestions.contains(where: { $0.turn == card.turn }) else { return "A later request came after this question." }
         if let disabledReason { return disabledReason }
         if let session, session.isAnswerWaiting(for: card.turn), session.needsResume { return Self.answerHeldReason }
-        if session?.hasRunningRequests(in: card.scope) == true {
-            return card.scope.clipID == nil ? "Claude is working on the full take." : "Claude is working on this clip."
+        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5).
+        if let running = session?.runningScope(overlapping: card.scope) {
+            if running.clipID == nil { return "Claude is working on the full take." }
+            return running == card.scope ? "Claude is working on this clip." : "Claude is working on \(scopeLabel(running))."
         }
         if session?.hasWaitingRequests(in: card.scope) == true {
             return card.scope.clipID == nil ? "A message is waiting to go out." : "A message for this clip is waiting to go out."
