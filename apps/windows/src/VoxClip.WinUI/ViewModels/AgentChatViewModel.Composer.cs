@@ -21,6 +21,9 @@ internal sealed partial class AgentChatViewModel
     private readonly HashSet<AgentContext> selectionAttachments = [];
     private readonly HashSet<(string Turn, string Offer)> announcedOffers = [];
     private readonly HashSet<AgentChatSession.TurnKey> announcedQuestions = [];
+    /// <summary>Set while a session update is handled (r18 V5). A refresh in it, or one nested in its project update, keeps
+    /// the cards current but leaves the question to the update's end, after the progress line and the quote.</summary>
+    private int holdsQuestionSpeech;
     private Status? announcedStatus;
     private (string Turn, int Step)? announcedProgress;
     private (string Turn, int Step)? announcedActivityStep;
@@ -931,9 +934,6 @@ internal sealed partial class AgentChatViewModel
         finally { dispatching = false; stopRequested = false; Refresh(); ReleaseChatLeaseIfIdle(); }
     }
 
-    /// <summary>Says the latest question once, when its card first can answer: after the request that asked it, and anything
-    /// queued behind it, settle. A question a later request superseded at once is never said, and a session taking the cards
-    /// over says nothing new (#114 V8, W4).</summary>
     /// <summary>The questions' own Narrator activity, queued (r17 R11).</summary>
     internal const string QuestionActivity = "chat.question";
 
@@ -942,8 +942,12 @@ internal sealed partial class AgentChatViewModel
     internal static string QuestionAnnouncement(string agent, string scopeLabel, string question) =>
         scopeLabel == "All" ? $"{agent} asks: {question}" : $"{agent} asks about {scopeLabel}: {question}";
 
+    /// <summary>Says the latest question once, when its card first can answer: after the request that asked it, and anything
+    /// queued behind it, settle. A question a later request superseded at once is never said, and a session taking the cards
+    /// over says nothing new (#114 V8, W4).</summary>
     private void AnnounceAnswerableQuestion()
     {
+        if (holdsQuestionSpeech > 0) return;
         // Each question is said once, with its clip, the first time its card can answer (#112).
         foreach (var card in AnswerableQuestions)
         {

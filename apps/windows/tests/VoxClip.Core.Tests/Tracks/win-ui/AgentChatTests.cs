@@ -7490,6 +7490,84 @@ public sealed class AgentChatTests
         finally { release.TrySetResult(); }
     }
 
+    /// <summary>r18 V5 (WINFIXES2): one project-changing update brings back a failed queued message and lets the question it
+    /// held answer. Everything is said in the Mac's order, the quote first and the question last, even though the refresh
+    /// nested in the project update already finds that card answerable.</summary>
+    [Fact]
+    public async Task AFailedMessageThatFreesAQuestionIsQuotedBeforeTheQuestionIsSaid()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        const string question = "Claude asks about Clip 1: Open on the result?";
+        var clip1In = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip2In = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var signedOut = 0;
+        var asking = new JsonObject
+        {
+            ["say"] = "Before I start:", ["done"] = false, ["calls"] = new JsonArray(),
+            ["question"] = new JsonObject { ["text"] = "Open on the result?", ["answers"] = new JsonArray("Yes", "No") },
+        };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Tighten the opening.", StringComparison.Ordinal))
+            {
+                clip1In.TrySetResult();
+                await releaseClip1.Task.WaitAsync(cancellation);
+                // The creator signs out before the follow-up queued behind this request is checked.
+                Interlocked.Exchange(ref signedOut, 1);
+                return new RawCompletion(null, asking.DeepClone(), model, new StopKind.Complete(), null, null);
+            }
+            if (message.Contains("Work on Clip 2", StringComparison.Ordinal))
+            {
+                clip2In.TrySetResult();
+                await releaseClip2.Task.WaitAsync(cancellation);
+            }
+            return Completion(model);
+        })
+        {
+            StatusProbe = (_, _) => Task.FromResult<ConnectorStatus>(Volatile.Read(ref signedOut) == 1
+                ? new ConnectorStatus.Unavailable("Sign in to Claude Code again.")
+                : new ConnectorStatus.Ready()),
+        };
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var said = new List<string>();
+        try
+        {
+            chat.SetAim(AgentAim.Clip(clip2));
+            var working = chat.SendAsync("Work on Clip 2", ct);
+            await clip2In.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.SetAim(AgentAim.Clip(clip1));
+            await chat.SendAsync("Tighten the opening.", ct);
+            await clip1In.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.SendAsync("Tidy the ending.", ct);
+            Assert.Equal(["Tidy the ending."], chat.QueuedBubbles.Select(bubble => bubble.Text));
+            chat.Announced += (_, announcement) => { lock (said) said.Add(announcement.Text); };
+            releaseClip1.TrySetResult();
+            await WaitUntilAsync(() => QuoteTexts(chat).Contains("Tidy the ending."), ct);
+            await WaitUntilAsync(() => { lock (said) return said.Contains(question); }, ct);
+            string[] lines;
+            lock (said) lines = [.. said];
+            var quoted = Array.FindIndex(lines, line => line.Contains("Tidy the ending.", StringComparison.Ordinal));
+            var asked = Array.IndexOf(lines, question);
+            Assert.True(quoted >= 0 && quoted < asked, string.Join(" | ", lines));
+            Assert.Single(lines, line => line.Contains(" asks", StringComparison.Ordinal));
+            releaseClip2.TrySetResult();
+            await working.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+        finally
+        {
+            releaseClip1.TrySetResult();
+            releaseClip2.TrySetResult();
+        }
+    }
+
     [Fact]
     public async Task ParallelClipsShowWorkingRowsQueuedBubblesWithRemoveAndPerTurnStop()
     {

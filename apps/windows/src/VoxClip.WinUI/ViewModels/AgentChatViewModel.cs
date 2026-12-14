@@ -470,6 +470,19 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void SessionChanged()
     {
         if (session is not { } current) return;
+        // Everything said for one update comes in the Mac's order (r17 R11, r18 V5): the progress or stop line, then the
+        // quote, and the question last, even when a refresh nested in the project update finds its card can answer.
+        holdsQuestionSpeech++;
+        try { SessionChanged(current); }
+        finally
+        {
+            holdsQuestionSpeech--;
+            AnnounceAnswerableQuestion();
+        }
+    }
+
+    private void SessionChanged(AgentChatSession current)
+    {
         var next = current.Project;
         if (next.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && turn.Id != lastObservedTurn)
         {
