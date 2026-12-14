@@ -1450,6 +1450,11 @@ public enum BillingRecency {
     }
 
     private func steeringTarget(for scope: AgentChatScope) -> LiveRun? {
+        // The run working on that clip now, as its Working row says (its committed scope, r21 A7), then the run admitted
+        // there, then the latest run.
+        for entry in scheduler.running {
+            if let live = activeRuns[entry.id], !live.stopping, live.committed.scope == scope { return live }
+        }
         for entry in scheduler.running {
             if let live = activeRuns[entry.id], !live.stopping, live.run.scope == scope { return live }
         }

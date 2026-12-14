@@ -706,6 +706,48 @@ import VoxClipTestSupport
         #expect(await sentTexts(again, order) == order)
     }
 
+    /// r21 A7 (GATE2): a steer goes to the run working on its clip now. Run A, admitted on Clip 1, is steered to Clip 2 and
+    /// that steer goes out; run B then works on Clip 3. A steer on Clip 2 reaches A's next request, not B.
+    @Test(.timeLimit(.minutes(1))) func aSteerReachesTheRunWorkingOnItsClipNow() async throws {
+        let a1 = Gate(), a2 = Gate(), b = Gate()
+        let calls = Count()
+        let reading: JSONValue = .object([
+            "say": .string("Reading the clips."), "done": .bool(false),
+            "calls": .array([.object(["tool": .string("read_clips"), "args": .object([:])])]),
+        ])
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Rework clip three") {
+                await b.wait()
+                return .init(object: done, model: model, stop: .complete)
+            }
+            switch await calls.next() {
+            case 1: await a1.wait(); return .init(object: reading, model: model, stop: .complete)
+            case 2: await a2.wait(); return .init(object: reading, model: model, stop: .complete)
+            default: return .init(object: done, model: model, stop: .complete)
+            }
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 6))
+        let (session, clips) = try session(connector)
+        let one = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("A step 1") { await connector.requests.count == 1 }
+        #expect(await session.steer(.init(text: "Move to clip two", aim: .clip(clips.clip2))) == nil)
+        await a1.open()
+        try await waitUntil("A step 2") { await connector.requests.count == 2 }
+        #expect(session.runningTurns.map(\.scope) == [.clip(clips.clip2)])
+        let three = Task { await session.send(.init(text: "Rework clip three", aim: .clip(clips.clip3))) }
+        try await waitUntil("B") { await connector.requests.count == 3 }
+        #expect(await session.steer(.init(text: "Add the title", aim: .clip(clips.clip2))) == nil)
+        await a2.open()
+        await b.open()
+        await one.value
+        await three.value
+        await session.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.contains { $0.instruction.contains("Add the title") && Self.message($0).contains("Tighten clip one") })
+        #expect(!requests.contains { Self.message($0).contains("Add the title") })
+    }
+
     /// r21 A1 (AA2, BB2): a check that passes without Stop still starts in acceptance order. With `steerFirst`, the steer S
     /// (taken by the Clip 1 run) was accepted before B, the Clip 2 request whose check is out when S converts: B's check
     /// passes, B yields, and S goes first. Otherwise B was accepted first and goes first. Either way the agent gets them in

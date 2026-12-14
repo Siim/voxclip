@@ -527,6 +527,58 @@ public sealed class AgentChatStopTests
         Assert.Equal(order, SentTexts(again, order));
     }
 
+    /// <summary>r21 A7 (GATE2): a steer goes to the run working on its clip now. Run A, admitted on Clip 1, is steered to Clip 2
+    /// and that steer goes out; run B then works on Clip 3. A steer on Clip 2 reaches A's next request, not B.</summary>
+    [Fact]
+    public async Task ASteerReachesTheRunWorkingOnItsClipNow()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var (project, clip1) = Clips();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var clip3 = fixture["clip3"]!.GetValue<string>();
+        var reading = JsonNode.Parse("""{"say":"Reading the clips.","calls":[{"tool":"read_clips","args":{}}],"done":false}""")!;
+        var a1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var b = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        ScriptedConnector.Reply reply = async (request, model, token) =>
+        {
+            if (MessageOf(request).Contains("Rework clip three", StringComparison.Ordinal))
+            {
+                await b.Task.WaitAsync(token);
+                return Completion(Done(), model);
+            }
+            switch (Interlocked.Increment(ref calls))
+            {
+                case 1: await a1.Task.WaitAsync(token); return Completion(reading.DeepClone(), model);
+                case 2: await a2.Task.WaitAsync(token); return Completion(reading.DeepClone(), model);
+                default: return Completion(Done(), model);
+            }
+        };
+        var connector = new ScriptedConnector([.. Enumerable.Repeat(reply, 6)]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        Task<string?>? one = null, three = null;
+        try
+        {
+            one = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+            await UntilAsync(() => connector.Requests.Count == 1);
+            Assert.Null(await session.SteerAsync(Ask("Move to clip two", clip2), Cancellation).WaitAsync(Bound, Cancellation));
+            a1.TrySetResult();
+            await UntilAsync(() => connector.Requests.Count == 2);
+            Assert.Equal([new AgentChatScope.Clip(clip2)], session.RunningTurns.Select(turn => turn.Scope));
+            three = session.SendAsync(Ask("Rework clip three", clip3), Cancellation);
+            await UntilAsync(() => connector.Requests.Count == 3);
+            Assert.Null(await session.SteerAsync(Ask("Add the title", clip2), Cancellation).WaitAsync(Bound, Cancellation));
+        }
+        finally { a1.TrySetResult(); a2.TrySetResult(); b.TrySetResult(); }
+        await one!.WaitAsync(Bound, Cancellation);
+        await three!.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Contains(connector.Requests, request => request.Instruction.Contains("Add the title", StringComparison.Ordinal) &&
+            MessageOf(request).Contains("Tighten clip one", StringComparison.Ordinal));
+        Assert.DoesNotContain(connector.Requests, request => MessageOf(request).Contains("Add the title", StringComparison.Ordinal));
+    }
+
     /// <summary>r21 A1 (BB2, AA2): a check that passes without Stop still starts in acceptance order. With
     /// <paramref name="steerFirst"/>, the steer S (taken by the Clip 1 run) was accepted before Q, the Clip 2 request whose
     /// check is out when S converts: Q's check passes, Q yields and S goes first. Otherwise Q was accepted first and goes

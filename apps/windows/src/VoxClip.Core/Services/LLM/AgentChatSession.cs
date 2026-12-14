@@ -1590,6 +1590,10 @@ public sealed partial class AgentChatSession : IDisposable
 
     private LiveRun? SteeringTargetLocked(AgentChatScope scope)
     {
+        // The run working on that clip now, as its Working row says (its committed scope, r21 A7), then the run admitted
+        // there, then the latest run.
+        foreach (var entry in scheduler.Running)
+            if (activeRuns.TryGetValue(entry.Id, out var live) && !live.Stopping && live.CommittedScope == scope) return live;
         foreach (var entry in scheduler.Running)
             if (activeRuns.TryGetValue(entry.Id, out var live) && !live.Stopping && live.Run.Scope == scope) return live;
         for (var index = scheduler.Running.Count - 1; index >= 0; index--)
