@@ -5756,6 +5756,80 @@ public sealed class AgentChatTests
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
     }
 
+    /// <summary>r19 (W1 U2): a pending marked steer never moves its row. Clip 2 has a question open; a send on Clip 1 is
+    /// steered with a picture mark on Clip 2. A hand edit during the picture capture, then Stop before the steer goes out,
+    /// and Undo of the edit: the steer is quoted, the stopped row keeps Clip 1, and Clip 2's card stays answerable. A hand
+    /// edit's Undo keeps the live chat here, so the row Undo leaves is the one Stop saved.</summary>
+    [Fact]
+    public async Task AMarkedSteerStoppedDuringItsCaptureNeverMovesTheRowThroughUndo()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var stepping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stepped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var working = JsonNode.Parse("""{"say":"Working.","calls":[],"done":false}""")!;
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector([
+            (_, model, _) => Task.FromResult(new RawCompletion(null, asking, model, new StopKind.Complete(), null, null)),
+            async (_, model, token) =>
+            {
+                stepping.TrySetResult();
+                await stepped.Task.WaitAsync(token);
+                return new RawCompletion(null, working, model, new StopKind.Complete(), null, null);
+            },
+            (_, model, _) => Task.FromResult(new RawCompletion(null, done, model, new StopKind.Complete(), null, null))]) { SupportsImages = true };
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        chat.AttachSession(session);
+        chat.SetAim(AgentAim.Clip("fq-clip-2"));
+        await chat.SendAsync("Tighten the opening.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.UpdateProject();
+        var card = Assert.Single(chat.OpenQuestions);
+        session.MarkedFrame = async (_, token) =>
+        {
+            framing.TrySetResult();
+            await framed.Task.WaitAsync(token);
+            return null;
+        };
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        var sending = chat.SendAsync("Trim the pauses.", ct);
+        try
+        {
+            await stepping.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var row = editor.Project.AgentThread!.Turns[^1];
+            Assert.Equal(AgentAim.Clip("fq-clip-1"), row.Request.Aim);
+            var mark = AgentAim.Mark("fq-clip-2", 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), editor.Project);
+            await chat.SendAsync(new AgentRequest("Blur this.", [], mark), steer: true, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            stepped.TrySetResult();
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            // A hand edit while the marked picture is taken, then Stop before the steer goes out.
+            Assert.True(editor.Apply(new EditOperation.Correct("fq-3", "hand edit")));
+            chat.UpdateProject();
+            chat.StopFromComposer();
+            framed.TrySetResult();
+            await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(2, connector.Requests.Count);
+            Assert.Equal(["Blur this."], QuoteTexts(chat));
+            Assert.Equal(AgentAim.Clip("fq-clip-1"), editor.Project.AgentThread!.Turns.Single(turn => turn.Id == row.Id).Request.Aim);
+
+            editor.Undo();
+            chat.UpdateProject();
+            Assert.False(editor.Project.Edits.Corrections.ContainsKey("fq-3"));
+            var restored = editor.Project.AgentThread!.Turns.Single(turn => turn.Id == row.Id);
+            Assert.Equal(AgentAim.Clip("fq-clip-1"), restored.Request.Aim);
+            Assert.Equal(AgentTurnState.Stopped, restored.State);
+            Assert.Equal(["Blur this."], QuoteTexts(chat));
+            Assert.Contains(chat.OpenQuestions, open => open.Turn == card.Turn);
+            Assert.Null(chat.QuestionReason(card.Turn));
+        }
+        finally { stepped.TrySetResult(); framed.TrySetResult(); }
+    }
+
     /// <summary>r18 (T4): a chat-decision Undo restores the snapshot's own rows: a stale Running row no run owns and two
     /// Queued rows, beside live ones. The running row ends Stopped, and of the queued rows only the one still waiting comes
     /// back, which is all that serializes.</summary>
