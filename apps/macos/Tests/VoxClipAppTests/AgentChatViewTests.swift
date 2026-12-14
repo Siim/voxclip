@@ -291,6 +291,46 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
     }
 
+    /// r17 (R9, P6): a quoted marked message whose frame was cut since goes out through Edit as the clip aim, and the line
+    /// that says so stays after the send: the earlier line is cleared before the project syncs, as on main.
+    @Test(.timeLimit(.minutes(1))) func aQuotedStaleMarkSentThroughEditKeepsItsResetLine() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let clipID = try #require(editor.renderedActiveClipID)
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        let mark = try #require(AgentAim.mark(clipID, seconds: 1, shape: shape, project: editor.project))
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        chat.aim = mark
+        await chat.send("Blur this.", steer: true)
+        chat.clearAim()
+        chat.stop()
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        let row = try #require(chat.quote.first { $0.request.text == "Blur this." })
+        #expect(row.request.aim?.kind == .mark)
+        // The marked frame is cut while the message waits in the quote.
+        var project = editor.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == clipID })
+        let source = try #require(mark.sourceSeconds)
+        project.edits.clips[index].startWordId = try #require(editor.words.first { $0.start > source + 0.5 }).id
+        _ = try #require(editor.replace(project, name: "Trim the opening"))
+        #expect(chat.editQuoted(key: row.key))
+        #expect(await chat.send(chat.draft))
+        #expect(chat.notice == AgentChatViewModel.markCutNotice)
+        await chat.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.images.isEmpty == true)
+    }
+
     /// #114 ZM1: the mark-cut reset is about the composer's mark as it was. Once the creator marks again, the reset is gone
     /// for good: clearing the new mark doesn't bring it back.
     @Test func aMarkCutResetNeverComesBackOnceTheCreatorMarksAgain() throws {

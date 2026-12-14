@@ -1167,10 +1167,11 @@ import VoxClipMedia
               answering: AgentChatSession.TurnKey? = nil, onAccepted: () -> Void = {}) async -> Bool {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session else { return false }
-        syncProject()
-        // A send starts from a fresh passing line; the aim check below can post its own, which stays (#114 D3). The quote has
-        // its own rows and stays (#112).
+        // A send starts from a fresh passing line, cleared before the project syncs: the sync's own aim check can post a
+        // line, such as a quoted mark whose frame was cut, and that one stays with this send (#114 D3, r17 R9, as main). The
+        // quote has its own rows and stays (#112).
         clearNotice()
+        syncProject()
         sending += 1
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
