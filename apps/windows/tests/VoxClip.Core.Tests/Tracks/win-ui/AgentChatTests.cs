@@ -7645,6 +7645,13 @@ public sealed class AgentChatTests
             await clip2In.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.Null(chat.QuestionReason(card.Turn));
             Assert.Equal(1, chat.NeedsYouCount);
+            // r17 (R8, P9 twin): Clip 2's running row is now the last turn, and Clip 1's question turn stays open in the
+            // transcript with its card, rather than folding into its history line.
+            chat.UpdateProject();
+            var askedRow = Assert.Single(chat.Turns, row => AgentChatSession.TurnKey.Of(row.Turn) == card.Turn);
+            Assert.NotSame(askedRow, chat.Turns[^1]);
+            Assert.False(askedRow.Collapsed);
+            Assert.NotNull(chat.QuestionCard(askedRow.Turn));
             await chat.AnswerQuestionAsync(card.Turn, "Crisp", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             await WaitUntilAsync(() => connector.Requests.Count == 3, ct);
             Assert.Contains("My answer: Crisp", connector.Requests[^1].Instruction, StringComparison.Ordinal);

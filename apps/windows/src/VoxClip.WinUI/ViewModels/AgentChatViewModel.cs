@@ -702,7 +702,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var spoken = folded.Length == 0 ? null : $"{StepCount(folded.Length)}, {SpokenTime(elapsed)}";
         var clipCards = ClipCardsFor(turn);
         var effectCards = AgentEffectCard.ForTurn(turn, project());
-        var collapsed = index < count - 1 && !turn.IsPending && clipCards.Length == 0 && effectCards.Length == 0 && turn.Steps.All(step => step.Ok) && turn.Offers.All(offer => offer.State != AgentOfferState.Offered);
+        // A turn whose question is still open stays open too, so its card stays in sight while another clip's turn runs after
+        // it (r17 R8); closed cards may fold.
+        var collapsed = index < count - 1 && !turn.IsPending && clipCards.Length == 0 && effectCards.Length == 0 && turn.Steps.All(step => step.Ok) && turn.Offers.All(offer => offer.State != AgentOfferState.Offered)
+            && !OpenQuestions.Any(open => open.Turn == AgentChatSession.TurnKey.Of(turn));
         var edit = EditReason;
         var undo = sameProjectRow is not null && sameProjectRow.EditReason == edit ? sameProjectRow.UndoActions :
             [UndoAction(turn.Id), .. turn.Changes.Select(change => change.State == AgentChangeState.Undone ? new ReviewUndo("Redo", edit) : UndoAction(turn.Id, change.Id))];
