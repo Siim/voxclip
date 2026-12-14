@@ -1448,6 +1448,40 @@ import VoxClipTestSupport
         #expect(lines.contains { $0.hasPrefix("Couldn't make this change:") && $0.contains(refusal) })
     }
 
+    /// r17 (R6, P7): a question stays on the clip of the request that asked it. A steer to another clip, accepted while the
+    /// asking reply was on its way, never went out: it comes back in the quote, and the answer goes to the asking clip.
+    @Test(.timeLimit(.minutes(1))) func aCrossClipSteerDuringAnAskingReplyLeavesTheQuestionOnItsClip() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let section = replay.answerAfterChange
+        let gated = gatedScript([section[ai: "question"], done("Opened on the takeaway.")], gate: 0)
+        let connector = ScriptedConnector(script: gated.script)
+        let session = try AgentChatSession(project: try ProjectJSON.decode(JSONEncoder().encode(replay.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture")
+        let request = try #require(section[ai: "request"].aiString)
+        let running = Task { await session.send(.init(text: request, aim: .clip("clip-main"))) }
+        for await _ in gated.entered { break }
+        await session.steer(.init(text: "Make this one louder.", aim: .clip("clip-other")))
+        gated.release.yield(())
+        await running.value
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == ["Make this one louder."])
+        #expect(refused.map(\.reason) == [AgentChatSession.askedFirstReason])
+        #expect(session.project.agentThread?.turns.last?.request.aim == .clip("clip-main"))
+        #expect(session.openQuestions.count == 1)
+        let open = try #require(session.openQuestions.first)
+        #expect(open.scope.clipID == "clip-main")
+        // The card answers on its own clip, as the chat sends it with no chip.
+        await session.send(.init(text: "Takeaway", aim: open.scope.clipID.map { .clip($0) }), answering: open.turn)
+        await session.waitUntilIdle()
+        let answer = try #require(session.project.agentThread?.turns.last)
+        #expect(answer.request.aim == .clip("clip-main"))
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("You asked:") == true)
+        #expect(requests.contains { $0.instruction.contains("Make this one louder.") } == false)
+        #expect(session.openQuestions.isEmpty)
+    }
+
     /// #114 V6: every question keeps its own card under its turn; only the latest turn's question is open.
     @Test func everyQuestionKeepsItsOwnCard() async throws {
         let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange

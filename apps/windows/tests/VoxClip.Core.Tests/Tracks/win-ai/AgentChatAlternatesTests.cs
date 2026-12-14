@@ -596,6 +596,39 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal([section["expectedNotice"]!.GetValue<string>()], notices);
     }
 
+    /// <summary>r17 (R6, P7): a question stays on the clip of the request that asked it. A steer to another clip, accepted
+    /// while the asking reply was on its way, never went out: it comes back in the quote, and the answer goes to the asking
+    /// clip.</summary>
+    [Fact]
+    public async Task ACrossClipSteerDuringAnAskingReplyLeavesTheQuestionOnItsClip()
+    {
+        var section = Section("answerAfterChange");
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = Gated(new[] { section["question"], Done("Opened on the takeaway.") }, 0);
+        var connector = new ScriptedConnector(gated.Script);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new QuotedRequests(session, joined: false);
+        var running = session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), [], AgentAim.Clip("clip-main")), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try { await session.SteerAsync(new AgentRequest("Make this one louder.", [], AgentAim.Clip("clip-other")), cancellation); }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(["Make this one louder."], notices);
+        Assert.Equal([AgentChatSession.AskedFirstReason], notices.Reasons);
+        Assert.Equal(AgentAim.Clip("clip-main"), session.Project.AgentThread!.Turns[^1].Request.Aim);
+        var open = Assert.Single(session.OpenQuestions);
+        Assert.Equal("clip-main", open.Scope.TargetClipId);
+        // The card answers on its own clip, as the chat sends it with no chip.
+        await session.SendAsync(new AgentRequest("Takeaway", [], AgentAim.Clip(open.Scope.TargetClipId!)), cancellation, answering: open.Turn)
+            .WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(AgentAim.Clip("clip-main"), session.Project.AgentThread!.Turns[^1].Request.Aim);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("You asked:", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("Make this one louder.", StringComparison.Ordinal));
+        Assert.Empty(session.OpenQuestions);
+    }
+
     /// <summary>r17 (R2, Q5): a between-step check that fails, without Stop, ends the turn before it took its steer. The steer
     /// comes back in the quote with the check's reason and never goes out on its own; the independent message queued behind it
     /// is untouched and is the only one that runs once the agent is ready again.</summary>

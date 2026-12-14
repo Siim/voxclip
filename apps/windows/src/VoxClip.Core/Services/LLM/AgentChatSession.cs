@@ -1942,6 +1942,9 @@ public sealed partial class AgentChatSession : IDisposable
                 // One accepted while the retarget was saved is in this batch, so the run takes its aim too, without saving
                 // again (#114 I7).
                 Retarget(live.Run, taken, publish: false);
+                // The aim this step's request carries, from the steers it delivers. A question keeps it: a steer accepted
+                // while the reply was on its way never went out, so it never moves the question (r17 R6).
+                var deliveredAim = (Aim: live.Run.Turn.Request.Aim, live.Run.Range, live.Run.AimedChange);
                 // Each steer re-checks its mark as it goes out; a cut mark is said when the request goes out (#114 I4).
                 var steers = taken.Select(steer => Outgoing(steer.Request)).ToArray();
                 lock (gate)
@@ -2019,12 +2022,15 @@ public sealed partial class AgentChatSession : IDisposable
                     finally { FinishActivityStep(live); }
                 }
                 if (live.Stopping || ct.IsCancellationRequested) break;
-                Retarget(live.Run);
                 // A question ends its turn, finalized like a finished one: its check refreshed if stale and its refusal said.
                 // The saved summary holds the question, so the transcript and the next request's history have it (#114 V1,
-                // V10). The turn's slot frees, so the clip's next queued request starts.
+                // V10). The turn's slot frees, so the clip's next queued request starts. It stays on the clip of the request
+                // that asked it: steers that never went out don't retarget it (r17 R6).
                 if (reply.Question is { } question && Mode != AgentMode.Claude)
                 {
+                    live.Run.Turn = live.Run.Turn with { Request = live.Run.Turn.Request with { Aim = deliveredAim.Aim } };
+                    live.Run.Range = deliveredAim.Range;
+                    live.Run.AimedChange = deliveredAim.AimedChange;
                     FinalizeChecks(live.Run, ct, refreshOnly: true);
                     live.Run.Turn = live.Run.Turn with { Summary = AgentChatPrompt.QuestionSummary(reply.Say, question.Text) };
                     asked = question;
@@ -2032,6 +2038,7 @@ public sealed partial class AgentChatSession : IDisposable
                     Finish(live, outcome);
                     return;
                 }
+                Retarget(live.Run);
                 if (!reply.Done)
                 {
                     if (harness) throw AgentChatPrompt.Invalid($"The {harnessName} session did not finish its turn.");

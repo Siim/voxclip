@@ -1784,6 +1784,9 @@ public enum BillingRecency {
                     defer { live.run = runCopy }
                     try retarget(&runCopy, from: taken, publish: false)
                 }
+                // The aim this step's request carries, from the steers it delivers. A question keeps it: a steer accepted
+                // while the reply was on its way never went out, so it never moves the question (r17 R6).
+                let deliveredAim = (aim: live.run.turn.request.aim, range: live.run.range, change: live.run.aimedChange)
                 let steers = taken.map { outgoing($0.request) }
                 live.run.steering += steers.map(\.request)
                 live.run.outgoingMarks += steers.compactMap(\.request.aim).filter { $0.kind == .mark }
@@ -1860,21 +1863,25 @@ public enum BillingRecency {
                     }
                 }
                 if live.stopping || Task.isCancelled { break }
-                do {
-                    var runCopy = live.run
-                    defer { live.run = runCopy }
-                    try retarget(&runCopy)
-                }
                 // A question ends its turn, finalized like a finished one: its check refreshed if stale and its refusal said.
                 // The saved summary holds the question, so the transcript and the next request's history have it (#114 V1,
-                // V10). The turn's slot frees, so the clip's next queued request starts.
+                // V10). The turn's slot frees, so the clip's next queued request starts. It stays on the clip of the request
+                // that asked it: steers that never went out don't retarget it (r17 R6).
                 if let question = reply.question, mode != .claude {
+                    live.run.turn.request.aim = deliveredAim.aim
+                    live.run.range = deliveredAim.range
+                    live.run.aimedChange = deliveredAim.change
                     guard await finalizeChecks(live, refreshOnly: true) else { break }
                     live.run.turn.summary = AgentChatPrompt.questionSummary(say: reply.say, question: question.text)
                     asked = question
                     outcome = .question(question)
                     try finish(live, status: outcome)
                     return
+                }
+                do {
+                    var runCopy = live.run
+                    defer { live.run = runCopy }
+                    try retarget(&runCopy)
                 }
                 guard reply.done else {
                     if harness { throw LLMError.invalidOutput(reason: "The \(harnessName) session did not finish its turn.") }
