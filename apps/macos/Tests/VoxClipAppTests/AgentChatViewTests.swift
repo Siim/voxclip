@@ -6776,6 +6776,43 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(!chat.openQuestions.contains { $0.turn == card.turn })
     }
 
+    /// r20 Z4 (X6): an answer that went out keeps its card closed. Clip 1's card is answered; while the answer's first step
+    /// is out, a steer moves the run to Clip 2 and goes out with step 2, and the run finishes. Clip 1's card stays closed and
+    /// a second click on it sends no second answer.
+    @Test(.timeLimit(.minutes(1))) func anAnswerThatWentOutKeepsItsCardClosedAfterASteerMovesItsRow() async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(working, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) },
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        let answering = Task { await chat.answer("Yes", to: card.turn) }
+        for await _ in entered { break }
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Do the other clip too.", steer: true)
+        chat.clearAim()
+        release.yield(())
+        release.finish()
+        #expect(await answering.value)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 3)
+        #expect(editor.project.agentThread?.turns.first { $0.request.text == "Yes" }?.request.aim == .clip("fq-clip-2"))
+        #expect(!chat.openQuestions.contains { $0.turn == card.turn })
+        // The closed card sends nothing: no second request answers that question.
+        #expect(await chat.answer("No", to: card.turn) == false)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 3)
+        #expect(!chat.openQuestions.contains { $0.turn == card.turn })
+    }
+
     /// #114 W2, r16 (decision 1): Stop while an answer is checked holds the answer behind Run on with its question. The
     /// card is disabled and says why; removing the held row makes it answerable again, and its next answer carries the
     /// question.
