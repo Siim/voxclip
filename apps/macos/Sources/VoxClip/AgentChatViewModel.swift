@@ -494,12 +494,16 @@ import VoxClipMedia
     static let answerHeldReason = "Your answer waits behind Run on. Run on, or remove it to answer again."
 
     /// The one rule for answering a question card (#114 round 9, #112). It answers while its question is open, nothing
-    /// checking, promoted, queued or held waits on its scope, and the chat can send. Another clip running leaves it open. The
-    /// transcript, the review inbox and its count all read this, so a second answer can't go out.
+    /// running, checking, promoted, queued or held is on its scope, and the chat can send. Another clip running leaves it
+    /// open. The transcript, the review inbox and its count all read this, so a second answer can't go out, even after an
+    /// Undo restores a snapshot without the running answer's row (r17 R5).
     func questionReason(for card: AgentChatActivity.OpenQuestion) -> String? {
         guard openQuestions.contains(where: { $0.turn == card.turn }) else { return "A later request came after this question." }
         if let disabledReason { return disabledReason }
         if let session, session.isAnswerWaiting(for: card.turn), session.needsResume { return Self.answerHeldReason }
+        if session?.hasRunningRequests(in: card.scope) == true {
+            return card.scope.clipID == nil ? "Claude is working on the full take." : "Claude is working on this clip."
+        }
         if session?.hasWaitingRequests(in: card.scope) == true {
             return card.scope.clipID == nil ? "A message is waiting to go out." : "A message for this clip is waiting to go out."
         }

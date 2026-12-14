@@ -6153,6 +6153,47 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.last?.instruction.contains("You asked:") == false)
     }
 
+    /// r17 (R5, MACPATHS1): Cmd-Z while a card's answer runs restores a snapshot without the answer's row, so the question
+    /// reads open again; the card stays blocked while Claude works on its clip, and the question is never answered twice.
+    @Test(.timeLimit(.minutes(1))) func undoWhileAnAnswerRunsKeepsItsCardBlocked() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        // An undoable edit whose snapshot already holds the question.
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        let answering = Task { await chat.answer("Yes", to: card.turn) }
+        for await _ in entered { break }
+        undo.undo()
+        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        let reason = card.scope.clipID == nil ? "Claude is working on the full take." : "Claude is working on this clip."
+        #expect(chat.questionReason(for: card) == reason)
+        #expect(chat.answerableQuestions.isEmpty)
+        #expect(!(await chat.answer("No", to: card.turn)))
+        release.yield(())
+        release.finish()
+        _ = await answering.value
+        await chat.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.contains { $0.instruction.contains("My answer: No") } == false)
+    }
+
     /// #114 W2, r16 (decision 1): Stop while an answer is checked holds the answer behind Run on with its question. The
     /// card is disabled and says why; removing the held row makes it answerable again, and its next answer carries the
     /// question.
