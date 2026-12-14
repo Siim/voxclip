@@ -835,6 +835,12 @@ public sealed class AgentChatAlternatesTests
         Assert.False(row.Steps.First(step => step.Tool == "propose_timeline").Ok);
         Assert.Empty(session.Project.Edits.Corrections);
         Assert.DoesNotContain(steer, connector.Requests[1].Instruction, StringComparison.Ordinal);
+        // The resumed request points at range A, the aim its row says (r21 AA7).
+        var lines = connector.Requests[1].Instruction.Split('\n');
+        var pointing = JsonNode.Parse(lines[Array.FindIndex(lines, line => line.StartsWith("The creator is pointing at:", StringComparison.Ordinal)) + 1])!;
+        Assert.Equal("range", pointing["kind"]!.GetValue<string>());
+        Assert.Equal(rangeA.Aim!.Start, pointing["start"]!.GetValue<double>());
+        Assert.Equal(rangeA.Aim!.End, pointing["end"]!.GetValue<double>());
     }
 
     /// <summary>r19 W1 (AIM2, Astra-W2): a steer aimed at another clip whose question is open stays pending while the step's

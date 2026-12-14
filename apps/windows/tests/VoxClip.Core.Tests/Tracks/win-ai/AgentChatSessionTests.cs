@@ -2284,6 +2284,58 @@ public sealed class AgentChatSessionTests
         ProjectSerialization.Serialize(session.Project);
     }
 
+    /// <summary>r21 AA7 (r20 Z1): a steer's larger aim fits at the gate and its step goes out, then the turn's final summary
+    /// can't fit. The terminal save falls back to settling the row, which keeps the committed aim, and the session's project
+    /// still serializes.</summary>
+    [Fact]
+    public async Task AHandoffThatFitsThenAnOversizedSummaryStillSerializes()
+    {
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Within the reply's 600-character say, but over 1.7 KB saved.
+        var summary = "Tightened every word. " + new string('\u20ac', 570);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                firstStarted.TrySetResult();
+                await releaseFirst.Task.WaitAsync(token);
+                return Completion(Reply("Reading.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply(summary), model)),
+        });
+        var session = SyntheticSession(connector);
+        var words = AgentAim.Words("rec", [.. Enumerable.Range(0, 400).Select(index => $"word-{index:D5}")]);
+        var sending = session.SendAsync(new("Tighten this clip.", [], AgentAim.Clip("clip-2f1c")), Cancellation);
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            // A pending row leaves room for the steer's aim, the first step's save and 1 KiB more: less than the summary.
+            var thread = session.Project.AgentThread!;
+            var row = thread.Turns[^1];
+            var growth = AgentThreadWire.Size(thread with { Turns = [.. thread.Turns.Take(thread.Turns.Count - 1), row with { Request = row.Request with { Aim = words } }] })
+                - AgentThreadWire.Size(thread);
+            var pad = new AgentTurn("pad", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1), new("", []), "claude-code", "fixture",
+                "Padded.", [], AgentTurnState.Pending, [], [], [], CompletedAt: DateTimeOffset.FromUnixTimeSeconds(1));
+            var padded = thread with { Turns = [pad, .. thread.Turns] };
+            var size = AgentThreadWire.Size(padded);
+            padded = padded with { Turns = [pad with { Request = new(new string('x', AgentThreadWire.MaxBytes - growth - 1200 - size), []) }, .. thread.Turns] };
+            session.UpdateProject(session.Project with { AgentThread = padded });
+            Assert.Null(await session.SteerAsync(new("Tighten these words.", [], words), Cancellation));
+        }
+        finally { releaseFirst.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        // The handoff went out with the steer.
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Empty(session.TakeRefusedRequests());
+        var final = session.Project.AgentThread!;
+        Assert.Equal(words, final.Turns[^1].Request.Aim);
+        Assert.DoesNotContain("Tightened every word", final.Turns[^1].Summary, StringComparison.Ordinal);
+        Assert.True(AgentThreadWire.Size(final) <= AgentThreadWire.MaxBytes);
+        ProjectSerialization.Serialize(session.Project);
+    }
+
     /// <summary>r19 W1, replacing #114 I7 (its step-start save is gone): a steer reaches the saved row only with the request
     /// that carries it. Every save of the running row before that request goes out keeps the aim that went out, though the
     /// pending steer's range already refuses the step loop's correction; the step that takes the steer moves the row, and the

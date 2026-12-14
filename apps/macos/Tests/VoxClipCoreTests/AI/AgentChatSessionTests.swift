@@ -1907,6 +1907,62 @@ import VoxClipTestSupport
         #expect(throws: Never.self) { try ProjectJSON.encode(session.project) }
     }
 
+    /// r21 AA7 (r20 Z1): a steer's larger aim fits at the gate and its step goes out, then the turn's final summary can't
+    /// fit. The terminal save falls back to settling the row, which keeps the committed aim, and the session's project
+    /// still encodes.
+    @Test(.timeLimit(.minutes(1))) func aHandoffThatFitsThenAnOversizedSummaryStillEncodes() async throws {
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let reading = reply("Reading.", done: false, calls: [read])
+        // Within the reply's 600-character say, but over 1.7 KB saved.
+        let done = reply("Tightened every word. " + String(repeating: "€", count: 570))
+        let (first, firstStarted) = AsyncStream<Void>.makeStream()
+        let (firstReleased, releaseFirst) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                firstStarted.yield(())
+                for await _ in firstReleased { break }
+                return .init(object: reading, model: model, stop: .complete)
+            },
+            { _, model in .init(object: done, model: model, stop: .complete) },
+        ])
+        let session = try syntheticSession(connector)
+        let words = AgentAim.words("rec", ids: (0..<400).map { String(format: "word-%05d", $0) })
+        var builds = 0
+        // Right before the steered step's gate, a pending row leaves room for the steer's aim and 200 bytes more.
+        session.preparingRequest = {
+            builds += 1
+            guard builds == 2, var thread = session.project.agentThread, let row = thread.turns.indices.last else { return }
+            var aimed = thread
+            aimed.turns[row].request.aim = words
+            let growth = try AgentThreadWire.size(aimed) - AgentThreadWire.size(thread)
+            var pad = AgentTurn(id: "pad", createdAt: Date(timeIntervalSince1970: 1), request: .init(text: ""),
+                                connector: "claude-code", model: "fixture", summary: "Padded.", state: .pending)
+            pad.completedAt = pad.createdAt
+            thread.turns.insert(pad, at: 0)
+            let size = try AgentThreadWire.size(thread)
+            thread.turns[0].request.text = String(repeating: "x", count: AgentThreadWire.maxBytes - growth - 200 - size)
+            var project = session.project
+            project.agentThread = thread
+            session.updateProject(project)
+        }
+        let sending = Task { await session.send(.init(text: "Tighten this clip.", aim: .clip("clip-2f1c"))) }
+        for await _ in first { break }
+        #expect(await session.steer(.init(text: "Tighten these words.", aim: words)) == nil)
+        releaseFirst.yield(())
+        await sending.value
+        await session.waitUntilIdle()
+        session.preparingRequest = nil
+        #expect(builds == 2)
+        // The handoff went out with the steer.
+        #expect(await connector.requests.count == 2)
+        #expect(session.takeRefusedRequests().isEmpty)
+        let thread = try #require(session.project.agentThread)
+        let row = try #require(thread.turns.last)
+        #expect(row.request.aim == words)
+        #expect(!row.summary.contains("Tightened every word."))
+        #expect(try AgentThreadWire.size(thread) <= AgentThreadWire.maxBytes)
+        #expect(throws: Never.self) { try ProjectJSON.encode(session.project) }
+    }
     #endif
 
     @Test func aSteerReachesTheSavedRowOnlyWithTheRequestThatCarriesIt() async throws {

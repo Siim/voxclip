@@ -836,6 +836,13 @@ import VoxClipTestSupport
         #expect(session.project.edits.corrections.isEmpty)
         let resumed = try #require(await connector.requests.dropFirst().first?.instruction)
         #expect(!resumed.contains(steer))
+        // The resumed request points at range A, the aim its row says (r21 AA7).
+        let lines = resumed.components(separatedBy: "\n")
+        let at = try #require(lines.firstIndex { $0.hasPrefix("The creator is pointing at:") })
+        let pointing = try JSONDecoder().decode(JSONValue.self, from: Data(lines[at + 1].utf8))
+        #expect(pointing[ai: "kind"] == .string("range"))
+        #expect(pointing[ai: "start"] == .number(try #require(rangeA.aim?.start)))
+        #expect(pointing[ai: "end"] == .number(try #require(rangeA.aim?.end)))
     }
 
     /// #114 I8: Stop wins over the between-step check. Stopped while that check waits, with the sign-in switched to a key
