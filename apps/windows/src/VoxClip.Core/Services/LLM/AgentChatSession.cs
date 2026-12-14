@@ -201,6 +201,18 @@ public sealed partial class AgentChatSession : IDisposable
         get { lock (gate) return activeRuns.Values.Select(live => live.Run.Turn.Id).ToHashSet(StringComparer.Ordinal); }
     }
 
+    /// <summary>The scope an admitted run answering <paramref name="turn"/>'s question works on, or null when no run answers it
+    /// (r21 A3). Session state, not rows: while that run is active its card stays closed and a typed message never answers
+    /// the question again, even after a steer moved the run to another clip and an Undo restored a snapshot without its row.
+    /// After the run ends, the row link (r20 Z4) and the Undo and Redo rules decide.</summary>
+    public AgentChatScope? AnsweringScope(TurnKey turn)
+    {
+        lock (gate) return AnsweringScopeLocked(turn);
+    }
+
+    private AgentChatScope? AnsweringScopeLocked(TurnKey turn) =>
+        activeRuns.Values.FirstOrDefault(live => live.Run.Answers == turn)?.CommittedScope;
+
     /// <summary>Whether an answer to <paramref name="turn"/>'s question waits to go out: queued, checking or held (#112). A held
     /// one keeps its card closed until Run on sends it or its row is removed.</summary>
     public bool IsAnswerWaiting(TurnKey turn)
@@ -963,14 +975,15 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// <summary>The open question a request accepted now answers (#114 XM4, #112): the card's own while it is open; without a
-    /// card, the one open question the request's scope overlaps, when it is the only one and nothing waits on its scope.</summary>
+    /// card, the one open question the request's scope overlaps, when it is the only one, nothing waits on its scope and no
+    /// run answers it (r21 A3).</summary>
     private AskedQuestion? QuestionAnsweredByLocked(AgentChatScope scope, TurnKey? card)
     {
         var open = OpenQuestionsLocked(null);
         if (card is { } key) return open.FirstOrDefault(item => item.Turn == key) is { } carded ? new(carded.Turn, carded.Question) : null;
         var overlapping = open.Where(item => item.Scope.Overlaps(scope)).ToArray();
         return overlapping is [var only] && !HasWaitingRequestsLocked(only.Scope) && !HasRunningRequestsLocked(only.Scope)
-            ? new(only.Turn, only.Question) : null;
+            && AnsweringScopeLocked(only.Turn) is null ? new(only.Turn, only.Question) : null;
     }
 
     /// <summary>Whether a request that is running or checking could still publish over this change's clips: the change card

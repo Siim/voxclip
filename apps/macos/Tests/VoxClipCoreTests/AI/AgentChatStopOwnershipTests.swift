@@ -748,6 +748,51 @@ import VoxClipTestSupport
         #expect(!requests.contains { Self.message($0).contains("Add the title") })
     }
 
+    /// r21 A3 (AA4): a running answer keeps its question answered, even across Undo. Clip 1's question is answered; a steer
+    /// moves the answer to Clip 2 and goes out, then a sync drops the answer's row (as an Undo restore does) while step 2 is
+    /// out. The question reads open again, but the answer still runs: a message typed on Clip 1 waits as an ordinary message,
+    /// and nothing else goes out until the answer's step ends.
+    @Test(.timeLimit(.minutes(1))) func aRunningAnswerKeepsItsQuestionAnsweredAfterASteerAndARestore() async throws {
+        let a1 = Gate(), a2 = Gate()
+        let calls = Count()
+        let (asking, reading, done) = (Self.asking, Self.reading, Self.done)
+        let reply: ScriptedConnector.Reply = { _, model in
+            switch await calls.next() {
+            case 1: return .init(object: asking, model: model, stop: .complete)
+            case 2: await a1.wait(); return .init(object: reading, model: model, stop: .complete)
+            case 3: await a2.wait(); return .init(object: done, model: model, stop: .complete)
+            default: return .init(object: done, model: model, stop: .complete)
+            }
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 6))
+        let (session, clips) = try session(connector)
+        await session.send(.init(text: "Pick the tone", aim: .clip(clips.clip1)))
+        let card = try #require(session.openQuestions.first)
+        let snapshot = session.project
+        let answering = Task { await session.send(.init(text: "Crisp", aim: .clip(clips.clip1)), answering: card.turn) }
+        try await waitUntil("answer step 1") { await connector.requests.count == 2 }
+        #expect(await session.steer(.init(text: "Move to clip two", aim: .clip(clips.clip2))) == nil)
+        await a1.open()
+        try await waitUntil("answer step 2") { await connector.requests.count == 3 }
+        session.updateProject(snapshot)
+        #expect(session.openQuestions.map(\.turn) == [card.turn])
+        #expect(session.answeringScope(for: card.turn) == .clip(clips.clip2))
+        let typed = Task { await session.send(.init(text: "Make it warmer.", aim: .clip(clips.clip1))) }
+        try await waitUntil("typed queued") { session.queuedTurnIDs.count == 1 }
+        // It waits as an ordinary message, not as a second answer to the card.
+        #expect(!session.isAnswerWaiting(for: card.turn))
+        #expect(await connector.requests.count == 3)
+        await a2.open()
+        await answering.value
+        await typed.value
+        await session.waitUntilIdle()
+        #expect(session.answeringScope(for: card.turn) == nil)
+        let requests = await connector.requests
+        #expect(requests.count == 4)
+        #expect(requests.last?.instruction.contains("Make it warmer.") == true)
+        #expect(requests.last?.instruction.contains("You asked:") == false)
+    }
+
     /// r21 A1 (AA2, BB2): a check that passes without Stop still starts in acceptance order. With `steerFirst`, the steer S
     /// (taken by the Clip 1 run) was accepted before B, the Clip 2 request whose check is out when S converts: B's check
     /// passes, B yields, and S goes first. Otherwise B was accepted first and goes first. Either way the agent gets them in

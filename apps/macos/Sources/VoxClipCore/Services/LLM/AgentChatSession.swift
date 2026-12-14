@@ -180,6 +180,14 @@ public enum BillingRecency {
         }
     }
 
+    /// The scope an admitted run answering `key`'s question works on, or nil when no run answers it (r21 A3). Session state,
+    /// not rows: while that run is active its card stays closed and a typed message never answers the question again, even
+    /// after a steer moved the run to another clip and an Undo restored a snapshot without its row. After the run ends, the
+    /// row link (r20 Z4) and the Undo and Redo rules decide.
+    public func answeringScope(for key: TurnKey) -> AgentChatScope? {
+        activeRuns.values.first { $0.run.answers == key }?.committed.scope
+    }
+
     /// Whether an answer to `key`'s question waits to go out: queued, checking or held (#112). A held one keeps its card
     /// closed until Run on sends it or its row is removed.
     public func isAnswerWaiting(for key: TurnKey) -> Bool {
@@ -1130,13 +1138,14 @@ public enum BillingRecency {
     }
 
     /// The open question a request accepted now answers (#114 XM4, #112): the card's own while it is open; without a card,
-    /// the one open question the request's scope overlaps, when it is the only one and nothing waits on its scope.
+    /// the one open question the request's scope overlaps, when it is the only one, nothing waits on its scope and no run
+    /// answers it (r21 A3).
     private func question(answeredBy scope: AgentChatScope, card: TurnKey?) -> AskedQuestion? {
         let open = openQuestions
         if let card { return open.first { $0.turn == card }.map { AskedQuestion(turn: $0.turn, question: $0.question) } }
         let overlapping = open.filter { $0.scope.overlaps(scope) }
         guard overlapping.count == 1, let only = overlapping.first, !hasWaitingRequests(in: only.scope),
-              !hasRunningRequests(in: only.scope) else { return nil }
+              !hasRunningRequests(in: only.scope), answeringScope(for: only.turn) == nil else { return nil }
         return AskedQuestion(turn: only.turn, question: only.question)
     }
 

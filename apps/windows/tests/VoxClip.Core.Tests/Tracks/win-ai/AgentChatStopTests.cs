@@ -579,6 +579,61 @@ public sealed class AgentChatStopTests
         Assert.DoesNotContain(connector.Requests, request => MessageOf(request).Contains("Add the title", StringComparison.Ordinal));
     }
 
+    /// <summary>r21 A3 (AA4): a running answer keeps its question answered, even across Undo. Clip 1's question is answered;
+    /// a steer moves the answer to Clip 2 and goes out, then a restore drops the answer's row while step 2 is out. The question
+    /// reads open again, but the answer still runs: a message typed on Clip 1 waits as an ordinary message, and nothing else
+    /// goes out until the answer's step ends.</summary>
+    [Fact]
+    public async Task ARunningAnswerKeepsItsQuestionAnsweredAfterASteerAndARestore()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var (project, clip1) = Clips();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var a1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        ScriptedConnector.Reply reply = async (request, model, token) =>
+        {
+            switch (Interlocked.Increment(ref calls))
+            {
+                case 1: return Completion(Asking(), model);
+                case 2: await a1.Task.WaitAsync(token); return Completion(Reading(), model);
+                case 3: await a2.Task.WaitAsync(token); return Completion(Done(), model);
+                default: return Completion(Done(), model);
+            }
+        };
+        var connector = new ScriptedConnector([.. Enumerable.Repeat(reply, 6)]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(Ask("Pick the tone", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+        var card = Assert.Single(session.OpenQuestions);
+        var snapshot = session.Project;
+        var answering = session.SendAsync(Ask("Crisp", clip1), Cancellation, answering: card.Turn);
+        Task<string?>? typed = null;
+        try
+        {
+            await UntilAsync(() => connector.Requests.Count == 2);
+            Assert.Null(await session.SteerAsync(Ask("Move to clip two", clip2), Cancellation).WaitAsync(Bound, Cancellation));
+            a1.TrySetResult();
+            await UntilAsync(() => connector.Requests.Count == 3);
+            session.UpdateProject(snapshot);
+            Assert.Equal([card.Turn], session.OpenQuestions.Select(open => open.Turn));
+            Assert.Equal(new AgentChatScope.Clip(clip2), session.AnsweringScope(card.Turn));
+            typed = session.SendAsync(Ask("Make it warmer.", clip1), Cancellation);
+            await UntilAsync(() => session.QueuedTurnIds.Count == 1);
+            // It waits as an ordinary message, not as a second answer to the card.
+            Assert.False(session.IsAnswerWaiting(card.Turn));
+            Assert.Equal(3, connector.Requests.Count);
+        }
+        finally { a1.TrySetResult(); a2.TrySetResult(); }
+        await answering.WaitAsync(Bound, Cancellation);
+        await typed!.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Null(session.AnsweringScope(card.Turn));
+        Assert.Equal(4, connector.Requests.Count);
+        Assert.Contains("Make it warmer.", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("You asked:", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+    }
+
     /// <summary>r21 A1 (BB2, AA2): a check that passes without Stop still starts in acceptance order. With
     /// <paramref name="steerFirst"/>, the steer S (taken by the Clip 1 run) was accepted before Q, the Clip 2 request whose
     /// check is out when S converts: Q's check passes, Q yields and S goes first. Otherwise Q was accepted first and goes
