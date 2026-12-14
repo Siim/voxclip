@@ -21342,6 +21342,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field private Wire
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private acceptanceClock
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private activeRuns
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private agentWorkers
+member VoxClip.Core.Services.LLM.AgentChatSession :: field private answeredQuestions
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private approvalNeededValue
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private approvalStoppedRuns
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private awaitingResumeValue

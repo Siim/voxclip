@@ -2000,6 +2000,51 @@ public sealed class AgentChatSessionTests
         finally { releaseFirst.TrySetResult(); releaseSecond.TrySetResult(); }
     }
 
+    /// <summary>r20 (Z4, X6): an answer that went out keeps its question answered. Clip 1's question is answered; while the
+    /// answer's first step is out, a steer moves the run to Clip 2, goes out with step 2 and the run finishes. Clip 1's card
+    /// stays closed, during and after, and a second answer to it is an ordinary request that carries no question.</summary>
+    [Fact]
+    public async Task AnAnswerThatWentOutKeepsItsQuestionClosedAfterASteerMovesItsRow()
+    {
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(asking, model)),
+            async (_, model, token) =>
+            {
+                firstStarted.TrySetResult();
+                await releaseFirst.Task.WaitAsync(token);
+                return Completion(Reply("Reading.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Done."), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Done."), model)),
+        });
+        var session = SyntheticSession(connector);
+        await session.SendAsync(new("Which tone should the ending have?", [], AgentAim.Clip("clip-9a0b")), Cancellation);
+        var card = Assert.Single(session.OpenQuestions);
+        var answering = session.SendAsync(new("Crisp", [], AgentAim.Clip("clip-9a0b")), Cancellation, answering: card.Turn);
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.Contains("You asked:", connector.Requests[1].Instruction, StringComparison.Ordinal);
+            Assert.Null(await session.SteerAsync(new("Do the other clip too.", [], AgentAim.Clip("clip-2f1c")), Cancellation));
+        }
+        finally { releaseFirst.TrySetResult(); }
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var answer = session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Crisp");
+        Assert.Equal(AgentAim.Clip("clip-2f1c"), answer.Request.Aim);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.DoesNotContain(session.OpenQuestions, open => open.Turn == card.Turn);
+        await session.SendAsync(new("Warm", [], AgentAim.Clip("clip-9a0b")), Cancellation, answering: card.Turn);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(4, connector.Requests.Count);
+        Assert.DoesNotContain("You asked:", connector.Requests[3].Instruction, StringComparison.Ordinal);
+        Assert.Empty(session.OpenQuestions);
+    }
+
     /// <summary>r20 (Z1, X3, Y7): with the thread a couple of KiB under its 2 MiB limit and nothing left to give way, a steer
     /// whose aim (many selected words) can't fit on the row is refused at the gate: its step never goes out, the steer comes
     /// back with the chat-full reason, the row keeps its aim, and the project still serializes.</summary>

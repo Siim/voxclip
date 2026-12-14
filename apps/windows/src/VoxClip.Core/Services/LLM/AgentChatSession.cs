@@ -87,9 +87,11 @@ public sealed partial class AgentChatSession : IDisposable
             var closed = false;
             // A later row closes it only once its request went out: one stopped or failed before its connector changes nothing
             // (r18 V4, the same rule as history).
+            // An answer that went out keeps it closed while its row survives, whichever clip a steer moved it to (r20 Z4).
             for (var later = index + 1; later < turns.Count && !closed; later++)
                 closed = turns[later].State != AgentTurnState.Queued && turns[later].Id != ignoredTurnId && !NeverSent(turns[later]) &&
-                    QuestionScopeLocked(turns[later]).Overlaps(scope);
+                    (QuestionScopeLocked(turns[later]).Overlaps(scope) ||
+                     answeredQuestions.TryGetValue(TurnKey.Of(turns[later]), out var answered) && answered == key);
             if (!closed) open.Add(new(key, scope, question));
         }
         return open;
@@ -685,6 +687,10 @@ public sealed partial class AgentChatSession : IDisposable
     // turns' text outbound history may carry; a turn in neither, from before this session, falls back to its saved shape.
     // Session-only: the schema stays at v10.
     private readonly HashSet<string> reachedConnectorTurnIds = new(StringComparer.Ordinal);
+    // The question each answer whose request crossed its gate answered (r20 Z4), by the answer row's turn instance. While that
+    // row survives, its question stays closed, wherever a delivered steer moved the row; an Undo that removes the row opens it
+    // again. Session-only, like the questions themselves.
+    private readonly Dictionary<TurnKey, TurnKey> answeredQuestions = [];
     // The turns this session admitted whose request hasn't crossed its connector gate (r18 V1): added at admission, removed at
     // the gate. Whatever their state (running, checking, stopped, failed before the connector), their text never went out, so
     // no other request's history carries it.
@@ -1138,6 +1144,7 @@ public sealed partial class AgentChatSession : IDisposable
             pendingRequests.Clear();
             // A question's card lives only in the session that asked it (#114); the schema keeps no question.
             questions.Clear();
+            answeredQuestions.Clear();
             approvalNeeded = null;
             awaitingResume = false;
             scheduler.Close();
@@ -2618,6 +2625,7 @@ public sealed partial class AgentChatSession : IDisposable
                 live.UnsentRequest = null;
                 unsentTurnIds.Remove(live.Run.Turn.Id);
                 reachedConnectorTurnIds.Add(live.Run.Turn.Id);
+                if (live.Run.Answers is { } asked) answeredQuestions[TurnKey.Of(live.Run.Turn)] = asked;
                 notices = [.. live.Provisional];
                 live.Provisional.Clear();
                 live.ThoughtAttempt = attempt;

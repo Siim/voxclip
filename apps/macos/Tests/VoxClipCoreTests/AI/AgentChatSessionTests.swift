@@ -1576,6 +1576,51 @@ import VoxClipTestSupport
     /// r20 (Z1, X1): the gate commits a delivered steer's aim to the row before its request goes out. While that request is
     /// with the agent, the row says the steer's clip, the steered clip's open question is closed, the run blocks that clip,
     /// and a snapshot taken for Undo then holds the delivered aim.
+    /// r20 (Z4, X6): an answer that went out keeps its question answered. Clip 1's question is answered; while the answer's
+    /// first step is out, a steer moves the run to Clip 2, goes out with step 2 and the run finishes. Clip 1's card stays
+    /// closed, and a second answer to it is an ordinary request that carries no question.
+    @Test(.timeLimit(.minutes(1))) func anAnswerThatWentOutKeepsItsQuestionClosedAfterASteerMovesItsRow() async throws {
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let reading = reply("Reading.", done: false, calls: [read]), done = reply("Done.")
+        let (first, firstStarted) = AsyncStream<Void>.makeStream()
+        let (firstReleased, releaseFirst) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: asking, model: model, stop: .complete) },
+            { _, model in
+                firstStarted.yield(())
+                for await _ in firstReleased { break }
+                return .init(object: reading, model: model, stop: .complete)
+            },
+            { _, model in .init(object: done, model: model, stop: .complete) },
+            { _, model in .init(object: done, model: model, stop: .complete) },
+        ])
+        let session = try syntheticSession(connector)
+        await session.send(.init(text: "Which tone should the ending have?", aim: .clip("clip-9a0b")))
+        let card = try #require(session.openQuestions.first)
+        let answering = Task { await session.send(.init(text: "Crisp", aim: .clip("clip-9a0b")), answering: card.turn) }
+        for await _ in first { break }
+        #expect(await connector.requests.last?.instruction.contains("You asked:") == true)
+        #expect(await session.steer(.init(text: "Do the other clip too.", aim: .clip("clip-2f1c"))) == nil)
+        releaseFirst.yield(())
+        releaseFirst.finish()
+        await answering.value
+        await session.waitUntilIdle()
+        let answer = try #require(session.project.agentThread?.turns.first { $0.request.text == "Crisp" })
+        #expect(answer.request.aim == .clip("clip-2f1c"))
+        #expect(await connector.requests.count == 3)
+        #expect(!session.openQuestions.contains { $0.turn == card.turn })
+        await session.send(.init(text: "Warm", aim: .clip("clip-9a0b")), answering: card.turn)
+        await session.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 4)
+        #expect(requests.last?.instruction.contains("You asked:") == false)
+        #expect(session.openQuestions.isEmpty)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aDeliveredSteerIsOnTheRowWhileItsRequestIsOut() async throws {
         let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
         let asking: JSONValue = .object([

@@ -124,9 +124,11 @@ public enum BillingRecency {
             guard let question = questions[key], Self.ended(turn, with: question) else { continue }
             let scope = questionScope(of: turn)
             // A later row closes it only once its request went out: one stopped or failed before its connector changes
-            // nothing (r18 V4, the same rule as history).
+            // nothing (r18 V4, the same rule as history). An answer that went out keeps it closed while its row survives,
+            // whichever clip a steer moved it to (r20 Z4).
             let closed = turns[(index + 1)...].contains { later in
-                later.state != .queued && later.id != ignoredTurnID && !neverSent(later) && questionScope(of: later).overlaps(scope)
+                later.state != .queued && later.id != ignoredTurnID && !neverSent(later)
+                    && (questionScope(of: later).overlaps(scope) || answeredQuestions[TurnKey(later)] == key)
             }
             if !closed { open.append(.init(turn: key, scope: scope, question: question)) }
         }
@@ -452,6 +454,10 @@ public enum BillingRecency {
     /// which turns' text outbound history may carry; a turn in neither, from before this session, falls back to its saved
     /// shape. Session-only: the schema stays at v10.
     private(set) var reachedConnectorTurnIDs: Set<String> = []
+    /// The question each answer whose request crossed its gate answered (r20 Z4), by the answer row's turn instance. While
+    /// that row survives, its question stays closed, wherever a delivered steer moved the row; an Undo that removes the row
+    /// opens it again. Session-only, like the questions themselves.
+    private var answeredQuestions: [TurnKey: TurnKey] = [:]
     /// The turns this session admitted whose request hasn't crossed its connector gate (r18 V1): inserted at admission,
     /// removed at the gate. Whatever their state (running, checking, stopped, failed before the connector), their text never
     /// went out, so no other request's history carries it.
@@ -499,6 +505,8 @@ public enum BillingRecency {
         var outgoingMarks: [AgentAim] = []
         /// The question this turn's request answers: it goes out with the answer (#114 round 8).
         var question: String?
+        /// The card whose question `question` is (r20 Z4).
+        var answers: TurnKey?
         /// The message's own aim when it was a mark: the mark, or its clip once its frame is cut. It goes out with the message
         /// whatever aim a steer moves the run to, so "this" still has its place (#114 J3).
         var ownAim: AgentAim?
@@ -1262,6 +1270,7 @@ public enum BillingRecency {
         entryEpochs.removeAll()
         // A question's card lives only in the session that asked it (#114); the schema keeps no question.
         questions.removeAll()
+        answeredQuestions.removeAll()
         approvalNeeded = nil
         awaitingResume = false
         scheduler.close()
@@ -1659,6 +1668,7 @@ public enum BillingRecency {
             var run = Run(requestID: entry.id, scope: entry.scope, turn: turn,
                           range: AgentAimBounds.resolveRange(request.aim, project: project))
             run.question = question
+            run.answers = question == nil ? nil : pending.answers?.turn
             // A steer that waited keeps the row it took when it was accepted (#114 V3).
             run.aimedChange = pending.steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
             run.ownAim = pending.request.aim?.kind == .mark ? request.aim : nil
@@ -2196,6 +2206,7 @@ public enum BillingRecency {
         live.unsentRequest = nil
         unsentTurnIDs.remove(live.run.turn.id)
         reachedConnectorTurnIDs.insert(live.run.turn.id)
+        if let asked = live.run.answers { answeredQuestions[TurnKey(live.run.turn)] = asked }
         // Its row now closes an earlier question on its scope (r18 V4), and says the aim it went out with. The chat hears
         // that once, when the send is under way, never from inside the gate (r20 Z1).
         if committing || !questions.isEmpty { Task { @MainActor [weak self] in self?.refreshStatusAndNotify() } }
