@@ -510,6 +510,15 @@ import VoxClipMedia
         return nil
     }
 
+    /// Whether the transcript shows `turn` open rather than folded into its history line (r17 R8): the last turn, one that
+    /// still needs the creator (pending, proposed clips or effects, a failed step, an offer), and one whose question is
+    /// still open, so its card stays in sight while another clip's turn runs after it. Closed cards may fold.
+    func transcriptShowsOpen(_ turn: AgentTurn) -> Bool {
+        turn.id == turns.last?.id || turn.isPending || turn.proposedClips?.isEmpty == false || !effectCards(for: turn).isEmpty
+            || turn.steps.contains { !$0.ok } || turn.offers.contains { $0.state == .offered }
+            || openQuestions.contains { $0.turn == AgentChatSession.TurnKey(turn) }
+    }
+
     /// The questions the creator can answer now, in clip-tab order (#114 V7, #112).
     var answerableQuestions: [AgentChatActivity.OpenQuestion] { openQuestions.filter { questionReason(for: $0) == nil } }
 

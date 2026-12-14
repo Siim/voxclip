@@ -4958,6 +4958,16 @@ struct ChatTestKeys: ProviderKeyStore {
         await clip2In.wait()
         #expect(chat.questionReason(for: card) == nil)
         #expect(chat.needsYouCount == 1)
+        // r17 (R8, P9): Clip 2's running row is now the last turn, and Clip 1's question turn stays open in the transcript with
+        // its card, rather than folding into its history line.
+        let askedTurn = try #require(chat.turns.first { AgentChatSession.TurnKey($0) == card.turn })
+        #expect(askedTurn.id != chat.turns.last?.id)
+        #expect(chat.transcriptShowsOpen(askedTurn))
+        #expect(chat.questionCard(for: askedTurn) != nil)
+        let view = try String(contentsOfFile: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxClip/AgentChatView.swift").path, encoding: .utf8)
+        #expect(view.contains("if chat.transcriptShowsOpen(turn) {"))
         #expect(await chat.answer("Crisp", to: card.turn))
         try #require(await TestDeadline.until { await connector.requests.count == 3 })
         #expect(await connector.requests.last?.instruction.contains("My answer: Crisp") == true)

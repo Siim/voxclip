@@ -30,7 +30,7 @@ import VoxClipCore
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
-                        if index == chat.turns.count - 1 || turn.isPending || turn.proposedClips?.isEmpty == false || !chat.effectCards(for: turn).isEmpty || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
+                        if chat.transcriptShowsOpen(turn) {
                             AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
                             TurnQuestion(chat: chat, turn: turn)
                         } else {
