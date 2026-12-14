@@ -120,6 +120,87 @@ public sealed class AgentChatTests
         Assert.Empty(unchosen.Requests);
     }
 
+    /// <summary>A chat whose page readers record every read made after <paramref name="closed"/> says the page went (r23 C4).</summary>
+    private static AgentChatViewModel Watched(Project project, Func<bool> closed, List<string> touched)
+    {
+        void Note(string what) { if (closed()) lock (touched) touched.Add(what); }
+        return new AgentChatViewModel(() => { Note("project"); return project; }, (_, _) => { Note("replace"); return false; })
+        {
+            ReadLiveContext = () => { Note("context"); return new(); },
+            ReadReviewLevel = () => { Note("review level"); return AgentReviewLevel.Balanced; },
+        };
+    }
+
+    /// <summary>r23 C4 (EE4): the page closes while a Send waits for its marked picture. When the picture comes back, the
+    /// stopped run builds nothing: it never reads the page's project, context or review level again, and sends nothing.</summary>
+    [Fact]
+    public async Task ClosingWhileASendAwaitsItsPictureNeverReadsThePageAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = Basis();
+        var closed = false;
+        var touched = new List<string>();
+        var chat = Watched(project, () => Volatile.Read(ref closed), touched);
+        var connector = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector(
+            [new JsonObject { ["say"] = "Blurred it.", ["calls"] = new JsonArray(), ["done"] = true }]) { SupportsImages = true };
+        var capturing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        chat.AttachSession(chat.NewSession(project, FixtureLoader.SharedRoot, Fixed(connector), recapture: async (_, _) =>
+        {
+            capturing.TrySetResult();
+            await release.Task;
+            return image;
+        }));
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(project.Edits.ActiveClipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        var sending = chat.SendAsync(new AgentRequest("Blur this.", [], mark), ct: ct);
+        await capturing.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        chat.CloseSession();
+        Volatile.Write(ref closed, true);
+        release.TrySetResult();
+        try { await sending.WaitAsync(TimeSpan.FromSeconds(5), ct); } catch (OperationCanceledException) { }
+        Assert.Empty(touched);
+        Assert.Empty(connector.Requests);
+    }
+
+    /// <summary>r23 C4: the page closes during a run while its Send is still outstanding. The reply that comes back afterwards
+    /// is dropped without reading the page, and nothing else is sent.</summary>
+    [Fact]
+    public async Task ClosingDuringARunNeverReadsThePageAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = Basis();
+        var closed = false;
+        var touched = new List<string>();
+        var chat = Watched(project, () => Volatile.Read(ref closed), touched);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = new JsonObject { ["say"] = "Reading the clip.", ["done"] = false,
+            ["calls"] = new JsonArray(new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }) };
+        var connector = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector(new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector.Reply[]
+        {
+            async (_, model, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+                return new(null, read, model, new StopKind.Complete(), null, null);
+            },
+            (_, model, _) => Task.FromResult(new RawCompletion(null, new JsonObject { ["say"] = "Done.", ["calls"] = new JsonArray(), ["done"] = true },
+                model, new StopKind.Complete(), null, null)),
+        });
+        chat.AttachSession(chat.NewSession(project, FixtureLoader.SharedRoot, Fixed(connector)));
+        var sending = chat.SendAsync(new AgentRequest("Tidy this clip.", []), ct: ct);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        chat.CloseSession();
+        Volatile.Write(ref closed, true);
+        release.TrySetResult();
+        try { await sending.WaitAsync(TimeSpan.FromSeconds(5), ct); } catch (OperationCanceledException) { }
+        Assert.Empty(touched);
+        Assert.Single(connector.Requests);
+    }
+
     /// <summary>#114 H1: a steer whose marked frame was cut goes out with its clip, and the line says so about that queued
     /// message. It doesn't follow the composer: pointing at another mark, clearing it or restoring it leaves the line.</summary>
     [Fact]

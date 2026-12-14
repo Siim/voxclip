@@ -520,18 +520,30 @@ internal sealed partial class AgentChatViewModel
     internal string? CapLine => cap() is { } funds ? $"Cap {Dollars(funds.Cap)} · {Dollars(funds.Remaining)} left" : null;
     internal string? CapRemainingLabel => cap() is { } funds ? $"{Dollars(funds.Remaining)} left" : null;
 
+    /// <summary>Set once the page closed the chat (r23 C4): a send still finishing then touches nothing of the page.</summary>
+    private bool sessionClosed;
+
     /// <summary>Closes the chat's one session when the page goes (#112): the only place it closes.</summary>
     internal void CloseSession()
     {
+        sessionClosed = true;
         leaseWaitCts?.Cancel();
         leaseWaitCts?.Dispose();
         leaseWaitCts = null;
         waitingLeaseAnswers.Clear();
         if (session is not null)
         {
+            // Every reader of the page goes before the close (r23 C4): a run the close stops can still be finishing its
+            // preparation, and it then reads the session's own defaults, never this chat or its page.
             session.OnChange = null;
             session.SaveProposal = null;
             session.BeforeStartAsync = null;
+            session.MarkCut = null;
+            session.PicturesCapped = null;
+            session.PictureUnavailable = null;
+            session.ReadLiveContext = null;
+            session.ReadReviewLevel = null;
+            session.MarkedFrame = null;
             session.Close();
         }
         session = null;
@@ -931,7 +943,13 @@ internal sealed partial class AgentChatViewModel
             await work;
             if (session is { IsRunning: true } active) await active.WaitUntilIdleAsync();
         }
-        finally { dispatching = false; stopRequested = false; Refresh(); ReleaseChatLeaseIfIdle(); }
+        finally
+        {
+            dispatching = false;
+            stopRequested = false;
+            // After the page closed the chat, its sends end without reading the page (r23 C4).
+            if (!sessionClosed) { Refresh(); ReleaseChatLeaseIfIdle(); }
+        }
     }
 
     /// <summary>The questions' own Narrator activity, queued (r17 R11).</summary>

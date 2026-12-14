@@ -947,7 +947,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     private async Task ShowRefusalAsync(AgentRequest request, Task<AgentChatSession.Refusal?> sending)
     {
-        if (await sending is { } refusal) ShowRefusal(request, refusal.Reason);
+        var refusal = await sending;
+        // A send that ends after the page closed the chat touches nothing of the page (r23 C4).
+        if (sessionClosed) return;
+        if (refusal is not null) ShowRefusal(request, refusal.Reason);
         AnnounceAnswerableQuestion();
     }
 
