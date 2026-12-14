@@ -704,6 +704,51 @@ public sealed class AgentChatAlternatesTests
         Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains(steer, StringComparison.Ordinal));
     }
 
+    /// <summary>r18 V6: a steer aimed at another clip whose question is open never moves the running row before it goes out.
+    /// The between-step check fails, so the steer is quoted, the row keeps the clip its request went out with, and the other
+    /// clip's question card stays answerable.</summary>
+    [Fact]
+    public async Task ASteerThatNeverWentOutLeavesAnotherClipsQuestionAnswerable()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var looking = Section("steerAfterKeep")["reviseReplies"]!.AsArray()[0];
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var gated = Gated(new[] { asking, looking, Done("Tightened.") }, 1);
+        var failing = 0;
+        var connector = new ScriptedConnector(gated.Script)
+        {
+            // Every check passes except the one between the running request's steps.
+            StatusProbe = (_, _) => Task.FromResult<ConnectorStatus>(Interlocked.Exchange(ref failing, 0) == 1
+                ? new ConnectorStatus.Unavailable("The connector is offline.")
+                : new ConnectorStatus.Ready()),
+        };
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new QuotedRequests(session, joined: false);
+        await session.SendAsync(new AgentRequest("Polish the other clip.", [], AgentAim.Clip("clip-other")), cancellation);
+        var card = Assert.Single(session.OpenQuestions);
+        var request = section["initialRequest"]!.GetValue<string>();
+        var steer = section["steerRequest"]!.GetValue<string>();
+        var running = session.SendAsync(new AgentRequest(request, [], AgentAim.Clip("clip-main")), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new AgentRequest(steer, [], AgentAim.Clip("clip-other")), cancellation);
+            Interlocked.Exchange(ref failing, 1);
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal([steer], notices);
+        Assert.Equal([AgentChatSession.CheckFailedReason], notices.Reasons);
+        var row = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.Request.Text == request);
+        Assert.Equal(AgentAim.Clip("clip-main"), row.Request.Aim);
+        Assert.Equal([card.Turn], session.OpenQuestions.Select(open => open.Turn));
+        Assert.False(session.HasRunningRequests(card.Scope) || session.HasWaitingRequests(card.Scope));
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.DoesNotContain(connector.Requests, sent => sent.Instruction.Contains(steer, StringComparison.Ordinal));
+    }
+
     /// <summary>#114 I8: Stop wins over the between-step check. Stopped while that check waits, with the sign-in switched to
     /// a key meanwhile, the turn ends stopped: no key approval shows, nothing is left to continue, and no further request
     /// goes out.</summary>

@@ -521,10 +521,15 @@ public enum BillingRecency {
         /// The saved queued row the request was admitted from, if any (#112): its refusal names it, so a reload that brings
         /// that row back replaces the quoted copy.
         var unsentSourceTurnID: String?
+        /// The aim the run's last request carried when it went out, with its range and revised row (r18 V2, V6): taken at the
+        /// gate, after its steers' retargets, mark checks and rebuilds. The run's saved turn ends with it, so a steer or a
+        /// check that never reached the connector never moves the row. Until a request goes out it's the admitted aim.
+        var delivered: (aim: AgentAim?, range: AgentAimBounds.Range?, change: AgentChange?)
 
         init(run: Run, startedAt: Date) {
             self.run = run
             self.startedAt = startedAt
+            delivered = (run.turn.request.aim, run.range, run.aimedChange)
         }
     }
 
@@ -1789,9 +1794,6 @@ public enum BillingRecency {
                     defer { live.run = runCopy }
                     try retarget(&runCopy, from: taken, publish: false)
                 }
-                // The aim this step's request carries, from the steers it delivers. A question keeps it: a steer accepted
-                // while the reply was on its way never went out, so it never moves the question (r17 R6).
-                let deliveredAim = (aim: live.run.turn.request.aim, range: live.run.range, change: live.run.aimedChange)
                 let steers = taken.map { outgoing($0.request) }
                 live.run.steering += steers.map(\.request)
                 live.run.outgoingMarks += steers.compactMap(\.request.aim).filter { $0.kind == .mark }
@@ -1871,11 +1873,8 @@ public enum BillingRecency {
                 // A question ends its turn, finalized like a finished one: its check refreshed if stale and its refusal said.
                 // The saved summary holds the question, so the transcript and the next request's history have it (#114 V1,
                 // V10). The turn's slot frees, so the clip's next queued request starts. It stays on the clip of the request
-                // that asked it: steers that never went out don't retarget it (r17 R6).
+                // that asked it: `finish` saves the aim that went out (r17 R6, r18 V2).
                 if let question = reply.question, mode != .claude {
-                    live.run.turn.request.aim = deliveredAim.aim
-                    live.run.range = deliveredAim.range
-                    live.run.aimedChange = deliveredAim.change
                     guard await finalizeChecks(live, refreshOnly: true) else { break }
                     live.run.turn.summary = AgentChatPrompt.questionSummary(say: reply.say, question: question.text)
                     asked = question
@@ -1883,11 +1882,8 @@ public enum BillingRecency {
                     try finish(live, status: outcome)
                     return
                 }
-                do {
-                    var runCopy = live.run
-                    defer { live.run = runCopy }
-                    try retarget(&runCopy)
-                }
+                // Steers accepted while the reply was on its way keep their aim until the next step takes them, after its
+                // check: a check that fails quotes them and leaves the row on the aim that went out (r18 V6).
                 guard reply.done else {
                     if harness { throw LLMError.invalidOutput(reason: "The \(harnessName) session did not finish its turn.") }
                     continue
@@ -2090,6 +2086,7 @@ public enum BillingRecency {
         // stop, whatever was awaited while the request was built (#112).
         // The gate's third point (#112).
         guard passesGate(live.epoch, live: live), !Task.isCancelled else { throw LLMError.cancelled }
+        live.delivered = (live.run.turn.request.aim, live.run.range, live.run.aimedChange)
         // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
         live.undispatched.removeAll()
         live.unsentRequest = nil
@@ -2173,6 +2170,8 @@ public enum BillingRecency {
     }
 
     private func finish(_ live: LiveRun, status outcome: Status) throws {
+        // The row keeps the aim its last request carried, whatever was retargeted or checked after that (r18 V2, V6).
+        (live.run.turn.request.aim, live.run.range, live.run.aimedChange) = live.delivered
         switch outcome {
         case .finished:
             live.run.turn.completedAt = now()

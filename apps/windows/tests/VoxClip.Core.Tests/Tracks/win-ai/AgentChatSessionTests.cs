@@ -1723,6 +1723,52 @@ public sealed class AgentChatSessionTests
         Assert.Equal([AgentAim.Clip(clipId)], cuts);
     }
 
+    /// <summary>r18 V2: a question saves the aim its request went out with. The marked frame is cut while step 1 is on its
+    /// way, or while chat waits to try step 1 again; the request that asks carries the clip, and the saved question says the
+    /// clip too.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AQuestionSavesTheAimItsRequestWentOutWith(bool retry)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var asking = JsonNode.Parse("""{"say":"Which part?","calls":[],"done":false,"question":{"text":"Which part should I blur?","answers":["The face","The logo"]}}""")!;
+        AgentChatSession? session = null;
+        void Cut()
+        {
+            var project = session!.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+        }
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, _) =>
+            {
+                await Task.Yield();
+                if (retry) throw new LlmException(new(LlmErrorKind.Network, VoxClipErrorCode.Offline, "You're offline. Your edits are saved."));
+                // Step 1 is on its way when the marked frame is cut.
+                Cut();
+                return Completion(Reply("Looking at the frame.", false), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(asking, model)),
+        }) { SupportsImages = true };
+        // Or step 1 failed on the network, and the frame is cut while chat waits to try again.
+        session = SyntheticSession(connector, (_, _) =>
+        {
+            if (retry) Cut();
+            return Task.CompletedTask;
+        });
+        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180));
+        await session.SendAsync(request, Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("\"kind\":\"mark\"", connector.Requests[0].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"kind\":\"mark\"", connector.Requests[1].Instruction, StringComparison.Ordinal);
+        Assert.Single(session.OpenQuestions);
+        Assert.Equal(AgentAim.Clip(clipId), session.Project.AgentThread!.Turns[0].Request.Aim);
+    }
+
     [Fact]
     public async Task MarkWhoseFrameWasCutIsDroppedAndNoImageGoesOut()
     {

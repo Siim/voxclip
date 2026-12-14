@@ -1344,6 +1344,56 @@ import VoxClipTestSupport
         #expect(cuts == [.clip(replay.cut.clipId)])
     }
 
+    /// r18 V2: a question saves the aim its request went out with. The marked frame is cut while step 1 is on its way, or
+    /// while chat waits to try step 1 again; the request that asks carries the clip, and the saved question says the clip too.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aQuestionSavesTheAimItsRequestWentOutWith(retry: Bool) async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let asking: JSONValue = .object([
+            "say": .string("Which part?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Which part should I blur?"), "answers": .array([.string("The face"), .string("The logo")])]),
+        ])
+        let looking = reply("Looking at the frame.", done: false)
+        let (waiting, wait) = AsyncStream<Void>.makeStream()
+        let (resumed, resume) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                if retry { throw LLMError.network }
+                wait.yield(())
+                for await _ in resumed { break }
+                return .init(object: looking, model: model, stop: .complete)
+            },
+            { _, model in .init(object: asking, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector) { _ in
+            guard retry else { return }
+            wait.yield(())
+            for await _ in resumed { break }
+        }
+        session.markedFrame = { _ in
+            LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        }
+        let sending = Task { await session.send(replay.request) }
+        // Step 1 is on its way (or failed on the network and waits to try again) when the marked frame is cut.
+        for await _ in waiting { break }
+        var project = session.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        project.edits.clips[index].startWordId = replay.cut.startWordId
+        session.updateProject(project)
+        resume.yield(())
+        await sending.value
+        let requests = await connector.requests
+        #expect(requests.count == 2, "Chat stopped at \(session.status)")
+        #expect(requests.first?.instruction.contains("\"kind\":\"mark\"") == true)
+        #expect(requests.last?.instruction.contains("\"kind\":\"mark\"") == false)
+        #expect(session.openQuestions.count == 1)
+        let turn = try #require(session.project.agentThread?.turns.first)
+        #expect(turn.request.aim == .clip(replay.cut.clipId))
+    }
+
     /// r16 (decision 3): the marks are checked again after their pictures are taken and the request is built at once, with
     /// no rebuild after (#112's stale build is gone). A mark cut while its own picture is taken goes out as its clip.
     @Test func aMarkCutWhileItsPictureIsTakenGoesOutAsItsClip() async throws {

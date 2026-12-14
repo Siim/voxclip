@@ -674,6 +674,54 @@ import VoxClipTestSupport
         #expect(requests.contains { $0.instruction.contains(steer) } == false)
     }
 
+    /// r18 V6: a steer aimed at another clip whose question is open never moves the running row before it goes out. The
+    /// between-step check fails, so the steer is quoted, the row keeps the clip its request went out with, and the other
+    /// clip's question card stays answerable.
+    @Test(.timeLimit(.minutes(1))) func aSteerThatNeverWentOutLeavesAnotherClipsQuestionAnswerable() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.steerNotSent
+        let looking = try #require(replay.steerAfterKeep[ai: "reviseReplies"].aiArray.first)
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let gated = gatedScript([asking, looking, done("Tightened.")], gate: 1)
+        final class Failing: @unchecked Sendable {
+            private let lock = NSLock()
+            private var armed = false
+            func arm() { lock.lock(); armed = true; lock.unlock() }
+            func take() -> Bool { lock.lock(); defer { armed = false; lock.unlock() }; return armed }
+        }
+        let failing = Failing()
+        // Every check passes except the one between the running request's steps.
+        let connector = ScriptedConnector(script: gated.script, availability: {
+            failing.take() ? .unavailable(reason: "The connector is offline.") : .ready
+        })
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: "Polish the other clip.", aim: .clip("clip-other")))
+        let card = try #require(session.openQuestions.first)
+        let request = try #require(section[ai: "initialRequest"].aiString)
+        let steer = try #require(section[ai: "steerRequest"].aiString)
+        let running = Task { await session.send(.init(text: request, aim: .clip("clip-main"))) }
+        for await _ in gated.entered { break }
+        await session.steer(.init(text: steer, aim: .clip("clip-other")))
+        failing.arm()
+        gated.release.yield(())
+        await running.value
+        await session.waitUntilIdle()
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == [steer])
+        #expect(refused.map(\.reason) == [AgentChatSession.checkFailedReason])
+        let row = try #require(session.project.agentThread?.turns.first { $0.request.text == request })
+        #expect(row.request.aim == .clip("clip-main"))
+        #expect(session.openQuestions.map(\.turn) == [card.turn])
+        #expect(!session.hasRunningRequests(in: card.scope) && !session.hasWaitingRequests(in: card.scope))
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.contains { $0.instruction.contains(steer) } == false)
+    }
+
     /// #114 I8: Stop wins over the between-step check. Stopped while that check waits, with the sign-in switched to a key
     /// meanwhile, the turn ends stopped: no key approval shows, nothing is left to continue, and no further request goes out.
     @Test func aStopDuringTheBetweenStepCheckWinsOverAKeyApproval() async throws {
