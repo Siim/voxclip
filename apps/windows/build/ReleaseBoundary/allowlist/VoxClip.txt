@@ -4638,6 +4638,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private effectAdjustme
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private effectDetectCts
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private effectFaces
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private effectRedo
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private holdsQuestionSpeech
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private lastObservedTurn
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private lastTrackingProgress
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private learningsProject
@@ -4827,6 +4828,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RequestBindi
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RequestConnector(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ResolveChangeUndo(bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RespondAsync(VoxClip.Core.Services.LLM.AgentChatApproval,bool,System.Threading.CancellationToken)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RestoreDidNotFit(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ResumeQueuedAsync(string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RetryAsync(System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Review(VoxClip.App.ViewModels.AgentProposalChange,bool)
@@ -5082,6 +5084,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private RunSkillDraft
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SameProjectIgnoringScope(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Seconds(System.TimeSpan)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SessionChanged()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private SessionChanged(VoxClip.Core.Services.LLM.AgentChatSession)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShapeReason(VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdeas,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShowRefusal(VoxClip.Core.Domain.Editing.AgentRequest,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShowRefusalAsync(VoxClip.Core.Domain.Editing.AgentRequest,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.AgentChatSession+Refusal>)
@@ -6903,6 +6906,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private RefuseDifferentR
 member VoxClip.App.ViewModels.EditorViewModel :: method private RefusesChatDecision(string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private RememberLocatedRecording(VoxClip.Core.Domain.Shared.MediaReference,string,System.Nullable`1<VoxClip.App.ViewModels.EditorViewModel+RecordingStamp>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Request(VoxClip.App.ViewModels.RewriteStripItem,VoxClip.App.ViewModels.RewriteAsRequest)
+member VoxClip.App.ViewModels.EditorViewModel :: method private RestoreDidNotFit()
 member VoxClip.App.ViewModels.EditorViewModel :: method private RestoreReview(VoxClip.App.ViewModels.EditorViewModel+History,VoxClip.Core.Domain.Editing.AgentThread,System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private RewriteSessionChanged(object,System.EventArgs)
 member VoxClip.App.ViewModels.EditorViewModel :: method private SameCaptions(VoxClip.Core.Domain.Shared.ProjectCaptions,VoxClip.Core.Domain.Shared.ProjectCaptions)
