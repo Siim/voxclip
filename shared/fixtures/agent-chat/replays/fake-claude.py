@@ -118,6 +118,11 @@ else:
     mark_steer = json.loads(Path(__file__).with_name('harness-mark-steer.json').read_text(encoding='utf-8'))
     if mark_steer['message'] in prompt:
         replay = mark_steer
+    # A later request's history quotes the asking one, so the session's own message wins.
+    steer_pending = json.loads(Path(__file__).with_name('harness-steer-pending.json').read_text(encoding='utf-8'))
+    for case in ('ask', 'steered', 'framed'):
+        if steer_pending[case]['message'] in prompt:
+            replay = steer_pending[case]
 for call in replay['calls']:
     reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
     if parallel_slot is not None or (replay is not range_aim and all(replay is not scoped for scoped in scoped_replies)):

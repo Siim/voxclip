@@ -229,8 +229,7 @@ extension AgentChatSession {
 
     func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
                  advanceOnRead: Bool = false) async throws -> Project? {
-        try retarget(&run, publish: false)
-        noteToolAim(run)
+        gateToolCall(&run)
         let start = ContinuousClock.now
         let snapshot = project
         var candidate = snapshot
@@ -313,8 +312,7 @@ extension AgentChatSession {
                                                      revisionIDs: revisionIDs(snapshot, basis: toolBasis))
             guard !isStopped(run), !Task.isCancelled else { return nil }
             if timeline != nil {
-                try retarget(&run, publish: false)
-                noteToolAim(run)
+                gateToolCall(&run)
                 turn = run.turn
                 let currentAim = turn.request.aim.flatMap { $0.kind == .change ? $0 : nil }
                 guard aim == currentAim else { throw HarnessError.invalid("The aimed change moved. Try the proposal again.") }

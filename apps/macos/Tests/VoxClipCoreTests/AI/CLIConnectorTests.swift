@@ -114,12 +114,23 @@ struct CLIConnectorTests {
         #expect(turn.steps.map(\.tool) == calls.compactMap { $0[ai: "tool"].aiString })
         #expect(turn.steps.map(\.ok) == calls.compactMap { $0[ai: "ok"].aiBool })
         if let aim {
+            // r19 W1: a session gets its steers only at its start, so the steer accepted mid-session never moves it. Its
+            // tools are checked against the range it went out with, and the steer runs after it as its own request, which
+            // the steer's range bounds.
             let refusal = try #require(replay[ai: "refusal"].aiString)
-            let step = try #require(turn.steps.last)
-            let output = try JSONDecoder().decode(JSONValue.self, from: Data(step.digest.utf8))
-            #expect(turn.request.aim == aim)
-            #expect(output[ai: "refusal"].aiString == refusal)
-            #expect(turn.changes.isEmpty)
+            func refusalOf(_ turn: AgentTurn) throws -> String? {
+                try JSONDecoder().decode(JSONValue.self, from: Data(try #require(turn.steps.last).digest.utf8))[ai: "refusal"].aiString
+            }
+            let turns = session.project.agentThread?.turns ?? []
+            let followUp = try #require(turns.last)
+            #expect(turns.count == 2)
+            #expect(turn.request.aim == initialAim)
+            #expect(try refusalOf(turn)?.hasPrefix("Outside what the creator pointed at") == true)
+            #expect(try refusalOf(turn) != refusal)
+            #expect(followUp.request.aim == aim)
+            #expect(followUp.steps.map(\.ok) == calls.compactMap { $0[ai: "ok"].aiBool })
+            #expect(try refusalOf(followUp) == refusal)
+            #expect(turn.changes.isEmpty && followUp.changes.isEmpty)
             #expect(session.project.edits.clips.count == project.edits.clips.count)
             return
         }
@@ -186,6 +197,117 @@ struct CLIConnectorTests {
         #expect(session.lastRequestMetrics?.cacheWriteTokens == (id == .codex ? 0 : 13))
         #expect(session.lastRequestMetrics?.totalTokens == (id == .codex ? 278 : 362))
         #expect(step.lastRequestMetrics?.totalTokens == 1_900)
+    }
+
+    /// r19 W1 (AIM1, U1, Astra-W1): a steer accepted while a Claude Code session runs stays pending, since the session gets its
+    /// steers only at its start. Whether the session reads the clips and asks, or is stopped while it decodes a frame, the
+    /// steer is quoted, the session's row keeps the clip it went out with, and the other clip's open question stays
+    /// answerable.
+    @Test(.timeLimit(.minutes(1)), arguments: ["steered", "framed"])
+    @MainActor func aSteerPendingInASessionNeverMovesItsRow(scenario: String) async throws {
+        let catalog = try cliTestCatalog()
+        let replay = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-steer-pending.json"))
+        func request(_ value: JSONValue) throws -> AgentTurn.Request {
+            .init(text: try #require(value[ai: "message"].aiString ?? value[ai: "text"].aiString),
+                  aim: try JSONDecoder().decode(AgentAim.self, from: value[ai: "aim"].aiEncoded()))
+        }
+        let ask = try request(replay[ai: "ask"]), asking = try request(replay[ai: scenario]), steer = try request(replay[ai: "steer"])
+        final class Generations: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func next() -> Int { lock.withLock { count += 1; return count } }
+        }
+        let generations = Generations()
+        let (entered, ready) = AsyncStream<Void>.makeStream()
+        let (released, proceed) = AsyncStream<Void>.makeStream()
+        let process = try await harnessRunner(.claudeCode, catalog: catalog) {
+            // The asking session's own start: the steer is accepted after it has its request.
+            guard generations.next() == 2 else { return }
+            ready.yield(())
+            ready.finish()
+            for await _ in released {}
+        }
+        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        // A frame read reaches its decode only with the source video on disk.
+        let source = try SharedResources.locate().root.appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        project.media.source.absolutePath = source.path
+        project.media.source.sizeBytes = Int64(try #require(try source.resourceValues(forKeys: [.fileSizeKey]).fileSize))
+        project.media.source.contentKey = try JSONProjectStore.contentKey(for: source)
+        let (decoding, decodeStarted) = AsyncStream<Void>.makeStream()
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default",
+                                           decodeFrames: { _, _ in
+            decodeStarted.yield(())
+            try await Task.sleep(for: .seconds(30))
+            return []
+        })
+        await session.send(ask)
+        if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        let card = try #require(session.openQuestions.first)
+        #expect(card.scope == .clip(try #require(ask.aim?.clipId)))
+        let sending = Task { await session.send(asking) }
+        for await _ in entered { await session.steer(steer) }
+        proceed.finish()
+        if scenario == "framed" {
+            for await _ in decoding { break }
+            session.stop()
+        }
+        await sending.value
+        await session.waitUntilIdle()
+        #expect(session.takeRefusedRequests().map(\.request.text) == [steer.text])
+        let row = try #require(session.project.agentThread?.turns.first { $0.request.text == asking.text })
+        #expect(row.request.aim == asking.aim)
+        #expect(row.state == (scenario == "framed" ? .stopped : .kept))
+        #expect(session.openQuestions.contains { $0.turn == card.turn })
+        #expect(!session.hasRunningRequests(in: card.scope) && !session.hasWaitingRequests(in: card.scope))
+        if scenario == "steered" {
+            #expect(session.openQuestions.first { $0.turn != card.turn }?.scope == .clip(try #require(asking.aim?.clipId)))
+        }
+    }
+
+    /// r19 W1 (U3): a marked request whose frame is cut while its picture is taken goes out as its clip. When Claude Code then
+    /// can't reach VoxClip's tools, the failed row keeps the hand edit logged on it and says the clip it went out with, not
+    /// the mark its first checkpoint held.
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func aSessionThatCantReachItsToolsSavesTheClipItWentOutWith() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Mark: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let mark = try JSONDecoder().decode(Mark.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
+        let message = try #require(fixture[ai: "noConnection"][ai: "message"].aiString)
+        let error = try #require(fixture[ai: "noConnection"][ai: "error"].aiString)
+        let catalog = try cliTestCatalog()
+        let process = try await harnessRunner(.claudeCode, catalog: catalog)
+        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        }
+        let sending = Task {
+            await session.send(.init(text: message, aim: mark.request.aim))
+            if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        }
+        for await _ in framing { break }
+        // The marked word is cut while the picture is taken, and the edit is logged on the running row.
+        var edited = session.project
+        let clip = try #require(edited.edits.clips.firstIndex { $0.id == mark.cut.clipId })
+        edited.edits.clips[clip].startWordId = mark.cut.startWordId
+        let running = try #require(edited.agentThread?.turns.firstIndex { $0.state == .running })
+        edited.agentThread?.turns[running].events.append(.init(kind: .hand, undoName: "Cut word", target: "Clip 1", at: Date()))
+        session.updateProject(edited)
+        finishFrame.yield(())
+        await sending.value
+        await session.waitUntilIdle()
+        #expect(session.status == .failed(error))
+        let row = try #require(session.project.agentThread?.turns.first { $0.request.text == message })
+        #expect(row.state == .failed)
+        #expect(row.request.aim == .clip(mark.cut.clipId))
+        #expect(row.events.map(\.undoName) == ["Cut word"])
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [ConnectorID.claudeCode, .codex])

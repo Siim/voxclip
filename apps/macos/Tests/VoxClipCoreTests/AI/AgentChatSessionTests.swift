@@ -1516,29 +1516,50 @@ import VoxClipTestSupport
         #expect(session.project.edits.corrections["w3"] == nil)
     }
 
-    /// #114 I7: a steer accepted while the retarget is saved goes out in the same step, so the run takes its aim: the steer to
-    /// the range after the steer to the whole clip bounds that step's proposal, and a correction outside the range is refused.
-    @Test func aSteerAcceptedWhileTheRetargetIsSavedBoundsTheStep() async throws {
+    /// r19 W1, replacing #114 I7 (its step-start save is gone): a steer reaches the saved row only with the request that
+    /// carries it. Every save of the running row before that request goes out keeps the aim that went out, though the
+    /// pending steer's range already refuses the step loop's correction; the step that takes the steer moves the row, and
+    /// the finished row keeps it (the positive control).
+    @Test func aSteerReachesTheSavedRowOnlyWithTheRequestThatCarriesIt() async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
         let range = try JSONDecoder().decode(AgentTurn.Request.self, from: JSONEncoder().encode(fixture[ai: "request"]))
         let clipID = try #require(range.aim?.clipId)
-        let connector = ScriptedConnector(replies: [reply("Correcting.", done: false, calls: [fixture[ai: "outside"]]), reply("Done.")])
-        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
-        var steered = 0
-        session.onChange = {
-            guard let turn = session.project.agentThread?.turns.last, turn.state == .running else { return }
-            if steered == 0, turn.request.aim?.kind == .moment {
-                steered = 1
-                _ = Task.immediate { @MainActor in await session.steer(.init(text: "Edit the whole clip.", aim: .clip(clipID))) }
-            } else if steered == 1, turn.request.aim == .clip(clipID) {
-                steered = 2
-                session.onChange = nil
-                _ = Task.immediate { @MainActor in await session.steer(range) }
-            }
+        final class Carried: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+            func set() { lock.lock(); value = true; lock.unlock() }
         }
-        await session.send(.init(text: "Edit this moment.", aim: .moment(clipID, seconds: 10)))
-        #expect(steered == 2)
+        let carried = Carried()
+        let steerText = "Keep it inside this range."
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let correcting = reply("Correcting.", done: false, calls: [fixture[ai: "outside"]]), done = reply("Done.")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: correcting, model: model, stop: .complete)
+            },
+            { request, model in
+                if request.instruction.contains(steerText) { carried.set() }
+                return .init(object: done, model: model, stop: .complete)
+            }
+        ])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        var early: [AgentAim?] = []
+        session.onChange = {
+            guard let turn = session.project.agentThread?.turns.first, turn.state == .running else { return }
+            if turn.request.aim != .moment(clipID, seconds: 10), !carried.isSet { early.append(turn.request.aim) }
+        }
+        let sending = Task { await session.send(.init(text: "Edit this moment.", aim: .moment(clipID, seconds: 10))) }
+        for await _ in entered { break }
+        await session.steer(.init(text: steerText, aim: range.aim))
+        release.yield(())
+        await sending.value
+        #expect(early.isEmpty, "Saved before it went out: \(early)")
+        #expect(carried.isSet)
         let turn = try #require(session.project.agentThread?.turns.first)
         #expect(turn.steps.map(\.ok) == [false])
         #expect(turn.request.aim == range.aim)

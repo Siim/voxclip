@@ -1,0 +1,80 @@
+{
+  "description": "#112 r19 W1 (AIM1, U1): a Claude Code or Codex session gets its steers only at its start. A steer accepted while it runs stays pending: it never moves the session's saved row or gates its tools, so a question the session asks stays on the asking clip, a Stop during a tool keeps that clip, the steer is quoted, and another clip's open question stays answerable.",
+  "ask": {
+    "message": "What tone should the ending have?",
+    "aim": {
+      "kind": "clip",
+      "clipId": "clip-9a0b"
+    },
+    "calls": [],
+    "result": {
+      "say": "Before I start:",
+      "done": false,
+      "question": {
+        "text": "Which tone for the ending?",
+        "answers": [
+          "Calm",
+          "Bright"
+        ]
+      },
+      "next": []
+    }
+  },
+  "steered": {
+    "message": "Read the clips, then ask me which tone to use for this clip.",
+    "aim": {
+      "kind": "clip",
+      "clipId": "clip-2f1c"
+    },
+    "calls": [
+      {
+        "tool": "read_clips",
+        "args": {},
+        "ok": true
+      }
+    ],
+    "result": {
+      "say": "I read the clips.",
+      "done": false,
+      "question": {
+        "text": "Which tone for this clip?",
+        "answers": [
+          "Calm",
+          "Bright"
+        ]
+      },
+      "next": []
+    }
+  },
+  "framed": {
+    "message": "Look closely at a frame of this clip.",
+    "aim": {
+      "kind": "clip",
+      "clipId": "clip-2f1c"
+    },
+    "calls": [
+      {
+        "tool": "read_frames",
+        "args": {
+          "times": [
+            1.0
+          ]
+        },
+        "ok": true
+      }
+    ],
+    "result": {
+      "say": "I looked at the frame.",
+      "done": true,
+      "question": null,
+      "next": []
+    }
+  },
+  "steer": {
+    "text": "Also trim the ending.",
+    "aim": {
+      "kind": "clip",
+      "clipId": "clip-9a0b"
+    }
+  }
+}

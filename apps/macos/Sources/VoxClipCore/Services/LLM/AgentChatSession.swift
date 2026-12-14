@@ -450,6 +450,12 @@ public enum BillingRecency {
     /// removed at the gate. Whatever their state (running, checking, stopped, failed before the connector), their text never
     /// went out, so no other request's history carries it.
     private(set) var unsentTurnIDs: Set<String> = []
+    /// The aim each running row is saved with (r19 W1). It has exactly two writers: admission writes the request's own aim
+    /// (a resume, the aim its row already has), and the connector gate writes the aim of what went out. Every save of the
+    /// row reads it through `savedAim(of:)`, so a step-start, tool-call, question, Stop or error save never writes the
+    /// run's working aim. A run's entry goes when the run does.
+    private var savedAims: [String: SavedAim] = [:]
+    private struct SavedAim { var aim: AgentAim? }
     private var entryWaiters: [EntryWaiter] = []
 
     struct CheckInput: Equatable {
@@ -531,15 +537,10 @@ public enum BillingRecency {
         /// The saved queued row the request was admitted from, if any (#112): its refusal names it, so a reload that brings
         /// that row back replaces the quoted copy.
         var unsentSourceTurnID: String?
-        /// The aim the run's last request carried when it went out, with its range and revised row (r18 V2, V6): taken at the
-        /// gate, after its steers' retargets, mark checks and rebuilds. The run's saved turn ends with it, so a steer or a
-        /// check that never reached the connector never moves the row. Until a request goes out it's the admitted aim.
-        var delivered: (aim: AgentAim?, range: AgentAimBounds.Range?, change: AgentChange?)
 
         init(run: Run, startedAt: Date) {
             self.run = run
             self.startedAt = startedAt
-            delivered = (run.turn.request.aim, run.range, run.aimedChange)
         }
     }
 
@@ -1558,6 +1559,7 @@ public enum BillingRecency {
             }
             resuming.stopping = false
             resuming.run.turn = saved
+            savedAims[saved.id] = SavedAim(aim: saved.request.aim)
             live = resuming
         } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
             let turnID = pending.turnID ?? allocateTurnID()
@@ -1572,8 +1574,11 @@ public enum BillingRecency {
             let question = pending.answers.flatMap { asked in
                 openQuestions(ignoring: turnID).contains { $0.turn == asked.turn } ? asked.question.text : nil
             }
-            // The running row is recorded without notifying; the chat hears of it once the run is its owner (#112).
+            // The running row is recorded without notifying; the chat hears of it once the run is its owner (#112). Admission
+            // is the first of the row aim's two writers: the request's own aim (r19 W1).
+            savedAims[turn.id] = SavedAim(aim: turn.request.aim)
             if !admit(turn) {
+                savedAims[turn.id] = nil
                 // The chat can't save the running row: refuse the request into the quote before anything is sent, even
                 // with a free slot. A saved queued row goes with it, so nothing on disk waits for an entry the scheduler no
                 // longer has, and no request is both quoted and saved.
@@ -1657,6 +1662,7 @@ public enum BillingRecency {
                                        inputIncludesCache: connector.id == .codex)
 
             activeRuns.removeValue(forKey: live.run.requestID)
+            savedAims[live.run.turn.id] = nil
             live.endedAt = now()
             live.activeStep = nil
             live.thoughtSummary = ""
@@ -1788,22 +1794,13 @@ public enum BillingRecency {
                     try finish(live, status: blocker)
                     return
                 }
-                do {
-                    var runCopy = live.run
-                    defer { live.run = runCopy }
-                    try retarget(&runCopy)
-                }
                 // The steers are taken before any of them is said to have lost its mark, so one accepted meanwhile waits for
-                // the next request (#114 H4). One accepted while the retarget was saved is in this batch, so the run takes
-                // its aim too, without saving again (#114 I7).
+                // the next request (#114 H4). Only the steers taken here move the run: they aim the request being built, and
+                // reach the saved row only when it crosses the connector gate (r19 W1). A pending steer changes nothing.
                 let taken = live.pendingSteering
                 live.pendingSteering.removeAll()
                 live.undispatched += taken
-                do {
-                    var runCopy = live.run
-                    defer { live.run = runCopy }
-                    try retarget(&runCopy, from: taken, publish: false)
-                }
+                retarget(&live.run, from: taken)
                 let steers = taken.map { outgoing($0.request) }
                 live.run.steering += steers.map(\.request)
                 live.run.outgoingMarks += steers.compactMap(\.request.aim).filter { $0.kind == .mark }
@@ -2096,7 +2093,9 @@ public enum BillingRecency {
         // stop, whatever was awaited while the request was built (#112).
         // The gate's third point (#112).
         guard passesGate(live.epoch, live: live), !Task.isCancelled else { throw LLMError.cancelled }
-        live.delivered = (live.run.turn.request.aim, live.run.range, live.run.aimedChange)
+        // The second of the row aim's two writers: the aim of what goes out, after rechecks, rebuilds and taken steers
+        // (r19 W1). The row's next save writes it.
+        savedAims[live.run.turn.id] = SavedAim(aim: live.run.turn.request.aim)
         // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
         live.undispatched.removeAll()
         live.unsentRequest = nil
@@ -2172,16 +2171,19 @@ public enum BillingRecency {
     /// tools. The row falls back to its last saved checkpoint with a terminal state, or goes when it is an empty
     /// reservation, so no saved row is left running without a live run. Its paid events and changes stay.
     private func settleUnsaved(_ live: LiveRun, stopped: Bool) {
-        guard let next = try? AgentTurns.settleUnsaved(project, turnId: live.run.turn.id, stopped: stopped, at: now(), pinned: pinnedTurnIDs),
-              next != project else { return }
+        guard var next = try? AgentTurns.settleUnsaved(project, turnId: live.run.turn.id, stopped: stopped, at: now(), pinned: pinnedTurnIDs)
+        else { return }
+        // A row that stays keeps its events and says the aim its request went out with, not its old checkpoint's (r19 W1, U3).
+        if let index = next.agentThread?.turns.firstIndex(where: { $0.id == live.run.turn.id }) {
+            next.agentThread?.turns[index].request.aim = savedAim(of: live.run.turn)
+        }
+        guard next != project else { return }
         project = next
         projectRevision &+= 1
         onChange?()
     }
 
     private func finish(_ live: LiveRun, status outcome: Status) throws {
-        // The row keeps the aim its last request carried, whatever was retargeted or checked after that (r18 V2, V6).
-        (live.run.turn.request.aim, live.run.range, live.run.aimedChange) = live.delivered
         switch outcome {
         case .finished:
             live.run.turn.completedAt = now()
@@ -2200,12 +2202,20 @@ public enum BillingRecency {
         try save(live.run.turn)
     }
 
+    /// The aim a save of `turn`'s row writes (r19 W1): for a running row, what admission or the connector gate wrote last;
+    /// any other row keeps its own.
+    func savedAim(of turn: AgentTurn) -> AgentAim? {
+        guard let saved = savedAims[turn.id] else { return turn.request.aim }
+        return saved.aim
+    }
+
     @discardableResult
     func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false,
               queuedBefore: String? = nil, notify: Bool = true) throws -> Project? {
         var basis = candidate ?? project
         let thread = basis.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
         var checkpoint = turn
+        checkpoint.request.aim = savedAim(of: turn)
         if let current = thread.turns.first(where: { $0.id == turn.id }) {
             checkpoint.events = current.events
             let currentOffers = Dictionary(uniqueKeysWithValues: current.offers.map { ($0.id, $0) })
@@ -2305,20 +2315,17 @@ public enum BillingRecency {
         return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
     }
 
-    /// A harness session gets each tool result as soon as the call ends, so the aim that gated a tool call goes out with its
-    /// result and becomes the run's delivered aim (r18 V6). A step request's tool results go out with the next request, past
-    /// its gate, which records the aim then.
-    func noteToolAim(_ run: Run) {
-        guard let live = activeRuns[run.requestID], live.activeHarness != nil else { return }
-        live.delivered = (run.turn.request.aim, run.range, run.aimedChange)
+    /// On the step loop, a tool call is checked against the steers accepted while its reply was on its way as well (#114 I7,
+    /// V3): they move the working run only, and reach the saved row when the next step's request crosses the gate (r19 W1).
+    /// A Claude Code or Codex session gets its steers only at its start, so a steer pending there never gates its tools.
+    func gateToolCall(_ run: inout Run) {
+        guard let live = activeRuns[run.requestID], live.activeHarness == nil else { return }
+        retarget(&run, from: live.pendingSteering)
     }
 
-    func retarget(_ run: inout Run, publish: Bool = true) throws {
-        try retarget(&run, from: activeRuns[run.requestID]?.pendingSteering ?? [], publish: publish)
-    }
-
-    /// Points the run at the newest aim among `steers`, and saves it when `publish` is set.
-    private func retarget(_ run: inout Run, from steers: [Steer], publish: Bool) throws {
+    /// Points the working run at the newest aim among `steers` (r19 W1). It never saves: the saved row gets that aim only when
+    /// a request carrying it crosses the connector gate.
+    private func retarget(_ run: inout Run, from steers: [Steer]) {
         guard let steered = steers.last(where: { $0.request.aim != nil }), let requested = steered.request.aim else { return }
         let aim = sendable(requested)
         guard aim != run.turn.request.aim else { return }
@@ -2326,7 +2333,6 @@ public enum BillingRecency {
         run.range = AgentAimBounds.resolveRange(aim, project: project)
         // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
         run.aimedChange = steered.row
-        if publish { try save(run.turn) }
     }
 
     /// A mark goes out at its source frame's place on the clip clock; a mark whose frame was cut goes out as the clip aim,

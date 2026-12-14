@@ -345,8 +345,7 @@ public sealed partial class AgentChatSession
     private async Task<ClipProject?> PerformAsync(AgentChatReply.Call call, Run run, ClipProject expectedProposalInputs,
         CancellationToken ct, bool advanceOnRead = false)
     {
-        Retarget(run, publish: false);
-        NoteToolAim(run);
+        GateToolCall(run);
         var stopwatch = Stopwatch.StartNew();
         var snapshot = Project;
         var candidate = snapshot;
@@ -439,8 +438,7 @@ public sealed partial class AgentChatSession
             if (IsStopped(run) || ct.IsCancellationRequested) return null;
             if (tool == HarnessTool.ProposeTimeline)
             {
-                Retarget(run, publish: false);
-                NoteToolAim(run);
+                GateToolCall(run);
                 turn = run.Turn;
             }
             lock (commitGate)
@@ -530,7 +528,7 @@ public sealed partial class AgentChatSession
                             turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
                         }
                         previous = project;
-                        committed = AgentTurns.Record(turn, candidate with { AgentThread = thread }, thread.Id, PinnedTurnIdsLocked);
+                        committed = RecordRowLocked(turn, candidate with { AgentThread = thread }, thread.Id);
                         if (SaveProposal is null)
                         {
                             project = committed;

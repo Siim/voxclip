@@ -593,6 +593,25 @@ write(replays / "harness-range-aim.json", dict(
     initialAim=dict(range_request["aim"], start=1.0, end=2.0), calls=[live_harness["calls"][0], outside],
     refusal="Outside what the creator pointed at (0:00–0:00). Change only inside it, or ask.",
     result=dict(say="No changes to review.", done=True, question=None, next=[])))
+# A session gets its steers only at its start (#112 r19 W1, AIM1, U1): a steer accepted while it runs stays pending, never
+# moves its saved row or gates its tools, and another clip's open question stays answerable.
+asking_clip, other_clip = (clip["id"] for clip in long_take["edits"]["clips"][:2])
+write(replays / "harness-steer-pending.json", dict(
+    description=("#112 r19 W1 (AIM1, U1): a Claude Code or Codex session gets its steers only at its start. A steer accepted "
+                 "while it runs stays pending: it never moves the session's saved row or gates its tools, so a question the "
+                 "session asks stays on the asking clip, a Stop during a tool keeps that clip, the steer is quoted, and another "
+                 "clip's open question stays answerable."),
+    ask=dict(message="What tone should the ending have?", aim=dict(kind="clip", clipId=other_clip), calls=[],
+             result=dict(say="Before I start:", done=False, question=dict(text="Which tone for the ending?", answers=["Calm", "Bright"]),
+                         next=[])),
+    steered=dict(message="Read the clips, then ask me which tone to use for this clip.", aim=dict(kind="clip", clipId=asking_clip),
+                 calls=[dict(call("read_clips"), ok=True)],
+                 result=dict(say="I read the clips.", done=False, question=dict(text="Which tone for this clip?", answers=["Calm", "Bright"]),
+                             next=[])),
+    framed=dict(message="Look closely at a frame of this clip.", aim=dict(kind="clip", clipId=asking_clip),
+                calls=[dict(call("read_frames", times=[1.0]), ok=True)],
+                result=dict(say="I looked at the frame.", done=True, question=None, next=[])),
+    steer=dict(text="Also trim the ending.", aim=dict(kind="clip", clipId=other_clip))))
 
 words_request = next(request for request in aim_requests if request["aim"]["kind"] == "words")
 write(replays / "harness-aim-review.json", dict(

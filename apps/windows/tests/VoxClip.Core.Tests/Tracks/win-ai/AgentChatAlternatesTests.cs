@@ -792,6 +792,64 @@ public sealed class AgentChatAlternatesTests
         Assert.DoesNotContain(connector.Requests, sent => sent.Instruction.Contains(steer, StringComparison.Ordinal));
     }
 
+    /// <summary>r19 W1 (AIM2, Astra-W2): a steer aimed at another clip whose question is open stays pending while the step's
+    /// read is saved and the next check waits; it never reaches the running row. Mid-turn that clip's card stays answerable,
+    /// and an answer typed on it then carries its question. The check fails: the steer is quoted and the row keeps its
+    /// clip.</summary>
+    [Fact]
+    public async Task APendingSteerNeverClosesAnotherClipsQuestionMidTurn()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var reading = JsonNode.Parse("""{"say":"Reading the clips.","calls":[{"tool":"read_clips","args":{}}],"done":false}""")!;
+        var gated = Gated(new[] { asking, reading, Done("Made it crisp.") }, 1);
+        var armed = 0;
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(gated.Script)
+        {
+            // Every check passes at once except the one between the running request's steps, which waits and then fails.
+            StatusProbe = async (_, token) =>
+            {
+                if (Interlocked.Exchange(ref armed, 0) == 0) return new ConnectorStatus.Ready();
+                checking.TrySetResult();
+                await released.Task.WaitAsync(token);
+                return new ConnectorStatus.Unavailable("The connector is offline.");
+            },
+        };
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new QuotedRequests(session, joined: false);
+        await session.SendAsync(new AgentRequest("Polish the other clip.", [], AgentAim.Clip("clip-other")), cancellation);
+        var card = Assert.Single(session.OpenQuestions);
+        var request = section["initialRequest"]!.GetValue<string>();
+        var steer = section["steerRequest"]!.GetValue<string>();
+        var running = session.SendAsync(new AgentRequest(request, [], AgentAim.Clip("clip-main")), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new AgentRequest(steer, [], AgentAim.Clip("clip-other")), cancellation);
+            Interlocked.Exchange(ref armed, 1);
+        }
+        finally { gated.Release.TrySetResult(); }
+        try
+        {
+            await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            var row = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.Request.Text == request);
+            Assert.Equal(["read_clips"], row.Steps.Select(step => step.Tool));
+            Assert.Equal(AgentAim.Clip("clip-main"), row.Request.Aim);
+            Assert.Equal([card.Turn], session.OpenQuestions.Select(open => open.Turn));
+            await session.SendAsync(new AgentRequest("Crisp", [], AgentAim.Clip("clip-other")), cancellation, answering: card.Turn);
+        }
+        finally { released.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal([steer], notices);
+        Assert.Equal(AgentAim.Clip("clip-main"), Assert.Single(session.Project.AgentThread!.Turns, turn => turn.Request.Text == request).Request.Aim);
+        Assert.Contains(connector.Requests, sent => sent.Instruction.Contains("You asked: \u201CPick a tone\u201D My answer: Crisp", StringComparison.Ordinal));
+        Assert.DoesNotContain(connector.Requests, sent => sent.Instruction.Contains(steer, StringComparison.Ordinal));
+    }
+
     /// <summary>#114 I8: Stop wins over the between-step check. Stopped while that check waits, with the sign-in switched to
     /// a key meanwhile, the turn ends stopped: no key approval shows, nothing is left to continue, and no further request
     /// goes out.</summary>

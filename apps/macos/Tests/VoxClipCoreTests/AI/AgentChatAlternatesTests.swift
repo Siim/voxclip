@@ -722,6 +722,74 @@ import VoxClipTestSupport
         #expect(requests.contains { $0.instruction.contains(steer) } == false)
     }
 
+    /// r19 W1 (AIM2, Astra-W2): a steer aimed at another clip whose question is open stays pending while the step's read is
+    /// saved and the next check waits; it never reaches the running row. Mid-turn that clip's card stays answerable, and an
+    /// answer typed on it then carries its question. The check fails: the steer is quoted and the row keeps its clip.
+    @Test(.timeLimit(.minutes(1))) func aPendingSteerNeverClosesAnotherClipsQuestionMidTurn() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.steerNotSent
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let reading: JSONValue = .object([
+            "say": .string("Reading the clips."), "done": .bool(false),
+            "calls": .array([.object(["tool": .string("read_clips"), "args": .object([:])])]),
+        ])
+        let gated = gatedScript([asking, reading, done("Made it crisp.")], gate: 1)
+        final class HeldCheck: @unchecked Sendable {
+            private let lock = NSLock()
+            private var armed = false
+            let entered: AsyncStream<Void>
+            private let enter: AsyncStream<Void>.Continuation
+            private let released: AsyncStream<Void>
+            let release: AsyncStream<Void>.Continuation
+            init() {
+                (entered, enter) = AsyncStream<Void>.makeStream()
+                (released, release) = AsyncStream<Void>.makeStream()
+            }
+            func arm() { lock.withLock { armed = true } }
+            func status() async -> ConnectorStatus {
+                let holds = lock.withLock {
+                    defer { armed = false }
+                    return armed
+                }
+                guard holds else { return .ready }
+                enter.yield(())
+                for await _ in released { break }
+                return .unavailable(reason: "The connector is offline.")
+            }
+        }
+        let check = HeldCheck()
+        // Every check passes at once except the one between the running request's steps, which waits and then fails.
+        let connector = ScriptedConnector(script: gated.script, availability: { await check.status() })
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: "Polish the other clip.", aim: .clip("clip-other")))
+        let card = try #require(session.openQuestions.first)
+        let request = try #require(section[ai: "initialRequest"].aiString)
+        let steer = try #require(section[ai: "steerRequest"].aiString)
+        let running = Task { await session.send(.init(text: request, aim: .clip("clip-main"))) }
+        for await _ in gated.entered { break }
+        await session.steer(.init(text: steer, aim: .clip("clip-other")))
+        check.arm()
+        gated.release.yield(())
+        for await _ in check.entered { break }
+        let row = try #require(session.project.agentThread?.turns.first { $0.request.text == request })
+        #expect(row.steps.map(\.tool) == ["read_clips"])
+        #expect(row.request.aim == .clip("clip-main"))
+        #expect(session.openQuestions.map(\.turn) == [card.turn])
+        await session.send(.init(text: "Crisp", aim: .clip("clip-other")), answering: card.turn)
+        check.release.yield(())
+        await running.value
+        await session.waitUntilIdle()
+        #expect(session.takeRefusedRequests().map(\.request.text) == [steer])
+        #expect(session.project.agentThread?.turns.first { $0.request.text == request }?.request.aim == .clip("clip-main"))
+        let requests = await connector.requests
+        #expect(requests.contains { $0.instruction.contains("You asked: “Pick a tone” My answer: Crisp") })
+        #expect(requests.contains { $0.instruction.contains(steer) } == false)
+    }
+
     /// #114 I8: Stop wins over the between-step check. Stopped while that check waits, with the sign-in switched to a key
     /// meanwhile, the turn ends stopped: no key approval shows, nothing is left to continue, and no further request goes out.
     @Test func aStopDuringTheBetweenStepCheckWinsOverAKeyApproval() async throws {

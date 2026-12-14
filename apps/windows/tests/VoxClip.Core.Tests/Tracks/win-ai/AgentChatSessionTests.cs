@@ -1880,40 +1880,52 @@ public sealed class AgentChatSessionTests
         Assert.False(session.Project.Edits.Corrections.ContainsKey("w3"));
     }
 
-    /// <summary>#114 I7: a steer accepted while the retarget is saved goes out in the same step, so the run takes its aim: the
-    /// steer to the range after the steer to the whole clip bounds that step's proposal, and a correction outside the range
-    /// is refused.</summary>
+    /// <summary>r19 W1, replacing #114 I7 (its step-start save is gone): a steer reaches the saved row only with the request
+    /// that carries it. Every save of the running row before that request goes out keeps the aim that went out, though the
+    /// pending steer's range already refuses the step loop's correction; the step that takes the steer moves the row, and the
+    /// finished row keeps it (the positive control).</summary>
     [Fact]
-    public async Task ASteerAcceptedWhileTheRetargetIsSavedBoundsTheStep()
+    public async Task ASteerReachesTheSavedRowOnlyWithTheRequestThatCarriesIt()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
         var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
         var range = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
         var clipId = range.Aim!.ClipId!;
+        const string steerText = "Keep it inside this range.";
+        var carried = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
         {
-            (_, model, _) => Task.FromResult(Completion(Reply("Correcting.", false, fixture["outside"]!.DeepClone()), model)),
-            (_, model, _) => Task.FromResult(Completion(Reply("Done."), model)),
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(Reply("Correcting.", false, fixture["outside"]!.DeepClone()), model);
+            },
+            (request, model, _) =>
+            {
+                if (request.Instruction.Contains(steerText, StringComparison.Ordinal)) Interlocked.Exchange(ref carried, 1);
+                return Task.FromResult(Completion(Reply("Done."), model));
+            },
         });
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
-        var steered = 0;
+        var early = new List<AgentAim?>();
         session.OnChange = () =>
         {
-            if (session.Project.AgentThread?.Turns.LastOrDefault() is not { State: AgentTurnState.Running } turn) return;
-            if (steered == 0 && turn.Request.Aim?.Kind == AgentAimKind.Moment)
-            {
-                steered = 1;
-                _ = session.SteerAsync(new("Edit the whole clip.", [], AgentAim.Clip(clipId)), Cancellation);
-            }
-            else if (steered == 1 && turn.Request.Aim == AgentAim.Clip(clipId))
-            {
-                steered = 2;
-                session.OnChange = null;
-                _ = session.SteerAsync(range, Cancellation);
-            }
+            if (session.Project.AgentThread?.Turns.FirstOrDefault() is not { State: AgentTurnState.Running } turn) return;
+            if (turn.Request.Aim != AgentAim.Moment(clipId, 10) && Volatile.Read(ref carried) == 0) lock (early) early.Add(turn.Request.Aim);
         };
-        await session.SendAsync(new("Edit this moment.", [], AgentAim.Moment(clipId, 10)), Cancellation);
-        Assert.Equal(2, steered);
+        var sending = session.SendAsync(new("Edit this moment.", [], AgentAim.Moment(clipId, 10)), Cancellation);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            await session.SteerAsync(new(steerText, [], range.Aim), Cancellation);
+        }
+        finally { release.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        lock (early) Assert.Empty(early);
+        Assert.Equal(1, Volatile.Read(ref carried));
         var turn = Assert.Single(session.Project.AgentThread!.Turns);
         Assert.Equal([false], turn.Steps.Select(step => step.Ok));
         Assert.Equal(range.Aim, turn.Request.Aim);
