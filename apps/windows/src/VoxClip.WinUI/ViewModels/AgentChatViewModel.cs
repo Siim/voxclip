@@ -276,19 +276,28 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// stays closed and names where that answer works, even after a steer moved it to another clip (r21 A3).</summary>
     internal string? QuestionReason(AgentChatSession.TurnKey turn)
     {
+        // While the card's own answer runs, the card names where it works, even once that answer's row closed the question
+        // (r22 B5); when the answer ends, the closed reason takes over.
+        if (session?.AnsweringScope(turn) is { } answering && CardScope(turn) is { } cardScope) return WorkingReason(answering, cardScope);
         if (OpenQuestions.FirstOrDefault(card => card.Turn == turn) is not { } open) return "A later request came after this question.";
         if (SendReason is { } reason) return reason;
         if (session is { } waiting && waiting.IsAnswerWaiting(turn) && waiting.NeedsResume) return AnswerHeldReason;
         if (session?.AnswerAwaitsTryAgain(turn) == true) return AnswerAwaitsTryAgainReason;
-        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5), or where
-        // the card's own answer works now (r21 A3).
-        if ((session?.RunningScope(open.Scope) ?? session?.AnsweringScope(turn)) is { } running)
-            return running is not AgentChatScope.Clip ? "Claude is working on the full take."
-                : running == open.Scope ? "Claude is working on this clip." : $"Claude is working on {ScopeLabel(running)}.";
+        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5).
+        if (session?.RunningScope(open.Scope) is { } running) return WorkingReason(running, open.Scope);
         if (session?.HasWaitingRequests(open.Scope) == true)
             return open.Scope is AgentChatScope.Clip ? "A message for this clip is waiting to go out." : "A message is waiting to go out.";
         return null;
     }
+
+    /// <summary>The scope of the card under <paramref name="turn"/>, open or closed: the scope its question was asked on.</summary>
+    private AgentChatScope? CardScope(AgentChatSession.TurnKey turn) =>
+        session is { } active && active.Project.AgentThread?.Turns.FirstOrDefault(row => AgentChatSession.TurnKey.Of(row) == turn) is { } asked
+            ? active.AskedCard(asked)?.Scope : null;
+
+    private string WorkingReason(AgentChatScope running, AgentChatScope card) =>
+        running is not AgentChatScope.Clip ? "Claude is working on the full take."
+            : running == card ? "Claude is working on this clip." : $"Claude is working on {ScopeLabel(running)}.";
 
     /// <summary>The card under a turn that ended with a question in this chat, with why it can't answer now; disabled once a
     /// later turn on its scope came after it (#114 W5). The reason is part of the card, so its row renders again when the

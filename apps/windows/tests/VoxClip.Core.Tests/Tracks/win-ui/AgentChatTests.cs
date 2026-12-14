@@ -6217,10 +6217,13 @@ public sealed class AgentChatTests
             release.TrySetResult();
             await enteredSecond.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
             chat.UpdateProject();
+            // r22 B5 (DD4): the card names where its own answer works, before and after Undo.
+            var workingOn = $"Claude is working on {chat.ScopeLabel(new AgentChatScope.Clip("fq-clip-2"))}.";
+            Assert.Equal(workingOn, chat.QuestionReason(card.Turn));
             editor.Undo();
             chat.UpdateProject();
             Assert.Equal(cuts, editor.Project.Edits.CutWordIds);
-            Assert.NotNull(chat.QuestionReason(card.Turn));
+            Assert.Equal(workingOn, chat.QuestionReason(card.Turn));
             Assert.Empty(chat.AnswerableQuestions);
             await chat.AnswerQuestionAsync(card.Turn, "Warm", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             chat.SetAim(AgentAim.Clip("fq-clip-1"));
@@ -6233,6 +6236,8 @@ public sealed class AgentChatTests
         for (var tries = 0; tries < 500 && connector.Requests.Count < 4; tries++) await Task.Delay(10, ct);
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Equal(4, connector.Requests.Count);
+        chat.UpdateProject();
+        Assert.Equal("A later request came after this question.", chat.QuestionReason(card.Turn));
         Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("My answer: Warm", StringComparison.Ordinal));
         Assert.Contains("Make it warmer.", connector.Requests[^1].Instruction, StringComparison.Ordinal);
         Assert.DoesNotContain("You asked:", connector.Requests[^1].Instruction, StringComparison.Ordinal);
@@ -6579,7 +6584,8 @@ public sealed class AgentChatTests
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-            Assert.Equal("A later request came after this question.", chat.QuestionReason(key));
+            // While its own answer is out, the card says where that answer works (r22 B5); after it, the closed reason.
+            Assert.Equal("Claude is working on this clip.", chat.QuestionReason(key));
             Assert.Null(chat.Question);
         }
         finally { release.TrySetResult(); }
