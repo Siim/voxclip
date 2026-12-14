@@ -5756,6 +5756,44 @@ public sealed class AgentChatTests
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
     }
 
+    /// <summary>r18 (T4): a chat-decision Undo restores the snapshot's own rows: a stale Running row no run owns and two
+    /// Queued rows, beside live ones. The running row ends Stopped, and of the queued rows only the one still waiting comes
+    /// back, which is all that serializes.</summary>
+    [Fact]
+    public void AChatDecisionUndoStopsAStaleRunningRowAndKeepsOnlyTheWaitingQueuedRow()
+    {
+        static AgentTurn Row(string id, string text, string clip, AgentTurnState state) => new(id, AgentTurnKind.Agent,
+            DateTimeOffset.FromUnixTimeSeconds(1_795_790_000), new(text, [], AgentAim.Clip(clip)), "claude-code", "fixture", "", [],
+            state, [], [], []);
+        var turns = new[]
+        {
+            Row("p", "Polish the opening.", "fq-clip-1", AgentTurnState.Pending),
+            Row("r", "Tighten the ending.", "fq-clip-1", AgentTurnState.Running),
+            Row("q1", "Make it shorter.", "fq-clip-1", AgentTurnState.Queued),
+            Row("q2", "Add captions.", "fq-clip-2", AgentTurnState.Queued),
+        };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(Completion(model)));
+        var editor = new EditorViewModel(FiveQuestions() with { AgentThread = new("snapshot", AgentMode.Propose, turns) });
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Chat = chat;
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        Assert.Equal(["Make it shorter.", "Add captions."], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        chat.Keep("p");
+        Assert.Equal(AgentTurnState.Running, editor.Project.AgentThread!.Turns.Single(turn => turn.Id == "r").State);
+        Assert.True(chat.RemoveQueued(chat.QueuedBubbles.Single(bubble => bubble.Text == "Add captions.").Id));
+        editor.Undo();
+        var thread = editor.Project.AgentThread!;
+        Assert.True(thread.Turns.Single(turn => turn.Id == "p").IsPending);
+        Assert.Equal(AgentTurnState.Stopped, thread.Turns.Single(turn => turn.Id == "r").State);
+        Assert.Equal(["q1"], thread.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Id));
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project)).AgentThread!;
+        Assert.Equal(["q1"], saved.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Id));
+        Assert.DoesNotContain(saved.Turns, turn => turn.State == AgentTurnState.Running);
+        Assert.Equal(["Make it shorter."], chat.QueuedBubbles.Select(bubble => bubble.Text));
+    }
+
     /// <summary>r17 (R3, Q1): Ctrl-Z while a queued request is in its check keeps that request's saved row. Stop then holds it
     /// behind Run on with its row in the project, so after a reopen it is there once and Run on sends it once.</summary>
     [Fact]
