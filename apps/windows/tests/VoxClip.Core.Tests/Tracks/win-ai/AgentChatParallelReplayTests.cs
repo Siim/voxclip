@@ -1639,6 +1639,10 @@ public sealed class AgentChatParallelReplayTests
         Assert.Equal(-1, AnswerIndex(rig));
 
         await FinishFullSlotsAsync(rig, Cancellation);
+        // The idle wait can return while the promoted answer is between its check and its admission (Windows only; see
+        // out/112.md), so wait for the answer itself, then for its run.
+        await WaitUntilAsync(() => AnswerIndex(rig) >= 0, Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         var answered = AnswerIndex(rig);
         Assert.NotEqual(-1, answered);
         lock (rig.Instructions)
