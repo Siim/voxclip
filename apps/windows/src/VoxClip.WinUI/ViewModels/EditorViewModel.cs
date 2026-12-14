@@ -924,6 +924,9 @@ public sealed partial class EditorViewModel : ObservableObject
     public void Undo() => MoveHistory(undo, redo);
     internal bool CanUndoTo(Project previous) => undo.TryPeek(out var entry) && ReferenceEquals(entry.Project.Edits, previous.Edits);
     public void Redo() => MoveHistory(redo, undo);
+    /// <summary>Why Undo or Redo changed nothing (r17 R4): the chat's history from then, with its queue, can't fit.</summary>
+    internal const string RestoreRoomNotice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
+
     private void MoveHistory(Stack<History> from, Stack<History> to)
     {
         if (isLeaving || from.Count == 0 || IsReadOnly && (!ReferenceEquals(from.Peek().State, state) ||
@@ -933,7 +936,7 @@ public sealed partial class EditorViewModel : ObservableObject
         try { thread = RestoreReview(next, project.AgentThread, AgentChatPinnedTurns); }
         catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
         {
-            Notice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
+            Notice = RestoreRoomNotice;
             return;
         }
         // A restored snapshot never brings back a live turn: one it holds running is stopped unless a run owns it now (a turn
@@ -950,6 +953,18 @@ public sealed partial class EditorViewModel : ObservableObject
                 var rows = queued.Select(id => current.FirstOrDefault(turn => turn.Id == id)).OfType<AgentTurn>().ToArray();
                 if (!thread.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Id).SequenceEqual(rows.Select(row => row.Id)))
                     thread = AgentTurns.ReplacingQueuedRows(project with { AgentThread = thread }, rows, project.AgentThread).AgentThread;
+            }
+        }
+        // The snapshot's rows with the chat's queued rows can pass 200 turns or 2 MiB, so they go through the save's retention
+        // pass. One that can't fit isn't restored: the chat, its queue and the edits stay as they are, and the line says why,
+        // so the document always saves (r17 R4).
+        if (thread is not null && !ReferenceEquals(thread, project.AgentThread))
+        {
+            try { thread = AgentTurns.RetainCheckpoints(thread, AgentChatPinnedTurns); }
+            catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
+            {
+                Notice = RestoreRoomNotice;
+                return;
             }
         }
         CaptionDrag.Cancel();

@@ -5493,6 +5493,61 @@ public sealed class AgentChatTests
         Assert.Empty(fresh.Requests);
     }
 
+    /// <summary>r17 (R4, P5 twin): Ctrl-Z at the turn limit while the chat holds a queued row restores a thread that still
+    /// fits: the queued row stays once and the document serializes for a save. A Windows hand-edit Undo keeps the live
+    /// thread; the restore's retention pass backs that up.</summary>
+    [Fact]
+    public async Task UndoAtTheTurnLimitKeepsTheQueuedRowAndTheDocumentSaves()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(done, model);
+            },
+            (_, model, _) => Task.FromResult(Completion(done, model)),
+        });
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var seed = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        AgentTurn History(int index) => Turn() with
+        {
+            Id = $"h{index}", CreatedAt = DateTimeOffset.UnixEpoch.AddSeconds(index), CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(index),
+            State = AgentTurnState.Stopped, Summary = "Done.", Request = new($"Tighten clip {index}", [], null),
+        };
+        var editor = new EditorViewModel(seed with
+        {
+            AgentThread = new($"agent-{seed.Id}", AgentMode.Propose, Enumerable.Range(0, AgentThreadWire.MaxTurns).Select(History).ToArray()),
+        });
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var cuts = editor.Project.Edits.CutWordIds;
+        Assert.True(editor.ReplaceProject(editor.Project with { Edits = editor.Project.Edits with { CutWordIds = [.. cuts, "w3"] } }, "Cut word"));
+        var running = chat.SendAsync(new AgentRequest("Tighten the opening.", []), ct: ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.SendAsync(new AgentRequest("Make it shorter.", []), ct: ct);
+            chat.UpdateProject();
+            editor.Undo();
+            Assert.Equal(cuts, editor.Project.Edits.CutWordIds);
+            var turns = editor.Project.AgentThread!.Turns;
+            Assert.True(turns.Count <= AgentThreadWire.MaxTurns);
+            Assert.Single(turns, turn => turn.State == AgentTurnState.Queued && turn.Request.Text == "Make it shorter.");
+            Assert.NotEqual(EditorViewModel.RestoreRoomNotice, editor.Notice);
+            _ = ProjectSerialization.Serialize(editor.Project);
+        }
+        finally { release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }
+
     /// <summary>r17 (R5, MACPATHS1 twin): Ctrl-Z while a card's answer runs keeps the card blocked, so the question is never
     /// answered twice. A Windows Undo keeps the rows the live thread still has, so the answer's row stays and closes the
     /// question; the running-request rule would block it too.</summary>
