@@ -1676,6 +1676,53 @@ import VoxClipTestSupport
         #expect(session.openQuestions.isEmpty)
     }
 
+    /// r21 (A2; AA1, BB6): a request refused at its first gate never went out, so it comes back itself. A marked request is
+    /// admitted; while its picture is taken the thread fills to its limit and a cut before the frame moves the mark from 0.8 s
+    /// to 0.64 s, one byte more than the chat has. Nothing reaches the agent, the request is quoted once with the chat-full
+    /// reason and its row, the row keeps the aim it was admitted with, and the project still encodes.
+    @Test(.timeLimit(.minutes(1))) func aRequestRefusedAtItsFirstGateIsQuotedItself() async throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        // The frame sits at 0.8 s on its clip; once the earlier word is cut it sits at 0.64 s, one byte longer.
+        let json = try #require(String(data: JSONEncoder().encode(fixture[ai: "request"]), encoding: .utf8))
+        #expect(json.contains(#""sourceSeconds":6.5"#))
+        let marked = try JSONDecoder().decode(AgentTurn.Request.self,
+                                              from: Data(json.replacingOccurrences(of: #""sourceSeconds":6.5"#, with: #""sourceSeconds":6.58"#).utf8))
+        let blurred = reply("Blurred.")
+        let connector = ScriptedConnector(script: [{ _, model in .init(object: blurred, model: model, stop: .complete) }])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        var admitted: AgentAim?
+        session.markedFrame = { _ in
+            // While the picture is taken: the thread fills to its limit and a cut before the frame moves the mark.
+            guard var thread = session.project.agentThread else { return nil }
+            admitted = thread.turns.last?.request.aim
+            var pad = AgentTurn(id: "pad", createdAt: Date(timeIntervalSince1970: 1), request: .init(text: ""),
+                                connector: "claude-code", model: "fixture", summary: "Padded.", state: .pending)
+            pad.completedAt = pad.createdAt
+            thread.turns.insert(pad, at: 0)
+            let size = (try? AgentThreadWire.size(thread)) ?? 0
+            thread.turns[0].request.text = String(repeating: "x", count: AgentThreadWire.maxBytes - size)
+            var project = session.project
+            project.agentThread = thread
+            project.edits.cutWordIds.append("w11")
+            session.updateProject(project)
+            return nil
+        }
+        await session.send(marked)
+        await session.waitUntilIdle()
+        #expect(admitted != nil)
+        #expect(await connector.requests.isEmpty)
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == [marked.text])
+        #expect(refused.map(\.reason) == [AgentChatSession.chatFullReason])
+        let final = try #require(session.project.agentThread)
+        let row = try #require(final.turns.first { $0.request.text == marked.text })
+        #expect(refused.first?.sourceTurnID == nil || refused.first?.sourceTurnID == row.id)
+        #expect(row.request.aim == admitted)
+        #expect(try AgentThreadWire.size(final) <= AgentThreadWire.maxBytes)
+        #expect(throws: Never.self) { try ProjectJSON.encode(session.project) }
+    }
+
     #if DEBUG
     /// r20 (Z6; WRITERS1, WRITERS3): a run on Clip 1 is steered with a Clip 2 mark and with words of no aim, both too large
     /// for the chat to keep as requests of their own. Step two fails before it goes out. Its row says Clip 1 and the steers
@@ -1774,6 +1821,7 @@ import VoxClipTestSupport
         #expect(try AgentThreadWire.size(thread) <= AgentThreadWire.maxBytes)
         #expect(throws: Never.self) { try ProjectJSON.encode(session.project) }
     }
+
     #endif
 
     @Test func aSteerReachesTheSavedRowOnlyWithTheRequestThatCarriesIt() async throws {

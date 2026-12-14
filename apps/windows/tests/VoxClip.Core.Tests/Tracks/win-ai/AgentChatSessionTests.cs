@@ -2100,6 +2100,54 @@ public sealed class AgentChatSessionTests
         Assert.Empty(session.OpenQuestions);
     }
 
+    /// <summary>r21 (A2; BB6, AA1): a request refused at its first gate never went out, so it comes back itself. A marked
+    /// request is admitted; while its picture is taken the thread fills to its limit and a cut before the frame moves the
+    /// mark, so the aim it goes out with needs bytes the chat doesn't have. Nothing reaches the agent, the request is quoted
+    /// once with the chat-full reason, Try Again has nothing to resend, the row keeps the aim it was admitted with, and the
+    /// project still serializes.</summary>
+    [Theory]
+    [InlineData("w11")]
+    public async Task ARequestRefusedAtItsFirstGateIsQuotedItself(string cutBeforeTheFrame)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        // A frame that sits at 0.8 s on its clip: once the earlier word is cut it sits at 0.64 s, one byte longer.
+        request = request with { Aim = request.Aim! with { SourceSeconds = 6.58 } };
+        var connector = new ScriptedConnector([Reply("Blurred.")]) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var notices = new QuotedRequests(session, joined: false);
+        AgentAim? admitted = null;
+        session.MarkedFrame = (_, _) =>
+        {
+            // While the picture is taken: the thread fills to its limit and a cut before the frame moves the mark.
+            var project = session.Project;
+            var thread = project.AgentThread!;
+            admitted = thread.Turns[^1].Request.Aim;
+            var pad = new AgentTurn("pad", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1), new("", []), "claude-code", "fixture",
+                "Padded.", [], AgentTurnState.Pending, [], [], [], CompletedAt: DateTimeOffset.FromUnixTimeSeconds(1));
+            var padded = thread with { Turns = [pad, .. thread.Turns] };
+            var size = AgentThreadWire.Size(padded);
+            padded = padded with { Turns = [pad with { Request = new(new string('x', AgentThreadWire.MaxBytes - size), []) }, .. thread.Turns] };
+            session.UpdateProject(project with
+            {
+                AgentThread = padded,
+                Edits = project.Edits with { CutWordIds = [.. project.Edits.CutWordIds, cutBeforeTheFrame] },
+            });
+            return Task.FromResult<LlmImage?>(null);
+        };
+        await session.SubmitAsync(request, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.NotNull(admitted);
+        Assert.Empty(connector.Requests);
+        Assert.Equal([request.Text], notices);
+        Assert.Equal([AgentChatSession.ChatFullReason], notices.Reasons);
+        Assert.Null(session.FailedRequest);
+        var final = session.Project.AgentThread!;
+        Assert.Equal(admitted, final.Turns.Single(turn => turn.Request.Text == request.Text).Request.Aim);
+        Assert.True(AgentThreadWire.Size(final) <= AgentThreadWire.MaxBytes);
+        ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+    }
+
     /// <summary>r20 (Z1, X3, Y7): with the thread a couple of KiB under its 2 MiB limit and nothing left to give way, a steer
     /// whose aim (many selected words) can't fit on the row is refused at the gate: its step never goes out, the steer comes
     /// back with the chat-full reason, the row keeps its aim, and the project still serializes.</summary>

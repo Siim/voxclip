@@ -2000,6 +2000,7 @@ public sealed partial class AgentChatSession : IDisposable
         var checkFailed = false;
         var toolDiscoveryFailed = false;
         var chatFullAtGate = false;
+        var quotedOriginal = false;
         var saveFailed = false;
 
         try
@@ -2327,6 +2328,14 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                     else if (chatFullAtGate)
                     {
+                        // Refused at its first gate, the request itself never went out: it comes back in the quote too, with
+                        // its steers, and Try Again doesn't offer it a second time (r21 A2).
+                        if (live.UnsentRequest is { } unsent)
+                        {
+                            RefuseLocked(unsent, ChatFullReason);
+                            quotedOriginal = true;
+                        }
+                        live.UnsentRequest = null;
                         foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, ChatFullReason);
                     }
                     else if (checkFailed)
@@ -2366,7 +2375,7 @@ public sealed partial class AgentChatSession : IDisposable
                     // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                     lastTerminalStatus = waitsForApproval ? new SessionStatus.Stopped() : outcome;
                     // Try Again resends the request whose run failed, never another that ran beside it (#112).
-                    if (outcome is SessionStatus.Failed)
+                    if (outcome is SessionStatus.Failed && !quotedOriginal)
                     {
                         failedRequest = live.Run.Turn.Request;
                         failedRun = (live.Run.Turn.Id, live.Run.Answers);

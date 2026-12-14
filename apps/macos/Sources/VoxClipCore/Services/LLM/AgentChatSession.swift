@@ -1834,6 +1834,13 @@ public enum BillingRecency {
                     live.unsentSourceTurnID = nil
                     for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.stoppedBeforeSentReason) }
                 } else if chatFullAtGate {
+                    // Refused at its first gate, the request itself never went out: it comes back in the quote too, with
+                    // its saved row and its steers (r21 A2).
+                    if let unsent = live.unsentRequest {
+                        refuse(unsent, reason: Self.chatFullReason, sourceTurnID: live.unsentSourceTurnID)
+                    }
+                    live.unsentRequest = nil
+                    live.unsentSourceTurnID = nil
                     for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.chatFullReason) }
                 } else if checkFailed {
                     // A failed check between steps ends the turn before it took its steers: they were meant for this turn,
