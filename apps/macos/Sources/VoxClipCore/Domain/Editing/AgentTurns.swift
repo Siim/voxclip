@@ -748,6 +748,19 @@ public enum AgentTurns {
                                decidedAt: Date? = nil) throws -> Project {
         var thread = source
         stampDecisions(&thread, before: project.agentThread, at: decidedAt)
+        thread = try retainCheckpoints(thread, pinned: pinned)
+        var result = project
+        result.agentThread = thread
+        result = try ProjectMigrations.forWriting(result)
+        _ = try ProjectJSON.encode(result)
+        return result
+    }
+
+    /// The one retention pass every save goes through, and a restored snapshot's thread too (r17 R4). `pinned` rows (those
+    /// the live session is running or resuming) are exempt from every pass: count eviction, kept-checkpoint pruning and
+    /// byte-limit step clearing. When the thread can't fit without touching one, it is refused as a full thread.
+    public static func retainCheckpoints(_ source: AgentThread, pinned: Set<String> = []) throws -> AgentThread {
+        var thread = source
         func retained(_ turn: AgentTurn) -> Bool {
             turn.isPending || turn.state == .running || turn.state == .queued || pinned.contains(turn.id)
         }
@@ -768,11 +781,7 @@ public enum AgentTurns {
             if !retained(thread.turns[index]) { prune(&thread.turns[index]) }
         }
         guard try AgentThreadWire.size(thread) <= AgentThreadWire.maxBytes else { throw Refusal.threadFull }
-        var result = project
-        result.agentThread = thread
-        result = try ProjectMigrations.forWriting(result)
-        _ = try ProjectJSON.encode(result)
-        return result
+        return thread
     }
 
     private static func stampDecisions(_ thread: inout AgentThread, before: AgentThread?, at: Date?) {
