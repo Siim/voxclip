@@ -2987,6 +2987,16 @@ public sealed partial class AgentChatSession : IDisposable
 
     private static void AppendCheck(Run run, string line) => run.Turn = run.Turn with { Check = new(false, [.. run.Turn.Check?.Lines ?? [], line]) };
 
+    /// <summary>A harness session gets each tool result as soon as the call ends, so the aim that gated a tool call goes out
+    /// with its result and becomes the run's delivered aim (r18 V6). A step request's tool results go out with the next
+    /// request, past its gate, which records the aim then.</summary>
+    private void NoteToolAim(Run run)
+    {
+        lock (gate)
+            if (activeRuns.TryGetValue(run.RequestId, out var live) && live.ActiveHarness is not null)
+                live.Delivered = (run.Turn.Request.Aim, run.Range, run.AimedChange);
+    }
+
     private void Retarget(Run run, bool publish = true)
     {
         Steer[] pending;

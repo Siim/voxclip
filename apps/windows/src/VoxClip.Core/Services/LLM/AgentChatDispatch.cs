@@ -346,6 +346,7 @@ public sealed partial class AgentChatSession
         CancellationToken ct, bool advanceOnRead = false)
     {
         Retarget(run, publish: false);
+        NoteToolAim(run);
         var stopwatch = Stopwatch.StartNew();
         var snapshot = Project;
         var candidate = snapshot;
@@ -439,6 +440,7 @@ public sealed partial class AgentChatSession
             if (tool == HarnessTool.ProposeTimeline)
             {
                 Retarget(run, publish: false);
+                NoteToolAim(run);
                 turn = run.Turn;
             }
             lock (commitGate)

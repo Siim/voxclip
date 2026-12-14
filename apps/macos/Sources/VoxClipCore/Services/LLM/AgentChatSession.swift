@@ -2305,6 +2305,14 @@ public enum BillingRecency {
         return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
     }
 
+    /// A harness session gets each tool result as soon as the call ends, so the aim that gated a tool call goes out with its
+    /// result and becomes the run's delivered aim (r18 V6). A step request's tool results go out with the next request, past
+    /// its gate, which records the aim then.
+    func noteToolAim(_ run: Run) {
+        guard let live = activeRuns[run.requestID], live.activeHarness != nil else { return }
+        live.delivered = (run.turn.request.aim, run.range, run.aimedChange)
+    }
+
     func retarget(_ run: inout Run, publish: Bool = true) throws {
         try retarget(&run, from: activeRuns[run.requestID]?.pendingSteering ?? [], publish: publish)
     }
