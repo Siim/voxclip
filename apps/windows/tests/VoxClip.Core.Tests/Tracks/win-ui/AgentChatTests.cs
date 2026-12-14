@@ -6310,21 +6310,39 @@ public sealed class AgentChatTests
 
     /// <summary>r21 A2 (AA1, BB6): a request the full chat refuses at its first gate comes back in the quote with its text and
     /// the chat-full reason, where Edit sends it again. Nothing reached the agent, and the failed line offers no Try Again,
-    /// which would have nothing to resend.</summary>
-    [Fact]
-    public async Task ARequestRefusedAtItsFirstGateIsQuotedWithoutTryAgain()
+    /// which would have nothing to resend. r22 (B2, DD3): after an earlier ordinary failure in the same chat, Try Again isn't
+    /// offered either, so the older request can't be resent in its place.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARequestRefusedAtItsFirstGateIsQuotedWithoutTryAgain(bool earlierFailure)
     {
         var ct = TestContext.Current.CancellationToken;
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
         var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
         // A frame that sits at 0.8 s on its clip: once the earlier word is cut it sits at 0.64 s, one byte longer.
         request = request with { Aim = request.Aim! with { SourceSeconds = 6.58 } };
-        var connector = new ScriptedConnector([JsonNode.Parse("""{"say":"Blurred.","calls":[],"done":true}""")!]) { SupportsImages = true };
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, _, _) =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("The agent dropped the connection.");
+            },
+        }) { SupportsImages = true };
         var editor = new EditorViewModel(ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip")));
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
         editor.Chat = chat;
         var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
         chat.AttachSession(session);
+        if (earlierFailure)
+        {
+            await chat.SendAsync(new AgentRequest("Polish the take.", []), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.UpdateProject();
+            Assert.Equal("Try Again", chat.Notice?.Action);
+        }
+        var sentBefore = connector.Requests.Count;
         session.MarkedFrame = (_, _) =>
         {
             // While the picture is taken: the thread fills to its limit and a cut before the frame moves the mark.
@@ -6342,12 +6360,15 @@ public sealed class AgentChatTests
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         session.MarkedFrame = null;
         chat.UpdateProject();
-        Assert.Empty(connector.Requests);
+        Assert.Equal(sentBefore, connector.Requests.Count);
         var entry = Assert.Single(chat.QuoteRows).Entry;
         Assert.Equal((request.Text, AgentChatSession.ChatFullReason), (entry.Request.Text, entry.Reason));
         Assert.Null(session.FailedRequest);
         Assert.NotNull(chat.Notice);
         Assert.Null(chat.Notice!.Action);
+        await chat.RetryAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(sentBefore, connector.Requests.Count);
     }
 
     /// <summary>r18 (T4): a chat-decision Undo restores the snapshot's own rows: a stale Running row no run owns and two
