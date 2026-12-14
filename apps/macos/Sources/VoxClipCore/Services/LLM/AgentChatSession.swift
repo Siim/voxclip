@@ -275,16 +275,6 @@ public enum BillingRecency {
     /// Called when a mark's picture couldn't be taken for a request that goes out, with that mark: Claude gets its position
     /// (#114 I4).
     public var onPictureUnavailable: (@MainActor (AgentAim) -> Void)?
-    /// A request the session accepted and never sent, with the number it was accepted under. The app quotes it under that
-    /// number, never by its text, so two requests with the same words are both quoted (#114 C5).
-    public struct UnsentRequest: Sendable, Equatable {
-        public let order: Int
-        public let request: AgentTurn.Request
-    }
-    /// Called with the accepted requests that never went out, in the order they were accepted: steers whose turn's preflight
-    /// failed or was stopped, and whatever was still queued when the session settled. They are dropped, never sent with a
-    /// later turn (#114 X1, C1).
-    public var onUnsent: (@MainActor ([UnsentRequest]) -> Void)?
     /// The most marked pictures one request carries (ADR-R48).
     public static let maxMarkPictures = 3
     private var model: String
@@ -714,7 +704,7 @@ public enum BillingRecency {
     /// A request whose connector check failed comes back with this in the quote (#112).
     public static let checkFailedReason = "The agent couldn't take this, so nothing was sent. Send it again."
     /// A steer its turn left when it ended with a question (#114 I6): the question comes first.
-    public static let askedFirstReason = "Not sent: the agent asked a question first. Answer it, or send this again."
+    public static let askedFirstReason = "The agent asked a question first. Answer it, or send this again."
     public static let staleResumeReason = "This request is no longer in the chat history, so it can't resume. Send it again to start over."
 
     /// Rows history retention must keep whole: a resume's row from the moment Resume is accepted until its run ends,

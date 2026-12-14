@@ -2640,7 +2640,7 @@ public sealed partial class AgentChatSession : IDisposable
     public const string CheckFailedReason = "The agent couldn't take this, so nothing was sent. Send it again.";
 
     /// <summary>A steer its turn left when it ended with a question (#114 I6): the question comes first.</summary>
-    public const string AskedFirstReason = "Not sent: the agent asked a question first. Answer it, or send this again.";
+    public const string AskedFirstReason = "The agent asked a question first. Answer it, or send this again.";
 
     /// <summary>The project moved after the request was built and before the connector got it, to
     /// <paramref name="revision"/>: the request is built again from the edited project, never refused (#112). The hand-off
