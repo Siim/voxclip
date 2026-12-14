@@ -133,7 +133,8 @@ struct EditorRenderSnapshot {
     var projectSaveNotice: String?
     /// Said once, inline, when a hand edit applies but the full chat can't log it (#112).
     var chatHistoryNotice: String?
-    /// Why Undo or Redo left the chat as it is (r17 R4): its history with the chat's queue can't fit.
+    /// Why Undo or Redo left the chat as it is (r17 R4): its history with the chat's queue can't fit. It is the chat's
+    /// passing line, so a later send or decision clears it (r18 S7).
     static let restoreRoomNotice = "There isn’t room to restore the chat from then. Your chat is unchanged."
     var previewError: String?
     var previewRecordingRebinding = false
@@ -1463,7 +1464,7 @@ struct EditorRenderSnapshot {
                     newProject.agentThread = try AgentTurns.retainCheckpoints(thread, pinned: agentChat.pinnedTurnIDs)
                 } catch {
                     newProject.agentThread = project.agentThread
-                    chatHistoryNotice = Self.restoreRoomNotice
+                    agentChat.restoreDidNotFit(Self.restoreRoomNotice)
                 }
             }
         }
