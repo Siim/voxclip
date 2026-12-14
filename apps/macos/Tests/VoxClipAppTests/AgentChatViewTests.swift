@@ -5886,6 +5886,34 @@ struct ChatTestKeys: ProviderKeyStore {
     }
     #endif
 
+    /// r18 (WINFIXES3's twin), r17 R1 in the chat: a steer stopped before it went out comes back in the quote. Dismissed, it is
+    /// gone from the quote, and its text still never goes out in the next request.
+    @Test(.timeLimit(.minutes(1))) func aDismissedStoppedSteerNeverGoesOutWithTheNextMessage() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Keep the joke.", steer: true)
+        chat.stop()
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.quote.map(\.request.text) == ["Keep the joke."])
+        #expect(chat.dismissQuoted(key: try #require(chat.quote.first).key))
+        #expect(chat.quote.isEmpty)
+        await chat.send("Tidy the ending.")
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("Tidy the ending.") == true)
+        #expect(requests.last?.instruction.contains("Keep the joke.") == false)
+    }
+
     nonisolated private static let openingQuestion: JSONValue = .object([
         "say": .string("Before I start:"), "done": .bool(false), "calls": .array([]),
         "question": .object(["text": .string("Open on the result?"), "answers": .array([.string("Yes"), .string("No")])])])

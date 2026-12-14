@@ -445,8 +445,9 @@ import VoxClipCore
     }
 }
 
-/// The question a turn ended with sits under that turn. It stays in the transcript and answers only while its turn is the
-/// latest and nothing runs (#114 round 8).
+/// The question a turn ended with sits under that turn, which stays unfolded while the question is open (#114 round 8,
+/// r17 R8). Whether it answers follows `questionReason`: another clip's run leaves it answerable, while a run or a waiting
+/// request on its own scope blocks it with the reason shown (#112, r17 R5).
 @MainActor private struct TurnQuestion: View {
     let chat: AgentChatViewModel
     let turn: AgentTurn
