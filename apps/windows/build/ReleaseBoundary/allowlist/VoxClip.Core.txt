@@ -21484,6 +21484,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private MarkImageAsy
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private MarkSent(VoxClip.Core.Services.LLM.AgentChatSession+Run,VoxClip.Core.Services.LLM.AgentChatSession+MarkPictures)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private NewMarkPictures(VoxClip.Core.Services.LLM.AgentChatSession+Run)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private NotePictures(VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,VoxClip.Core.Services.LLM.AgentChatSession+MarkPictures,VoxClip.Core.Services.LLM.AgentChatSession+PictureCounts)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private NoteToolAim(VoxClip.Core.Services.LLM.AgentChatSession+Run)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private NotesBlock(VoxClip.Core.Domain.Editing.AgentRequest,System.Text.Json.Nodes.JsonNode)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Notify(System.Action)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Notify`1(System.Action`1<!!0>,!!0)
