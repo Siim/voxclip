@@ -123,8 +123,10 @@ public enum BillingRecency {
             let key = TurnKey(turn)
             guard let question = questions[key], Self.ended(turn, with: question) else { continue }
             let scope = questionScope(of: turn)
+            // A later row closes it only once its request went out: one stopped or failed before its connector changes
+            // nothing (r18 V4, the same rule as history).
             let closed = turns[(index + 1)...].contains { later in
-                later.state != .queued && later.id != ignoredTurnID && questionScope(of: later).overlaps(scope)
+                later.state != .queued && later.id != ignoredTurnID && !neverSent(later) && questionScope(of: later).overlaps(scope)
             }
             if !closed { open.append(.init(turn: key, scope: scope, question: question)) }
         }
@@ -2093,6 +2095,9 @@ public enum BillingRecency {
         live.unsentRequest = nil
         unsentTurnIDs.remove(live.run.turn.id)
         reachedConnectorTurnIDs.insert(live.run.turn.id)
+        // Its row now closes an earlier question on its scope (r18 V4). The chat hears that once the send is under way,
+        // never from inside the gate.
+        if !questions.isEmpty { Task { @MainActor [weak self] in self?.refreshStatusAndNotify() } }
         tellProvisional(live)
         return try await connector.send(request, model: model)
     }

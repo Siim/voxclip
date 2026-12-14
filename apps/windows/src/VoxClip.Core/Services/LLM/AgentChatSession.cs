@@ -85,8 +85,10 @@ public sealed partial class AgentChatSession : IDisposable
             if (!questions.TryGetValue(key, out var question) || !Ended(turn, question)) continue;
             var scope = QuestionScopeLocked(turn);
             var closed = false;
+            // A later row closes it only once its request went out: one stopped or failed before its connector changes nothing
+            // (r18 V4, the same rule as history).
             for (var later = index + 1; later < turns.Count && !closed; later++)
-                closed = turns[later].State != AgentTurnState.Queued && turns[later].Id != ignoredTurnId &&
+                closed = turns[later].State != AgentTurnState.Queued && turns[later].Id != ignoredTurnId && !NeverSent(turns[later]) &&
                     QuestionScopeLocked(turns[later]).Overlaps(scope);
             if (!closed) open.Add(new(key, scope, question));
         }

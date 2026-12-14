@@ -722,6 +722,48 @@ public sealed class AgentChatSessionTests
         Assert.DoesNotContain(request.Text, sent, StringComparison.Ordinal);
     }
 
+    /// <summary>r18 (V4, RULEHOLES3): an answer Stop catches after it was admitted but before it reached its connector never
+    /// went out, so its stopped row doesn't close its own question: the answer is quoted, the card can answer again, and that
+    /// answer carries the question.</summary>
+    [Fact]
+    public async Task AnAnswerStoppedBeforeItsConnectorLeavesItsQuestionOpen()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector([asking, Reply("Made it crisp.")]) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        var notices = new QuotedRequests(session, joined: false);
+        session.MarkedFrame = async (_, token) =>
+        {
+            framing.TrySetResult();
+            await framed.Task.WaitAsync(token);
+            return null;
+        };
+        await session.SendAsync(new("Tighten the opening.", [], AgentAim.Clip("clip-2f1c")), Cancellation);
+        var card = Assert.Single(session.OpenQuestions);
+        var answering = session.SendAsync(request, Cancellation, answering: card.Turn);
+        try
+        {
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            session.Stop();
+        }
+        finally { framed.TrySetResult(); }
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal([request.Text], notices);
+        Assert.Equal([card.Turn], session.OpenQuestions.Select(open => open.Turn));
+        Assert.False(session.HasRunningRequests(card.Scope) || session.HasWaitingRequests(card.Scope));
+        session.MarkedFrame = null;
+        await session.SendAsync(new("Crisp", [], AgentAim.Clip("clip-2f1c")), Cancellation, answering: card.Turn);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("You asked: \u201CPick a tone\u201D My answer: Crisp", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(request.Text, connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.Empty(session.OpenQuestions);
+    }
+
     [Fact]
     public async Task SteeredMarkSendsItsPictureWithTheSteer()
     {

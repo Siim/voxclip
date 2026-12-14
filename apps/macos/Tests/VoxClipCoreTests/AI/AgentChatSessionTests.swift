@@ -530,6 +530,7 @@ import VoxClipTestSupport
         #expect(afterReopen.contains("Now tighten the ending."))
     }
 
+    #if DEBUG
     /// r18 (V1, S5): a request that fails before it reaches its connector, as when the tool host can't start, stays never
     /// sent: its failed row stays, and its text never reaches a later request.
     @Test(.timeLimit(.minutes(1))) func aRequestThatFailsBeforeItsConnectorNeverGoesOutLater() async throws {
@@ -545,6 +546,47 @@ import VoxClipTestSupport
         let sent = try #require(await connector.requests.first?.instruction)
         #expect(sent.contains("Tighten the ending."))
         #expect(!sent.contains("Blur the logo."))
+    }
+    #endif
+
+    /// r18 (V4, RULEHOLES3): an answer Stop catches after it was admitted but before it reached its connector never went out,
+    /// so its stopped row doesn't close its own question: the answer is quoted, the card can answer again, and that answer
+    /// carries the question.
+    @Test(.timeLimit(.minutes(1))) func anAnswerStoppedBeforeItsConnectorLeavesItsQuestionOpen() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let connector = ScriptedConnector(replies: [asking, reply("Made it crisp.")])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector, budget: 1)
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return nil
+        }
+        await session.send(.init(text: "Tighten the opening.", aim: .clip("clip-2f1c")))
+        let card = try #require(session.openQuestions.first)
+        let answering = Task { await session.send(replay.request, answering: card.turn) }
+        for await _ in framing { break }
+        session.stop()
+        finishFrame.yield(())
+        await answering.value
+        await session.waitUntilIdle()
+        #expect(session.takeRefusedRequests().map(\.request.text) == [replay.request.text])
+        #expect(session.openQuestions.map(\.turn) == [card.turn])
+        #expect(!session.hasRunningRequests(in: card.scope) && !session.hasWaitingRequests(in: card.scope))
+        session.markedFrame = nil
+        await session.send(.init(text: "Crisp", aim: .clip("clip-2f1c")), answering: card.turn)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("You asked: “Pick a tone” My answer: Crisp") == true)
+        #expect(!(requests.last?.instruction.contains(replay.request.text) ?? true))
+        #expect(session.openQuestions.isEmpty)
     }
 
     /// #114 J1, OM2, OW3, r16 (map): leftover steers become saved queued rows (#112). When that save is refused (here the
