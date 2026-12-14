@@ -1677,6 +1677,54 @@ import VoxClipTestSupport
     }
 
     #if DEBUG
+    /// r20 (Z6; WRITERS1, WRITERS3): a run on Clip 1 is steered with a Clip 2 mark and with words of no aim, both too large
+    /// for the chat to keep as requests of their own. Step two fails before it goes out. Its row says Clip 1 and the steers
+    /// are quoted: the mark keeps its own aim and the words take the row's, so Edit sends each where it was meant.
+    @Test(.timeLimit(.minutes(1))) func aFailedStepHandsBackItsSteersWithTheRowsOwnClip() async throws {
+        struct HostDidNotStart: Error {}
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let padding = String(repeating: "a", count: 2 * 1024 * 1024)
+        var marked = try JSONDecoder().decode(AgentTurn.Request.self, from: JSONEncoder().encode(fixture[ai: "request"]))
+        marked.text += padding
+        let words = AgentTurn.Request(text: "And the music." + padding)
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let reading = reply("Reading.", done: false, calls: [read])
+        let (first, firstStarted) = AsyncStream<Void>.makeStream()
+        let (firstReleased, releaseFirst) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                firstStarted.yield(())
+                for await _ in firstReleased { break }
+                return .init(object: reading, model: model, stop: .complete)
+            },
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        session.markedFrame = { _ in nil }
+        var builds = 0
+        session.preparingRequest = {
+            builds += 1
+            if builds == 2 { throw HostDidNotStart() }
+        }
+        let sending = Task { await session.send(.init(text: "Tighten this clip.", aim: .clip("clip-9a0b"))) }
+        for await _ in first { break }
+        #expect(await session.steer(marked) == nil)
+        #expect(await session.steer(words) == nil)
+        releaseFirst.yield(())
+        releaseFirst.finish()
+        await sending.value
+        await session.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+        let row = try #require(session.project.agentThread?.turns.first { $0.request.text == "Tighten this clip." })
+        #expect(row.state == .failed)
+        #expect(row.request.aim == .clip("clip-9a0b"))
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == [marked.text, words.text])
+        #expect(refused.map(\.request.aim) == [marked.aim, .clip("clip-9a0b")])
+    }
+    #endif
+
+    #if DEBUG
     /// r20 (Z1, X3): with the thread a few hundred bytes under its 2 MiB limit and nothing left to give way, a steer whose
     /// aim (many selected words) can't fit on the row is refused at the gate: its step never goes out, the steer comes back
     /// with the chat-full reason, the row keeps its aim, and the project still encodes.

@@ -1,4 +1,5 @@
 using System.Collections;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.LLM;
 
 namespace VoxClip.Core.Tests.Tracks.WinAi;
@@ -9,9 +10,13 @@ internal sealed class QuotedRequests(AgentChatSession session, bool joined = tru
 {
     private readonly List<string> kept = [];
     private readonly List<string> reasons = [];
+    private readonly List<AgentAim?> aims = [];
 
     /// <summary>Each quoted request's reason, in the order the session quoted them, as of the last read.</summary>
     public IReadOnlyList<string> Reasons => reasons;
+
+    /// <summary>Each quoted request's aim, where Edit sends it, in the same order, as of the last read.</summary>
+    public IReadOnlyList<AgentAim?> Aims => aims;
 
     public IEnumerator<string> GetEnumerator()
     {
@@ -19,6 +24,7 @@ internal sealed class QuotedRequests(AgentChatSession session, bool joined = tru
         if (refused.Count > 0)
         {
             reasons.AddRange(refused.Select(item => item.Reason));
+            aims.AddRange(refused.Select(item => item.Request.Aim));
             if (joined) kept.Add(AgentChatSession.NotSentNotice(refused.Select(item => item.Request.Text)));
             else kept.AddRange(refused.Select(item => item.Request.Text));
         }

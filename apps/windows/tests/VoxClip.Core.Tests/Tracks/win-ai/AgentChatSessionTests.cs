@@ -2000,6 +2000,61 @@ public sealed class AgentChatSessionTests
         finally { releaseFirst.TrySetResult(); releaseSecond.TrySetResult(); }
     }
 
+    /// <summary>r20 (Z6, Y8; WRITERS1, WRITERS3, REGRESSIONS2): a run on Clip 1 is steered with a Clip 2 mark and with
+    /// words of no aim, both too large for the chat to keep as requests of their own. The marked picture for step two can't be
+    /// taken, so the run fails before that step goes out. Its row says Clip 1, the steers are quoted (the mark keeps its own
+    /// aim, the words take the row's), and Try Again sends the saved request to Clip 1 without the steers' words.</summary>
+    [Fact]
+    public async Task TryAgainAfterAFailedStepResendsTheSavedRequestToItsOwnClip()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var marked = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var padding = new string('a', 2 * 1024 * 1024);
+        marked = marked with { Text = marked.Text + padding };
+        var words = new AgentRequest("And the music." + padding, []);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(Reply("Reading.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Done."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var notices = new QuotedRequests(session, joined: false);
+        session.MarkedFrame = (_, _) => Task.FromException<LlmImage?>(new IOException("The frame couldn't be read."));
+        var sending = session.SendAsync(new("Tighten this clip.", [], AgentAim.Clip("clip-9a0b")), Cancellation);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.Null(await session.SteerAsync(marked, Cancellation));
+            Assert.Null(await session.SteerAsync(words, Cancellation));
+        }
+        finally { release.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Single(connector.Requests);
+        var row = session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Tighten this clip.");
+        Assert.Equal(AgentTurnState.Failed, row.State);
+        Assert.Equal(AgentAim.Clip("clip-9a0b"), row.Request.Aim);
+        var failed = Assert.IsType<AgentRequest>(session.FailedRequest);
+        Assert.Equal(AgentAim.Clip("clip-9a0b"), failed.Aim);
+        Assert.Equal([marked.Text, words.Text], notices);
+        Assert.Equal([marked.Aim, AgentAim.Clip("clip-9a0b")], notices.Aims);
+        session.MarkedFrame = null;
+        await session.SubmitAsync(failed with { Acceptance = null }, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        var retry = session.Project.AgentThread!.Turns[^1];
+        Assert.Equal("Tighten this clip.", retry.Request.Text);
+        Assert.Equal(AgentAim.Clip("clip-9a0b"), retry.Request.Aim);
+        Assert.DoesNotContain(padding[..64], connector.Requests[1].Instruction, StringComparison.Ordinal);
+    }
+
     /// <summary>r20 (Z4, X6): an answer that went out keeps its question answered. Clip 1's question is answered; while the
     /// answer's first step is out, a steer moves the run to Clip 2, goes out with step 2 and the run finishes. Clip 1's card
     /// stays closed, during and after, and a second answer to it is an ordinary request that carries no question.</summary>
