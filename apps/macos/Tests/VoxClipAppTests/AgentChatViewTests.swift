@@ -6189,7 +6189,9 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.agentThread?.turns.contains { $0.id == "p1" } == false)
         #expect(chat.notice == EditorModel.restoreRoomNotice)
         #expect(editor.chatHistoryNotice == nil)
+        #if DEBUG
         #expect(editor.announcements.filter { $0 == EditorModel.restoreRoomNotice }.count == 1)
+        #endif
         #expect(shell.stageChatNotice(for: editor) == (chatShown ? nil : EditorModel.restoreRoomNotice))
         undo.beginUndoGrouping()
         chat.keep("p2")
