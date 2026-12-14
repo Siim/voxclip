@@ -185,10 +185,13 @@ public enum BillingRecency {
         }
     }
 
-    /// The saved rows of the requests not admitted yet, in the session's order (#112, r17 R3): promoted or checking (still
-    /// saved as queued until admission), then queued or held. A restored snapshot's queued rows are replaced by these, so Undo
-    /// never brings back a request that ran or was removed, and never drops one that still waits.
-    public var queuedTurnIDs: [String] { (scheduler.running + scheduler.queued).compactMap { pendingRequests[$0.id]?.turnID } }
+    /// The saved rows of the requests not admitted yet (#112, r17 R3): promoted or checking (still saved as queued until
+    /// admission), queued or held, in the order they were accepted, so a check promoted past a blocked request keeps its
+    /// saved place (r18 S8). A restored snapshot's queued rows are replaced by these, so Undo never brings back a request
+    /// that ran or was removed, and never drops one that still waits.
+    public var queuedTurnIDs: [String] {
+        scheduler.inArrivalOrder(scheduler.running + scheduler.queued).compactMap { pendingRequests[$0.id]?.turnID }
+    }
 
     /// The answer as it goes out: it carries the question it answers (#114 round 8).
     nonisolated static func answerMessage(question: String, answer: String) -> String {

@@ -183,6 +183,18 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         }
     }
 
+    /// <summary><paramref name="entries"/> with those that have an arrival in the order they first arrived, each in one of
+    /// their own places; the rest stay where they are (r18 S8). A check promoted past a blocked entry keeps its place in the
+    /// saved order.</summary>
+    public IReadOnlyList<Entry> InArrivalOrder(IReadOnlyList<Entry> entries)
+    {
+        var slots = Enumerable.Range(0, entries.Count).Where(index => arrival.ContainsKey(entries[index].Id)).ToArray();
+        var arrived = slots.Select(index => entries[index]).OrderBy(entry => arrival[entry.Id]).ToArray();
+        var ordered = entries.ToArray();
+        for (var index = 0; index < slots.Length; index++) ordered[slots[index]] = arrived[index];
+        return ordered;
+    }
+
     private int RequeuePlace(string id)
     {
         if (!arrival.TryGetValue(id, out var mine)) return 0;

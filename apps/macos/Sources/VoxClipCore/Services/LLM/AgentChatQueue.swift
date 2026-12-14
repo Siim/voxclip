@@ -173,6 +173,16 @@ public struct AgentChatScheduler {
         queued.insert(entry, at: place)
     }
 
+    /// `entries` with those that have an arrival in the order they first arrived, each in one of their own places; the
+    /// rest stay where they are (r18 S8). A check promoted past a blocked entry keeps its place in the saved order.
+    public func inArrivalOrder(_ entries: [Entry]) -> [Entry] {
+        let slots = entries.indices.filter { arrival[entries[$0].id] != nil }
+        let arrived = slots.map { entries[$0] }.sorted { (arrival[$0.id] ?? 0) < (arrival[$1.id] ?? 0) }
+        var ordered = entries
+        for (slot, entry) in zip(slots, arrived) { ordered[slot] = entry }
+        return ordered
+    }
+
     public mutating func clearQueued() {
         for entry in queued { arrival[entry.id] = nil }
         queued.removeAll()

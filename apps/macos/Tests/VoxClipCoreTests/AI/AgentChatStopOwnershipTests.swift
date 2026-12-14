@@ -464,4 +464,39 @@ import VoxClipTestSupport
         await session.waitUntilIdle()
         #expect(session.takeRefusedRequests().map(\.request.text) == ["Saved A", "Saved B"])
     }
+
+    /// r18 (S8): a reopened held queue A1, A2 on Clip 1 and B on Clip 2. Run on promotes A1 and B past A2, which waits behind
+    /// A1. While both check, the saved rows the session lists for a restore keep the order they were accepted in, so an
+    /// Undo then never rewrites the file as A1, B, A2.
+    @Test(.timeLimit(.minutes(1))) func checksPromotedPastAWaitingRequestKeepTheSavedOrder() async throws {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        let created = Date(timeIntervalSince1970: 1_795_790_000)
+        func saved(_ id: String, _ text: String, _ clip: String) -> AgentTurn {
+            AgentTurn(id: id, createdAt: created, request: .init(text: text, aim: .clip(clip)), connector: "claude-code", model: "fixture",
+                      state: .queued)
+        }
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            saved("a1", "Saved A1", clips.clip1), saved("a2", "Saved A2", clips.clip1), saved("b", "Saved B", clips.clip2),
+        ])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let done = Self.done
+        let finish: ScriptedConnector.Reply = { _, model in .init(object: done, model: model, stop: .complete) }
+        let a = ScriptedConnector(script: [finish, finish, finish], availability: {
+            started.yield(())
+            for await _ in released { break }
+            return .ready
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: a, model: "fixture")
+        #expect(session.queuedTurnIDs == ["a1", "a2", "b"])
+        #expect(session.resumeQueued() == nil)
+        var checks = entered.makeAsyncIterator()
+        _ = await checks.next()
+        _ = await checks.next()
+        #expect(session.queuedTurnIDs == ["a1", "a2", "b"])
+        release.finish()
+        await session.waitUntilIdle()
+        #expect(await a.requests.count == 3)
+    }
 }

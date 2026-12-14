@@ -226,6 +226,47 @@ public sealed class AgentChatStopTests
         Assert.False(session.IsBusy);
     }
 
+    /// <summary>r18 (S8): a reopened held queue A1, A2 on Clip 1 and B on Clip 2. Run on promotes A1 and B past A2, which
+    /// waits behind A1. While both check, the saved rows the session lists for a restore keep the order they were accepted
+    /// in, so an Undo then never rewrites the file as A1, B, A2.</summary>
+    [Fact]
+    public async Task ChecksPromotedPastAWaitingRequestKeepTheSavedOrder()
+    {
+        var clips = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var (project, clip1) = Clips();
+        var clip2 = clips["clip2"]!.GetValue<string>();
+        AgentTurn Saved(string id, string text, string clip) => new(id, AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1_795_790_000),
+            Ask(text, clip), "claude-code", "fixture", "", [], AgentTurnState.Queued, [], [], []);
+        project = project with
+        {
+            AgentThread = new AgentThread($"agent-{project.Id}", AgentMode.Propose,
+                [Saved("a1", "Saved A1", clip1), Saved("a2", "Saved A2", clip1), Saved("b", "Saved B", clip2)]),
+        };
+        var checking = 0;
+        var bothChecking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector([Done(), Done(), Done()])
+        {
+            StatusProbe = async (_, token) =>
+            {
+                if (Interlocked.Increment(ref checking) == 2) bothChecking.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        Assert.Equal(["a1", "a2", "b"], session.QueuedTurnIds);
+        try
+        {
+            Assert.Null(session.ResumeQueued());
+            await bothChecking.Task.WaitAsync(Bound, Cancellation);
+            Assert.Equal(["a1", "a2", "b"], session.QueuedTurnIds);
+        }
+        finally { release.TrySetResult(); }
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(3, a.Requests.Count);
+    }
+
     [Fact]
     public async Task SavedRequestsTakeTheirOrderFromTheFileBeforeAnyNewSend()
     {

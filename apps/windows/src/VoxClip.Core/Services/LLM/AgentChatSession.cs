@@ -205,15 +205,16 @@ public sealed partial class AgentChatSession : IDisposable
                 (scheduler.Queued.Any(entry => entry.Id == pair.Key) || preflightingIds.Contains(pair.Key)));
     }
 
-    /// <summary>The saved rows of the requests not admitted yet, in the session's order (#112, r17 R3): promoted or checking
-    /// (still saved as queued until admission), then queued or held. A restored snapshot's queued rows are replaced by these,
-    /// so Undo never brings back a request that ran or was removed, and never drops one that still waits.</summary>
+    /// <summary>The saved rows of the requests not admitted yet (#112, r17 R3): promoted or checking (still saved as queued
+    /// until admission), queued or held, in the order they were accepted, so a check promoted past a blocked request keeps
+    /// its saved place (r18 S8). A restored snapshot's queued rows are replaced by these, so Undo never brings back a request
+    /// that ran or was removed, and never drops one that still waits.</summary>
     public IReadOnlyList<string> QueuedTurnIds
     {
         get
         {
             lock (gate)
-                return [.. scheduler.Running.Concat(scheduler.Queued)
+                return [.. scheduler.InArrivalOrder([.. scheduler.Running, .. scheduler.Queued])
                     .Select(entry => pendingRequests.TryGetValue(entry.Id, out var pending) ? pending.TurnId : null)
                     .OfType<string>()];
         }
