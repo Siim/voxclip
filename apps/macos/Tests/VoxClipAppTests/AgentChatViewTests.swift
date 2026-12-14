@@ -5841,6 +5841,66 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(reopened.agentChat.queuedBubbles.isEmpty && reopened.agentChat.queueRunOn == nil)
     }
 
+    /// r17 (R3): Cmd-Z while a queued request is in its check keeps that request's saved row. Stop then holds it behind Run on
+    /// with its row in the project, so after a reopen it is there once and Run on sends it once.
+    @Test(.timeLimit(.minutes(1))) func undoDuringAQueuedRequestsCheckKeepsItsSavedRowThroughStopAndReopen() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+        }
+        let checks = Count()
+        let checking = ParallelGate(), finishCheck = ParallelGate()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }],
+                                          availability: {
+            // The second check is the queued request's own, once it is promoted.
+            if checks.next() == 2 { checking.open(); await finishCheck.wait() }
+            return .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close(); finishCheck.open() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Make it shorter.")
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        release.yield()
+        release.finish()
+        // The send returns only once the queue drains, so wait for the promoted request's check instead.
+        await checking.wait()
+        undo.undo()
+        chat.stop()
+        finishCheck.open()
+        await running.value
+        await chat.waitUntilIdle()
+        let rows = editor.project.agentThread?.turns.filter { $0.state == .queued && $0.request.text == "Make it shorter." } ?? []
+        #expect(rows.count == 1)
+        #expect(chat.queuedBubbles.map(\.text) == ["Make it shorter."] && chat.queueRunOn != nil)
+        #expect(await connector.requests.count == 1)
+
+        // Reopened from what it saved, the held row is there once and Run on sends it once.
+        let next = ScriptedConnector(replies: [Self.doneReply])
+        let reopened = try open(next, savedThread: editor.project.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Make it shorter."])
+        reopened.agentChat.resumeQueued(binding: reopened.agentChat.queueRunOn?.binding)
+        await reopened.agentChat.waitUntilIdle()
+        let sent = await next.requests
+        #expect(sent.count == 1)
+        #expect(sent.first?.instruction.contains("Make it shorter.") == true)
+    }
+
     /// #114 round 7: steers live only in the session. While one waits behind a running request, what the autosave writes
     /// holds none of it.
     @Test func autosaveNeverHoldsAQueuedSteer() async throws {
