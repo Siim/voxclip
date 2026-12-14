@@ -917,6 +917,8 @@ public sealed partial class AgentChatSession
         var snapshot = Project;
         var clip = run.Scope.TargetClipId ?? OpenClipId;
         var listing = await ReadAsync(HarnessTool.ReadClips, EmptyArguments);
+        // Cancelled while the listing was read: nothing more is read from the chat, whose page may be gone (r23 C4).
+        ct.ThrowIfCancellationRequested();
         var digest = new JsonObject { ["mode"] = JsonSerializer.SerializeToNode(Mode, Wire.AgentMode), ["openClip"] = clip, ["playhead"] = LiveContext.Playhead,
             ["capLeft"] = LiveContext.CapLeft?.ToString(CultureInfo.InvariantCulture) };
         void Add(string name, JsonNode? value)

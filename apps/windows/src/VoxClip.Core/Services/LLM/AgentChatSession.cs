@@ -2170,6 +2170,9 @@ public sealed partial class AgentChatSession : IDisposable
                                 revision = ProjectRevision;
                             }
                             while (RecheckMarks(live, pictures) && pictures.HasMore && !live.Stopping && !ct.IsCancellationRequested);
+                            // A run stopped or cancelled while its preparation was awaited builds nothing: the chat that
+                            // supplies its context may be gone (r23 C4).
+                            if (live.Stopping || ct.IsCancellationRequested) throw new OperationCanceledException(ct);
                             var counts = NotePictures(live, pictures, told);
                             var request = MakeRequest(live.Run, digest, pictures);
                             // Only a picture that goes out counts as sent; the gate right before the connector decides that.
@@ -2539,6 +2542,8 @@ public sealed partial class AgentChatSession : IDisposable
                     revision = ProjectRevision;
                 }
                 while (RecheckMarks(live, pictures) && pictures.HasMore && !live.Stopping && !turnToken.IsCancellationRequested);
+                // A run stopped or cancelled while its preparation was awaited builds nothing (r23 C4).
+                if (live.Stopping || turnToken.IsCancellationRequested) throw new OperationCanceledException(turnToken);
                 var counts = NotePictures(live, pictures, told);
                 var learnings = LearningsBlock(live.Run.Turn);
                 bool keyApproved;

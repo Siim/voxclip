@@ -172,6 +172,42 @@ import VoxClipTestSupport
         #expect(changeBlock?.contains("\"before\":") == true && changeBlock?.contains("\"after\":\"orbit\"") == true)
     }
 
+    /// r23 C4: a run stopped while its marked picture is taken builds nothing once the picture comes back. It reads no live
+    /// context or review level after the Stop, since the chat that supplies them may be gone, and sends nothing.
+    @Test(.timeLimit(.minutes(1))) func aRunStoppedWhileItsMarkIsCapturedReadsNothingLiveAndSendsNothing() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let connector = ScriptedConnector(replies: [reply("Done.")])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        // A capture still decoding its frame finishes when it finishes: the hold ignores the run's cancellation.
+        let held = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        session.markedFrame = { _ in
+            await withCheckedContinuation { continuation in held.withLock { $0 = continuation } }
+            return image
+        }
+        let stopped = Mutex(false)
+        let reads = Mutex<[String]>([])
+        session.readContext = {
+            if stopped.withLock({ $0 }) { reads.withLock { $0.append("context") } }
+            return .init()
+        }
+        session.readReviewLevel = {
+            if stopped.withLock({ $0 }) { reads.withLock { $0.append("review level") } }
+            return .balanced
+        }
+        let sending = Task { await session.send(.init(text: "Blur this.", aim: replay.request.aim)) }
+        try #require(await TestDeadline.until { held.withLock { $0 != nil } })
+        session.stop()
+        stopped.withLock { $0 = true }
+        held.withLock { $0 }?.resume()
+        _ = await sending.value
+        await session.waitUntilIdle()
+        #expect(reads.withLock { $0 }.isEmpty)
+        #expect(await connector.requests.isEmpty)
+    }
+
     /// Rewritten in r16 (#114 reconcile): an answer is an ordinary request, so one Stop catches after admission comes back
     /// once in the quote like any request, with no answer identity.
     @Test(.timeLimit(.minutes(1))) func anAnswerStoppedWhileItsMarkIsCapturedComesBackOnceLikeAnyRequest() async throws {

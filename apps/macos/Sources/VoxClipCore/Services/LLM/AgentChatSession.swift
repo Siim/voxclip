@@ -1991,6 +1991,9 @@ public enum BillingRecency {
                             #endif
                             repeat { await self.fillPictures(&pictures, in: live) }
                             while self.recheckMarks(live, pictures: &pictures) && pictures.hasMore && !live.stopping && !Task.isCancelled
+                            // A run stopped or cancelled while its preparation was awaited builds nothing: the chat that
+                            // supplies its context may be gone (r23 C4).
+                            if live.stopping || Task.isCancelled { throw CancellationError() }
                             let counts = self.notePictures(live, pictures, told: told)
                             var request = self.makeRequest(live.run, digest: projectDigest)
                             if !pictures.images.isEmpty { request.images = pictures.images.map(\.image) }
@@ -2202,6 +2205,8 @@ public enum BillingRecency {
             var current = pictures
             repeat { await self.fillPictures(&current, in: live) }
             while self.recheckMarks(live, pictures: &current) && current.hasMore && !live.stopping && !Task.isCancelled
+            // A run stopped or cancelled while its preparation was awaited builds nothing (r23 C4).
+            if live.stopping || Task.isCancelled { throw CancellationError() }
             self.notePictures(live, current, told: nil)
             let aim = self.aimContext(live.run)
             var request = LLMRequest(feature: .agentChat, system: self.prompt.harnessSystem,

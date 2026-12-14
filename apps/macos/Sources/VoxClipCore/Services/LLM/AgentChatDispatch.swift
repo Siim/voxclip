@@ -693,6 +693,9 @@ extension AgentChatSession {
         let snapshot = project
         let clip = run.scope.clipID ?? openClipID
         let listing = try? await HarnessTools.call(.readClips, arguments: .object([:]), project: snapshot, shared: shared)
+        // Cancelled while the listing was read: nothing more is read from the chat, whose editor may be gone (r23 C4). The
+        // request that would carry this digest is never built.
+        if Task.isCancelled { return .object(["mode": .string(mode.rawValue)]) }
         var digest: [String: JSONValue] = ["mode": .string(mode.rawValue), "openClip": clip.map(JSONValue.string) ?? .null,
                                           "playhead": context.playhead.map(JSONValue.number) ?? .null,
                                           "capLeft": context.capLeft.map { .string(NSDecimalNumber(decimal: $0).stringValue) } ?? .null]

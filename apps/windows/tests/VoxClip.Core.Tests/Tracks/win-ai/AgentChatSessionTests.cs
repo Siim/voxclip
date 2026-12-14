@@ -416,6 +416,41 @@ public sealed class AgentChatSessionTests
         Assert.Single(connector.Requests);
     }
 
+    /// <summary>r23 C4: a run stopped while its marked picture is taken builds nothing once the picture comes back. It reads
+    /// no live context or review level after the Stop, since the chat that supplies them may be gone, and sends nothing.</summary>
+    [Fact]
+    public async Task ARunStoppedWhileItsMarkIsCapturedReadsNothingLiveAndSendsNothing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var marked = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector([Reply("Done.", true)]) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var capturing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = 0;
+        var reads = new List<string>();
+        void Note(string what) { if (Volatile.Read(ref stopped) == 1) lock (reads) reads.Add(what); }
+        session.ReadLiveContext = () => { Note("context"); return new(); };
+        session.ReadReviewLevel = () => { Note("review level"); return AgentReviewLevel.Balanced; };
+        // A capture still decoding its frame finishes when it finishes: the hold ignores the run's cancellation.
+        session.MarkedFrame = async (_, _) =>
+        {
+            capturing.TrySetResult();
+            await release.Task;
+            return new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        };
+        var sending = session.SendAsync(new AgentRequest("Blur this.", [], marked.Aim), ct);
+        await capturing.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        session.Stop();
+        Volatile.Write(ref stopped, 1);
+        release.TrySetResult();
+        await sending.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        lock (reads) Assert.Empty(reads);
+        Assert.Empty(connector.Requests);
+    }
+
     [Fact]
     public async Task MarkedFrameReachesOnlyImageCapableSelectedConnector()
     {
