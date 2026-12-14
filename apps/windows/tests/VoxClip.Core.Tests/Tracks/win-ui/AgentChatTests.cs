@@ -6006,7 +6006,9 @@ public sealed class AgentChatTests
     public async Task AQuestionIsAnnouncedOnce()
     {
         var (_, chat, _, _, said) = await EditorAskedAsync();
-        const string asks = "Claude asks: Open on the takeaway or the result?";
+        // r17 (R11): it names its clip, as the card's header does.
+        var asks = AgentChatViewModel.QuestionAnnouncement("Claude", chat.ScopeLabel(Assert.Single(chat.OpenQuestions).Scope), "Open on the takeaway or the result?");
+        Assert.StartsWith("Claude asks about Clip ", asks, StringComparison.Ordinal);
         Assert.Single(said, text => text == asks);
         chat.Refresh();
         chat.UpdateProject();
@@ -8100,10 +8102,17 @@ public sealed class AgentChatTests
         // even with the same words.
         Assert.Equal(2, chat.AnswerableQuestions.Count);
         Assert.Equal(2, chat.NeedsYouCount);
-        Assert.Equal(2, said.Count(announcement => announcement.Text == "Claude asks: Pick a tone"));
+        // r17 (R11): each names its clip, on the questions' own queued activity, so neither replaces the other.
+        string[] asked = ["Claude asks about Clip 1: Pick a tone", "Claude asks about Clip 2: Pick a tone"];
+        Assert.Equal(asked, said.Where(announcement => announcement.Text.Contains(" asks", StringComparison.Ordinal)).Select(announcement => announcement.Text));
+        Assert.All(said.Where(announcement => announcement.Text.Contains(" asks", StringComparison.Ordinal)), announcement =>
+        {
+            Assert.Equal(AgentChatViewModel.QuestionActivity, announcement.Activity);
+            Assert.True(announcement.Queue);
+        });
         chat.Refresh();
         chat.UpdateProject();
-        Assert.Equal(2, said.Count(announcement => announcement.Text == "Claude asks: Pick a tone"));
+        Assert.Equal(asked, said.Where(announcement => announcement.Text.Contains(" asks", StringComparison.Ordinal)).Select(announcement => announcement.Text));
 
         // Both Chat (inbox: false) and Changes (inbox: true) always display and speak the clip label.
         var chatQ1 = AgentChatViewModel.PresentQuestion(chat.OpenQuestions[0].Question, inbox: false, q1Scope);

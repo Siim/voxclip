@@ -934,6 +934,14 @@ internal sealed partial class AgentChatViewModel
     /// <summary>Says the latest question once, when its card first can answer: after the request that asked it, and anything
     /// queued behind it, settle. A question a later request superseded at once is never said, and a session taking the cards
     /// over says nothing new (#114 V8, W4).</summary>
+    /// <summary>The questions' own Narrator activity, queued (r17 R11).</summary>
+    internal const string QuestionActivity = "chat.question";
+
+    /// <summary>#114's words, naming the clip as the card's header does, so two clips' questions are told apart (r17 R11):
+    /// "Claude asks about Clip 1: …". A question on the full take keeps "Claude asks: …".</summary>
+    internal static string QuestionAnnouncement(string agent, string scopeLabel, string question) =>
+        scopeLabel == "All" ? $"{agent} asks: {question}" : $"{agent} asks about {scopeLabel}: {question}";
+
     private void AnnounceAnswerableQuestion()
     {
         // Each question is said once, with its clip, the first time its card can answer (#112).
@@ -941,8 +949,8 @@ internal sealed partial class AgentChatViewModel
         {
             if (!announcedQuestions.Add(card.Turn)) continue;
             var agent = Turns.FirstOrDefault(row => AgentChatSession.TurnKey.Of(row.Turn) == card.Turn)?.Agent ?? "Claude";
-            // #114's words; each card's own header names its clip.
-            Announced?.Invoke(this, new($"{agent} asks: {card.Question.Text}", "chat.progress"));
+            // Its own queued activity, so another clip's progress or a second question never replaces it (r17 R11).
+            Announced?.Invoke(this, new(QuestionAnnouncement(agent, ScopeLabel(card.Scope), card.Question.Text), QuestionActivity, Queue: true));
         }
     }
 
