@@ -480,6 +480,9 @@ import VoxClipMedia
     private(set) var workingAims: [AgentAim] = []
     /// The question cards already said aloud (#114 W4).
     @ObservationIgnored private var announcedQuestions: Set<AgentChatSession.TurnKey> = []
+    /// Set while a session update is handled (r18 V5). A project sync nested in it, such as the editor's replace calling
+    /// `syncProject`, still refreshes the cards but leaves the question to the update's end, after its quote.
+    @ObservationIgnored private var holdsQuestionSpeech = 0
     /// The turns a run owns right now: a restored snapshot keeps only these running (#114 round 7, #112).
     var runningTurnIDs: Set<String> { session?.liveTurnIDs(in: .running) ?? [] }
     /// The saved rows of the requests the chat holds queued or held, in its order; nil without a session (#112).
@@ -1656,8 +1659,13 @@ import VoxClipMedia
                 let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
                 self.status = session.status
                 self.next = session.next
-                // The one observer of the answerable questions looks again after everything below (#114 A2).
-                defer { self.announceAnswerableQuestion() }
+                // The one observer of the answerable questions looks again after everything below (#114 A2), and only then:
+                // a sync nested in the project update below doesn't say a question before the quote (r18 V5).
+                self.holdsQuestionSpeech += 1
+                defer {
+                    self.holdsQuestionSpeech -= 1
+                    self.announceAnswerableQuestion()
+                }
                 let projectChanged = session.projectRevision != self.syncedSessionProjectRevision
                 if projectChanged {
                     self.syncedSessionProjectRevision = session.projectRevision
@@ -1715,6 +1723,7 @@ import VoxClipMedia
     }
 
     private func announceAnswerableQuestion() {
+        guard holdsQuestionSpeech == 0 else { return }
         for card in answerableQuestions where announcedQuestions.insert(card.turn).inserted {
             let agent = turns.first { AgentChatSession.TurnKey($0) == card.turn }?.displayAgent ?? "Claude"
             editor.announce(Self.questionAnnouncement(agent: agent, scopeLabel: scopeLabel(card.scope), question: card.question.text))

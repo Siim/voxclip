@@ -5833,6 +5833,57 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(said.dropLast().last?.hasSuffix(" stopped.") == true)
         #expect(said.last?.contains("Keep the joke.") == true)
     }
+
+    /// r18 V5 (r17 S3): one project-changing notification brings back a failed queued message and lets the question it held
+    /// answer. The nested project sync refreshes the card without saying it: the quote is said first, the question last.
+    @Test(.timeLimit(.minutes(1))) func aFailedMessageThatFreesAQuestionIsQuotedBeforeTheQuestionIsSaid() async throws {
+        let clip1In = ParallelGate(), clip2In = ParallelGate()
+        let releaseClip1 = ParallelGate(), releaseClip2 = ParallelGate()
+        let signedOut = Mutex(false)
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let question = Self.openingQuestion, done = Self.doneReply
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                let message = Self.currentPromptMessage(request.instruction)
+                if message.contains("Tighten the opening.") {
+                    clip1In.open()
+                    await releaseClip1.wait()
+                    // The creator signs out before the follow-up queued behind this request is checked.
+                    signedOut.withLock { $0 = true }
+                    return .init(object: question, model: model, stop: .complete)
+                }
+                if message.contains("Work on Clip 2") {
+                    clip2In.open()
+                    await releaseClip2.wait()
+                }
+                return .init(object: done, model: model, stop: .complete)
+            }
+        }, availability: { signedOut.withLock { $0 } ? .unavailable(reason: "Sign in to Claude Code again.") : .ready })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseClip1.open(); releaseClip2.open() }
+        let chat = editor.agentChat
+        chat.aim = .clip(clip2)
+        let working = Task { await chat.send("Work on Clip 2") }
+        await clip2In.wait()
+        chat.aim = .clip(clip1)
+        let asking = Task { await chat.send("Tighten the opening.") }
+        await clip1In.wait()
+        await chat.send("Tidy the ending.")
+        #expect(chat.queuedBubbles.map(\.text) == ["Tidy the ending."])
+        editor.announcements = []
+        releaseClip1.open()
+        try #require(await TestDeadline.until { chat.quote.contains { $0.request.text == "Tidy the ending." } })
+        try #require(await TestDeadline.until { editor.announcements.contains { Self.asksOpenOnTheResult($0) } })
+        let said = editor.announcements
+        let quoted = try #require(said.firstIndex { $0.contains("Tidy the ending.") })
+        let asked = try #require(said.firstIndex { Self.asksOpenOnTheResult($0) })
+        #expect(quoted < asked, "Said: \(said)")
+        #expect(said.filter { Self.asksOpenOnTheResult($0) }.count == 1)
+        releaseClip2.open()
+        await asking.value
+        await working.value
+        await chat.waitUntilIdle()
+    }
     #endif
 
     nonisolated private static let openingQuestion: JSONValue = .object([
