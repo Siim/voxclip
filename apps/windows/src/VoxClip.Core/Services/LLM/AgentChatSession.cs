@@ -550,12 +550,12 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// <summary>The one gate (#112). Invariant: once the composer's Stop or Close has moved <c>stopEpoch</c> on, nothing
-    /// authorized before it starts, is admitted, reaches the connector, pauses on a question, is recorded for approval or
+    /// authorized before it starts, is admitted, reaches the connector, opens a question, is recorded for approval or
     /// becomes a new request; and a run stopped on its own row (or by its caller's cancellation) does none of these either.
     /// It is asked under <c>gate</c> at exactly these points: <see cref="RegisterLaunchLocked"/> (every promotion, by the
     /// follower's own epoch), the admission critical section before <see cref="AdmitRowLocked"/> or
     /// <see cref="AdmitResumeLocked"/>, <see cref="SendWithThoughtsAsync"/> right before the connector, and the finalizer
-    /// before it registers a pause, records an approval stop or turns steers into requests. Continue's resumable record isn't
+    /// before it opens the turn's question, records an approval stop or turns steers into requests. Continue's resumable record isn't
     /// gated: Continue is the creator's own later action. Every notification comes after its owner's transition (notify
     /// last), so a Stop from inside one finds the work where the gate sees it.</summary>
     private bool PassesGateLocked(long epoch, LiveRun? live = null) => epoch == stopEpoch && live?.Stopping != true;
@@ -1628,8 +1628,8 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     if (cancelledRequestIds.Contains(entry.Id) || cts.IsCancellationRequested)
                     {
-                        // Stopped while it waited for this gate, whatever its check found (#112): never save it for approval,
-                        // keep it to resume or reopen its question.
+                        // Stopped while it waited for this gate, whatever its check found (#112): never save it for approval;
+                        // it waits behind Run on, or stays stopped to resume.
                         nextEntries = SettleStoppedLocked(entry.Id, out removedTurnId, out var heldSaved);
                         if (heldSaved) requeuedSaved = true;
                         // Relaunched by a Run on since the Stop (SM6): it starts again, so no Stopped is said over it.

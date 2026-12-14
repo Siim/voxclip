@@ -1359,13 +1359,13 @@ public enum BillingRecency {
     }
 
     /// The one gate (#112). Invariant: once the composer's Stop or close() has moved `stopEpoch` on, nothing authorized
-    /// before it starts, is admitted, reaches the connector, pauses on a question, is recorded for approval or becomes a new
+    /// before it starts, is admitted, reaches the connector, opens a question, is recorded for approval or becomes a new
     /// request; and a run stopped on its own row (or by its caller's cancellation) does none of these either. It is asked
     /// at exactly these points, each after any save or notification there has returned:
     /// - `launch`, for every promotion (a follower's own epoch, never the finishing run's flag);
     /// - `runEntry`, after the check and before admission;
     /// - `sendWithThoughts`, right before the connector;
-    /// - the finalizer, before it registers a pause, records an approval stop, or turns each steer into a request.
+    /// - the finalizer, before it opens the turn's question, records an approval stop, or turns each steer into a request.
     /// Continue's resumable record isn't gated: Continue is the creator's own later action. Every notifying save happens
     /// after its owner's transition (notify last), so a Stop from inside one finds the work where the gate sees it.
     private func passesGate(_ epoch: UInt64?, live: LiveRun? = nil) -> Bool {
