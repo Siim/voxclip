@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Diagnostics;
+using System.Net.Sockets;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
@@ -1143,6 +1144,38 @@ public sealed class ProcessAndCliTests
         if (name == "steered")
             Assert.Contains(session.OpenQuestions, open => open.Turn != card.Turn && open.Scope == new AgentChatScope.Clip(asking.Aim!.ClipId!));
         session.Close();
+    }
+
+    /// <summary>r19 (U5): a Claude Code request whose tool host can't start listening fails before its connector. Its failed
+    /// row stays, Claude Code never runs, and after the creator switches to another agent, that agent's whole prompt leaves
+    /// the failed request's text out.</summary>
+    [Fact]
+    public async Task AHarnessWhoseListenerCantStartNeverSendsItsTextToTheNextAgent()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var runs = 0;
+        var (claude, owned) = FakeClaude(_ => { Interlocked.Increment(ref runs); return Task.CompletedTask; });
+        using var _ = owned;
+        var other = new ScriptedConnector([JsonNode.Parse("""{"say":"Tightened.","calls":[],"done":true}""")], ConnectorId.Codex, "plan");
+        AgentChatProvision current = new AgentChatProvision.Bound(new(ConnectorId.ClaudeCode, "default"), claude);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, () => current)
+        {
+            StartingToolHost = _ => Task.FromException(new SocketException((int)SocketError.AddressAlreadyInUse)),
+        };
+        const string failedText = "Blur the logo in the corner.";
+        await SendApprovedAsync(session, new(failedText, []), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        session.StartingToolHost = null;
+        Assert.Equal(0, Volatile.Read(ref runs));
+        Assert.Equal(AgentTurnState.Failed, session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == failedText).State);
+        current = new AgentChatProvision.Bound(new(ConnectorId.Codex, "fixture"), other);
+        await session.SendAsync(new("Tighten the ending.", []), ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var sent = Assert.Single(other.Requests).Instruction;
+        Assert.Contains("Tighten the ending.", sent, StringComparison.Ordinal);
+        Assert.DoesNotContain(failedText, sent, StringComparison.Ordinal);
+        Assert.Equal(AgentTurnState.Failed, session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == failedText).State);
+        Assert.Equal(0, Volatile.Read(ref runs));
     }
 
     /// <summary>r19 W1 (U3): a marked request whose frame is cut while its picture is taken goes out as its clip. When Claude

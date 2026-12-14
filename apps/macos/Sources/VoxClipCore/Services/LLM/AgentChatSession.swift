@@ -278,6 +278,9 @@ public enum BillingRecency {
     /// Test seam: awaited with the rest of a request's preparation, before its marks are checked (#114 K2). It can throw,
     /// as a tool host that can't start does, to fail a request before it reaches the connector (r18 V1).
     var preparingRequest: (@MainActor () async throws -> Void)?
+    /// Test seam: awaited just before a Claude Code or Codex session's tool host starts listening. It can throw, as a
+    /// listener that can't start does (r19 U5).
+    var startingToolHost: (@MainActor () async throws -> Void)?
     #endif
     /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile, with the
     /// aim it went out with instead: the mark's clip, or the full take. It is about that message, never the composer's aim
@@ -2012,6 +2015,9 @@ public enum BillingRecency {
             let images = tool == .readFrames ? live.run.images.map { HarnessResult.Frame(requested: 0, actual: 0, jpeg: $0.data.base64EncodedString()) } : []
             return HarnessResult(output.aiObject ?? [:], images: images)
         }
+        #if DEBUG
+        try await startingToolHost?()
+        #endif
         let host = try await HarnessHTTP.start(rpc: rpc)
         live.activeHarness = host
         defer {

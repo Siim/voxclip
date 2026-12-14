@@ -317,6 +317,9 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly string? cache;
     private readonly Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames;
     public Func<AgentAim, CancellationToken, Task<LlmImage?>>? MarkedFrame { get; set; }
+    /// <summary>Test seam: awaited just before a Claude Code or Codex session's tool host starts listening. It can throw, as a
+    /// listener that can't start does (r19 U5).</summary>
+    internal Func<CancellationToken, Task>? StartingToolHost { get; set; }
     /// <summary>Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile,
     /// with the aim it went out with instead: the mark's clip, or the full take. It is about that message, never the
     /// composer's aim (#114 H1).</summary>
@@ -2365,6 +2368,7 @@ public sealed partial class AgentChatSession : IDisposable
         var names = tools.ToDictionary(pair => pair.Value, pair => pair.Key);
         var rpc = new HarnessRpc(tools, HarnessToolDefinition.McpDefinitions(sharedRoot),
             "Read the open VoxClip project. Only the creator can spend, export, or post.", Dispatch);
+        if (StartingToolHost is { } starting) await starting(turnToken);
         using var host = new HarnessHttp(rpc);
         lock (gate)
         {

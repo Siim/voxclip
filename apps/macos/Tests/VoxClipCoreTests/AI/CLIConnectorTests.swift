@@ -265,6 +265,42 @@ struct CLIConnectorTests {
         }
     }
 
+    #if DEBUG
+    /// r19 (U5): a Claude Code request whose tool host can't start listening fails before its connector. Its failed row
+    /// stays, Claude Code never runs, and after the creator switches to another agent, that agent's whole prompt leaves the
+    /// failed request's text out.
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func aHarnessWhoseListenerCantStartNeverSendsItsTextToTheNextAgent() async throws {
+        struct ListenerDidNotStart: Error {}
+        actor Runs { var count = 0; func add() { count += 1 } }
+        final class Choice { var current: AgentChatProvision; init(_ current: AgentChatProvision) { self.current = current } }
+        let runs = Runs()
+        let catalog = try cliTestCatalog()
+        let process = try await harnessRunner(.claudeCode, catalog: catalog, beforeRun: { await runs.add() })
+        let claude = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        let other = ScriptedConnector(id: .codex, authMethod: "plan",
+                                      replies: [.object(["say": .string("Tightened."), "calls": .array([]), "done": .bool(true)])])
+        let choice = Choice(.bound(AgentChatBinding(connectorID: .claudeCode, model: "default"), claude))
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), provider: { choice.current })
+        session.startingToolHost = { throw ListenerDidNotStart() }
+        let failedText = "Blur the logo in the corner."
+        await session.send(.init(text: failedText))
+        if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        await session.waitUntilIdle()
+        session.startingToolHost = nil
+        #expect(await runs.count == 0)
+        #expect(session.project.agentThread?.turns.first { $0.request.text == failedText }?.state == .failed)
+        choice.current = .bound(AgentChatBinding(connectorID: .codex, model: "fixture"), other)
+        await session.send(.init(text: "Tighten the ending."))
+        let sent = try #require(await other.requests.first?.instruction)
+        #expect(sent.contains("Tighten the ending."))
+        #expect(!sent.contains(failedText))
+        #expect(session.project.agentThread?.turns.first { $0.request.text == failedText }?.state == .failed)
+        #expect(await runs.count == 0)
+    }
+    #endif
+
     /// r19 W1 (U3): a marked request whose frame is cut while its picture is taken goes out as its clip. When Claude Code then
     /// can't reach VoxClip's tools, the failed row keeps the hand edit logged on it and says the clip it went out with, not
     /// the mark its first checkpoint held.
