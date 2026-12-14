@@ -271,13 +271,16 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal const string AnswerHeldReason = "Your answer waits behind Run on. Run on, or remove it to answer again.";
 
     /// <summary>Why a question card can't answer now (#114 R2, V7; #112). It answers while its question is open, nothing
-    /// checking, promoted, queued or held waits on its scope, and the chat can send. Another clip running leaves it open. The
-    /// transcript, the inbox and the announcements all follow this rule.</summary>
+    /// running, checking, promoted, queued or held is on its scope, and the chat can send. Another clip running leaves it
+    /// open. The transcript, the inbox and the announcements all follow this rule, so a second answer can't go out, even
+    /// after an Undo restores a snapshot without the running answer's row (r17 R5).</summary>
     internal string? QuestionReason(AgentChatSession.TurnKey turn)
     {
         if (OpenQuestions.FirstOrDefault(card => card.Turn == turn) is not { } open) return "A later request came after this question.";
         if (SendReason is { } reason) return reason;
         if (session is { } waiting && waiting.IsAnswerWaiting(turn) && waiting.NeedsResume) return AnswerHeldReason;
+        if (session?.HasRunningRequests(open.Scope) == true)
+            return open.Scope is AgentChatScope.Clip ? "Claude is working on this clip." : "Claude is working on the full take.";
         if (session?.HasWaitingRequests(open.Scope) == true)
             return open.Scope is AgentChatScope.Clip ? "A message for this clip is waiting to go out." : "A message is waiting to go out.";
         return null;

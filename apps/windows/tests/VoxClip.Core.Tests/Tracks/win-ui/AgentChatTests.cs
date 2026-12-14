@@ -5493,6 +5493,57 @@ public sealed class AgentChatTests
         Assert.Empty(fresh.Requests);
     }
 
+    /// <summary>r17 (R5, MACPATHS1 twin): Ctrl-Z while a card's answer runs keeps the card blocked, so the question is never
+    /// answered twice. A Windows Undo keeps the rows the live thread still has, so the answer's row stays and closes the
+    /// question; the running-request rule would block it too.</summary>
+    [Fact]
+    public async Task UndoWhileAnAnswerRunsKeepsItsCardBlocked()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(asking, model)),
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(done, model);
+            },
+            (_, model, _) => Task.FromResult(Completion(done, model)),
+        });
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var editor = new EditorViewModel(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync(new AgentRequest("Tighten the opening.", []), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.UpdateProject();
+        var card = Assert.Single(chat.OpenQuestions);
+        var cuts = editor.Project.Edits.CutWordIds;
+        Assert.True(editor.ReplaceProject(editor.Project with { Edits = editor.Project.Edits with { CutWordIds = [.. cuts, "w3"] } }, "Cut word"));
+        var answering = chat.AnswerQuestionAsync(card.Turn, "Crisp", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.UpdateProject();
+            editor.Undo();
+            chat.UpdateProject();
+            Assert.Equal(cuts, editor.Project.Edits.CutWordIds);
+            Assert.NotNull(chat.QuestionReason(card.Turn));
+            Assert.Empty(chat.AnswerableQuestions);
+            await chat.AnswerQuestionAsync(card.Turn, "Warm", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+        finally { release.TrySetResult(); }
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("My answer: Warm", StringComparison.Ordinal));
+    }
+
     /// <summary>r17 (R3, Q1): Ctrl-Z while a queued request is in its check keeps that request's saved row. Stop then holds it
     /// behind Run on with its row in the project, so after a reopen it is there once and Run on sends it once.</summary>
     [Fact]
