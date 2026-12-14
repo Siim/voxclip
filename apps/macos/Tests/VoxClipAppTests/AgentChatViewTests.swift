@@ -6201,6 +6201,50 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(shell.stageChatNotice(for: editor) == nil)
     }
 
+    /// r22 B7 (CC3): a Run on that releases the hold clears the restore warning, in the chat and on the stage. As above, but
+    /// the message is held behind Run on (Not Now) and the agent switches to a plan; Undo can't fit, then Run on sends it.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func aRunOnThatGoesAheadClearsTheRestoreWarning(chatShown: Bool) async throws {
+        var turns = (0..<(AgentThreadWire.maxTurns - 2)).map { index -> AgentTurn in
+            var turn = AgentTurn(id: "b\(index)", createdAt: Date(timeIntervalSince1970: Double(index)), request: .init(text: "Add music \(index)"),
+                                 connector: "claude-code", model: "fixture", summary: "Added.", state: .stopped)
+            turn.completedAt = turn.createdAt
+            turn.events = [.init(kind: .bought, undoName: "Add music", target: "Clip 1", at: turn.createdAt)]
+            return turn
+        }
+        for id in ["p1", "p2"] {
+            var turn = AgentTurn(id: id, createdAt: Date(timeIntervalSince1970: 1_000), request: .init(text: "Tighten \(id)."),
+                                 connector: "claude-code", model: "fixture", summary: "Tightened.", state: .pending)
+            turn.completedAt = turn.createdAt
+            turns.append(turn)
+        }
+        let connector = ScriptedConnector(replies: [Self.doneReply])
+        await connector.setSignIn("api_key")
+        let editor = try open(connector, savedThread: .init(id: "full", turns: turns))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        chat.keep("p1")
+        undo.endUndoGrouping()
+        await chat.send("Tighten the opening.")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected the approval, got \(chat.status)"); return }
+        await chat.respond(approval, allow: false)
+        #expect(chat.queuedBubbles.map(\.text) == ["Tighten the opening."])
+        await connector.setSignIn("plan")
+        let shell = WorkspaceShell(app: editor.app)
+        shell.layout.chatVisible = chatShown
+        undo.undo()
+        #expect(chat.notice == EditorModel.restoreRoomNotice)
+        #expect(shell.stageChatNotice(for: editor) == (chatShown ? nil : EditorModel.restoreRoomNotice))
+        chat.resumeQueued(binding: chat.queueRunOn?.binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+        #expect(chat.notice == nil)
+        #expect(shell.stageChatNotice(for: editor) == nil)
+    }
+
     /// r17 (R3): Cmd-Z while a queued request is in its check keeps that request's saved row. Stop then holds it behind Run on
     /// with its row in the project, so after a reopen it is there once and Run on sends it once.
     @Test(.timeLimit(.minutes(1))) func undoDuringAQueuedRequestsCheckKeepsItsSavedRowThroughStopAndReopen() async throws {
@@ -6298,7 +6342,8 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.questionReason(for: asked) == nil)
         let first = Task { await chat.answer("Yes") }
         for await _ in entered { break }
-        #expect(chat.questionReason(for: asked) == "A later request came after this question.")
+        // While its own answer is out, the card says where that answer works (r22 B5); after it, the closed reason.
+        #expect(chat.questionReason(for: asked) == "Claude is working on this clip.")
         await chat.answer("No")
         release.yield()
         release.finish()
@@ -6854,9 +6899,12 @@ struct ChatTestKeys: ProviderKeyStore {
         release.yield(())
         release.finish()
         for await _ in enteredSecond { break }
+        // r22 B5 (CC4): the card names where its own answer works, before and after Undo.
+        let workingOn = "Claude is working on \(chat.scopeLabel(.clip("fq-clip-2")))."
+        #expect(chat.questionReason(for: card) == workingOn)
         undo.undo()
         #expect(chat.openQuestions.contains { $0.turn == card.turn })
-        #expect(chat.questionReason(for: card)?.hasPrefix("Claude is working on") == true)
+        #expect(chat.questionReason(for: card) == workingOn)
         #expect(chat.answerableQuestions.isEmpty)
         #expect(!(await chat.answer("No", to: card.turn)))
         chat.aim = .clip("fq-clip-1")
@@ -6867,6 +6915,7 @@ struct ChatTestKeys: ProviderKeyStore {
         releaseSecond.finish()
         #expect(await answering.value)
         await chat.waitUntilIdle()
+        #expect(chat.questionReason(for: card) == "A later request came after this question.")
         let requests = await connector.requests
         #expect(requests.count == 4)
         #expect(!requests.contains { $0.instruction.contains("My answer: No") })

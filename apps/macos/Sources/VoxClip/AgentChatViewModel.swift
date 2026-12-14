@@ -514,19 +514,23 @@ import VoxClipMedia
     /// Undo restores a snapshot without the running answer's row (r17 R5). While the card's own answer runs, the card stays
     /// closed and names where that answer works, even after a steer moved it to another clip (r21 A3).
     func questionReason(for card: AgentChatActivity.OpenQuestion) -> String? {
+        // While the card's own answer runs, the card names where it works, even once that answer's row closed the question
+        // (r22 B5); when the answer ends, the closed reason takes over.
+        if let answering = session?.answeringScope(for: card.turn) { return workingReason(answering, card: card) }
         guard openQuestions.contains(where: { $0.turn == card.turn }) else { return "A later request came after this question." }
         if let disabledReason { return disabledReason }
         if let session, session.isAnswerWaiting(for: card.turn), session.needsResume { return Self.answerHeldReason }
-        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5), or where
-        // the card's own answer works now (r21 A3).
-        if let running = session?.runningScope(overlapping: card.scope) ?? session?.answeringScope(for: card.turn) {
-            if running.clipID == nil { return "Claude is working on the full take." }
-            return running == card.scope ? "Claude is working on this clip." : "Claude is working on \(scopeLabel(running))."
-        }
+        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5).
+        if let running = session?.runningScope(overlapping: card.scope) { return workingReason(running, card: card) }
         if session?.hasWaitingRequests(in: card.scope) == true {
             return card.scope.clipID == nil ? "A message is waiting to go out." : "A message for this clip is waiting to go out."
         }
         return nil
+    }
+
+    private func workingReason(_ running: AgentChatScope, card: AgentChatActivity.OpenQuestion) -> String {
+        if running.clipID == nil { return "Claude is working on the full take." }
+        return running == card.scope ? "Claude is working on this clip." : "Claude is working on \(scopeLabel(running))."
     }
 
     /// Whether the transcript shows `turn` open rather than folded into its history line (r17 R8): the last turn, one that
@@ -1598,7 +1602,12 @@ import VoxClipMedia
     func resumeQueued(binding: String? = nil) {
         guard !closed, disabledReason == nil, needsResumeQueued, let session else { return }
         syncProject()
-        if let refusal = session.resumeQueued(binding: binding) { postNotice(refusal) }
+        if let refusal = session.resumeQueued(binding: binding) {
+            postNotice(refusal)
+        } else if line == EditorModel.restoreRoomNotice {
+            // The hold released, so the restore warning goes with it, as a send clears it (r22 B7); a newer line stays.
+            clearNotice()
+        }
         refreshActivity()
     }
 
