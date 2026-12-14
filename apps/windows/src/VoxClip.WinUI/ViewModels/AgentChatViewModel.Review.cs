@@ -28,7 +28,19 @@ internal sealed partial class AgentChatViewModel
         }
     }
 
-    internal bool ShowChanges { get; set; }
+    /// <summary>Whether the Changes tab is up, which hides the transcript and its passing line: the editor's line shows the
+    /// restore warning meanwhile (r20 Z7).</summary>
+    internal bool ShowChanges
+    {
+        get => showChanges;
+        set
+        {
+            if (showChanges == value) return;
+            showChanges = value;
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+    private bool showChanges;
     internal ReviewRow[] ReviewRows
     {
         get

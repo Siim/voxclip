@@ -404,7 +404,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// own edit posts stays. The quote stays (#114 I5, J4, YW1).</summary>
     internal bool Decide(Func<bool> decision)
     {
-        var (line, generation) = (localNotice, noticeGeneration);
+        var (line, generation, warning) = (localNotice, noticeGeneration, restoreWarning);
         ClearNotice();
         if (decision())
         {
@@ -412,39 +412,33 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             return true;
         }
         if (localNotice is null) (localNotice, noticeGeneration) = (line, generation);
+        // A decision that fails doesn't clear the restore warning, wherever it shows (r20 Z5).
+        restoreWarning ??= warning;
+        Refresh();
         return false;
     }
 
     /// <summary>Shows the one passing line; a new line replaces the old one and the quote stays (#114 C3).</summary>
     private void PostNotice(string text, string? action = null)
     {
-        ClearElsewhere();
         localNotice = new(text, action);
         noticeGeneration = null;
     }
 
-    /// <summary>Clears a passing line shown outside the chat (r19 W5).</summary>
-    private Action? clearElsewhere;
+    /// <summary>The restore warning (r17 R4, r19 W5, r20 Z5): Undo or Redo changed nothing because the chat from then can't
+    /// fit. One state with one writer: each refusal sets it and says it again; a send or a decision that succeeds clears it;
+    /// a decision that fails puts it back; other lines, such as a Run on refusal or a lease line, never drop it. The chat's
+    /// passing line shows it while no other line is up, and the editor's line shows it while the transcript is hidden.</summary>
+    private string? restoreWarning;
+    internal string? RestoreWarning => restoreWarning;
 
-    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). The passing line says so, and a
-    /// later send or successful decision clears it like any other line (r18 S7). With the chat hidden, the editor's line says
-    /// it instead (r19 W5): <paramref name="shownElsewhere"/> clears that line on the same transitions.</summary>
-    internal void RestoreDidNotFit(string text, Action? shownElsewhere = null)
+    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4): the restore warning says so and is
+    /// announced, every time (r20 Z5, Z7).</summary>
+    internal void RestoreDidNotFit(string text)
     {
-        if (shownElsewhere is null) PostNotice(text);
-        else
-        {
-            ClearElsewhere();
-            clearElsewhere = shownElsewhere;
-        }
+        restoreWarning = text;
+        Announced?.Invoke(this, new(text, "chat.restore"));
         Refresh();
-    }
-
-    private void ClearElsewhere()
-    {
-        var clear = clearElsewhere;
-        clearElsewhere = null;
-        clear?.Invoke();
     }
 
     /// <summary>A reset of the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back
@@ -452,7 +446,6 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void PostReset(string text)
     {
         NoteAim();
-        ClearElsewhere();
         localNotice = new(text);
         noticeGeneration = aimGeneration;
     }
@@ -460,7 +453,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// <summary>Clears the passing line after a decision or at a new send; the quote stays (#114 C3, XT1, D3).</summary>
     private void ClearNotice()
     {
-        ClearElsewhere();
+        restoreWarning = null;
         localNotice = null;
         noticeGeneration = null;
     }
@@ -723,7 +716,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         };
         // A passing line never hides the session's action, such as Continue: both show, with that action (#114 C2).
         // A reset of the composer's aim shows only while that aim hasn't moved since (#114 F3, YM1, ZM1).
-        var shown = localNotice is { } posted && (noticeGeneration is not { } generation || generation == aimGeneration) ? posted : null;
+        var shown = localNotice is { } posted && (noticeGeneration is not { } generation || generation == aimGeneration) ? posted
+            : restoreWarning is { } warning ? new AgentChatNotice(warning) : null;
         Notice = shown is { } line && sessionNotice is { Action: not null } acting
             ? acting with { Text = $"{line.Text}\n{acting.Text}" }
             : shown ?? sessionNotice;
@@ -910,6 +904,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         }, answering);
         // A send starts from a fresh passing line; the line its own aim check posted stays with it (#114 D3).
         if (!ReferenceEquals(localNotice, sendNotice)) ClearNotice();
+        restoreWarning = null;
         sendNotice = null;
         if (dispatching || current.IsRunning)
         {

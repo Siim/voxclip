@@ -194,7 +194,19 @@ public sealed partial class EditorViewModel : ObservableObject
     internal bool HasProjectWorkInFlight => projectWorkHolds > 0;
     internal Func<Task>? SaveProjectWork { get; set; }
     /// <summary>The project's chat: a restored snapshot keeps running only the turn it still runs (#114 round 7).</summary>
-    internal AgentChatViewModel? Chat { get; set; }
+    internal AgentChatViewModel? Chat
+    {
+        get => chat;
+        set
+        {
+            if (chat is not null) chat.Changed -= ChatChanged;
+            chat = value;
+            if (chat is not null) chat.Changed += ChatChanged;
+            SyncRestoreNotice();
+        }
+    }
+    private AgentChatViewModel? chat;
+    private void ChatChanged(object? sender, EventArgs args) => SyncRestoreNotice();
     internal Task SaveProjectWorkAsync() => SaveProjectWork?.Invoke() ?? Task.CompletedTask;
 
     internal IDisposable? TryHoldProjectWork()
@@ -929,20 +941,38 @@ public sealed partial class EditorViewModel : ObservableObject
 
     /// <summary>Whether the chat column is shown, so a chat line that must be seen goes where the creator is looking (r19 W5).
     /// The page sets it.</summary>
-    internal bool ChatShown { get; set; } = true;
+    internal bool ChatShown
+    {
+        get => chatShown;
+        set
+        {
+            chatShown = value;
+            SyncRestoreNotice();
+        }
+    }
+    private bool chatShown = true;
 
-    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). The chat's passing line says why
-    /// while the chat is shown, so a later send or decision clears it like any other line (r18 S7). With the chat hidden, or
-    /// without a chat, the editor's line says it (r19 W5), and the chat's next line, send or decision clears it there too.</summary>
+    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). The chat's restore warning says
+    /// why, and its transitions decide when it goes (r18 S7, r20 Z5); without a chat, the editor's line says it.</summary>
     private void RestoreDidNotFit()
     {
-        if (Chat is { } chat && ChatShown)
+        if (Chat is { } chat)
         {
             chat.RestoreDidNotFit(RestoreRoomNotice);
+            SyncRestoreNotice();
             return;
         }
         Notice = RestoreRoomNotice;
-        Chat?.RestoreDidNotFit(RestoreRoomNotice, shownElsewhere: () => { if (Notice == RestoreRoomNotice) Notice = ""; });
+    }
+
+    /// <summary>The editor's line shows the chat's restore warning while the chat's transcript is hidden: the chat column is
+    /// hidden or its Changes tab is up (r19 W5, r20 Z5, Z7). When the transcript shows again, the warning is on the chat's line
+    /// only.</summary>
+    private void SyncRestoreNotice()
+    {
+        if (Chat is not { } current) return;
+        if (current.RestoreWarning is { } warning && (!ChatShown || current.ShowChanges)) Notice = warning;
+        else if (Notice == RestoreRoomNotice) Notice = "";
     }
 
     private void MoveHistory(Stack<History> from, Stack<History> to)

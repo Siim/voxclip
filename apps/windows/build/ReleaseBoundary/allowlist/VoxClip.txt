@@ -4626,7 +4626,6 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatLeaseGate
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatLeaseUsers
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatVisible
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chosenMode
-member VoxClip.App.ViewModels.AgentChatViewModel :: field private clearElsewhere
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private cliProbes
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private clockProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private composerAim
@@ -4661,6 +4660,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private purchasing
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private quote
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private refusalsRestored
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private replaceProject
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private restoreWarning
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private retargetedEffectKeys
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private saveProposal
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private seenCheckSequence
@@ -4668,6 +4668,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private selectionAttac
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private sendNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private sendReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private session
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private showChanges
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private showingAlternateId
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private shownEditReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private skillDraftBusy
@@ -4830,7 +4831,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RequestBindi
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RequestConnector(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ResolveChangeUndo(bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RespondAsync(VoxClip.Core.Services.LLM.AgentChatApproval,bool,System.Threading.CancellationToken)
-member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RestoreDidNotFit(string,System.Action)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RestoreDidNotFit(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ResumeQueuedAsync(string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RetryAsync(System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Review(VoxClip.App.ViewModels.AgentProposalChange,bool)
@@ -4971,6 +4972,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_QuoteRow
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ReadLiveContext()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ReadReviewLevel()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ReceiptRoomReason()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_RestoreWarning()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ReviewChanges()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ReviewClipTitle()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ReviewDoneOpen()
@@ -5045,7 +5047,6 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private AnnounceSessi
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private BillingFinding(VoxClip.Core.Services.LLM.AgentChatBinding)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ChipResolvesInside(VoxClip.Core.Services.LLM.AgentChatScope)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClearEffectAdjustmentState()
-member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClearElsewhere()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClearNotice()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private CliUsesKey(VoxClip.Core.Services.LLM.AgentChatBinding,System.Nullable`1<bool>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ClipCardsFor(VoxClip.Core.Domain.Editing.AgentTurn)
@@ -6402,6 +6403,8 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private applyingVoiceLab
 member VoxClip.App.ViewModels.EditorViewModel :: field private awaitsImportedRetakes
 member VoxClip.App.ViewModels.EditorViewModel :: field private busy
 member VoxClip.App.ViewModels.EditorViewModel :: field private cachedRecordingLines
+member VoxClip.App.ViewModels.EditorViewModel :: field private chat
+member VoxClip.App.ViewModels.EditorViewModel :: field private chatShown
 member VoxClip.App.ViewModels.EditorViewModel :: field private clipStyleReopened
 member VoxClip.App.ViewModels.EditorViewModel :: field private cutEdgeChoiceMemo
 member VoxClip.App.ViewModels.EditorViewModel :: field private cutEdgeLevels
@@ -6823,6 +6826,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private Block(VoxClip.Ap
 member VoxClip.App.ViewModels.EditorViewModel :: method private Cancelled(System.Exception)
 member VoxClip.App.ViewModels.EditorViewModel :: method private CaptionStyleName(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private CaptureHistory(string,VoxClip.Core.Domain.Editing.AgentThread)
+member VoxClip.App.ViewModels.EditorViewModel :: method private ChatChanged(object,System.EventArgs)
 member VoxClip.App.ViewModels.EditorViewModel :: method private CheckLocatedRecordingAsync(VoxClip.Core.Services.Project.IProjectStore,VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Clamp(double)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ClaudeModeContinueAsync(bool,System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>)
@@ -6925,6 +6929,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private SnapToScopeWords
 member VoxClip.App.ViewModels.EditorViewModel :: method private StartClaudeMode(System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private StartMakeIt(string,bool,VoxClip.App.ViewModels.MakeItBudget,VoxClip.App.ViewModels.SkillRunNotices)
 member VoxClip.App.ViewModels.EditorViewModel :: method private StoreExactRange(VoxClip.App.ViewModels.TimelineExactRange,VoxClip.Core.Domain.Shared.TimeRange)
+member VoxClip.App.ViewModels.EditorViewModel :: method private SyncRestoreNotice()
 member VoxClip.App.ViewModels.EditorViewModel :: method private TimelineKeptSpan(VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method private TimelineRangePlays(VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method private TimelineScopeBounds(double)
