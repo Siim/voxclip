@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Agent chat shows a steer's clip on the turn as soon as the steer goes out, and refuses a steer too large for the chat before it is sent; waiting requests and steers run, save and reopen in the order they were accepted; an answer that went out keeps its card closed after a steer moves its turn; Try Again resends to the turn's own clip; on Windows the restore warning stays in sight on every refused Undo, including on the Changes tab.
 - Agent chat moves a turn to a steer's clip only when the steer goes out, so a waiting steer never closes another clip's question; a steer sent during a Claude Code or Codex session becomes a follow-up, a failed answer is never sent twice, steers that became messages keep their place through Undo and reopen, and a restore that can't fit is said where you are looking.
 - Agent chat keeps the hand edits of a message that never went out in its history without the message, saves the clip each request really went out with, keeps another clip's question answerable when a waiting steer is turned back, says a question after the message its change brought back, and names what blocks a question card.
 - Agent chat never sends text that didn't go out in a later request's history. Undo keeps waiting requests and always leaves a chat that saves. An open question stays in sight on its own clip and is said with that clip. Its card waits while Claude works there, so it is never answered twice.
