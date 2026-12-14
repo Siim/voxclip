@@ -5571,6 +5571,64 @@ public sealed class AgentChatTests
         Assert.Contains("Make it shorter.", Assert.Single(fresh.Requests).Instruction, StringComparison.Ordinal);
     }
 
+    /// <summary>r17 (R12): the page closes the chat before it cancels the lifetime its sends are bound to, so closing never
+    /// cancels a queued request: its saved row stays, and after a reopen Run on sends it once.</summary>
+    [Fact]
+    public async Task ClosingKeepsAQueuedRequestsRowAndReopenRunsItOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, token);
+                return Completion(done, model);
+            },
+        });
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var editor = new EditorViewModel(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        using var lifetime = new CancellationTokenSource();
+        var running = chat.SendAsync(new AgentRequest("Tighten the opening.", []), ct: lifetime.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.SendAsync(new AgentRequest("Make it shorter.", []), ct: lifetime.Token);
+        chat.UpdateProject();
+
+        // EditorPage.CloseAsync's order.
+        chat.CloseSession();
+        await lifetime.CancelAsync();
+        chat.UpdateProject();
+        try { await running.WaitAsync(TimeSpan.FromSeconds(5), ct); } catch (OperationCanceledException) { }
+        Assert.Single(editor.Project.AgentThread!.Turns, turn => turn.State == AgentTurnState.Queued && turn.Request.Text == "Make it shorter.");
+
+        var reopenedEditor = new EditorViewModel(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project)));
+        var reopened = new AgentChatViewModel(() => reopenedEditor.Project, reopenedEditor.ReplaceChatProject);
+        reopenedEditor.Chat = reopened;
+        var fresh = new ScriptedConnector([done]);
+        reopened.AttachSession(new AgentChatSession(reopenedEditor.Project, FixtureLoader.SharedRoot, fresh, "fixture"));
+        Assert.Equal(["Make it shorter."], reopened.QueuedBubbles.Select(bubble => bubble.Text));
+        await reopened.ResumeQueuedAsync(reopened.QueueRunOn?.Binding, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await reopened.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Contains("Make it shorter.", Assert.Single(fresh.Requests).Instruction, StringComparison.Ordinal);
+    }
+
+    /// <summary>r17 (R12): EditorPage.CloseAsync closes the chat session before it cancels the page's lifetime.</summary>
+    [Fact]
+    public void ThePageClosesTheChatBeforeItCancelsTheLifetime()
+    {
+        var page = File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.WinUI", "Pages", "EditorPage.xaml.cs"));
+        var close = page[page.IndexOf("internal async Task CloseAsync()", StringComparison.Ordinal)..];
+        var session = close.IndexOf("agentChat?.CloseSession();", StringComparison.Ordinal);
+        var lifetime = close.IndexOf("await lifetime.CancelAsync();", StringComparison.Ordinal);
+        Assert.True(session >= 0 && lifetime >= 0);
+        Assert.True(session < lifetime, "CloseAsync must close the chat session before it cancels the lifetime.");
+    }
+
     /// <summary>#114 round 7 (control): a snapshot taken while a turn ran, restored after it finished, never brings the turn
     /// back running: no session runs it any more.</summary>
     [Fact]

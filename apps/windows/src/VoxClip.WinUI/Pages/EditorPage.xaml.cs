@@ -1600,6 +1600,10 @@ public sealed partial class EditorPage : Page
         harnessTimer?.Stop();
         // Work still reading the entry, such as a waveform load, holds its own lease.
         cacheLease?.Dispose();
+        // The chat closes before the lifetime ends (r17 R12): its requests are bound to the lifetime's token, and a cancelled
+        // queued request is removed and quoted, while closing keeps its saved row for the next open.
+        agentChat?.EndEffectAdjustment();
+        agentChat?.CloseSession();
         await lifetime.CancelAsync();
         await pendingSave;
         await pendingWaveform;
@@ -1614,8 +1618,6 @@ public sealed partial class EditorPage : Page
             ViewModel.ReleaseFinishedTakeReviews();
             DetachCutEdges();
         }
-        agentChat?.EndEffectAdjustment();
-        agentChat?.CloseSession();
         AskClaudeBox.Detach();
         Transcript.Detach(); Timeline.Detach(); captions?.Detach();
         FindClips.Close();
