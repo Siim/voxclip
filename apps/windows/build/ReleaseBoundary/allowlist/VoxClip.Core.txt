@@ -21411,6 +21411,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field public StoppedBeforeS
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public UncheckedConnectorReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal AimedChange(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal AnswerMessage(string,string)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method internal History(string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal NeverSent(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal get_AssertsObserverFailures()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal get_LastRequestMetrics()
@@ -21466,7 +21467,6 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private HasOtherActi
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private HasRunningRequestsLocked(VoxClip.Core.Services.LLM.AgentChatScope)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private HasWaitingRequestsLocked(VoxClip.Core.Services.LLM.AgentChatScope)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private HeldBlocker(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
-member VoxClip.Core.Services.LLM.AgentChatSession :: method private History(string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private HistoryEvents(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private HoldForApprovalLocked(string,VoxClip.Core.Services.LLM.AgentChatApproval)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private IsApprovedLocked(VoxClip.Core.Services.LLM.AgentChatBinding)
