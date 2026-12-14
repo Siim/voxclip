@@ -1876,6 +1876,8 @@ public sealed partial class AgentChatSession : IDisposable
         Question? asked = null;
         var resumable = false;
         var waitsForApproval = false;
+        // A check between steps that failed (r17 R2): the turn ended before it took its steers.
+        var checkFailed = false;
         var toolDiscoveryFailed = false;
         var saveFailed = false;
 
@@ -1918,6 +1920,7 @@ public sealed partial class AgentChatSession : IDisposable
                     if (stoppedMeanwhile) break;
                     if (!approvedMeanwhile)
                     {
+                        checkFailed = blocker is not SessionStatus.ApprovalRequired;
                         outcome = blocker;
                         resumable = true;
                         Finish(live, blocker);
@@ -2171,7 +2174,14 @@ public sealed partial class AgentChatSession : IDisposable
                         live.UnsentRequest = null;
                         foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, StoppedBeforeSentReason);
                     }
-                    if (undelivered.Length > 0 && !stopping && asked is null)
+                    else if (checkFailed)
+                    {
+                        // A failed check between steps ends the turn before it took its steers: they were meant for this
+                        // turn, so they come back in the quote with the check's reason, never as requests of their own (r17
+                        // R2, as main's dropsUnsent). Queued work and a key hold's steers, which wait for Allow, are untouched.
+                        foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, CheckFailedReason);
+                    }
+                    if (undelivered.Length > 0 && !stopping && asked is null && !checkFailed)
                     {
                         // Converted steers go ahead of the creator's queued requests but behind steer rows already waiting,
                         // so steers keep the order they were accepted in across promotion waves (#114 W3, #112).

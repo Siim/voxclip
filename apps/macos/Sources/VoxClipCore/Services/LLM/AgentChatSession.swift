@@ -1614,6 +1614,8 @@ public enum BillingRecency {
         var asked: Question? = nil
         var resumable = false
         var waitsForApproval = false
+        // A check between steps that failed (r17 R2): the turn ended before it took its steers.
+        var checkFailed = false
         var toolDiscoveryFailed = false
         var saveFailed = false
 
@@ -1686,6 +1688,11 @@ public enum BillingRecency {
                     live.unsentRequest = nil
                     live.unsentSourceTurnID = nil
                     for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.stoppedBeforeSentReason) }
+                } else if checkFailed {
+                    // A failed check between steps ends the turn before it took its steers: they were meant for this turn,
+                    // so they come back in the quote with the check's reason, never as requests of their own (r17 R2, as
+                    // main's dropsUnsent). Queued work and a key hold's steers, which wait for Allow, are untouched.
+                    for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.checkFailedReason) }
                 } else {
                     // Converted steers go ahead of the creator's queued requests but behind steer rows already waiting, so
                     // steers keep the order they were accepted in across promotion waves (#114 W3, #112).
@@ -1753,6 +1760,8 @@ public enum BillingRecency {
                         // Allow resumes it (#112).
                         awaitApproval(approval)
                         waitsForApproval = true
+                    } else {
+                        checkFailed = true
                     }
                     outcome = blocker
                     resumable = true

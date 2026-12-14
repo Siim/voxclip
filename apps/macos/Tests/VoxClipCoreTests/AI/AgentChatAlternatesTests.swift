@@ -635,6 +635,45 @@ import VoxClipTestSupport
         #expect(notices == [try #require(section[ai: "expectedNotice"].aiString)])
     }
 
+    /// r17 (R2, P3): a between-step check that fails, without Stop, ends the turn before it took its steer. The steer comes
+    /// back in the quote with the check's reason and never goes out on its own; the message queued behind it is untouched and
+    /// runs once the agent is ready again.
+    @Test(.timeLimit(.minutes(1))) func aFailedBetweenStepCheckQuotesItsSteerAndTheQueuedMessageRunsOnRecovery() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.steerNotSent
+        let looking = try #require(replay.steerAfterKeep[ai: "reviseReplies"].aiArray.first)
+        let gated = gatedScript([looking, done("Tightened."), done("Spare.")], gate: 0)
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+        }
+        let checks = Count()
+        // The first check passes, the one between steps fails, and every later one passes: the agent is back.
+        let connector = ScriptedConnector(script: gated.script, availability: {
+            checks.next() == 2 ? .unavailable(reason: "The connector is offline.") : .ready
+        })
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let request = try #require(section[ai: "initialRequest"].aiString)
+        let steer = try #require(section[ai: "steerRequest"].aiString)
+        let running = Task { await session.send(.init(text: request)) }
+        for await _ in gated.entered { break }
+        await session.steer(.init(text: steer))
+        await session.send(.init(text: "Tighten the ending."))
+        gated.release.yield(())
+        await running.value
+        await session.waitUntilIdle()
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == [steer])
+        #expect(refused.map(\.reason) == [AgentChatSession.checkFailedReason])
+        #expect(!session.needsResume && session.queuedRequests.isEmpty)
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("Tighten the ending.") == true)
+        #expect(requests.contains { $0.instruction.contains(steer) } == false)
+    }
+
     /// #114 I8: Stop wins over the between-step check. Stopped while that check waits, with the sign-in switched to a key
     /// meanwhile, the turn ends stopped: no key approval shows, nothing is left to continue, and no further request goes out.
     @Test func aStopDuringTheBetweenStepCheckWinsOverAKeyApproval() async throws {

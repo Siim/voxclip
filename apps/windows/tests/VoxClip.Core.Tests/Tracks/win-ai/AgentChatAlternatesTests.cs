@@ -596,6 +596,47 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal([section["expectedNotice"]!.GetValue<string>()], notices);
     }
 
+    /// <summary>r17 (R2, Q5): a between-step check that fails, without Stop, ends the turn before it took its steer. The steer
+    /// comes back in the quote with the check's reason and never goes out on its own; the independent message queued behind it
+    /// is untouched and is the only one that runs once the agent is ready again.</summary>
+    [Fact]
+    public async Task AFailedBetweenStepCheckQuotesItsSteerAndTheQueuedMessageRunsOnRecovery()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var looking = Section("steerAfterKeep")["reviseReplies"]!.AsArray()[0];
+        var gated = Gated(new[] { looking, Done("Tightened."), Done("Spare.") }, 0);
+        var connector = new ScriptedConnector(gated.Script)
+        {
+            // The first check passes, the one between steps fails, and every later one passes: the agent is back.
+            StatusProbe = (call, _) => Task.FromResult<ConnectorStatus>(call == 2
+                ? new ConnectorStatus.Unavailable("The connector is offline.")
+                : new ConnectorStatus.Ready()),
+        };
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new QuotedRequests(session, joined: false);
+        var steer = section["steerRequest"]!.GetValue<string>();
+        var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new AgentRequest(steer, []), cancellation);
+            await session.SendAsync(new AgentRequest("Tighten the ending.", []), cancellation);
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        // The message launches as the turn ends; wait for it to go out, then for the chat to settle.
+        for (var tries = 0; tries < 500 && connector.Requests.Count < 2; tries++) await Task.Delay(10, cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal([steer], notices);
+        Assert.Equal([AgentChatSession.CheckFailedReason], notices.Reasons);
+        Assert.False(session.NeedsResume);
+        Assert.Empty(session.QueuedRequests);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("Tighten the ending.", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains(steer, StringComparison.Ordinal));
+    }
+
     /// <summary>#114 I8: Stop wins over the between-step check. Stopped while that check waits, with the sign-in switched to
     /// a key meanwhile, the turn ends stopped: no key approval shows, nothing is left to continue, and no further request
     /// goes out.</summary>
