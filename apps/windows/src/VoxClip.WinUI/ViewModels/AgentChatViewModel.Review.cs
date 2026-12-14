@@ -38,9 +38,13 @@ internal sealed partial class AgentChatViewModel
             if (showChanges == value) return;
             showChanges = value;
             Changed?.Invoke(this, EventArgs.Empty);
+            TranscriptToggled?.Invoke(this, EventArgs.Empty);
         }
     }
     private bool showChanges;
+
+    /// <summary>Raised when the Changes tab hides or shows the transcript.</summary>
+    internal event EventHandler? TranscriptToggled;
     internal ReviewRow[] ReviewRows
     {
         get

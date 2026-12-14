@@ -5664,6 +5664,79 @@ public sealed class AgentChatTests
         Assert.NotEqual(EditorViewModel.RestoreRoomNotice, editor.Notice);
     }
 
+    /// <summary>r21 (A5; BB3, ANSWERSWARNINGS3): a refusal is the newest line: with the transcript shown, it takes the chat's
+    /// line over an older line.</summary>
+    [Fact]
+    public async Task ARestoreRefusalReplacesAnOlderChatLine()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (editor, chat) = await ChatWhoseUndoCantFitAsync(ct);
+        chat.PictureUnavailable(AgentAim.Clip("fq-clip-1"));
+        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+        editor.Undo();
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, chat.Notice?.Text);
+        Assert.Equal("", editor.Notice);
+    }
+
+    /// <summary>r21 (A5; ANSWERSWARNINGS2, REGRESSIONS1): with the transcript hidden the refusal shows on the editor's line,
+    /// and a newer editor notice stays there through every chat refresh and hand edit after it.</summary>
+    [Fact]
+    public async Task ANewerEditorNoticeStaysOverTheRestoreWarning()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (editor, chat) = await ChatWhoseUndoCantFitAsync(ct);
+        editor.ChatShown = false;
+        editor.Undo();
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, editor.Notice);
+        const string newer = "No audio output device. Playing without sound.";
+        editor.Notice = newer;
+        chat.Refresh();
+        chat.UpdateProject();
+        Assert.Equal(newer, editor.Notice);
+        Assert.True(editor.Apply(new EditOperation.Correct("fq-3", "hand edit")));
+        chat.UpdateProject();
+        Assert.Equal(newer, editor.Notice);
+    }
+
+    /// <summary>r21 (A5; BB5, ANSWERSWARNINGS4): a Run on the session refuses keeps the restore warning; only a Run on that
+    /// goes ahead clears it. With the chat hidden, the editor's line still says it after the refused click.</summary>
+    [Fact]
+    public async Task ARefusedRunOnKeepsTheRestoreWarning()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (editor, chat) = await ChatWhoseUndoCantFitAsync(ct);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        await chat.RespondAsync(approval, false, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.True(chat.NeedsResumeQueued);
+        editor.ChatShown = false;
+        editor.Undo();
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, editor.Notice);
+        await chat.ResumeQueuedAsync("a binding from before the agent changed", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.True(chat.NeedsResumeQueued);
+        Assert.Equal(AgentChatSession.AgentChangedReason, chat.Notice?.Text);
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, chat.RestoreWarning);
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, editor.Notice);
+    }
+
+    /// <summary>r21 (A5; BB4): each refusal while the transcript is hidden opens the editor's line again, even after the
+    /// creator closed it and with the same text. The line's open state follows the model one way, as the InfoBar's binding
+    /// does, and closing it changes only the control.</summary>
+    [Fact]
+    public async Task EachHiddenRefusalReopensAClosedEditorLine()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (editor, chat) = await ChatWhoseUndoCantFitAsync(ct);
+        var open = editor.HasEditorNotice;
+        editor.PropertyChanged += (_, args) => { if (args.PropertyName == nameof(EditorViewModel.HasEditorNotice)) open = editor.HasEditorNotice; };
+        chat.ShowChanges = true;
+        editor.Undo();
+        Assert.True(open);
+        open = false;
+        editor.Undo();
+        Assert.True(open);
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, editor.Notice);
+    }
+
     /// <summary>r20 (Z7, Y6): with the chat column up but its Changes tab selected, the transcript is hidden: a refused Undo
     /// shows on the editor's line and is said. Back on the chat tab, it is on the chat's line.</summary>
     [Fact]
@@ -5713,11 +5786,13 @@ public sealed class AgentChatTests
         Assert.Equal(EditorViewModel.RestoreRoomNotice, editor.Notice);
         chat.ShowChanges = false;
         Assert.Equal("", editor.Notice);
-        // A newer line takes the chat's line but doesn't drop the warning.
+        // A newer line takes the chat's line without dropping the warning, and hiding the transcript then doesn't bring the
+        // warning back over it (r21 A5).
         chat.PictureUnavailable(AgentAim.Clip("fq-clip-1"));
         Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
         chat.ShowChanges = true;
-        Assert.Equal(EditorViewModel.RestoreRoomNotice, editor.Notice);
+        Assert.Equal("", editor.Notice);
+        Assert.Equal(EditorViewModel.RestoreRoomNotice, chat.RestoreWarning);
         chat.Keep("p2");
         Assert.Equal("", editor.Notice);
         chat.ShowChanges = false;

@@ -425,21 +425,26 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         noticeGeneration = null;
     }
 
-    /// <summary>The restore warning (r17 R4, r19 W5, r20 Z5): Undo or Redo changed nothing because the chat from then can't
-    /// fit. One state with one writer: each refusal sets it and says it again; a send or a decision that succeeds clears it;
-    /// a decision that fails puts it back; other lines, such as a Run on refusal or a lease line, never drop it. The chat's
-    /// passing line shows it while no other line is up, and the editor's line shows it while the transcript is hidden.</summary>
+    /// <summary>The restore warning (r17 R4, r19 W5, r20 Z5, r21 A5): Undo or Redo changed nothing because the chat from then
+    /// can't fit. Each refusal sets it, says it again and retires the older passing line, so it is the newest line; a later
+    /// line, such as a Run on refusal or a lease line, shows over it without dropping it. A send, a decision that succeeds or a
+    /// Run on that goes ahead clears it; a decision that fails puts it back.</summary>
     private string? restoreWarning;
     internal string? RestoreWarning => restoreWarning;
 
-    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4): the restore warning says so and is
-    /// announced, every time (r20 Z5, Z7).</summary>
+    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4): the restore warning says so on the
+    /// chat's line and is announced, every time (r20 Z5, Z7, r21 A5).</summary>
     internal void RestoreDidNotFit(string text)
     {
         restoreWarning = text;
+        localNotice = null;
+        noticeGeneration = null;
         Announced?.Invoke(this, new(text, "chat.restore"));
         Refresh();
     }
+
+    /// <summary>Whether the chat's passing line shows the restore warning now, with no newer line over it.</summary>
+    internal bool ShowsRestoreWarning => restoreWarning is { } warning && Notice?.Text == warning;
 
     /// <summary>A reset of the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back
     /// first, so the reset belongs to the aim as it is now, and it shows until that aim moves on (#114 ZM1, YW1).</summary>
@@ -974,14 +979,20 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task ResumeQueuedAsync(string? binding = null, CancellationToken ct = default)
     {
         if (SendReason is not null || session is not { } active || !active.NeedsResume) return Task.CompletedTask;
-        ClearNotice();
+        // The old passing line goes; the restore warning stays unless the queue goes ahead (r21 A5).
+        localNotice = null;
+        noticeGeneration = null;
         // Stopped work may still be unwinding in the current dispatch: the release reaches the session now, as a parallel send
         // does, and that dispatch waits for what it starts.
         if (dispatching)
         {
             if (active.ResumeQueued(binding) is { } refused) localNotice = new(refused);
             // It released newly authorized work: the composer's Stop and Escape reach it again. A refused click changes nothing.
-            else stopRequested = false;
+            else
+            {
+                stopRequested = false;
+                restoreWarning = null;
+            }
             Refresh();
             return Task.CompletedTask;
         }
@@ -993,6 +1004,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                 Refresh();
                 return;
             }
+            restoreWarning = null;
+            Refresh();
             await active.WaitUntilIdleAsync(ct);
         });
     }
