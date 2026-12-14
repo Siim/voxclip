@@ -6118,6 +6118,38 @@ struct ChatTestKeys: ProviderKeyStore {
         await chat.waitUntilIdle()
     }
 
+    /// r18 (T4's twin): a chat-decision Undo restores the snapshot's own rows: a stale running row no run owns and two queued
+    /// rows, beside live ones. The running row ends stopped, and of the queued rows only the one still waiting comes back,
+    /// which is all that saves.
+    @Test func aChatDecisionUndoStopsAStaleRunningRowAndKeepsOnlyTheWaitingQueuedRow() throws {
+        func row(_ id: String, _ text: String, _ state: AgentTurn.State) -> AgentTurn {
+            AgentTurn(id: id, createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: text),
+                      connector: "claude-code", model: "fixture", state: state)
+        }
+        let turns = [row("p", "Polish the opening.", .pending), row("r", "Tighten the ending.", .running),
+                     row("q1", "Make it shorter.", .queued), row("q2", "Add captions.", .queued)]
+        let editor = try open(ScriptedConnector(replies: [Self.doneReply]), savedThread: .init(id: "snapshot", turns: turns))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        chat.keep("p")
+        undo.endUndoGrouping()
+        #expect(editor.project.agentThread?.turns.first { $0.id == "r" }?.state == .running)
+        if let captions = chat.queuedBubbles.first(where: { $0.text == "Add captions." }) { #expect(chat.removeQueued(id: captions.id)) }
+        undo.undo()
+        let thread = try #require(editor.project.agentThread)
+        #expect(thread.turns.first { $0.id == "p" }?.isPending == true)
+        #expect(thread.turns.first { $0.id == "r" }?.state == .stopped)
+        let saved = try ProjectJSON.decode(JSONProjectStore.encodeForSave(editor.project)).agentThread
+        #expect(saved?.turns.contains { $0.state == .running } == false)
+        #expect(thread.turns.filter { $0.state == .queued }.map(\.id) == ["q1"])
+        #expect(saved?.turns.filter { $0.state == .queued }.map(\.id) == ["q1"])
+        #expect(chat.queuedBubbles.map(\.text) == ["Make it shorter."])
+    }
+
     /// r18 (S7): when Undo can't fit the chat from then, the passing line says so, and a later decision clears it like any
     /// other line. 198 rows hold purchases and never give way. The Keep frees one pending row, whose place the saved row of
     /// a request held for key approval takes; Undo brings the kept row back pending beside that held row, so it can't fit.
