@@ -563,6 +563,165 @@ public sealed class AgentChatSessionTests
         Assert.Contains("Tighten the ending.", sent, StringComparison.Ordinal);
     }
 
+    /// <summary>The thread history line of an instruction: the one place both prompt builders put earlier turns (r18 V1).
+    /// </summary>
+    private static string ThreadHistory(string instruction)
+    {
+        const string header = "THREAD HISTORY (data)\n";
+        var start = instruction.IndexOf(header, StringComparison.Ordinal);
+        if (start < 0) return "";
+        var rest = instruction[(start + header.Length)..];
+        var end = rest.IndexOf('\n');
+        return end < 0 ? rest : rest[..end];
+    }
+
+    /// <summary>r18 (V1, T1/S1): a request admitted and running but not past its connector gate never goes out in another
+    /// clip's history. A's picture capture is held while B, on the other clip, builds and sends its step, with A alone stopped
+    /// before or after that: B's whole instruction lacks A's text, and A comes back in the quote.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARequestBeforeItsGateNeverGoesOutInAnotherClipsHistory(bool stopsFirst)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector([Reply("Polished clip two.")]) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        var notices = new QuotedRequests(session, joined: false);
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = async (_, token) =>
+        {
+            framing.TrySetResult();
+            await framed.Task.WaitAsync(token);
+            return image;
+        };
+        var first = session.SendAsync(request, Cancellation);
+        Task? second = null;
+        try
+        {
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            var held = session.Project.AgentThread!.Turns.Last(turn => turn.Request.Text == request.Text);
+            if (stopsFirst) session.Stop(held.Id);
+            second = session.SendAsync(new("Polish this clip.", [], AgentAim.Clip("clip-9a0b")), Cancellation);
+            for (var tries = 0; tries < 500 && connector.Requests.Count < 1; tries++) await Task.Delay(10, Cancellation);
+            var sent = Assert.Single(connector.Requests).Instruction;
+            Assert.Contains("Polish this clip.", sent, StringComparison.Ordinal);
+            Assert.DoesNotContain(request.Text, sent, StringComparison.Ordinal);
+            if (!stopsFirst) session.Stop(held.Id);
+        }
+        finally { framed.TrySetResult(); }
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        if (second is not null) await second.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal([request.Text], notices);
+        Assert.Single(connector.Requests);
+    }
+
+    /// <summary>r18 (V1, S1 control): a request that crossed its connector gate and still runs is in another clip's history.
+    /// </summary>
+    [Fact]
+    public async Task ASentRequestStillRunningStaysInAnotherClipsHistory()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(Reply("Tidied clip one."), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Polished clip two."), model)),
+        });
+        var session = SyntheticSession(connector, budget: 1);
+        var first = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip("clip-2f1c")), Cancellation);
+        Task? second = null;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            second = session.SendAsync(new("Polish this clip.", [], AgentAim.Clip("clip-9a0b")), Cancellation);
+            for (var tries = 0; tries < 500 && connector.Requests.Count < 2; tries++) await Task.Delay(10, Cancellation);
+            Assert.Contains("Tidy this clip.", ThreadHistory(connector.Requests[^1].Instruction), StringComparison.Ordinal);
+        }
+        finally { release.TrySetResult(); }
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        if (second is not null) await second.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+    }
+
+    /// <summary>r18 (V1, WINFIXES1, REGRESSIONS1): a turn whose request never went out keeps its hand edits in history,
+    /// without its text. Stopped before its send, it takes the hand edit logged as the newest row; the next request's
+    /// thread names that edit and never the stopped text, in this session and after a reopen.</summary>
+    [Fact]
+    public async Task ANeverSentTurnKeepsItsHandEditsInHistoryWithoutItsText()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector([Reply("Tightened the ending.")]) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        var notices = new QuotedRequests(session, joined: false);
+        session.MarkedFrame = async (_, token) =>
+        {
+            framing.TrySetResult();
+            await framed.Task.WaitAsync(token);
+            return null;
+        };
+        var first = session.SendAsync(request, Cancellation);
+        try
+        {
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            session.Stop();
+        }
+        finally { framed.TrySetResult(); }
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal([request.Text], notices);
+        // The hand edit lands on the newest row that isn't queued: the stopped one.
+        var thread = session.Project.AgentThread!;
+        var index = thread.Turns.ToList().FindLastIndex(turn => turn.State != AgentTurnState.Queued);
+        Assert.Equal(request.Text, thread.Turns[index].Request.Text);
+        var hand = new AgentEvent(AgentEventKind.Hand, "Change the music", "Clip 1", DateTimeOffset.UtcNow);
+        var turns = thread.Turns.ToArray();
+        turns[index] = turns[index] with { Events = [.. turns[index].Events, hand] };
+        session.UpdateProject(session.Project with { AgentThread = thread with { Turns = turns } });
+
+        await session.SendAsync(new("Now tighten the ending.", []), Cancellation);
+        var sent = Assert.Single(connector.Requests).Instruction;
+        Assert.Contains("Change the music", ThreadHistory(sent), StringComparison.Ordinal);
+        Assert.DoesNotContain(request.Text, sent, StringComparison.Ordinal);
+
+        var reopenedConnector = new ScriptedConnector([Reply("Opened.")]);
+        var reopened = new AgentChatSession(session.Project, FixtureLoader.SharedRoot, reopenedConnector, "fixture");
+        await reopened.SendAsync(new("Open on the result.", []), Cancellation);
+        var afterReopen = Assert.Single(reopenedConnector.Requests).Instruction;
+        Assert.Contains("Change the music", ThreadHistory(afterReopen), StringComparison.Ordinal);
+        Assert.DoesNotContain(request.Text, afterReopen, StringComparison.Ordinal);
+        Assert.Contains("Now tighten the ending.", afterReopen, StringComparison.Ordinal);
+    }
+
+    /// <summary>r18 (V1, S5 twin): a request that fails before it reaches its connector, here a marked frame whose capture
+    /// throws, stays never sent: its failed row stays, and its text never reaches a later request.</summary>
+    [Fact]
+    public async Task ARequestThatFailsBeforeItsConnectorNeverGoesOutLater()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector([Reply("Tightened.")]) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        session.MarkedFrame = (_, _) => Task.FromException<LlmImage?>(new IOException("The frame couldn't be read."));
+        await session.SendAsync(request, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        session.MarkedFrame = null;
+        Assert.Empty(connector.Requests);
+        Assert.Equal(AgentTurnState.Failed, session.Project.AgentThread!.Turns[^1].State);
+        await session.SendAsync(new("Tighten the ending.", []), Cancellation);
+        var sent = Assert.Single(connector.Requests).Instruction;
+        Assert.Contains("Tighten the ending.", sent, StringComparison.Ordinal);
+        Assert.DoesNotContain(request.Text, sent, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task SteeredMarkSendsItsPictureWithTheSteer()
     {

@@ -726,26 +726,38 @@ extension AgentChatSession {
         return .object(digest)
     }
 
-    /// A stopped turn with no reply, no steps and no changes that this session never handed to a connector (r17, R1).
+    /// The one rule for whether a turn's request text never went out (r17 R1, r18 V1). A turn this session admitted counts
+    /// until its request crosses the connector gate, whatever its state; one that crossed it never counts. A turn from before
+    /// this session (a reopened file) counts when it was stopped with no reply, no steps and no changes, even if it went out
+    /// before a quit.
     func neverSent(_ turn: AgentTurn) -> Bool {
-        turn.state == .stopped && turn.summary.isEmpty && turn.steps.isEmpty && turn.changes.isEmpty
-            && !reachedConnectorTurnIDs.contains(turn.id)
+        if unsentTurnIDs.contains(turn.id) { return true }
+        if reachedConnectorTurnIDs.contains(turn.id) { return false }
+        return turn.state == .stopped && turn.summary.isEmpty && turn.steps.isEmpty && turn.changes.isEmpty
     }
 
-    /// The thread the agent sees: every turn but the current one, queued rows, and a stopped turn whose request never reached
-    /// a connector (r17, R1), so text that never went out never goes out later.
+    /// The thread the agent sees: every turn but the current one and queued rows. A turn whose request never went out
+    /// (`neverSent`) gives no text: with no events it is left out, and with events it is only `{id, events}`, so a hand edit
+    /// logged on it still reaches the agent (r17 R1, r18 V1). Its events never decide that its text goes out.
     func history(excluding currentID: String) -> [JSONValue] {
-        let turns = (project.agentThread?.turns ?? []).filter { $0.id != currentID && $0.state != .queued && !neverSent($0) }
+        let turns = (project.agentThread?.turns ?? []).filter {
+            $0.id != currentID && $0.state != .queued && (!neverSent($0) || !$0.events.isEmpty)
+        }
         return turns.suffix(30).enumerated().map { index, turn in
+            if neverSent(turn) { return .object(["id": .string(turn.id), "events": Self.historyEvents(turn)]) }
             var fields: [String: JSONValue] = ["id": .string(turn.id), "user": .string(turn.request.text), "summary": .string(turn.summary)]
             if index >= max(0, min(30, turns.count) - 6) {
                 fields["state"] = .string(turn.state.rawValue)
                 fields["changes"] = .array(turn.changes.map { .object(["label": .string($0.label), "state": .string($0.state.rawValue)]) })
                 fields["offers"] = AgentChatPrompt.json(turn.offers)
-                fields["events"] = .array(turn.events.map { .object(["kind": .string($0.kind.rawValue), "name": .string($0.undoName), "target": .string($0.target)]) })
+                fields["events"] = Self.historyEvents(turn)
             }
             return .object(fields)
         }
+    }
+
+    private static func historyEvents(_ turn: AgentTurn) -> JSONValue {
+        .array(turn.events.map { .object(["kind": .string($0.kind.rawValue), "name": .string($0.undoName), "target": .string($0.target)]) })
     }
 }
 

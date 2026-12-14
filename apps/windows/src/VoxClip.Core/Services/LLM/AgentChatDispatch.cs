@@ -954,22 +954,31 @@ public sealed partial class AgentChatSession
         }
     }
 
-    /// <summary>A stopped turn with no reply, no steps and no changes that this session never handed to a connector (r17, R1).
-    /// </summary>
+    /// <summary>The one rule for whether a turn's request text never went out (r17 R1, r18 V1). A turn this session admitted
+    /// counts until its request crosses the connector gate, whatever its state; one that crossed it never counts. A turn from
+    /// before this session (a reopened file) counts when it was stopped with no reply, no steps and no changes, even if it
+    /// went out before a quit.</summary>
     internal bool NeverSent(AgentTurn turn)
     {
-        if (turn.State != AgentTurnState.Stopped || turn.Summary.Length > 0 || turn.Steps.Count > 0 || turn.Changes.Count > 0) return false;
-        lock (gate) return !reachedConnectorTurnIds.Contains(turn.Id);
+        lock (gate)
+        {
+            if (unsentTurnIds.Contains(turn.Id)) return true;
+            if (reachedConnectorTurnIds.Contains(turn.Id)) return false;
+        }
+        return turn.State == AgentTurnState.Stopped && turn.Summary.Length == 0 && turn.Steps.Count == 0 && turn.Changes.Count == 0;
     }
 
-    // The thread the agent sees: every turn but the current one, queued rows, and a stopped turn whose request never reached a
-    // connector (r17, R1), so text that never went out never goes out later.
+    // The thread the agent sees: every turn but the current one and queued rows. A turn whose request never went out (NeverSent)
+    // gives no text: with no events it is left out, and with events it is only {id, events}, so a hand edit logged on it still
+    // reaches the agent (r17 R1, r18 V1). Its events never decide that its text goes out.
     private JsonArray History(string currentId)
     {
-        var turns = (Project.AgentThread?.Turns ?? []).Where(turn => turn.Id != currentId && turn.State != AgentTurnState.Queued && !NeverSent(turn))
+        var turns = (Project.AgentThread?.Turns ?? [])
+            .Where(turn => turn.Id != currentId && turn.State != AgentTurnState.Queued && (!NeverSent(turn) || turn.Events.Count > 0))
             .TakeLast(30).ToArray();
         return new(turns.Select((turn, index) =>
         {
+            if (NeverSent(turn)) return (JsonNode)new JsonObject { ["id"] = turn.Id, ["events"] = HistoryEvents(turn) };
             var fields = new JsonObject { ["id"] = turn.Id, ["user"] = turn.Request.Text, ["summary"] = turn.Summary };
             if (index >= turns.Length - 6)
             {
@@ -977,12 +986,14 @@ public sealed partial class AgentChatSession
                 fields["changes"] = new JsonArray([.. turn.Changes.Select(change => new JsonObject
                     { ["label"] = change.Label, ["state"] = JsonSerializer.SerializeToNode(change.State, Wire.AgentChangeState) })]);
                 fields["offers"] = JsonSerializer.SerializeToNode(turn.Offers, Wire.IReadOnlyListAgentOffer);
-                fields["events"] = new JsonArray([.. turn.Events.Select(item => new JsonObject
-                    { ["kind"] = JsonSerializer.SerializeToNode(item.Kind, Wire.AgentEventKind), ["name"] = item.UndoName, ["target"] = item.Target })]);
+                fields["events"] = HistoryEvents(turn);
             }
             return (JsonNode)fields;
         }).ToArray());
     }
+
+    private static JsonArray HistoryEvents(AgentTurn turn) => new([.. turn.Events.Select(item => new JsonObject
+        { ["kind"] = JsonSerializer.SerializeToNode(item.Kind, Wire.AgentEventKind), ["name"] = item.UndoName, ["target"] = item.Target })]);
 }
 
 internal static class AgentChatMatch

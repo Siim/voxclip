@@ -261,8 +261,9 @@ public enum BillingRecency {
     private(set) var connector: any LLMConnector
     public var markedFrame: (@MainActor (AgentAim) async -> LLMImage?)?
     #if DEBUG
-    /// Test seam: awaited with the rest of a request's preparation, before its marks are checked (#114 K2).
-    var preparingRequest: (@MainActor () async -> Void)?
+    /// Test seam: awaited with the rest of a request's preparation, before its marks are checked (#114 K2). It can throw,
+    /// as a tool host that can't start does, to fail a request before it reaches the connector (r18 V1).
+    var preparingRequest: (@MainActor () async throws -> Void)?
     #endif
     /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile, with the
     /// aim it went out with instead: the mark's clip, or the full take. It is about that message, never the composer's aim
@@ -429,10 +430,14 @@ public enum BillingRecency {
         }
     }
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
-    /// The turns whose request this session handed to a connector (r17, R1). A stopped turn with no reply, no steps and no
-    /// changes that isn't here never went out, so outbound history leaves it out; after a reopen the set starts empty, and
-    /// every such turn counts as never sent. Session-only: the schema stays at v10.
+    /// The turns whose request crossed its connector gate in this session (r17 R1, r18 V1). With `unsentTurnIDs` they decide
+    /// which turns' text outbound history may carry; a turn in neither, from before this session, falls back to its saved
+    /// shape. Session-only: the schema stays at v10.
     private(set) var reachedConnectorTurnIDs: Set<String> = []
+    /// The turns this session admitted whose request hasn't crossed its connector gate (r18 V1): inserted at admission,
+    /// removed at the gate. Whatever their state (running, checking, stopped, failed before the connector), their text never
+    /// went out, so no other request's history carries it.
+    private(set) var unsentTurnIDs: Set<String> = []
     private var entryWaiters: [EntryWaiter] = []
 
     struct CheckInput: Equatable {
@@ -1575,6 +1580,7 @@ public enum BillingRecency {
             live.task = runningTask
             live.unsentRequest = pending.request
             live.unsentSourceTurnID = pending.turnID
+            unsentTurnIDs.insert(turn.id)
         } else {
             let nextEntries: [AgentChatScheduler.Entry]
             if approvalNeeded == nil && !awaitingResume {
@@ -1810,7 +1816,7 @@ public enum BillingRecency {
                             // awaited in between; a picture whose mark was cut leaves its slot to the next mark (#114 K2, K3).
                             let projectDigest = await self.digest(for: live.run)
                             #if DEBUG
-                            await self.preparingRequest?()
+                            try await self.preparingRequest?()
                             #endif
                             repeat { await self.fillPictures(&pictures, in: live) }
                             while self.recheckMarks(live, pictures: &pictures) && pictures.hasMore && !live.stopping && !Task.isCancelled
@@ -2012,7 +2018,7 @@ public enum BillingRecency {
             // in between (#114 K2, K3). It is built inside the task that sends it, so an edit queued while the tools host
             // started, or ahead of this task, is in the project it is built from (#112).
             #if DEBUG
-            await self.preparingRequest?()
+            try await self.preparingRequest?()
             #endif
             var current = pictures
             repeat { await self.fillPictures(&current, in: live) }
@@ -2085,6 +2091,7 @@ public enum BillingRecency {
         // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
         live.undispatched.removeAll()
         live.unsentRequest = nil
+        unsentTurnIDs.remove(live.run.turn.id)
         reachedConnectorTurnIDs.insert(live.run.turn.id)
         tellProvisional(live)
         return try await connector.send(request, model: model)

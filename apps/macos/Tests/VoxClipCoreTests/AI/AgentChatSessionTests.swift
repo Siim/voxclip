@@ -417,6 +417,136 @@ import VoxClipTestSupport
         #expect(reopenedRequests.first?.instruction.contains("Tighten the ending.") == true)
     }
 
+    /// The thread history line of an instruction: the one place both prompt builders put earlier turns (r18 V1).
+    private static func threadHistory(_ instruction: String) -> String {
+        guard let header = instruction.range(of: "THREAD HISTORY (data)\n") else { return "" }
+        let rest = instruction[header.upperBound...]
+        return String(rest[..<(rest.firstIndex(of: "\n") ?? rest.endIndex)])
+    }
+
+    /// r18 (V1, T1/S1): a request admitted and running but not past its connector gate never goes out in another clip's
+    /// history. A's picture capture is held while B, on the other clip, builds and sends its step, with A alone stopped
+    /// before or after that: B's whole instruction lacks A's text, and A comes back in the quote.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aRequestBeforeItsGateNeverGoesOutInAnotherClipsHistory(stopsFirst: Bool) async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let connector = ScriptedConnector(replies: [reply("Polished clip two.")])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector, budget: 1)
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return image
+        }
+        let first = Task { await session.send(replay.request) }
+        for await _ in framing { break }
+        let held = try #require(session.project.agentThread?.turns.last { $0.request.text == replay.request.text })
+        if stopsFirst { session.stop(turnID: held.id) }
+        await session.send(.init(text: "Polish this clip.", aim: .clip("clip-9a0b")))
+        try #require(await TestDeadline.until { await connector.requests.count == 1 })
+        let sent = try #require(await connector.requests.first?.instruction)
+        #expect(sent.contains("Polish this clip."))
+        #expect(!sent.contains(replay.request.text))
+        if !stopsFirst { session.stop(turnID: held.id) }
+        finishFrame.yield(())
+        await first.value
+        await session.waitUntilIdle()
+        #expect(quoted(session) == [AgentChatSession.notSentNotice([replay.request.text])])
+        #expect(await connector.requests.count == 1)
+    }
+
+    /// r18 (V1, S1 control): a request that crossed its connector gate and still runs is in another clip's history.
+    @Test(.timeLimit(.minutes(1))) func aSentRequestStillRunningStaysInAnotherClipsHistory() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let tidied = reply("Tidied clip one."), polished = reply("Polished clip two.")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: tidied, model: model, stop: .complete)
+            },
+            { _, model in .init(object: polished, model: model, stop: .complete) }
+        ])
+        let session = try syntheticSession(connector, budget: 1)
+        let first = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip("clip-2f1c"))) }
+        for await _ in entered { break }
+        await session.send(.init(text: "Polish this clip.", aim: .clip("clip-9a0b")))
+        try #require(await TestDeadline.until { await connector.requests.count == 2 })
+        #expect(Self.threadHistory(try #require(await connector.requests.last?.instruction)).contains("Tidy this clip."))
+        release.yield(())
+        await first.value
+        await session.waitUntilIdle()
+    }
+
+    /// r18 (V1, MACFIXES1, REGRESSIONS1): a turn whose request never went out keeps its hand edits in history, without its
+    /// text. Stopped before its send, it takes the hand edit logged as the newest row; the next request's thread names that
+    /// edit and never the stopped text, in this session and after a reopen.
+    @Test(.timeLimit(.minutes(1))) func aNeverSentTurnKeepsItsHandEditsInHistoryWithoutItsText() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let connector = ScriptedConnector(replies: [reply("Tightened the ending.")])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector, budget: 1)
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return nil
+        }
+        let first = Task { await session.send(replay.request) }
+        for await _ in framing { break }
+        session.stop()
+        finishFrame.yield(())
+        await first.value
+        #expect(quoted(session) == [AgentChatSession.notSentNotice([replay.request.text])])
+        // The hand edit lands on the newest row that isn't queued: the stopped one.
+        var edited = session.project
+        let index = try #require(edited.agentThread?.turns.lastIndex { $0.state != .queued })
+        #expect(edited.agentThread?.turns[index].request.text == replay.request.text)
+        edited.agentThread?.turns[index].events.append(.init(kind: .hand, undoName: "Change the music", target: "Clip 1", at: Date()))
+        session.updateProject(edited)
+        // Both prompt builders read this history.
+        let history = AgentChatPrompt.text(.array(session.history(excluding: "next")))
+        #expect(history.contains("Change the music") && !history.contains(replay.request.text))
+
+        await session.send(.init(text: "Now tighten the ending."))
+        #expect(await connector.requests.count == 1)
+        let thread = Self.threadHistory(try #require(await connector.requests.last?.instruction))
+        #expect(thread.contains("Change the music"))
+        #expect(!(await connector.requests.last?.instruction.contains(replay.request.text) ?? true))
+
+        let reopenedConnector = ScriptedConnector(replies: [reply("Opened.")])
+        let reopened = try AgentChatSession(project: session.project, shared: SharedResources.locate(), connector: reopenedConnector, model: "fixture")
+        await reopened.send(.init(text: "Open on the result."))
+        let afterReopen = try #require(await reopenedConnector.requests.first?.instruction)
+        #expect(Self.threadHistory(afterReopen).contains("Change the music"))
+        #expect(!afterReopen.contains(replay.request.text))
+        #expect(afterReopen.contains("Now tighten the ending."))
+    }
+
+    /// r18 (V1, S5): a request that fails before it reaches its connector, as when the tool host can't start, stays never
+    /// sent: its failed row stays, and its text never reaches a later request.
+    @Test(.timeLimit(.minutes(1))) func aRequestThatFailsBeforeItsConnectorNeverGoesOutLater() async throws {
+        struct HostDidNotStart: Error {}
+        let connector = ScriptedConnector(replies: [reply("Tightened.")])
+        let session = try syntheticSession(connector, budget: 1)
+        session.preparingRequest = { throw HostDidNotStart() }
+        await session.send(.init(text: "Blur the logo."))
+        session.preparingRequest = nil
+        #expect(await connector.requests.isEmpty)
+        #expect(session.project.agentThread?.turns.last?.state == .failed)
+        await session.send(.init(text: "Tighten the ending."))
+        let sent = try #require(await connector.requests.first?.instruction)
+        #expect(sent.contains("Tighten the ending."))
+        #expect(!sent.contains("Blur the logo."))
+    }
+
     /// #114 J1, OM2, OW3, r16 (map): leftover steers become saved queued rows (#112). When that save is refused (here the
     /// steer is too large for the thread), nothing went: one connector call, no line saying its cut mark went with its clip,
     /// and the steer is quoted once with the full-chat reason. Nothing waits and the session is free.

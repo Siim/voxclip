@@ -645,10 +645,14 @@ public sealed partial class AgentChatSession : IDisposable
         internal bool Cancelled;
     }
     private readonly List<TaskCompletionSource> idleWaiters = [];
-    // The turns whose request this session handed to a connector (r17, R1). A stopped turn with no reply, no steps and no
-    // changes that isn't here never went out, so outbound history leaves it out; after a reopen the set starts empty, and
-    // every such turn counts as never sent. Session-only: the schema stays at v10.
+    // The turns whose request crossed its connector gate in this session (r17 R1, r18 V1). With unsentTurnIds they decide which
+    // turns' text outbound history may carry; a turn in neither, from before this session, falls back to its saved shape.
+    // Session-only: the schema stays at v10.
     private readonly HashSet<string> reachedConnectorTurnIds = new(StringComparer.Ordinal);
+    // The turns this session admitted whose request hasn't crossed its connector gate (r18 V1): added at admission, removed at
+    // the gate. Whatever their state (running, checking, stopped, failed before the connector), their text never went out, so
+    // no other request's history carries it.
+    private readonly HashSet<string> unsentTurnIds = new(StringComparer.Ordinal);
     private readonly List<EntryWaiter> entryWaiters = [];
 
     private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range, string requestId = "", AgentChatScope? scope = null)
@@ -1819,6 +1823,7 @@ public sealed partial class AgentChatSession : IDisposable
                             OwnAim = pending.Request.Aim?.Kind == AgentAimKind.Mark ? request.Aim : null,
                         };
                         live = new LiveRun(run, now()) { RunCancellation = cts, UnsentRequest = pending.Request };
+                        unsentTurnIds.Add(turn.Id);
                         // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
                         if (cut is { } cutAim) live.Provisional.Add(() => Notify(MarkCut, cutAim));
                     }
@@ -2483,6 +2488,7 @@ public sealed partial class AgentChatSession : IDisposable
                 // The request goes out: its steers count as sent, and its notices are told now, outside the lock (#114 Y5, I4).
                 live.Undispatched.Clear();
                 live.UnsentRequest = null;
+                unsentTurnIds.Remove(live.Run.Turn.Id);
                 reachedConnectorTurnIds.Add(live.Run.Turn.Id);
                 notices = [.. live.Provisional];
                 live.Provisional.Clear();
