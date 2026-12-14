@@ -118,8 +118,16 @@ import VoxClipMedia
     }
 
     /// Undo or Redo restored the edits but couldn't fit the chat from then (r17 R4). The passing line says so, and a later
-    /// send or successful decision clears it like any other line (r18 S7).
-    func restoreDidNotFit(_ text: String) { postNotice(text) }
+    /// send or successful decision clears it like any other line (r18 S7). It is spoken, and while the chat is hidden the
+    /// stage shows it too (r19 W5).
+    func restoreDidNotFit(_ text: String) {
+        postNotice(text)
+        editor.announce(text)
+    }
+
+    /// The passing line while it says a restore couldn't fit (r19 W5). The stage shows it while the chat is hidden, and the
+    /// chat's next send, decision or line clears it in both places.
+    var restoreNotice: String? { notice == EditorModel.restoreRoomNotice ? notice : nil }
 
     /// A reset about the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back first,
     /// so the reset belongs to the aim as it is now, and it shows until that aim moves on (#114 ZM1, YW1).

@@ -6153,7 +6153,8 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r18 (S7): when Undo can't fit the chat from then, the passing line says so, and a later decision clears it like any
     /// other line. 198 rows hold purchases and never give way. The Keep frees one pending row, whose place the saved row of
     /// a request held for key approval takes; Undo brings the kept row back pending beside that held row, so it can't fit.
-    @Test(.timeLimit(.minutes(1))) func aRestoreThatCantFitSaysSoUntilTheNextDecision() async throws {
+    /// r19 (W5): the line is spoken, and with the chat hidden the stage shows it, until the same decision clears it.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func aRestoreThatCantFitSaysSoUntilTheNextDecision(chatShown: Bool) async throws {
         var turns = (0..<(AgentThreadWire.maxTurns - 2)).map { index -> AgentTurn in
             var turn = AgentTurn(id: "b\(index)", createdAt: Date(timeIntervalSince1970: Double(index)), request: .init(text: "Add music \(index)"),
                                  connector: "claude-code", model: "fixture", summary: "Added.", state: .stopped)
@@ -6182,15 +6183,20 @@ struct ChatTestKeys: ProviderKeyStore {
         guard case .approvalRequired = chat.status else { Issue.record("Expected the approval, got \(chat.status)"); return }
         #expect(editor.project.agentThread?.turns.contains { $0.id == "p1" } == false)
         #expect(editor.project.agentThread?.turns.contains { $0.state == .queued } == true)
+        let shell = WorkspaceShell(app: editor.app)
+        shell.layout.chatVisible = chatShown
         undo.undo()
         #expect(editor.project.agentThread?.turns.contains { $0.id == "p1" } == false)
         #expect(chat.notice == EditorModel.restoreRoomNotice)
         #expect(editor.chatHistoryNotice == nil)
+        #expect(editor.announcements.filter { $0 == EditorModel.restoreRoomNotice }.count == 1)
+        #expect(shell.stageChatNotice(for: editor) == (chatShown ? nil : EditorModel.restoreRoomNotice))
         undo.beginUndoGrouping()
         chat.keep("p2")
         undo.endUndoGrouping()
         #expect(editor.project.agentThread?.turns.first { $0.id == "p2" }?.state == .kept)
         #expect(chat.notice == nil)
+        #expect(shell.stageChatNotice(for: editor) == nil)
     }
 
     /// r17 (R3): Cmd-Z while a queued request is in its check keeps that request's saved row. Stop then holds it behind Run on
