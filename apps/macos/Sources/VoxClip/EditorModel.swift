@@ -133,6 +133,8 @@ struct EditorRenderSnapshot {
     var projectSaveNotice: String?
     /// Said once, inline, when a hand edit applies but the full chat can't log it (#112).
     var chatHistoryNotice: String?
+    /// Why Undo or Redo left the chat as it is (r17 R4): its history with the chat's queue can't fit.
+    static let restoreRoomNotice = "There isn’t room to restore the chat from then. Your chat is unchanged."
     var previewError: String?
     var previewRecordingRebinding = false
     private var previewRecordingFailureCheck: UInt64?
@@ -1452,6 +1454,17 @@ struct EditorRenderSnapshot {
                 let current = project.agentThread?.turns ?? []
                 let rows = queued.compactMap { id in current.first { $0.id == id } }
                 newProject = AgentTurns.replacingQueuedRows(newProject, with: rows, thread: project.agentThread)
+            }
+            // The snapshot's rows with the chat's queued rows can pass 200 turns or 2 MiB, so they go through the save's
+            // retention pass. A thread that can't fit isn't restored: the chat and its queue stay as they are, and the line
+            // says why, so the document always saves (r17 R4).
+            if let thread = newProject.agentThread, thread != project.agentThread {
+                do {
+                    newProject.agentThread = try AgentTurns.retainCheckpoints(thread, pinned: agentChat.pinnedTurnIDs)
+                } catch {
+                    newProject.agentThread = project.agentThread
+                    chatHistoryNotice = Self.restoreRoomNotice
+                }
             }
         }
         // Undo and Redo never switch tabs (impl-plan §3.3): a restored snapshot keeps the

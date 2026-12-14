@@ -5841,6 +5841,51 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(reopened.agentChat.queuedBubbles.isEmpty && reopened.agentChat.queueRunOn == nil)
     }
 
+    /// r17 (R4, P5): Undo restores a snapshot with 200 saved turns while the chat holds a queued row, so the restore would
+    /// hold 201. It goes through the save's retention pass: the oldest history turn gives way, the queued row stays once,
+    /// and the document still encodes for a save.
+    @Test(.timeLimit(.minutes(1))) func undoAtTheTurnLimitKeepsTheQueuedRowAndTheDocumentSaves() async throws {
+        func history(_ count: Int) -> [AgentTurn] {
+            (0..<count).map {
+                var turn = AgentTurn(id: "h\($0)", createdAt: Date(timeIntervalSince1970: Double($0)), request: .init(text: "Tighten clip \($0)"),
+                                     connector: "claude-code", model: "fixture", summary: "Done.", state: .stopped)
+                turn.completedAt = turn.createdAt
+                return turn
+            }
+        }
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector, savedThread: .init(id: "full", turns: history(AgentThreadWire.maxTurns)))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Make it shorter.")
+        #expect(editor.project.agentThread?.turns.count == AgentThreadWire.maxTurns)
+        undo.undo()
+        #expect(!editor.project.edits.cutWordIds.contains(word))
+        let turns = editor.project.agentThread?.turns ?? []
+        #expect(turns.count <= AgentThreadWire.maxTurns)
+        #expect(turns.filter { $0.state == .queued && $0.request.text == "Make it shorter." }.count == 1)
+        #expect(editor.chatHistoryNotice == nil)
+        #expect(throws: Never.self) { _ = try JSONProjectStore.encodeForSave(editor.project) }
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+    }
+
     /// r17 (R3): Cmd-Z while a queued request is in its check keeps that request's saved row. Stop then holds it behind Run on
     /// with its row in the project, so after a reopen it is there once and Run on sends it once.
     @Test(.timeLimit(.minutes(1))) func undoDuringAQueuedRequestsCheckKeepsItsSavedRowThroughStopAndReopen() async throws {
