@@ -1676,6 +1676,91 @@ import VoxClipTestSupport
         #expect(session.openQuestions.isEmpty)
     }
 
+    /// r21 (A4, AA5): the gate checks the row as it is, not only the aim it saved. A run on one clip (A) is steered to another
+    /// (B), which step 2 commits and sends. While step 2 is out, an Undo restores the row from before, still on A. The next
+    /// gate sends B again, after a progress-only reply or a network retry, and puts B back on the row first: while send 3 is
+    /// out the row says B. When B no longer fits (many selected words, in a thread filled meanwhile), that gate refuses it.
+    @Test(.timeLimit(.minutes(1)), arguments: ["progress", "retry", "full"])
+    func aGateAfterUndoPutsTheDeliveredAimBackOnTheRow(next: String) async throws {
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let reading = reply("Reading.", done: false, calls: [read]), working = reply("Working.", done: false), done = reply("Done.")
+        let (first, firstStarted) = AsyncStream<Void>.makeStream()
+        let (firstReleased, releaseFirst) = AsyncStream<Void>.makeStream()
+        let (second, secondStarted) = AsyncStream<Void>.makeStream()
+        let (secondReleased, releaseSecond) = AsyncStream<Void>.makeStream()
+        let (third, thirdStarted) = AsyncStream<Void>.makeStream()
+        let (thirdReleased, releaseThird) = AsyncStream<Void>.makeStream()
+        let retry = next == "retry"
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                firstStarted.yield(())
+                for await _ in firstReleased { break }
+                return .init(object: reading, model: model, stop: .complete)
+            },
+            { _, model in
+                secondStarted.yield(())
+                for await _ in secondReleased { break }
+                if retry { throw LLMError.network }
+                return .init(object: working, model: model, stop: .complete)
+            },
+            { _, model in
+                thirdStarted.yield(())
+                for await _ in thirdReleased { break }
+                return .init(object: done, model: model, stop: .complete)
+            },
+        ])
+        let session = try syntheticSession(connector) { _ in }
+        let steered: AgentAim = next == "full" ? .words("rec", ids: (0..<4000).map { String(format: "word-%05d", $0) }) : .clip("clip-9a0b")
+        let sending = Task { await session.send(.init(text: "Tighten this clip.", aim: .clip("clip-2f1c"))) }
+        for await _ in first { break }
+        let rowID = try #require(session.project.agentThread?.turns.last?.id)
+        func rowAim() -> AgentAim? { session.project.agentThread?.turns.first { $0.id == rowID }?.request.aim }
+        var snapshot = session.project
+        #expect(await session.steer(.init(text: "Work here instead.", aim: steered)) == nil)
+        releaseFirst.yield(())
+        for await _ in second { break }
+        #expect(rowAim() == steered)
+        // Undo restores the row from before the steer went out.
+        if next == "full", var thread = snapshot.agentThread {
+            var pad = AgentTurn(id: "pad", createdAt: Date(timeIntervalSince1970: 1), request: .init(text: ""),
+                                connector: "claude-code", model: "fixture", summary: "Padded.", state: .pending)
+            pad.completedAt = pad.createdAt
+            thread.turns.insert(pad, at: 0)
+            let size = try AgentThreadWire.size(thread)
+            thread.turns[0].request.text = String(repeating: "x", count: AgentThreadWire.maxBytes - 1024 - size)
+            snapshot.agentThread = thread
+        }
+        session.updateProject(snapshot)
+        #expect(rowAim() == .clip("clip-2f1c"))
+        releaseSecond.yield(())
+        releaseSecond.finish()
+        if next == "full" {
+            // Nothing should be waiting on send 3; release it anyway so a regression fails instead of hanging.
+            releaseThird.yield(())
+            releaseThird.finish()
+            await sending.value
+            await session.waitUntilIdle()
+            #expect(await connector.requests.count == 2)
+            if case .failed(let reason) = session.status { #expect(reason == AgentChatSession.chatFullReason) } else {
+                Issue.record("Expected the chat-full failure, got \(session.status)")
+            }
+            #expect(try AgentThreadWire.size(#require(session.project.agentThread)) <= AgentThreadWire.maxBytes)
+            #expect(throws: Never.self) { try ProjectJSON.encode(session.project) }
+            releaseFirst.finish()
+            releaseThird.finish()
+            return
+        }
+        for await _ in third { break }
+        // Inside send 3: the row carries the aim that is out again.
+        #expect(rowAim() == steered)
+        releaseThird.yield(())
+        releaseThird.finish()
+        releaseFirst.finish()
+        await sending.value
+        await session.waitUntilIdle()
+        #expect(await connector.requests.count == 3)
+    }
+
     /// r21 (A2; AA1, BB6): a request refused at its first gate never went out, so it comes back itself. A marked request is
     /// admitted; while its picture is taken the thread fills to its limit and a cut before the frame moves the mark from 0.8 s
     /// to 0.64 s, one byte more than the chat has. Nothing reaches the agent, the request is quoted once with the chat-full

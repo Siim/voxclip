@@ -2619,56 +2619,69 @@ public sealed partial class AgentChatSession : IDisposable
         var attempt = new object();
         var context = SynchronizationContext.Current;
         var committing = false;
+        var commitLocked = false;
         try
         {
             Task<RawCompletion> sending;
             Action[] notices;
-            lock (gate)
+            // A commit takes the commit gate first, as every row writer does, so a save publishing a proposal can't put the
+            // old row back over it (r21 A6).
+            lock (gate) commitLocked = RowNeedsCommitLocked(live);
+            if (commitLocked) Monitor.Enter(commitGate);
+            try
             {
-                // Stop and cancellation are checked again right before the request goes out: nothing reaches the connector
-                // after a stop, whatever was awaited while the request was built (#112).
-                // The gate's third point (#112).
-                if (!PassesGateLocked(live.Epoch, live) || ct.IsCancellationRequested) throw new OperationCanceledException(ct);
-                if (projectRevision != builtAt) throw new ProjectMovedException(projectRevision);
-                // The second of the row aim's two writers: the aim of what goes out, after rechecks, rebuilds and taken steers
-                // (r19 W1). A changed aim is committed to the row here, before the request goes out, with the same bounded
-                // record as any checkpoint and no callback; the chat hears it once the send is under way. When the chat can't
-                // hold it, the request doesn't go out (r20 Z1).
-                var delivered = live.Run.Turn.Request.Aim;
-                committing = SavedAimLocked(live.Run.Turn) != delivered;
-                if (committing)
+                lock (gate)
                 {
-                    var before = savedAims.GetValueOrDefault(live.Run.Turn.Id);
-                    savedAims[live.Run.Turn.Id] = new(delivered);
-                    try
+                    // Stop and cancellation are checked again right before the request goes out: nothing reaches the connector
+                    // after a stop, whatever was awaited while the request was built (#112).
+                    // The gate's third point (#112).
+                    if (!PassesGateLocked(live.Epoch, live) || ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+                    if (projectRevision != builtAt) throw new ProjectMovedException(projectRevision);
+                    // The second of the row aim's two writers: the aim of what goes out, after rechecks, rebuilds and taken steers
+                    // (r19 W1). When it differs from the saved aim or from the row as it is now (an Undo can restore an older row or
+                    // take it away, r21 A4), it is committed to the row here, before the request goes out, with the same bounded
+                    // record as any checkpoint and no callback; the chat hears it once the send is under way. When the chat can't
+                    // hold it, the request doesn't go out (r20 Z1).
+                    var delivered = live.Run.Turn.Request.Aim;
+                    committing = RowNeedsCommitLocked(live);
+                    // Needed only since the first look: build again and come back with the commit gate.
+                    if (committing && !commitLocked) throw new ProjectMovedException(projectRevision);
+                    if (committing)
                     {
-                        var thread = project.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
-                        var turn = live.Run.Turn;
-                        if (thread.Turns.FirstOrDefault(existing => existing.Id == turn.Id) is { } current)
-                            turn = turn with { Events = current.Events, Offers = current.Offers };
-                        project = RecordRowLocked(turn, project with { AgentThread = thread }, thread.Id);
-                        projectRevision++;
+                        var before = savedAims.GetValueOrDefault(live.Run.Turn.Id);
+                        savedAims[live.Run.Turn.Id] = new(delivered);
+                        try
+                        {
+                            var thread = project.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
+                            var turn = live.Run.Turn;
+                            if (thread.Turns.FirstOrDefault(existing => existing.Id == turn.Id) is { } current)
+                                turn = turn with { Events = current.Events, Offers = current.Offers };
+                            project = RecordRowLocked(turn, project with { AgentThread = thread }, thread.Id);
+                            projectRevision++;
+                        }
+                        catch (AgentTurnException)
+                        {
+                            if (before is null) savedAims.Remove(live.Run.Turn.Id);
+                            else savedAims[live.Run.Turn.Id] = before;
+                            throw new ChatFullAtGateException();
+                        }
+                        // An explicit aim needs no default clip, so no outside reader runs after the Stop check (r21 BB1).
+                        if (delivered is not null) live.CommittedScope = AgentChatScope.Resolve(live.Run.Turn.Request, project);
                     }
-                    catch (AgentTurnException)
-                    {
-                        if (before is null) savedAims.Remove(live.Run.Turn.Id);
-                        else savedAims[live.Run.Turn.Id] = before;
-                        throw new ChatFullAtGateException();
-                    }
-                    if (delivered is not null) live.CommittedScope = AgentChatScope.Resolve(live.Run.Turn.Request, project, OpenClipIdLocked);
+                    live.Committed = Bounds.Of(live.Run);
+                    // The request goes out: its steers count as sent, and its notices are told now, outside the lock (#114 Y5, I4).
+                    live.Undispatched.Clear();
+                    live.UnsentRequest = null;
+                    unsentTurnIds.Remove(live.Run.Turn.Id);
+                    reachedConnectorTurnIds.Add(live.Run.Turn.Id);
+                    if (live.Run.Answers is { } asked) answeredQuestions[TurnKey.Of(live.Run.Turn)] = asked;
+                    notices = [.. live.Provisional];
+                    live.Provisional.Clear();
+                    live.ThoughtAttempt = attempt;
+                    sending = connector.SendAsync(request with { OnThought = PublishAsync }, model, ct);
                 }
-                live.Committed = Bounds.Of(live.Run);
-                // The request goes out: its steers count as sent, and its notices are told now, outside the lock (#114 Y5, I4).
-                live.Undispatched.Clear();
-                live.UnsentRequest = null;
-                unsentTurnIds.Remove(live.Run.Turn.Id);
-                reachedConnectorTurnIds.Add(live.Run.Turn.Id);
-                if (live.Run.Answers is { } asked) answeredQuestions[TurnKey.Of(live.Run.Turn)] = asked;
-                notices = [.. live.Provisional];
-                live.Provisional.Clear();
-                live.ThoughtAttempt = attempt;
-                sending = connector.SendAsync(request with { OnThought = PublishAsync }, model, ct);
             }
+            finally { if (commitLocked) Monitor.Exit(commitGate); }
             foreach (var notice in notices) notice();
             if (committing) Notify(OnChange);
             return await sending;

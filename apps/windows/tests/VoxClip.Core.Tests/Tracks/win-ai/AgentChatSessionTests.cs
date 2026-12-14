@@ -2100,6 +2100,94 @@ public sealed class AgentChatSessionTests
         Assert.Empty(session.OpenQuestions);
     }
 
+    /// <summary>r21 (A4, AA5): the gate checks the row as it is, not only the aim it saved. A run on one clip (A) is steered to
+    /// another (B), which step 2 commits and sends. While step 2 is out, an Undo restores the row from before, still on A. The
+    /// next gate sends B again, after a progress-only reply or a network retry, and puts B back on the row first: while
+    /// send 3 is out the row says B. When B no longer fits (many selected words, in a thread filled meanwhile), that gate
+    /// refuses it and send 3 never goes out.</summary>
+    [Theory]
+    [InlineData("progress")]
+    [InlineData("retry")]
+    [InlineData("full")]
+    public async Task AGateAfterUndoPutsTheDeliveredAimBackOnTheRow(string next)
+    {
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseThird = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var steered = next == "full"
+            ? AgentAim.Words("rec", [.. Enumerable.Range(0, 4000).Select(index => $"word-{index:D5}")])
+            : AgentAim.Clip("clip-9a0b");
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                firstStarted.TrySetResult();
+                await releaseFirst.Task.WaitAsync(token);
+                return Completion(Reply("Reading.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }), model);
+            },
+            async (_, model, token) =>
+            {
+                secondStarted.TrySetResult();
+                await releaseSecond.Task.WaitAsync(token);
+                if (next == "retry") throw new LlmException(new(LlmErrorKind.Network, VoxClipErrorCode.Offline, "You're offline. Your edits are saved."));
+                return Completion(Reply("Working.", false), model);
+            },
+            async (_, model, token) =>
+            {
+                thirdStarted.TrySetResult();
+                await releaseThird.Task.WaitAsync(token);
+                return Completion(Reply("Done."), model);
+            },
+        });
+        var session = SyntheticSession(connector, (_, _) => Task.CompletedTask);
+        var sending = session.SendAsync(new("Tighten this clip.", [], AgentAim.Clip("clip-2f1c")), Cancellation);
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            var rowId = session.Project.AgentThread!.Turns[^1].Id;
+            AgentAim? RowAim() => session.Project.AgentThread!.Turns.SingleOrDefault(turn => turn.Id == rowId)?.Request.Aim;
+            var snapshot = session.Project;
+            Assert.Null(await session.SteerAsync(new("Work here instead.", [], steered), Cancellation));
+            releaseFirst.TrySetResult();
+            await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.Equal(steered, RowAim());
+            // Undo restores the row from before the steer went out.
+            if (next == "full")
+            {
+                var thread = snapshot.AgentThread!;
+                var pad = new AgentTurn("pad", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1), new("", []), "claude-code", "fixture",
+                    "Padded.", [], AgentTurnState.Pending, [], [], [], CompletedAt: DateTimeOffset.FromUnixTimeSeconds(1));
+                var padded = thread with { Turns = [pad, .. thread.Turns] };
+                var size = AgentThreadWire.Size(padded);
+                padded = padded with { Turns = [pad with { Request = new(new string('x', AgentThreadWire.MaxBytes - 1024 - size), []) }, .. thread.Turns] };
+                snapshot = snapshot with { AgentThread = padded };
+            }
+            session.UpdateProject(snapshot);
+            Assert.Equal(AgentAim.Clip("clip-2f1c"), RowAim());
+            releaseSecond.TrySetResult();
+            if (next == "full")
+            {
+                await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+                await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+                Assert.Equal(2, connector.Requests.Count);
+                Assert.Equal(AgentChatSession.ChatFullReason, Assert.IsType<AgentChatSession.SessionStatus.Failed>(session.Status).Message);
+                Assert.True(AgentThreadWire.Size(session.Project.AgentThread!) <= AgentThreadWire.MaxBytes);
+                ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+                return;
+            }
+            await thirdStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            // Inside send 3: the row carries the aim that is out again.
+            Assert.Equal(steered, RowAim());
+        }
+        finally { releaseFirst.TrySetResult(); releaseSecond.TrySetResult(); releaseThird.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+    }
+
     /// <summary>r21 (A2; BB6, AA1): a request refused at its first gate never went out, so it comes back itself. A marked
     /// request is admitted; while its picture is taken the thread fills to its limit and a cut before the frame moves the
     /// mark, so the aim it goes out with needs bytes the chat doesn't have. Nothing reaches the agent, the request is quoted

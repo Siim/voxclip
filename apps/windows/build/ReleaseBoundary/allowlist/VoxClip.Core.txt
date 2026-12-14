@@ -21528,6 +21528,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private RestorePersi
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ResumeApprovalStoppedRunsLocked()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Retarget(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatSession+Steer>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Retargeted(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatSession+Steer>)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private RowNeedsCommitLocked(VoxClip.Core.Services.LLM.AgentChatSession+LiveRun)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RunEntryAsync(VoxClip.Core.Services.LLM.AgentChatScheduler+Entry,System.Threading.CancellationTokenSource)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private RunningScopesLocked()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SameList`1(System.Collections.Generic.IReadOnlyList`1<!!0>,System.Collections.Generic.IReadOnlyList`1<!!0>)

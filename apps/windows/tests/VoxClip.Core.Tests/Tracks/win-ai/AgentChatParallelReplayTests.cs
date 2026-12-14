@@ -555,6 +555,86 @@ public sealed class AgentChatParallelReplayTests
         Assert.Single(savedTurns.Single(turn => turn.Request.Text == two["clip2Request"]!.GetValue<string>()).Changes);
     }
 
+    /// <summary>r21 A6 (GATE1, REGRESSIONS2): a gate that commits a steered aim takes the commit lock, as every row writer
+    /// does, so another run's proposal save can't put the old row back over it. Run P on Clip 1 applies a proposal whose save
+    /// is held open; meanwhile run S on Clip 2, steered to Clip 3, reaches its next gate. Once the save is done and S's step
+    /// goes out, S's row says Clip 3.</summary>
+    [Fact]
+    public async Task AGateCommitIsNeverOverwrittenByAnotherRunsProposalSave()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var clip3 = fixture["clip3"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var proposal = Reply(two["clip1Say"]!.GetValue<string>(), true, [two["clip1Proposal"]!]);
+        // A progress-only step saves nothing, so S's next gate is the first thing it does while P's save is open.
+        var reading = JsonNode.Parse("""{"say":"Looking at the clip.","calls":[],"done":false}""")!;
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var sStep1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseS1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sStep2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseS2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseP = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sCalls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            if (CurrentMessage(request.Instruction).Contains(two["clip1Request"]!.GetValue<string>(), StringComparison.Ordinal))
+            {
+                pIn.TrySetResult();
+                await releaseP.Task.WaitAsync(ct);
+                return new RawCompletion(null, proposal.DeepClone(), model, new StopKind.Complete(), null, null);
+            }
+            switch (Interlocked.Increment(ref sCalls))
+            {
+                case 1:
+                    sStep1.TrySetResult();
+                    await releaseS1.Task.WaitAsync(ct);
+                    return new RawCompletion(null, reading.DeepClone(), model, new StopKind.Complete(), null, null);
+                case 2:
+                    sStep2.TrySetResult();
+                    await releaseS2.Task.WaitAsync(ct);
+                    return new RawCompletion(null, done.DeepClone(), model, new StopKind.Complete(), null, null);
+                default:
+                    return new RawCompletion(null, done.DeepClone(), model, new StopKind.Complete(), null, null);
+            }
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var inSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseSave = new ManualResetEventSlim(false);
+        session.SaveProposal = next =>
+        {
+            if (inSave.TrySetResult()) releaseSave.Wait(TimeSpan.FromSeconds(5));
+            return next;
+        };
+        Task<string?>? s = null, p = null;
+        try
+        {
+            s = session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(clip2)), Cancellation);
+            await sStep1.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            var rowId = session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Tighten clip two").Id;
+            Assert.Null(await session.SteerAsync(new("Work on clip three instead.", [], AgentAim.Clip(clip3)), Cancellation));
+            p = session.SendAsync(new(two["clip1Request"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), Cancellation);
+            await pIn.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            releaseP.TrySetResult();
+            await inSave.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            // S reaches its gate while P's save is open.
+            releaseS1.TrySetResult();
+            await Task.WhenAny(sStep2.Task, Task.Delay(300, Cancellation));
+            releaseSave.Set();
+            await sStep2.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            await WaitUntilAsync(() => session.Project.AgentThread!.Turns.Any(turn => turn.Request.Text == two["clip1Request"]!.GetValue<string>() &&
+                turn.State != AgentTurnState.Running), Cancellation);
+            Assert.Equal(AgentAim.Clip(clip3), session.Project.AgentThread!.Turns.Single(turn => turn.Id == rowId).Request.Aim);
+        }
+        finally { releaseSave.Set(); releaseP.TrySetResult(); releaseS1.TrySetResult(); releaseS2.TrySetResult(); }
+        await s!.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await p!.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+    }
+
     [Fact]
     public async Task StoppingAClipWaitingBehindAnotherClipsSaveNeverSavesItsEdit()
     {

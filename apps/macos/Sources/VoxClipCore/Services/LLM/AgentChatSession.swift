@@ -2233,11 +2233,14 @@ public enum BillingRecency {
         // The gate's third point (#112).
         guard passesGate(live.epoch, live: live), !Task.isCancelled else { throw LLMError.cancelled }
         // The second of the row aim's two writers: the aim of what goes out, after rechecks, rebuilds and taken steers
-        // (r19 W1). A changed aim is committed to the row here, before the request goes out, with the same bounded save as
-        // any checkpoint and no callback; the chat hears it once the send is under way. When the chat can't hold it, the
-        // request doesn't go out (r20 Z1).
+        // (r19 W1). When it differs from the saved aim or from the row as it is now (an Undo can restore an older row or
+        // take it away, r21 A4), it is committed to the row here, before the request goes out, with the same bounded save
+        // as any checkpoint and no callback; the chat hears it once the send is under way. When the chat can't hold it, the
+        // request doesn't go out (r20 Z1). The session runs on the main actor, so no proposal save can come between this
+        // save and the send (r21 A6 is Windows only).
         let delivered = live.run.turn.request.aim
-        let committing = savedAim(of: live.run.turn) != delivered
+        let row = project.agentThread?.turns.first { $0.id == live.run.turn.id }
+        let committing = savedAim(of: live.run.turn) != delivered || row == nil || row?.request.aim != delivered
         if committing {
             let before = savedAims[live.run.turn.id]
             savedAims[live.run.turn.id] = SavedAim(aim: delivered)
@@ -2246,8 +2249,9 @@ public enum BillingRecency {
                 throw ChatFullAtGate()
             }
         }
+        // An explicit aim needs no default clip, so no outside reader runs after the Stop check (r21 AA8).
         live.committed = Committed(live.run, scope: committing && delivered != nil
-            ? AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: openClipID) : live.committed.scope)
+            ? AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: nil) : live.committed.scope)
         // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
         live.undispatched.removeAll()
         live.unsentRequest = nil
@@ -2255,9 +2259,17 @@ public enum BillingRecency {
         reachedConnectorTurnIDs.insert(live.run.turn.id)
         if let asked = live.run.answers { answeredQuestions[TurnKey(live.run.turn)] = asked }
         // Its row now closes an earlier question on its scope (r18 V4), and says the aim it went out with. The chat hears
-        // that once, when the send is under way, never from inside the gate (r20 Z1).
-        if committing || !questions.isEmpty { Task { @MainActor [weak self] in self?.refreshStatusAndNotify() } }
-        tellProvisional(live)
+        // that, and the picture and mark notices of what went out, once the send is under way, so no callback runs between
+        // the last Stop check and the send (r20 Z1, r21 AA8).
+        let notices = live.provisional
+        live.provisional.removeAll()
+        let refreshes = committing || !questions.isEmpty
+        if refreshes || !notices.isEmpty {
+            Task { @MainActor [weak self] in
+                for notice in notices { notice() }
+                if refreshes { self?.refreshStatusAndNotify() }
+            }
+        }
         return try await connector.send(request, model: model)
     }
 
@@ -2630,12 +2642,6 @@ public enum BillingRecency {
     }
 
     /// The run's request is going out: its notices are told now (#114 I4).
-    private func tellProvisional(_ live: LiveRun) {
-        let notices = live.provisional
-        live.provisional.removeAll()
-        for notice in notices { notice() }
-    }
-
     private func markImage(_ aim: AgentAim?, in live: LiveRun) async -> LLMImage? {
         guard let aim, aim.kind == .mark, aim.shape?.region != nil, let markedFrame, await connector.supportsImages(),
               !live.stopping, !Task.isCancelled, let image = await markedFrame(aim), !live.stopping, !Task.isCancelled,
