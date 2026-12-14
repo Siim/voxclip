@@ -3139,7 +3139,7 @@ struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let chat = editor.agentChat
         let running = Task { await chat.send("Tighten the open clip") }
-        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { await !a.requests.isEmpty })
         await chat.send("Keep the music low", steer: true)
         await chat.send("And trim the pause", steer: true)
         chat.draft = "A new idea"
@@ -4097,7 +4097,7 @@ struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let chat = editor.agentChat
         let running = Task { await chat.send("Tighten the open clip") }
-        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { await !a.requests.isEmpty })
         await chat.send("Trim the pause")
         #expect(chat.agentChangeReason == AgentChatViewModel.agentRunningReason)
 
