@@ -1913,7 +1913,19 @@ public sealed partial class AgentChatSession : IDisposable
             while (index < stepBudget || live.Run.Feedback is not null && live.Run.DidMatchRetry)
             {
                 if (live.Stopping || ct.IsCancellationRequested) break;
-                var checkedBlocker = index > 0 ? HeldBlocker(await PreflightAsync(ct)) : null;
+                SessionStatus? checkedBlocker = null;
+                if (index > 0)
+                {
+                    // A check that throws, such as a local server's malformed model entry, ends like a failed check: its
+                    // steers come back in the quote with the check's reason, never sent on their own (r18 V3). One thrown
+                    // after Stop or cancellation is left to the Stop check below.
+                    try { checkedBlocker = HeldBlocker(await PreflightAsync(ct)); }
+                    catch (Exception error) when (!ct.IsCancellationRequested && error is not OperationCanceledException &&
+                                                  error is not LlmException { Error.Kind: LlmErrorKind.Cancelled })
+                    {
+                        checkedBlocker = new SessionStatus.Unavailable(new ConnectorStatus.Unavailable(UncheckedConnectorReason));
+                    }
+                }
                 // Stop is checked again after the check's await, through the gate: a turn the creator stopped meanwhile ends
                 // stopped, nothing more goes out even when the check said ready or asked for a key, and it never waits for
                 // approval (#112, #114 Y5, I8).

@@ -704,6 +704,49 @@ public sealed class AgentChatAlternatesTests
         Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains(steer, StringComparison.Ordinal));
     }
 
+    /// <summary>r18 V3: a between-step check that throws ends like one that fails. Here the local server's model list has a
+    /// malformed entry once (a numeric id), so reading it throws; the steer comes back in the quote with the check's reason,
+    /// never goes out on its own, and the independent message queued behind it is the only one that runs on recovery.</summary>
+    [Fact]
+    public async Task AThrowingBetweenStepCheckQuotesItsSteerAndOnlyTheQueuedMessageRunsOnRecovery()
+    {
+        var section = Section("steerNotSent");
+        var cancellation = TestContext.Current.CancellationToken;
+        var looking = Section("steerAfterKeep")["reviseReplies"]!.AsArray()[0];
+        var gated = Gated(new[] { looking, Done("Tightened."), Done("Spare.") }, 0);
+        var connector = new ScriptedConnector(gated.Script)
+        {
+            // The first check passes, the one between steps throws reading the malformed entry, and every later one passes.
+            StatusProbe = (call, token) =>
+            {
+                if (call == 2) _ = JsonNode.Parse("""{"data":[{"id":7}]}""")!["data"]![0]!["id"]!.GetValue<string>();
+                return Task.FromResult<ConnectorStatus>(new ConnectorStatus.Ready());
+            },
+        };
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new QuotedRequests(session, joined: false);
+        var steer = section["steerRequest"]!.GetValue<string>();
+        var running = session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new AgentRequest(steer, []), cancellation);
+            await session.SendAsync(new AgentRequest("Tighten the ending.", []), cancellation);
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        // The message launches as the turn ends; wait for it to go out, then for the chat to settle.
+        for (var tries = 0; tries < 500 && connector.Requests.Count < 2; tries++) await Task.Delay(10, cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal([steer], notices);
+        Assert.Equal([AgentChatSession.CheckFailedReason], notices.Reasons);
+        Assert.False(session.NeedsResume);
+        Assert.Empty(session.QueuedRequests);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("Tighten the ending.", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains(steer, StringComparison.Ordinal));
+    }
+
     /// <summary>r18 V6: a steer aimed at another clip whose question is open never moves the running row before it goes out.
     /// The between-step check fails, so the steer is quoted, the row keeps the clip its request went out with, and the other
     /// clip's question card stays answerable.</summary>
