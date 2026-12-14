@@ -18,6 +18,10 @@ internal sealed class QuotedRequests(AgentChatSession session, bool joined = tru
     /// <summary>Each quoted request's aim, where Edit sends it, in the same order, as of the last read.</summary>
     public IReadOnlyList<AgentAim?> Aims => aims;
 
+    /// <summary>Each quoted request's source row, when one was kept, in the same order, as of the last read (r22 DD6).</summary>
+    public IReadOnlyList<string?> SourceTurnIds => sourceTurnIds;
+    private readonly List<string?> sourceTurnIds = [];
+
     public IEnumerator<string> GetEnumerator()
     {
         var refused = session.TakeRefusedRequests();
@@ -25,6 +29,7 @@ internal sealed class QuotedRequests(AgentChatSession session, bool joined = tru
         {
             reasons.AddRange(refused.Select(item => item.Reason));
             aims.AddRange(refused.Select(item => item.Request.Aim));
+            sourceTurnIds.AddRange(refused.Select(item => item.SourceTurnId));
             if (joined) kept.Add(AgentChatSession.NotSentNotice(refused.Select(item => item.Request.Text)));
             else kept.AddRange(refused.Select(item => item.Request.Text));
         }

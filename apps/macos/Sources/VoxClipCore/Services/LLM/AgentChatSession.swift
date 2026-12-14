@@ -1851,7 +1851,9 @@ public enum BillingRecency {
                     // Refused at its first gate, the request itself never went out: it comes back in the quote too, with
                     // its saved row and its steers (r21 A2).
                     if let unsent = live.unsentRequest {
-                        refuse(unsent, reason: Self.chatFullReason, sourceTurnID: live.unsentSourceTurnID)
+                        // It names the row it came from, the one kept with its admitted aim, even when it started at once
+                        // and had no queued row (r22 DD6).
+                        refuse(unsent, reason: Self.chatFullReason, sourceTurnID: live.unsentSourceTurnID ?? live.run.turn.id)
                     }
                     live.unsentRequest = nil
                     live.unsentSourceTurnID = nil

@@ -2349,7 +2349,8 @@ public sealed partial class AgentChatSession : IDisposable
                         // its steers, and Try Again doesn't offer it a second time (r21 A2).
                         if (live.UnsentRequest is { } unsent)
                         {
-                            RefuseLocked(unsent, ChatFullReason);
+                            // It carries the row it came from, kept with the aim it was admitted with (r22 DD6).
+                            RefuseLocked(unsent, ChatFullReason, live.Run.Turn.Id);
                             quotedOriginal = true;
                         }
                         live.UnsentRequest = null;
@@ -2392,10 +2393,11 @@ public sealed partial class AgentChatSession : IDisposable
                     // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                     lastTerminalStatus = waitsForApproval ? new SessionStatus.Stopped() : outcome;
                     // Try Again resends the request whose run failed, never another that ran beside it (#112).
-                    if (outcome is SessionStatus.Failed && !quotedOriginal)
+                    // A request the quote took back has nothing to resend, so no older failure stands in for it (r22 B2).
+                    if (outcome is SessionStatus.Failed)
                     {
-                        failedRequest = live.Run.Turn.Request;
-                        failedRun = (live.Run.Turn.Id, live.Run.Answers);
+                        failedRequest = quotedOriginal ? null : live.Run.Turn.Request;
+                        failedRun = quotedOriginal ? null : (live.Run.Turn.Id, live.Run.Answers);
                     }
                     if (selfResume)
                     {
@@ -2869,7 +2871,9 @@ public sealed partial class AgentChatSession : IDisposable
     /// <param name="Reason">Why it didn't go out, in the composer's words.</param>
     /// <param name="Key">Names the request for as long as the app shows it (#112).</param>
     /// <param name="Sequence">The order the chat accepted it in (#112).</param>
-    public sealed record RefusedRequest(AgentRequest Request, string Reason, string Key, long Sequence);
+    /// <param name="SourceTurnId">The saved row it came from, when one was kept, such as the row of a request the full chat
+    /// refused at its first gate (r22 DD6); null otherwise.</param>
+    public sealed record RefusedRequest(AgentRequest Request, string Reason, string Key, long Sequence, string? SourceTurnId = null);
 
     private readonly List<RefusedRequest> refusedRequests = [];
     private long acceptanceClock;
@@ -2893,10 +2897,11 @@ public sealed partial class AgentChatSession : IDisposable
     public async Task<Refusal?> SubmitSteerAsync(AgentRequest request, CancellationToken ct = default, Action? onAccepted = null) =>
         await SteerAsync(request, ct, onAccepted) is { } reason ? new(reason) : null;
 
-    private void RefuseLocked(AgentRequest request, string reason)
+    private void RefuseLocked(AgentRequest request, string reason, string? sourceTurnId = null)
     {
         var sequence = request.Acceptance ?? NextSequence();
-        refusedRequests.Add(new(request, reason, "request-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), sequence));
+        refusedRequests.Add(new(request, reason, "request-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), sequence,
+            sourceTurnId));
     }
 
     /// <summary>The aim a steer handed back from <paramref name="live"/> keeps (#112): its own, otherwise the steered turn's,

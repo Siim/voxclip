@@ -1802,7 +1802,7 @@ import VoxClipTestSupport
         #expect(refused.map(\.reason) == [AgentChatSession.chatFullReason])
         let final = try #require(session.project.agentThread)
         let row = try #require(final.turns.first { $0.request.text == marked.text })
-        #expect(refused.first?.sourceTurnID == nil || refused.first?.sourceTurnID == row.id)
+        #expect(refused.map(\.sourceTurnID) == [row.id])
         #expect(row.request.aim == admitted)
         #expect(try AgentThreadWire.size(final) <= AgentThreadWire.maxBytes)
         #expect(throws: Never.self) { try ProjectJSON.encode(session.project) }

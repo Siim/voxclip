@@ -2192,17 +2192,35 @@ public sealed class AgentChatSessionTests
     /// request is admitted; while its picture is taken the thread fills to its limit and a cut before the frame moves the
     /// mark, so the aim it goes out with needs bytes the chat doesn't have. Nothing reaches the agent, the request is quoted
     /// once with the chat-full reason, Try Again has nothing to resend, the row keeps the aim it was admitted with, and the
-    /// project still serializes.</summary>
+    /// project still serializes. r22 (B2, DD6): after an earlier ordinary failure, no older request stands in for Try Again,
+    /// and the quote names the row that was kept.</summary>
     [Theory]
-    [InlineData("w11")]
-    public async Task ARequestRefusedAtItsFirstGateIsQuotedItself(string cutBeforeTheFrame)
+    [InlineData("w11", false)]
+    [InlineData("w11", true)]
+    public async Task ARequestRefusedAtItsFirstGateIsQuotedItself(string cutBeforeTheFrame, bool earlierFailure)
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
         var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
         // A frame that sits at 0.8 s on its clip: once the earlier word is cut it sits at 0.64 s, one byte longer.
         request = request with { Aim = request.Aim! with { SourceSeconds = 6.58 } };
-        var connector = new ScriptedConnector([Reply("Blurred.")]) { SupportsImages = true };
+        var connector = earlierFailure
+            ? new ScriptedConnector(new ScriptedConnector.Reply[]
+            {
+                async (_, _, _) =>
+                {
+                    await Task.Yield();
+                    throw new InvalidOperationException("The agent dropped the connection.");
+                },
+            }) { SupportsImages = true }
+            : new ScriptedConnector([Reply("Blurred.")]) { SupportsImages = true };
         var session = SyntheticSession(connector);
+        if (earlierFailure)
+        {
+            await session.SubmitAsync(new("Polish the take.", []), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.Equal("Polish the take.", session.FailedRequest?.Text);
+        }
+        var sentBefore = connector.Requests.Count;
         var notices = new QuotedRequests(session, joined: false);
         AgentAim? admitted = null;
         session.MarkedFrame = (_, _) =>
@@ -2226,12 +2244,14 @@ public sealed class AgentChatSessionTests
         await session.SubmitAsync(request, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         Assert.NotNull(admitted);
-        Assert.Empty(connector.Requests);
+        Assert.Equal(sentBefore, connector.Requests.Count);
         Assert.Equal([request.Text], notices);
         Assert.Equal([AgentChatSession.ChatFullReason], notices.Reasons);
         Assert.Null(session.FailedRequest);
         var final = session.Project.AgentThread!;
-        Assert.Equal(admitted, final.Turns.Single(turn => turn.Request.Text == request.Text).Request.Aim);
+        var kept = final.Turns.Single(turn => turn.Request.Text == request.Text);
+        Assert.Equal(admitted, kept.Request.Aim);
+        Assert.Equal([kept.Id], notices.SourceTurnIds);
         Assert.True(AgentThreadWire.Size(final) <= AgentThreadWire.MaxBytes);
         ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
     }
