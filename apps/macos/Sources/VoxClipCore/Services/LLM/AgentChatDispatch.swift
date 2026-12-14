@@ -229,7 +229,7 @@ extension AgentChatSession {
 
     func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
                  advanceOnRead: Bool = false) async throws -> Project? {
-        gateToolCall(&run)
+        var bounded = toolBounds(run)
         let start = ContinuousClock.now
         let snapshot = project
         var candidate = snapshot
@@ -252,22 +252,22 @@ extension AgentChatSession {
             }
             if let timeline {
                 try requireClipIsolation(run: run, arguments: timeline.0, revision: timeline.1, in: snapshot)
-                try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0,
+                try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: snapshot, arguments: timeline.0,
                                            revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
                 for list in timeline.4 {
                     for alt in list {
                         // A version is held to the run's clip as the main timeline is (#112 isolation, #114 versions).
                         try requireClipIsolation(run: run, arguments: alt.timeline, revision: timeline.1, in: snapshot)
-                        try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: alt.timeline,
+                        try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: snapshot, arguments: alt.timeline,
                                                    revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
                     }
                 }
                 let hasAlternates = timeline.4.contains { !$0.isEmpty }
-                if hasAlternates, turn.request.aim?.kind != .change, turn.changes.contains(where: \.hasAlternates) {
+                if hasAlternates, bounded.turn.request.aim?.kind != .change, turn.changes.contains(where: \.hasAlternates) {
                     throw HarnessError.invalid("Offer alternates on at most one change per turn.")
                 }
             }
-            let aim = turn.request.aim.flatMap { $0.kind == .change && timeline != nil ? $0 : nil }
+            let aim = bounded.turn.request.aim.flatMap { $0.kind == .change && timeline != nil ? $0 : nil }
             let revision = aim?.turnId ?? timeline?.1
             /// The project without the aimed change, where its revision is proposed. The tool runs on the snapshot's basis; the
             /// proposal is then applied again on the live project's, so a note or hand edit saved during the await survives.
@@ -297,7 +297,7 @@ extension AgentChatSession {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
                 }
             }
-            try Self.requireAimedChange(run.aimedChange, aim: aim, in: snapshot)
+            try Self.requireAimedChange(bounded.aimedChange, aim: aim, in: snapshot)
             /// The revision's new effects and cues take the aimed change's ids; others get ids outside it.
             func revisionIDs(_ applied: Project, basis: Project) -> (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? {
                 guard let revision, let changeID = aim?.changeId,
@@ -312,24 +312,24 @@ extension AgentChatSession {
                                                      revisionIDs: revisionIDs(snapshot, basis: toolBasis))
             guard !isStopped(run), !Task.isCancelled else { return nil }
             if timeline != nil {
-                gateToolCall(&run)
+                bounded = toolBounds(run)
                 turn = run.turn
-                let currentAim = turn.request.aim.flatMap { $0.kind == .change ? $0 : nil }
+                let currentAim = bounded.turn.request.aim.flatMap { $0.kind == .change ? $0 : nil }
                 guard aim == currentAim else { throw HarnessError.invalid("The aimed change moved. Try the proposal again.") }
             }
             let live = project
             guard tool != .proposeTimeline || Self.clipInputsMatch(snapshot, live, clipID: scopedClipForStale) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
-            try Self.requireAimedChange(run.aimedChange, aim: aim, in: live)
+            try Self.requireAimedChange(bounded.aimedChange, aim: aim, in: live)
             if let timeline {
                 try requireClipIsolation(run: run, arguments: timeline.0, revision: revision, in: live)
-                try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0,
+                try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: live, arguments: timeline.0,
                                            revision: revision, appliesStyleKit: turn.request.styleKit != nil)
                 for list in timeline.4 {
                     for alt in list {
                         try requireClipIsolation(run: run, arguments: alt.timeline, revision: revision, in: live)
-                        try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: alt.timeline,
+                        try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: live, arguments: alt.timeline,
                                                    revision: revision, appliesStyleKit: turn.request.styleKit != nil)
                     }
                 }

@@ -158,8 +158,12 @@ public sealed partial class AgentChatSession : IDisposable
         lock (gate) return HasRunningRequestsLocked(scope);
     }
 
-    private bool HasRunningRequestsLocked(AgentChatScope scope) =>
-        scheduler.Running.Any(entry => activeRuns.ContainsKey(entry.Id) && entry.Scope.Overlaps(scope));
+    private bool HasRunningRequestsLocked(AgentChatScope scope) => RunningScopesLocked().Any(running => running.Overlaps(scope));
+
+    /// <summary>The scopes admitted requests work on: a run a delivered steer moved works on the scope its committed aim says
+    /// (r20 Z1); the scheduler keeps the slot it was admitted to.</summary>
+    private IEnumerable<AgentChatScope> RunningScopesLocked() =>
+        scheduler.Running.Select(entry => activeRuns.TryGetValue(entry.Id, out var live) ? live.CommittedScope : null).OfType<AgentChatScope>();
 
     /// <summary>The scope of a request admitted and running that overlaps <paramref name="scope"/>: that scope itself first,
     /// then the full take, then another clip (r18 RULEHOLES5). A question card it blocks names it.</summary>
@@ -167,8 +171,7 @@ public sealed partial class AgentChatSession : IDisposable
     {
         lock (gate)
         {
-            var running = scheduler.Running.Where(entry => activeRuns.ContainsKey(entry.Id) && entry.Scope.Overlaps(scope))
-                .Select(entry => entry.Scope).ToArray();
+            var running = RunningScopesLocked().Where(item => item.Overlaps(scope)).ToArray();
             return running.FirstOrDefault(item => item == scope)
                 ?? running.FirstOrDefault(item => item is AgentChatScope.WholeProject) ?? running.FirstOrDefault();
         }
@@ -731,6 +734,12 @@ public sealed partial class AgentChatSession : IDisposable
     private sealed class LiveRun(Run run, DateTimeOffset startedAt)
     {
         internal Run Run = run;
+        /// <summary>The request parts that last went out, or that admission gave the run (r20 Z1, Z2): its aim, the aim's range
+        /// and the aimed change. A step retargeted for steers that never crossed the gate gives them back when the run ends, so
+        /// Continue, a hand-back, a converted steer and Try Again read what the row says.</summary>
+        internal Bounds Committed = Bounds.Of(run);
+        /// <summary>The scope the committed aim works on: the admitted scope until the gate commits another aim.</summary>
+        internal AgentChatScope CommittedScope = run.Scope;
         internal bool Stopping;
         /// <summary>The stop epoch of the creator action that started this run (#112): the gate compares it.</summary>
         internal long Epoch = long.MinValue;
@@ -1544,7 +1553,7 @@ public sealed partial class AgentChatSession : IDisposable
             list.Add(new(
                 live.Run.Turn.Id,
                 live.Run.RequestId,
-                live.Run.Scope,
+                live.CommittedScope,
                 live.Run.Turn.Request.Text,
                 live.Progress,
                 live.Step,
@@ -1827,6 +1836,16 @@ public sealed partial class AgentChatSession : IDisposable
                         resuming.RunCancellation = cts;
                         resuming.Run.Turn = project.AgentThread!.Turns.First(item => item.Id == resuming.Run.Turn.Id);
                         savedAims[resuming.Run.Turn.Id] = new(resuming.Run.Turn.Request.Aim);
+                        // The resumed request is what its row says: a row whose aim changed since the run ended (an Undo)
+                        // takes its range and aimed change from that aim, as a fresh admission does (r20 Z2).
+                        var saved = resuming.Run.Turn.Request;
+                        if (saved.Aim != resuming.Committed.Aim)
+                        {
+                            resuming.Run.Range = AgentAimBounds.ResolveRange(saved.Aim, project);
+                            resuming.Run.AimedChange = AimedChange(saved.Aim, project);
+                        }
+                        resuming.Committed = Bounds.Of(resuming.Run);
+                        if (saved.Aim is not null) resuming.CommittedScope = AgentChatScope.Resolve(saved, project, OpenClipIdLocked);
                         live = resuming;
                     }
                 }
@@ -1942,6 +1961,7 @@ public sealed partial class AgentChatSession : IDisposable
         // A check between steps that failed (r17 R2): the turn ended before it took its steers.
         var checkFailed = false;
         var toolDiscoveryFailed = false;
+        var chatFullAtGate = false;
         var saveFailed = false;
 
         try
@@ -2142,6 +2162,19 @@ public sealed partial class AgentChatSession : IDisposable
                 Finish(live, outcome);
             }
         }
+        catch (ChatFullAtGateException) when (!live.Stopping && !ct.IsCancellationRequested)
+        {
+            // The chat couldn't hold the aim this step would go out with: the step never went, its steers come back with the
+            // chat-full reason, and the row keeps the aim it had (r20 Z1).
+            chatFullAtGate = true;
+            outcome = new SessionStatus.Failed(ChatFullReason);
+            try { Finish(live, outcome); }
+            catch (Exception)
+            {
+                saveFailed = true;
+                SettleUnsaved(live, stopped: false);
+            }
+        }
         catch (HarnessToolDiscoveryException) when (!live.Stopping && !ct.IsCancellationRequested)
         {
             toolDiscoveryFailed = true;
@@ -2217,6 +2250,8 @@ public sealed partial class AgentChatSession : IDisposable
                     outcome = new SessionStatus.Stopped();
                 }
                 {
+                    // What the run sends next, if it is continued or tried again, is what its row says (r20 Z2, Z6).
+                    live.Committed.Restore(live.Run);
                     var selfResume = false;
                     if (resumable && !saveFailed)
                     {
@@ -2252,6 +2287,10 @@ public sealed partial class AgentChatSession : IDisposable
                         live.UnsentRequest = null;
                         foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, StoppedBeforeSentReason);
                     }
+                    else if (chatFullAtGate)
+                    {
+                        foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, ChatFullReason);
+                    }
                     else if (checkFailed)
                     {
                         // A failed check between steps ends the turn before it took its steers: they were meant for this
@@ -2259,7 +2298,7 @@ public sealed partial class AgentChatSession : IDisposable
                         // R2, as main's dropsUnsent). Queued work and a key hold's steers, which wait for Allow, are untouched.
                         foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, CheckFailedReason);
                     }
-                    if (undelivered.Length > 0 && !stopping && asked is null && !checkFailed)
+                    if (undelivered.Length > 0 && !stopping && asked is null && !checkFailed && !chatFullAtGate)
                     {
                         // Converted steers go ahead of the creator's queued requests but behind steer rows already waiting,
                         // so steers keep the order they were accepted in across promotion waves (#114 W3, #112).
@@ -2533,6 +2572,7 @@ public sealed partial class AgentChatSession : IDisposable
     {
         var attempt = new object();
         var context = SynchronizationContext.Current;
+        var committing = false;
         try
         {
             Task<RawCompletion> sending;
@@ -2545,8 +2585,33 @@ public sealed partial class AgentChatSession : IDisposable
                 if (!PassesGateLocked(live.Epoch, live) || ct.IsCancellationRequested) throw new OperationCanceledException(ct);
                 if (projectRevision != builtAt) throw new ProjectMovedException(projectRevision);
                 // The second of the row aim's two writers: the aim of what goes out, after rechecks, rebuilds and taken steers
-                // (r19 W1). The row's next save writes it.
-                savedAims[live.Run.Turn.Id] = new(live.Run.Turn.Request.Aim);
+                // (r19 W1). A changed aim is committed to the row here, before the request goes out, with the same bounded
+                // record as any checkpoint and no callback; the chat hears it once the send is under way. When the chat can't
+                // hold it, the request doesn't go out (r20 Z1).
+                var delivered = live.Run.Turn.Request.Aim;
+                committing = SavedAimLocked(live.Run.Turn) != delivered;
+                if (committing)
+                {
+                    var before = savedAims.GetValueOrDefault(live.Run.Turn.Id);
+                    savedAims[live.Run.Turn.Id] = new(delivered);
+                    try
+                    {
+                        var thread = project.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
+                        var turn = live.Run.Turn;
+                        if (thread.Turns.FirstOrDefault(existing => existing.Id == turn.Id) is { } current)
+                            turn = turn with { Events = current.Events, Offers = current.Offers };
+                        project = RecordRowLocked(turn, project with { AgentThread = thread }, thread.Id);
+                        projectRevision++;
+                    }
+                    catch (AgentTurnException)
+                    {
+                        if (before is null) savedAims.Remove(live.Run.Turn.Id);
+                        else savedAims[live.Run.Turn.Id] = before;
+                        throw new ChatFullAtGateException();
+                    }
+                    if (delivered is not null) live.CommittedScope = AgentChatScope.Resolve(live.Run.Turn.Request, project, OpenClipIdLocked);
+                }
+                live.Committed = Bounds.Of(live.Run);
                 // The request goes out: its steers count as sent, and its notices are told now, outside the lock (#114 Y5, I4).
                 live.Undispatched.Clear();
                 live.UnsentRequest = null;
@@ -2558,6 +2623,7 @@ public sealed partial class AgentChatSession : IDisposable
                 sending = connector.SendAsync(request with { OnThought = PublishAsync }, model, ct);
             }
             foreach (var notice in notices) notice();
+            if (committing) Notify(OnChange);
             return await sending;
         }
         finally
@@ -2837,16 +2903,9 @@ public sealed partial class AgentChatSession : IDisposable
         {
             try
             {
+                // A row that stays keeps its events and the aim the gate committed to it, which has passed the same bounds;
+                // nothing changes it after this settle's retention and validation (r19 U3, r20 Z1).
                 var next = AgentTurns.SettleUnsaved(project, live.Run.Turn.Id, stopped, now(), PinnedTurnIdsLocked);
-                // A row that stays keeps its events and says the aim its request went out with, not its old checkpoint's
-                // (r19 W1, U3).
-                if (next.AgentThread is { } settledThread && settledThread.Turns.FirstOrDefault(turn => turn.Id == live.Run.Turn.Id) is { } kept
-                    && kept.Request.Aim != SavedAimLocked(live.Run.Turn))
-                {
-                    var rows = settledThread.Turns.Select(turn => turn.Id == kept.Id
-                        ? kept with { Request = kept.Request with { Aim = SavedAimLocked(live.Run.Turn) } } : turn).ToArray();
-                    next = next with { AgentThread = settledThread with { Turns = rows } };
-                }
                 if (!ReferenceEquals(next, project))
                 {
                     project = next;
@@ -3035,40 +3094,58 @@ public sealed partial class AgentChatSession : IDisposable
 
     private static void AppendCheck(Run run, string line) => run.Turn = run.Turn with { Check = new(false, [.. run.Turn.Check?.Lines ?? [], line]) };
 
-    /// <summary>On the step loop, a tool call is checked against the steers accepted while its reply was on its way as well
-    /// (#114 I7, V3): they move the working run only, and reach the saved row when the next step's request crosses the gate
-    /// (r19 W1). A Claude Code or Codex session gets its steers only at its start, so a steer pending there never gates its
-    /// tools.</summary>
-    private void GateToolCall(Run run)
+    /// <summary>The gate couldn't commit a changed aim to the row: the chat can't hold it, so the request doesn't go out
+    /// (r20 Z1).</summary>
+    private sealed class ChatFullAtGateException : Exception;
+
+    /// <summary>What a tool call is checked against: an aim, its range and the aimed change.</summary>
+    private sealed record Bounds(AgentAim? Aim, AgentAimBounds.Range? Range, AgentChange? AimedChange)
+    {
+        internal static Bounds Of(Run run) => new(run.Turn.Request.Aim, run.Range, run.AimedChange);
+
+        internal void Restore(Run run)
+        {
+            run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = Aim } };
+            run.Range = Range;
+            run.AimedChange = AimedChange;
+        }
+    }
+
+    /// <summary>The bounds a step-loop tool call is checked against (#114 I7, V3): the run as the steers accepted while its
+    /// reply was on its way would aim it. They bound that one call only and never change the run's request, which moves only
+    /// when a steer crosses the gate (r19 W1, r20 Z2). A Claude Code or Codex session gets its steers only at its start, so a
+    /// steer pending there never bounds its tools.</summary>
+    private Bounds ToolBounds(Run run)
     {
         Steer[] pending;
         lock (gate)
         {
-            if (!activeRuns.TryGetValue(run.RequestId, out var live) || live.ActiveHarness is not null) return;
+            if (!activeRuns.TryGetValue(run.RequestId, out var live) || live.ActiveHarness is not null) return Bounds.Of(run);
             pending = [.. run.PendingSteering];
         }
-        Retarget(run, pending);
+        return Retargeted(run, pending) ?? Bounds.Of(run);
     }
 
-    /// <summary>Points the working run at the newest aim among <paramref name="steers"/> (r19 W1). It never saves: the saved
-    /// row gets that aim only when a request carrying it crosses the connector gate.</summary>
-    private void Retarget(Run run, IReadOnlyList<Steer> steers)
+    /// <summary>Points the working run at the newest aim among <paramref name="steers"/>, the steers its next request carries
+    /// (r19 W1). It never saves: the row gets that aim when the request crosses the connector gate.</summary>
+    private void Retarget(Run run, IReadOnlyList<Steer> steers) => Retargeted(run, steers)?.Restore(run);
+
+    /// <summary>The run's bounds once the newest aim among <paramref name="steers"/> took it, or null when none moves it.</summary>
+    private Bounds? Retargeted(Run run, IReadOnlyList<Steer> steers)
     {
         AgentAim? aim;
         ClipProject snapshot;
         Steer steered;
         lock (gate)
         {
-            if (steers.LastOrDefault(steer => steer.Request.Aim is not null) is not { Request.Aim: { } requested } last) return;
+            if (steers.LastOrDefault(steer => steer.Request.Aim is not null) is not { Request.Aim: { } requested } last) return null;
             steered = last;
             aim = Sendable(requested);
-            if (aim == run.Turn.Request.Aim) return;
+            if (aim == run.Turn.Request.Aim) return null;
             snapshot = project;
         }
-        run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
-        run.Range = AgentAimBounds.ResolveRange(aim, snapshot);
         // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
-        run.AimedChange = steered.Row;
+        return new(aim, AgentAimBounds.ResolveRange(aim, snapshot), steered.Row);
     }
 
     /// <summary>A mark goes out at its source frame's place on the clip clock; a mark whose frame was cut goes out as the

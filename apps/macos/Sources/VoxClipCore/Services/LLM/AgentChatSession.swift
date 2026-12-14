@@ -67,7 +67,7 @@ public enum BillingRecency {
             return AgentChatActivity.RunningTurn(
                 id: live.run.turn.id,
                 requestID: live.run.requestID,
-                scope: live.run.scope,
+                scope: live.committed.scope,
                 requestText: live.run.turn.request.text,
                 progress: live.progress,
                 step: live.step,
@@ -161,9 +161,10 @@ public enum BillingRecency {
     }
 
     /// The scope of a request admitted and running that overlaps `scope`: `scope` itself first, then the full take, then
-    /// another clip (r18 RULEHOLES5). A question card it blocks names it.
+    /// another clip (r18 RULEHOLES5). A question card it blocks names it. A run a delivered steer moved works on the scope
+    /// its committed aim says (r20 Z1); the scheduler keeps the slot it was admitted to.
     public func runningScope(overlapping scope: AgentChatScope) -> AgentChatScope? {
-        let running = scheduler.running.filter { activeRuns[$0.id] != nil && $0.scope.overlaps(scope) }.map(\.scope)
+        let running = scheduler.running.compactMap { activeRuns[$0.id]?.committed.scope }.filter { $0.overlaps(scope) }
         return running.first { $0 == scope } ?? running.first { $0 == .wholeProject } ?? running.first
     }
 
@@ -543,11 +544,42 @@ public enum BillingRecency {
         /// that row back replaces the quoted copy.
         var unsentSourceTurnID: String?
 
+        /// The request parts that last went out, or that admission gave the run (r20 Z1, Z2): its aim, the aim's range and the
+        /// aimed change. A step retargeted for steers that never crossed the gate gives them back when the run ends, so
+        /// Continue, a hand-back, a converted steer and Try Again read what the row says.
+        var committed: Committed
+
         init(run: Run, startedAt: Date) {
             self.run = run
             self.startedAt = startedAt
+            committed = Committed(run)
         }
     }
+
+    /// See `LiveRun.committed`.
+    private struct Committed {
+        var aim: AgentAim?
+        var range: AgentAimBounds.Range?
+        var aimedChange: AgentChange?
+        /// The scope that aim works on: the admitted scope until the gate commits another aim.
+        var scope: AgentChatScope
+
+        init(_ run: Run, scope: AgentChatScope? = nil) {
+            aim = run.turn.request.aim
+            range = run.range
+            aimedChange = run.aimedChange
+            self.scope = scope ?? run.scope
+        }
+
+        func restore(_ run: inout Run) {
+            run.turn.request.aim = aim
+            run.range = range
+            run.aimedChange = aimedChange
+        }
+    }
+
+    /// The gate couldn't commit a changed aim to the row: the chat can't hold it, so the request doesn't go out (r20 Z1).
+    private struct ChatFullAtGate: Error {}
 
     /// One session per chat (#112): the app makes it when the chat attaches and never replaces it. `provider` is read only
     /// at each idle → busy edge, and its binding is pinned until the session is idle again.
@@ -1565,6 +1597,14 @@ public enum BillingRecency {
             resuming.stopping = false
             resuming.run.turn = saved
             savedAims[saved.id] = SavedAim(aim: saved.request.aim)
+            // The resumed request is what its row says: a row whose aim changed since the run ended (an Undo) takes its range
+            // and aimed change from that aim, as a fresh admission does (r20 Z2).
+            if saved.request.aim != resuming.committed.aim {
+                resuming.run.range = AgentAimBounds.resolveRange(saved.request.aim, project: project)
+                resuming.run.aimedChange = Self.aimedChange(saved.request.aim, in: project)
+            }
+            resuming.committed = Committed(resuming.run, scope: saved.request.aim == nil ? nil
+                : AgentChatScope.resolve(request: saved.request, in: project, defaultClipID: openClipID))
             live = resuming
         } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
             let turnID = pending.turnID ?? allocateTurnID()
@@ -1647,6 +1687,7 @@ public enum BillingRecency {
         // A check between steps that failed (r17 R2): the turn ended before it took its steers.
         var checkFailed = false
         var toolDiscoveryFailed = false
+        var chatFullAtGate = false
         var saveFailed = false
 
         defer {
@@ -1694,6 +1735,8 @@ public enum BillingRecency {
                 outcome = .stopped
             }
             do {
+                // What the run sends next, if it is continued, is what its row says (r20 Z2).
+                live.committed.restore(&live.run)
                 if resumable && !saveFailed {
                     // Allow never revives a turn stopped after the authorizing action; Continue stays the creator's.
                     if waitsForApproval && mayGoOn { approvalStoppedRuns.append(live) }
@@ -1719,6 +1762,8 @@ public enum BillingRecency {
                     live.unsentRequest = nil
                     live.unsentSourceTurnID = nil
                     for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.stoppedBeforeSentReason) }
+                } else if chatFullAtGate {
+                    for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.chatFullReason) }
                 } else if checkFailed {
                     // A failed check between steps ends the turn before it took its steers: they were meant for this turn,
                     // so they come back in the quote with the check's reason, never as requests of their own (r17 R2, as
@@ -1922,6 +1967,15 @@ public enum BillingRecency {
                 resumable = true
                 try finish(live, status: outcome)
             }
+        } catch is ChatFullAtGate where !live.stopping && !Task.isCancelled {
+            // The chat couldn't hold the aim this step would go out with: the step never went, its steers come back with
+            // the chat-full reason, and the row keeps the aim it had (r20 Z1).
+            chatFullAtGate = true
+            outcome = .failed(Self.chatFullReason)
+            do { try finish(live, status: outcome) } catch {
+                saveFailed = true
+                settleUnsaved(live, stopped: false)
+            }
         } catch HarnessFailure.toolDiscovery where !live.stopping && !Task.isCancelled {
             toolDiscoveryFailed = true
             outcome = .failed("\(harnessName) couldn't connect to VoxClip's tools. Try again.")
@@ -2104,16 +2158,29 @@ public enum BillingRecency {
         // The gate's third point (#112).
         guard passesGate(live.epoch, live: live), !Task.isCancelled else { throw LLMError.cancelled }
         // The second of the row aim's two writers: the aim of what goes out, after rechecks, rebuilds and taken steers
-        // (r19 W1). The row's next save writes it.
-        savedAims[live.run.turn.id] = SavedAim(aim: live.run.turn.request.aim)
+        // (r19 W1). A changed aim is committed to the row here, before the request goes out, with the same bounded save as
+        // any checkpoint and no callback; the chat hears it once the send is under way. When the chat can't hold it, the
+        // request doesn't go out (r20 Z1).
+        let delivered = live.run.turn.request.aim
+        let committing = savedAim(of: live.run.turn) != delivered
+        if committing {
+            let before = savedAims[live.run.turn.id]
+            savedAims[live.run.turn.id] = SavedAim(aim: delivered)
+            do { try save(live.run.turn, notify: false) } catch {
+                savedAims[live.run.turn.id] = before
+                throw ChatFullAtGate()
+            }
+        }
+        live.committed = Committed(live.run, scope: committing && delivered != nil
+            ? AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: openClipID) : live.committed.scope)
         // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
         live.undispatched.removeAll()
         live.unsentRequest = nil
         unsentTurnIDs.remove(live.run.turn.id)
         reachedConnectorTurnIDs.insert(live.run.turn.id)
-        // Its row now closes an earlier question on its scope (r18 V4). The chat hears that once the send is under way,
-        // never from inside the gate.
-        if !questions.isEmpty { Task { @MainActor [weak self] in self?.refreshStatusAndNotify() } }
+        // Its row now closes an earlier question on its scope (r18 V4), and says the aim it went out with. The chat hears
+        // that once, when the send is under way, never from inside the gate (r20 Z1).
+        if committing || !questions.isEmpty { Task { @MainActor [weak self] in self?.refreshStatusAndNotify() } }
         tellProvisional(live)
         return try await connector.send(request, model: model)
     }
@@ -2181,12 +2248,10 @@ public enum BillingRecency {
     /// tools. The row falls back to its last saved checkpoint with a terminal state, or goes when it is an empty
     /// reservation, so no saved row is left running without a live run. Its paid events and changes stay.
     private func settleUnsaved(_ live: LiveRun, stopped: Bool) {
-        guard var next = try? AgentTurns.settleUnsaved(project, turnId: live.run.turn.id, stopped: stopped, at: now(), pinned: pinnedTurnIDs)
+        // A row that stays keeps its events and the aim the gate committed to it, which has passed the same bounds; nothing
+        // changes it after this settle's retention and validation (r19 U3, r20 Z1).
+        guard let next = try? AgentTurns.settleUnsaved(project, turnId: live.run.turn.id, stopped: stopped, at: now(), pinned: pinnedTurnIDs)
         else { return }
-        // A row that stays keeps its events and says the aim its request went out with, not its old checkpoint's (r19 W1, U3).
-        if let index = next.agentThread?.turns.firstIndex(where: { $0.id == live.run.turn.id }) {
-            next.agentThread?.turns[index].request.aim = savedAim(of: live.run.turn)
-        }
         guard next != project else { return }
         project = next
         projectRevision &+= 1
@@ -2325,12 +2390,15 @@ public enum BillingRecency {
         return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
     }
 
-    /// On the step loop, a tool call is checked against the steers accepted while its reply was on its way as well (#114 I7,
-    /// V3): they move the working run only, and reach the saved row when the next step's request crosses the gate (r19 W1).
-    /// A Claude Code or Codex session gets its steers only at its start, so a steer pending there never gates its tools.
-    func gateToolCall(_ run: inout Run) {
-        guard let live = activeRuns[run.requestID], live.activeHarness == nil else { return }
-        retarget(&run, from: live.pendingSteering)
+    /// The bounds a step-loop tool call is checked against (#114 I7, V3): the run as the steers accepted while its reply was
+    /// on its way would aim it. They bound that one call only and never change the run's request, which moves only when a
+    /// steer crosses the gate (r19 W1, r20 Z2). A Claude Code or Codex session gets its steers only at its start, so a steer
+    /// pending there never bounds its tools.
+    func toolBounds(_ run: Run) -> Run {
+        guard let live = activeRuns[run.requestID], live.activeHarness == nil else { return run }
+        var bounded = run
+        retarget(&bounded, from: live.pendingSteering)
+        return bounded
     }
 
     /// Points the working run at the newest aim among `steers` (r19 W1). It never saves: the saved row gets that aim only when

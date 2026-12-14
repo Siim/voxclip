@@ -345,7 +345,7 @@ public sealed partial class AgentChatSession
     private async Task<ClipProject?> PerformAsync(AgentChatReply.Call call, Run run, ClipProject expectedProposalInputs,
         CancellationToken ct, bool advanceOnRead = false)
     {
-        GateToolCall(run);
+        var bounds = ToolBounds(run);
         var stopwatch = Stopwatch.StartNew();
         var snapshot = Project;
         var candidate = snapshot;
@@ -370,19 +370,19 @@ public sealed partial class AgentChatSession
             if (tool == HarnessTool.ProposeTimeline)
             {
                 RequireClipIsolation(run, timeline.Arguments, timeline.Revises, snapshot);
-                AgentAimBounds.Require(turn.Request.Aim, run.Range, snapshot, timeline.Arguments, timeline.Revises, turn.Request.StyleKit is not null);
+                AgentAimBounds.Require(bounds.Aim, bounds.Range, snapshot, timeline.Arguments, timeline.Revises, turn.Request.StyleKit is not null);
                 foreach (var list in timeline.Alternates)
                     foreach (var alt in list)
                     {
                         // A version is held to the run's clip as the main timeline is (#112 isolation, #114 versions).
                         RequireClipIsolation(run, alt.Timeline, timeline.Revises, snapshot);
-                        AgentAimBounds.Require(turn.Request.Aim, run.Range, snapshot, alt.Timeline, timeline.Revises, turn.Request.StyleKit is not null);
+                        AgentAimBounds.Require(bounds.Aim, bounds.Range, snapshot, alt.Timeline, timeline.Revises, turn.Request.StyleKit is not null);
                     }
                 var hasAlternates = timeline.Alternates.Any(list => list.Count > 0);
-                if (hasAlternates && turn.Request.Aim?.Kind != AgentAimKind.Change && turn.Changes.Any(item => item.HasAlternates))
+                if (hasAlternates && bounds.Aim?.Kind != AgentAimKind.Change && turn.Changes.Any(item => item.HasAlternates))
                     throw new HarnessException("Offer alternates on at most one change per turn.");
             }
-            var aim = tool == HarnessTool.ProposeTimeline && turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
+            var aim = tool == HarnessTool.ProposeTimeline && bounds.Aim?.Kind == AgentAimKind.Change ? bounds.Aim : null;
             var revision = aim?.TurnId ?? timeline.Revises;
             // The project without the revised turn or change, where its revision is proposed. The tool runs on the snapshot's
             // basis; the proposal is then applied again on the live project's, so a note or hand edit saved during the await survives.
@@ -424,7 +424,7 @@ public sealed partial class AgentChatSession
                 if (aim is null && original?.IsPending != true)
                     throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
                 // One guard: the aimed row must still be as it was when the turn took aim (#114 T4).
-                RequireAimedChange(run.AimedChange, aim, source);
+                RequireAimedChange(bounds.AimedChange, aim, source);
             }
             RequireRevisable(snapshot);
             // The revision's new effects and cues take the aimed change's ids; others get ids outside it.
@@ -438,7 +438,7 @@ public sealed partial class AgentChatSession
             if (IsStopped(run) || ct.IsCancellationRequested) return null;
             if (tool == HarnessTool.ProposeTimeline)
             {
-                GateToolCall(run);
+                bounds = ToolBounds(run);
                 turn = run.Turn;
             }
             lock (commitGate)
@@ -450,15 +450,15 @@ public sealed partial class AgentChatSession
                     throw new HarnessException("stale: the words changed");
                 if (tool == HarnessTool.ProposeTimeline)
                 {
-                    var currentAim = turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
+                    var currentAim = bounds.Aim?.Kind == AgentAimKind.Change ? bounds.Aim : null;
                     if (currentAim != aim) throw new HarnessException("The aimed change moved. Try the proposal again.");
                     RequireClipIsolation(run, timeline.Arguments, revision, live);
-                    AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision, turn.Request.StyleKit is not null);
+                    AgentAimBounds.Require(bounds.Aim, bounds.Range, live, timeline.Arguments, revision, turn.Request.StyleKit is not null);
                     foreach (var list in timeline.Alternates)
                         foreach (var alt in list)
                         {
                             RequireClipIsolation(run, alt.Timeline, revision, live);
-                            AgentAimBounds.Require(turn.Request.Aim, run.Range, live, alt.Timeline, revision, turn.Request.StyleKit is not null);
+                            AgentAimBounds.Require(bounds.Aim, bounds.Range, live, alt.Timeline, revision, turn.Request.StyleKit is not null);
                         }
                 }
                 RequireRevisable(live);

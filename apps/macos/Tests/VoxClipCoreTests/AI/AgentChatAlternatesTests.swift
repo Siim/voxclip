@@ -790,6 +790,54 @@ import VoxClipTestSupport
         #expect(requests.contains { $0.instruction.contains(steer) } == false)
     }
 
+    /// r20 (Z2, X2): a steer to range B, pending while the step's read runs, bounds that read only. The next check fails, so
+    /// the steer is quoted and the run is kept for Continue on range A. After resume(), a proposal inside B but outside A is
+    /// refused: the resumed request works on A, as its row says.
+    @Test(.timeLimit(.minutes(1))) func aContinuedRunWorksOnItsOwnRangeNotAQuotedSteers() async throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
+        let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
+        let rangeA = try JSONDecoder().decode(AgentTurn.Request.self, from: JSONEncoder().encode(fixture[ai: "request"]))
+        let rangeB = AgentAim.range("clip-aim", start: 52, end: 60)
+        let reading: JSONValue = .object([
+            "say": .string("Reading the clips."), "done": .bool(false),
+            "calls": .array([.object(["tool": .string("read_clips"), "args": .object([:])])]),
+        ])
+        let outside: JSONValue = .object(["say": .string("Fixing it."), "done": .bool(false), "calls": .array([fixture[ai: "outside"]])])
+        let gated = gatedScript([reading, outside, done("Done.")], gate: 0)
+        final class FailOnce: @unchecked Sendable {
+            private let lock = NSLock()
+            private var armed = false
+            func arm() { lock.withLock { armed = true } }
+            func status() -> ConnectorStatus {
+                lock.withLock {
+                    defer { armed = false }
+                    return armed ? .unavailable(reason: "The connector is offline.") : .ready
+                }
+            }
+        }
+        let check = FailOnce()
+        let connector = ScriptedConnector(script: gated.script, availability: { check.status() })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let steer = "Fix this part instead."
+        let running = Task { await session.send(rangeA) }
+        for await _ in gated.entered { break }
+        await session.steer(.init(text: steer, aim: rangeB))
+        check.arm()
+        gated.release.yield(())
+        await running.value
+        await session.waitUntilIdle()
+        #expect(session.takeRefusedRequests().map(\.request.text) == [steer])
+        #expect(await connector.requests.count == 1)
+        await session.resume()
+        await session.waitUntilIdle()
+        let row = try #require(session.project.agentThread?.turns.first { $0.request.text == rangeA.text })
+        #expect(row.request.aim == rangeA.aim)
+        #expect(row.steps.first { $0.tool == "propose_timeline" }?.ok == false)
+        #expect(session.project.edits.corrections.isEmpty)
+        let resumed = try #require(await connector.requests.dropFirst().first?.instruction)
+        #expect(!resumed.contains(steer))
+    }
+
     /// #114 I8: Stop wins over the between-step check. Stopped while that check waits, with the sign-in switched to a key
     /// meanwhile, the turn ends stopped: no key approval shows, nothing is left to continue, and no further request goes out.
     @Test func aStopDuringTheBetweenStepCheckWinsOverAKeyApproval() async throws {

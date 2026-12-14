@@ -1573,6 +1573,116 @@ import VoxClipTestSupport
     /// carries it. Every save of the running row before that request goes out keeps the aim that went out, though the
     /// pending steer's range already refuses the step loop's correction; the step that takes the steer moves the row, and
     /// the finished row keeps it (the positive control).
+    /// r20 (Z1, X1): the gate commits a delivered steer's aim to the row before its request goes out. While that request is
+    /// with the agent, the row says the steer's clip, the steered clip's open question is closed, the run blocks that clip,
+    /// and a snapshot taken for Undo then holds the delivered aim.
+    @Test(.timeLimit(.minutes(1))) func aDeliveredSteerIsOnTheRowWhileItsRequestIsOut() async throws {
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let reading = reply("Reading.", done: false, calls: [read]), done = reply("Done.")
+        let (first, firstStarted) = AsyncStream<Void>.makeStream()
+        let (firstReleased, releaseFirst) = AsyncStream<Void>.makeStream()
+        let (second, secondStarted) = AsyncStream<Void>.makeStream()
+        let (secondReleased, releaseSecond) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: asking, model: model, stop: .complete) },
+            { _, model in
+                firstStarted.yield(())
+                for await _ in firstReleased { break }
+                return .init(object: reading, model: model, stop: .complete)
+            },
+            { _, model in
+                secondStarted.yield(())
+                for await _ in secondReleased { break }
+                return .init(object: done, model: model, stop: .complete)
+            },
+        ])
+        let session = try syntheticSession(connector)
+        await session.send(.init(text: "Which tone should the ending have?", aim: .clip("clip-9a0b")))
+        let card = try #require(session.openQuestions.first)
+        let sending = Task { await session.send(.init(text: "Tighten this clip.", aim: .clip("clip-2f1c"))) }
+        for await _ in first { break }
+        #expect(await session.steer(.init(text: "Also trim the ending.", aim: .clip("clip-9a0b"))) == nil)
+        releaseFirst.yield(())
+        for await _ in second { break }
+        // Inside the second send: the steer went out with it.
+        let rowID = try #require(session.project.agentThread?.turns.last { $0.state == .running }?.id)
+        func row(_ project: Project) -> AgentTurn? { project.agentThread?.turns.first { $0.id == rowID } }
+        #expect(row(session.project)?.request.aim == .clip("clip-9a0b"))
+        #expect(!session.openQuestions.contains { $0.turn == card.turn })
+        #expect(session.hasRunningRequests(in: .clip("clip-9a0b")))
+        #expect(session.runningTurns.map(\.scope) == [.clip("clip-9a0b")])
+        // A hand edit now: the snapshot Undo restores is the project before it.
+        let snapshot = session.project
+        var edited = session.project
+        let index = try #require(edited.agentThread?.turns.firstIndex { $0.id == rowID })
+        edited.agentThread?.turns[index].events.append(.init(kind: .hand, undoName: "Cut word", target: "Clip 1", at: Date()))
+        session.updateProject(edited)
+        #expect(row(snapshot)?.request.aim == .clip("clip-9a0b"))
+        session.updateProject(snapshot)
+        #expect(row(session.project)?.request.aim == .clip("clip-9a0b"))
+        #expect(!session.openQuestions.contains { $0.turn == card.turn })
+        releaseSecond.yield(())
+        await sending.value
+        #expect(row(session.project)?.request.aim == .clip("clip-9a0b"))
+        #expect(session.openQuestions.isEmpty)
+    }
+
+    #if DEBUG
+    /// r20 (Z1, X3): with the thread a few hundred bytes under its 2 MiB limit and nothing left to give way, a steer whose
+    /// aim (many selected words) can't fit on the row is refused at the gate: its step never goes out, the steer comes back
+    /// with the chat-full reason, the row keeps its aim, and the project still encodes.
+    @Test(.timeLimit(.minutes(1))) func aSteerWhoseAimCantFitIsRefusedBeforeItGoesOut() async throws {
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let reading = reply("Reading.", done: false, calls: [read]), done = reply("Done.")
+        let (first, firstStarted) = AsyncStream<Void>.makeStream()
+        let (firstReleased, releaseFirst) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                firstStarted.yield(())
+                for await _ in firstReleased { break }
+                return .init(object: reading, model: model, stop: .complete)
+            },
+            { _, model in .init(object: done, model: model, stop: .complete) },
+        ])
+        let session = try syntheticSession(connector)
+        var builds = 0
+        // Right before the steered step's gate, a pending row fills the thread to 400 bytes under the limit.
+        session.preparingRequest = {
+            builds += 1
+            guard builds == 2, var thread = session.project.agentThread else { return }
+            var pad = AgentTurn(id: "pad", createdAt: Date(timeIntervalSince1970: 1), request: .init(text: ""),
+                                connector: "claude-code", model: "fixture", summary: "Padded.", state: .pending)
+            pad.completedAt = pad.createdAt
+            thread.turns.insert(pad, at: 0)
+            let size = try AgentThreadWire.size(thread)
+            thread.turns[0].request.text = String(repeating: "x", count: AgentThreadWire.maxBytes - 400 - size)
+            var project = session.project
+            project.agentThread = thread
+            session.updateProject(project)
+        }
+        let sending = Task { await session.send(.init(text: "Tighten this clip.", aim: .clip("clip-2f1c"))) }
+        for await _ in first { break }
+        let words = AgentAim.words("rec", ids: (0..<4000).map { String(format: "word-%05d", $0) })
+        #expect(await session.steer(.init(text: "Tighten these words.", aim: words)) == nil)
+        releaseFirst.yield(())
+        await sending.value
+        await session.waitUntilIdle()
+        session.preparingRequest = nil
+        #expect(builds == 2)
+        #expect(await connector.requests.count == 1)
+        #expect(session.takeRefusedRequests().map { [$0.request.text, $0.reason] } == [["Tighten these words.", AgentChatSession.chatFullReason]])
+        let thread = try #require(session.project.agentThread)
+        #expect(thread.turns.first { $0.id == "pad" } != nil)
+        #expect(thread.turns.last?.request.aim == .clip("clip-2f1c"))
+        #expect(try AgentThreadWire.size(thread) <= AgentThreadWire.maxBytes)
+        #expect(throws: Never.self) { try ProjectJSON.encode(session.project) }
+    }
+    #endif
+
     @Test func aSteerReachesTheSavedRowOnlyWithTheRequestThatCarriesIt() async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))

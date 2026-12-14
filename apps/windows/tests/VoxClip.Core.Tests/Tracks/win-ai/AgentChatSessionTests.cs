@@ -1938,6 +1938,116 @@ public sealed class AgentChatSessionTests
         Assert.False(session.Project.Edits.Corrections.ContainsKey("w3"));
     }
 
+    /// <summary>r20 (Z1, X1, Y1): the gate commits a delivered steer's aim to the row before its request goes out. While that
+    /// request is with the agent, the row says the steer's clip, the steered clip's open question is closed, the run blocks
+    /// that clip, and a snapshot taken for Undo then holds the delivered aim.</summary>
+    [Fact]
+    public async Task ADeliveredSteerIsOnTheRowWhileItsRequestIsOut()
+    {
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(asking, model)),
+            async (_, model, token) =>
+            {
+                firstStarted.TrySetResult();
+                await releaseFirst.Task.WaitAsync(token);
+                return Completion(Reply("Reading.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }), model);
+            },
+            async (_, model, token) =>
+            {
+                secondStarted.TrySetResult();
+                await releaseSecond.Task.WaitAsync(token);
+                return Completion(Reply("Done."), model);
+            },
+        });
+        var session = SyntheticSession(connector);
+        await session.SendAsync(new("Which tone should the ending have?", [], AgentAim.Clip("clip-9a0b")), Cancellation);
+        var card = Assert.Single(session.OpenQuestions);
+        var sending = session.SendAsync(new("Tighten this clip.", [], AgentAim.Clip("clip-2f1c")), Cancellation);
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.Null(await session.SteerAsync(new("Also trim the ending.", [], AgentAim.Clip("clip-9a0b")), Cancellation));
+            releaseFirst.TrySetResult();
+            await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            // Inside the second send: the steer went out with it.
+            var rowId = session.Project.AgentThread!.Turns.Last(turn => turn.State == AgentTurnState.Running).Id;
+            AgentTurn Row(Project project) => project.AgentThread!.Turns.Single(turn => turn.Id == rowId);
+            Assert.Equal(AgentAim.Clip("clip-9a0b"), Row(session.Project).Request.Aim);
+            Assert.DoesNotContain(session.OpenQuestions, open => open.Turn == card.Turn);
+            Assert.True(session.HasRunningRequests(new AgentChatScope.Clip("clip-9a0b")));
+            Assert.Equal([new AgentChatScope.Clip("clip-9a0b")], session.RunningTurns.Select(turn => turn.Scope));
+            // A hand edit now: the snapshot Undo restores is the project before it.
+            var snapshot = session.Project;
+            var thread = snapshot.AgentThread!;
+            var hand = new AgentEvent(AgentEventKind.Hand, "Cut word", "Clip 1", DateTimeOffset.UtcNow);
+            session.UpdateProject(snapshot with { AgentThread = thread with { Turns = [.. thread.Turns.Select(turn => turn.Id == rowId
+                ? turn with { Events = [.. turn.Events, hand] } : turn)] } });
+            Assert.Equal(AgentAim.Clip("clip-9a0b"), Row(snapshot).Request.Aim);
+            session.UpdateProject(snapshot);
+            Assert.Equal(AgentAim.Clip("clip-9a0b"), Row(session.Project).Request.Aim);
+            Assert.DoesNotContain(session.OpenQuestions, open => open.Turn == card.Turn);
+            releaseSecond.TrySetResult();
+            await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.Equal(AgentAim.Clip("clip-9a0b"), Row(session.Project).Request.Aim);
+            Assert.Empty(session.OpenQuestions);
+        }
+        finally { releaseFirst.TrySetResult(); releaseSecond.TrySetResult(); }
+    }
+
+    /// <summary>r20 (Z1, X3, Y7): with the thread a couple of KiB under its 2 MiB limit and nothing left to give way, a steer
+    /// whose aim (many selected words) can't fit on the row is refused at the gate: its step never goes out, the steer comes
+    /// back with the chat-full reason, the row keeps its aim, and the project still serializes.</summary>
+    [Fact]
+    public async Task ASteerWhoseAimCantFitIsRefusedBeforeItGoesOut()
+    {
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, token) =>
+            {
+                firstStarted.TrySetResult();
+                await releaseFirst.Task.WaitAsync(token);
+                return Completion(Reply("Reading.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Done."), model)),
+        });
+        var session = SyntheticSession(connector);
+        var sending = session.SendAsync(new("Tighten this clip.", [], AgentAim.Clip("clip-2f1c")), Cancellation);
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            // A pending row fills the thread to 2 KiB under the limit while the first step is out.
+            var thread = session.Project.AgentThread!;
+            var pad = new AgentTurn("pad", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1), new("", []), "claude-code", "fixture",
+                "Padded.", [], AgentTurnState.Pending, [], [], [], CompletedAt: DateTimeOffset.FromUnixTimeSeconds(1));
+            var padded = thread with { Turns = [pad, .. thread.Turns] };
+            var size = AgentThreadWire.Size(padded);
+            padded = padded with { Turns = [pad with { Request = new(new string('x', AgentThreadWire.MaxBytes - 2048 - size), []) }, .. thread.Turns] };
+            session.UpdateProject(session.Project with { AgentThread = padded });
+            var words = AgentAim.Words("rec", [.. Enumerable.Range(0, 4000).Select(index => $"word-{index:D5}")]);
+            Assert.Null(await session.SteerAsync(new("Tighten these words.", [], words), Cancellation));
+        }
+        finally { releaseFirst.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Single(connector.Requests);
+        var refused = Assert.Single(session.TakeRefusedRequests());
+        Assert.Equal("Tighten these words.", refused.Request.Text);
+        Assert.Equal(AgentChatSession.ChatFullReason, refused.Reason);
+        var final = session.Project.AgentThread!;
+        Assert.Contains(final.Turns, turn => turn.Id == "pad");
+        Assert.Equal(AgentAim.Clip("clip-2f1c"), final.Turns[^1].Request.Aim);
+        Assert.True(AgentThreadWire.Size(final) <= AgentThreadWire.MaxBytes);
+        ProjectSerialization.Serialize(session.Project);
+    }
+
     /// <summary>r19 W1, replacing #114 I7 (its step-start save is gone): a steer reaches the saved row only with the request
     /// that carries it. Every save of the running row before that request goes out keeps the aim that went out, though the
     /// pending steer's range already refuses the step loop's correction; the step that takes the steer moves the row, and the

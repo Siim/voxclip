@@ -792,6 +792,51 @@ public sealed class AgentChatAlternatesTests
         Assert.DoesNotContain(connector.Requests, sent => sent.Instruction.Contains(steer, StringComparison.Ordinal));
     }
 
+    /// <summary>r20 Z2 (X2): a step's tool call checks against the pending steer's range only for that call. The steer is
+    /// quoted when the between-step check fails, so after Continue the run works on its own range again: its timeline
+    /// proposal inside the steer's range but outside its own is refused.</summary>
+    [Fact]
+    public async Task AContinuedRunWorksOnItsOwnRangeNotAQuotedSteers()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var rangeA = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var rangeB = AgentAim.Range("clip-aim", 52, 60);
+        var reading = JsonNode.Parse("""{"say":"Reading the clips.","calls":[{"tool":"read_clips","args":{}}],"done":false}""")!;
+        var outside = new JsonObject { ["say"] = "Fixing it.", ["calls"] = new JsonArray(fixture["outside"]!.DeepClone()), ["done"] = false };
+        var gated = Gated(new JsonNode?[] { reading, outside, Done("Done.") }, 0);
+        var failing = 0;
+        var connector = new ScriptedConnector(gated.Script)
+        {
+            StatusProbe = (_, _) => Task.FromResult<ConnectorStatus>(Interlocked.Exchange(ref failing, 0) == 1
+                ? new ConnectorStatus.Unavailable("The connector is offline.")
+                : new ConnectorStatus.Ready()),
+        };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var notices = new QuotedRequests(session, joined: false);
+        const string steer = "Fix this part instead.";
+        var running = session.SendAsync(rangeA, cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new AgentRequest(steer, [], rangeB), cancellation);
+            Interlocked.Exchange(ref failing, 1);
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal([steer], notices);
+        Assert.Single(connector.Requests);
+        await session.ResumeAsync(cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        var row = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.Request.Text == rangeA.Text);
+        Assert.Equal(rangeA.Aim, row.Request.Aim);
+        Assert.False(row.Steps.First(step => step.Tool == "propose_timeline").Ok);
+        Assert.Empty(session.Project.Edits.Corrections);
+        Assert.DoesNotContain(steer, connector.Requests[1].Instruction, StringComparison.Ordinal);
+    }
+
     /// <summary>r19 W1 (AIM2, Astra-W2): a steer aimed at another clip whose question is open stays pending while the step's
     /// read is saved and the next check waits; it never reaches the running row. Mid-turn that clip's card stays answerable,
     /// and an answer typed on it then carries its question. The check fails: the steer is quoted and the row keeps its
