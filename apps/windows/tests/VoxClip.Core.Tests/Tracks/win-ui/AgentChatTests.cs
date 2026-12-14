@@ -6164,6 +6164,80 @@ public sealed class AgentChatTests
         Assert.DoesNotContain(chat.OpenQuestions, open => open.Turn == card.Turn);
     }
 
+    /// <summary>r21 A3 (AA4, ANSWERSWARNINGS1 twin): a running answer keeps its card closed, even across Undo. Clip 1's card is
+    /// answered; a steer moves the answer to Clip 2 and goes out with step 2. Ctrl-Z while step 2 is out: the card stays
+    /// blocked, a second click sends nothing, and a message typed on Clip 1 waits as an ordinary message rather than
+    /// answering the question again. Nothing else goes out until the answer's step ends. A Windows Undo keeps the rows the
+    /// live thread still has, so the answer's row stays linked to the question; the Core twin drops the row.</summary>
+    [Fact]
+    public async Task UndoAfterASteerMovesARunningAnswerKeepsItsCardBlocked()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var working = JsonNode.Parse("""{"say":"Working.","calls":[],"done":false}""")!;
+        var done = JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")!;
+        var connector = new ScriptedConnector([
+            (_, model, _) => Task.FromResult(new RawCompletion(null, asking, model, new StopKind.Complete(), null, null)),
+            async (_, model, token) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return new RawCompletion(null, working, model, new StopKind.Complete(), null, null);
+            },
+            async (_, model, token) =>
+            {
+                enteredSecond.TrySetResult();
+                await releaseSecond.Task.WaitAsync(token);
+                return new RawCompletion(null, done, model, new StopKind.Complete(), null, null);
+            },
+            (_, model, _) => Task.FromResult(new RawCompletion(null, done, model, new StopKind.Complete(), null, null)),
+            (_, model, _) => Task.FromResult(new RawCompletion(null, done, model, new StopKind.Complete(), null, null))]);
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Chat = chat;
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture");
+        chat.AttachSession(session);
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        await chat.SendAsync("Tighten the opening.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        chat.UpdateProject();
+        var card = Assert.Single(chat.OpenQuestions);
+        var cuts = editor.Project.Edits.CutWordIds;
+        var word = editor.Project.Transcript!.Words[0].Id;
+        Assert.True(editor.ReplaceProject(editor.Project with { Edits = editor.Project.Edits with { CutWordIds = [.. cuts, word] } }, "Cut word"));
+        var answering = chat.AnswerQuestionAsync(card.Turn, "Crisp", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.SendAsync(new AgentRequest("Do the other clip too.", [], AgentAim.Clip("fq-clip-2")), steer: true, ct: ct)
+                .WaitAsync(TimeSpan.FromSeconds(5), ct);
+            release.TrySetResult();
+            await enteredSecond.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.UpdateProject();
+            editor.Undo();
+            chat.UpdateProject();
+            Assert.Equal(cuts, editor.Project.Edits.CutWordIds);
+            Assert.NotNull(chat.QuestionReason(card.Turn));
+            Assert.Empty(chat.AnswerableQuestions);
+            await chat.AnswerQuestionAsync(card.Turn, "Warm", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            await chat.SendAsync("Make it warmer.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.False(session.IsAnswerWaiting(card.Turn));
+            Assert.Equal(3, connector.Requests.Count);
+        }
+        finally { release.TrySetResult(); releaseSecond.TrySetResult(); }
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        for (var tries = 0; tries < 500 && connector.Requests.Count < 4; tries++) await Task.Delay(10, ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(4, connector.Requests.Count);
+        Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("My answer: Warm", StringComparison.Ordinal));
+        Assert.Contains("Make it warmer.", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("You asked:", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+    }
+
     /// <summary>r21 A2 (AA1, BB6): a request the full chat refuses at its first gate comes back in the quote with its text and
     /// the chat-full reason, where Edit sends it again. Nothing reached the agent, and the failed line offers no Try Again,
     /// which would have nothing to resend.</summary>

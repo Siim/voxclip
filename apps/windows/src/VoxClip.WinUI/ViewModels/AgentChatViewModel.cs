@@ -272,15 +272,17 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// <summary>Why a question card can't answer now (#114 R2, V7; #112). It answers while its question is open, nothing
     /// running, checking, promoted, queued or held is on its scope, and the chat can send. Another clip running leaves it
     /// open. The transcript, the inbox and the announcements all follow this rule, so a second answer can't go out, even
-    /// after an Undo restores a snapshot without the running answer's row (r17 R5).</summary>
+    /// after an Undo restores a snapshot without the running answer's row (r17 R5). While the card's own answer runs, the card
+    /// stays closed and names where that answer works, even after a steer moved it to another clip (r21 A3).</summary>
     internal string? QuestionReason(AgentChatSession.TurnKey turn)
     {
         if (OpenQuestions.FirstOrDefault(card => card.Turn == turn) is not { } open) return "A later request came after this question.";
         if (SendReason is { } reason) return reason;
         if (session is { } waiting && waiting.IsAnswerWaiting(turn) && waiting.NeedsResume) return AnswerHeldReason;
         if (session?.AnswerAwaitsTryAgain(turn) == true) return AnswerAwaitsTryAgainReason;
-        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5).
-        if (session?.RunningScope(open.Scope) is { } running)
+        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5), or where
+        // the card's own answer works now (r21 A3).
+        if ((session?.RunningScope(open.Scope) ?? session?.AnsweringScope(turn)) is { } running)
             return running is not AgentChatScope.Clip ? "Claude is working on the full take."
                 : running == open.Scope ? "Claude is working on this clip." : $"Claude is working on {ScopeLabel(running)}.";
         if (session?.HasWaitingRequests(open.Scope) == true)
