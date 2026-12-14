@@ -179,14 +179,16 @@ public sealed partial class AgentChatSession : IDisposable
                 (scheduler.Queued.Any(entry => entry.Id == pair.Key) || preflightingIds.Contains(pair.Key)));
     }
 
-    /// <summary>The saved rows of the requests waiting to go out, queued or held, in the session's order (#112). A restored
-    /// snapshot's queued rows are replaced by these, so Undo never brings back a request that ran or was removed.</summary>
+    /// <summary>The saved rows of the requests not admitted yet, in the session's order (#112, r17 R3): promoted or checking
+    /// (still saved as queued until admission), then queued or held. A restored snapshot's queued rows are replaced by these,
+    /// so Undo never brings back a request that ran or was removed, and never drops one that still waits.</summary>
     public IReadOnlyList<string> QueuedTurnIds
     {
         get
         {
             lock (gate)
-                return [.. scheduler.Queued.Select(entry => pendingRequests.TryGetValue(entry.Id, out var pending) ? pending.TurnId : null)
+                return [.. scheduler.Running.Concat(scheduler.Queued)
+                    .Select(entry => pendingRequests.TryGetValue(entry.Id, out var pending) ? pending.TurnId : null)
                     .OfType<string>()];
         }
     }
@@ -632,6 +634,10 @@ public sealed partial class AgentChatSession : IDisposable
         internal bool Cancelled;
     }
     private readonly List<TaskCompletionSource> idleWaiters = [];
+    // The turns whose request this session handed to a connector (r17, R1). A stopped turn with no reply, no steps and no
+    // changes that isn't here never went out, so outbound history leaves it out; after a reopen the set starts empty, and
+    // every such turn counts as never sent. Session-only: the schema stays at v10.
+    private readonly HashSet<string> reachedConnectorTurnIds = new(StringComparer.Ordinal);
     private readonly List<EntryWaiter> entryWaiters = [];
 
     private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range, string requestId = "", AgentChatScope? scope = null)
@@ -2438,6 +2444,7 @@ public sealed partial class AgentChatSession : IDisposable
                 // The request goes out: its steers count as sent, and its notices are told now, outside the lock (#114 Y5, I4).
                 live.Undispatched.Clear();
                 live.UnsentRequest = null;
+                reachedConnectorTurnIds.Add(live.Run.Turn.Id);
                 notices = [.. live.Provisional];
                 live.Provisional.Clear();
                 live.ThoughtAttempt = attempt;
@@ -2662,8 +2669,10 @@ public sealed partial class AgentChatSession : IDisposable
     private bool PersistQueuedLocked(string requestId)
     {
         if (!pendingRequests.TryGetValue(requestId, out var pending)) return false;
-        if (pending.TurnId is not null) return true;
-        var turnId = AllocateTurnIdLocked();
+        // A row an Undo or a sync removed while the request was promoted or checking is saved again under its own ID (r17 R3),
+        // so a held request never lives only in memory.
+        if (pending.TurnId is { } saved && project.AgentThread?.Turns.Any(turn => turn.Id == saved) == true) return true;
+        var turnId = pending.TurnId ?? AllocateTurnIdLocked();
         var queuedTurn = new AgentTurn(turnId, AgentTurnKind.Agent, now(), pending.Request,
             LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], [], []);
         // The file keeps the queue's order (#112): the row goes before the saved row of the next request queued after it.

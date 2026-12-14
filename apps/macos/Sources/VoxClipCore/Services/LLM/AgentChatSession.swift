@@ -170,9 +170,10 @@ public enum BillingRecency {
         }
     }
 
-    /// The saved rows of the requests waiting to go out, queued or held, in the session's order (#112). A restored snapshot's
-    /// queued rows are replaced by these, so Undo never brings back a request that ran or was removed.
-    public var queuedTurnIDs: [String] { scheduler.queued.compactMap { pendingRequests[$0.id]?.turnID } }
+    /// The saved rows of the requests not admitted yet, in the session's order (#112, r17 R3): promoted or checking (still
+    /// saved as queued until admission), then queued or held. A restored snapshot's queued rows are replaced by these, so Undo
+    /// never brings back a request that ran or was removed, and never drops one that still waits.
+    public var queuedTurnIDs: [String] { (scheduler.running + scheduler.queued).compactMap { pendingRequests[$0.id]?.turnID } }
 
     /// The answer as it goes out: it carries the question it answers (#114 round 8).
     nonisolated static func answerMessage(question: String, answer: String) -> String {
@@ -432,6 +433,10 @@ public enum BillingRecency {
         }
     }
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The turns whose request this session handed to a connector (r17, R1). A stopped turn with no reply, no steps and no
+    /// changes that isn't here never went out, so outbound history leaves it out; after a reopen the set starts empty, and
+    /// every such turn counts as never sent. Session-only: the schema stays at v10.
+    private(set) var reachedConnectorTurnIDs: Set<String> = []
     private var entryWaiters: [EntryWaiter] = []
 
     struct CheckInput: Equatable {
@@ -764,8 +769,10 @@ public enum BillingRecency {
     /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
     private func persistQueuedRequest(_ requestID: String) -> Bool {
         guard let pending = pendingRequests[requestID] else { return false }
-        if pending.turnID != nil { return true }
-        let turnID = allocateTurnID()
+        // A row an Undo or a sync removed while the request was promoted or checking is saved again under its own ID (r17 R3),
+        // so a held request never lives only in memory.
+        if let saved = pending.turnID, project.agentThread?.turns.contains(where: { $0.id == saved }) == true { return true }
+        let turnID = pending.turnID ?? allocateTurnID()
         let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: pending.request,
                                    connector: connector.id.rawValue, model: model, state: .queued)
         // The file keeps the queue's order (#112): the row goes before the saved row of the next request queued after it.
@@ -2065,6 +2072,7 @@ public enum BillingRecency {
         // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
         live.undispatched.removeAll()
         live.unsentRequest = nil
+        reachedConnectorTurnIDs.insert(live.run.turn.id)
         tellProvisional(live)
         return try await connector.send(request, model: model)
     }

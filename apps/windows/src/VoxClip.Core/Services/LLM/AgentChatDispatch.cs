@@ -951,9 +951,20 @@ public sealed partial class AgentChatSession
         }
     }
 
+    /// <summary>A stopped turn with no reply, no steps and no changes that this session never handed to a connector (r17, R1).
+    /// </summary>
+    internal bool NeverSent(AgentTurn turn)
+    {
+        if (turn.State != AgentTurnState.Stopped || turn.Summary.Length > 0 || turn.Steps.Count > 0 || turn.Changes.Count > 0) return false;
+        lock (gate) return !reachedConnectorTurnIds.Contains(turn.Id);
+    }
+
+    // The thread the agent sees: every turn but the current one, queued rows, and a stopped turn whose request never reached a
+    // connector (r17, R1), so text that never went out never goes out later.
     private JsonArray History(string currentId)
     {
-        var turns = (Project.AgentThread?.Turns ?? []).Where(turn => turn.Id != currentId && turn.State != AgentTurnState.Queued).TakeLast(30).ToArray();
+        var turns = (Project.AgentThread?.Turns ?? []).Where(turn => turn.Id != currentId && turn.State != AgentTurnState.Queued && !NeverSent(turn))
+            .TakeLast(30).ToArray();
         return new(turns.Select((turn, index) =>
         {
             var fields = new JsonObject { ["id"] = turn.Id, ["user"] = turn.Request.Text, ["summary"] = turn.Summary };

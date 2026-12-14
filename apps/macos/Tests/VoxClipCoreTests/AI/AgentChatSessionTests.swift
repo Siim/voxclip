@@ -403,7 +403,18 @@ import VoxClipTestSupport
         let requests = await connector.requests
         #expect(requests.count == 2)
         #expect(try messageData(try #require(requests.last?.instruction))["text"] as? String == "Tighten the ending.")
+        // r17 (R1): the stopped row stays local; its text never went out, so it is absent from the whole next instruction.
+        #expect(requests.last?.instruction.contains(replay.request.text) == false)
         #expect(notices.count == 1)
+
+        // Reopened, the stopped row with no reply, steps or changes still counts as never sent.
+        let reopenedConnector = ScriptedConnector(replies: [reply("Opened.")])
+        let reopened = try AgentChatSession(project: session.project, shared: SharedResources.locate(), connector: reopenedConnector, model: "fixture")
+        await reopened.send(.init(text: "Open on the result."))
+        let reopenedRequests = await reopenedConnector.requests
+        #expect(reopenedRequests.count == 1)
+        #expect(reopenedRequests.first?.instruction.contains(replay.request.text) == false)
+        #expect(reopenedRequests.first?.instruction.contains("Tighten the ending.") == true)
     }
 
     /// #114 J1, OM2, OW3, r16 (map): leftover steers become saved queued rows (#112). When that save is refused (here the

@@ -550,7 +550,17 @@ public sealed class AgentChatSessionTests
         await session.SendAsync(new("Tighten the ending.", []), Cancellation);
         Assert.Equal(2, connector.Requests.Count);
         Assert.Equal("Tighten the ending.", MessageData(connector.Requests[^1].Instruction)["text"]!.GetValue<string>());
+        // r17 (R1): the stopped row stays local; its text never went out, so it is absent from the whole next instruction.
+        Assert.DoesNotContain(request.Text, connector.Requests[^1].Instruction, StringComparison.Ordinal);
         Assert.Single(notices);
+
+        // Reopened, the stopped row with no reply, steps or changes still counts as never sent.
+        var reopenedConnector = new ScriptedConnector([Reply("Opened.")]);
+        var reopened = new AgentChatSession(session.Project, FixtureLoader.SharedRoot, reopenedConnector, "fixture");
+        await reopened.SendAsync(new("Open on the result.", []), Cancellation);
+        var sent = Assert.Single(reopenedConnector.Requests).Instruction;
+        Assert.DoesNotContain(request.Text, sent, StringComparison.Ordinal);
+        Assert.Contains("Tighten the ending.", sent, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -726,8 +726,16 @@ extension AgentChatSession {
         return .object(digest)
     }
 
+    /// A stopped turn with no reply, no steps and no changes that this session never handed to a connector (r17, R1).
+    func neverSent(_ turn: AgentTurn) -> Bool {
+        turn.state == .stopped && turn.summary.isEmpty && turn.steps.isEmpty && turn.changes.isEmpty
+            && !reachedConnectorTurnIDs.contains(turn.id)
+    }
+
+    /// The thread the agent sees: every turn but the current one, queued rows, and a stopped turn whose request never reached
+    /// a connector (r17, R1), so text that never went out never goes out later.
     func history(excluding currentID: String) -> [JSONValue] {
-        let turns = (project.agentThread?.turns ?? []).filter { $0.id != currentID && $0.state != .queued }
+        let turns = (project.agentThread?.turns ?? []).filter { $0.id != currentID && $0.state != .queued && !neverSent($0) }
         return turns.suffix(30).enumerated().map { index, turn in
             var fields: [String: JSONValue] = ["id": .string(turn.id), "user": .string(turn.request.text), "summary": .string(turn.summary)]
             if index >= max(0, min(30, turns.count) - 6) {
