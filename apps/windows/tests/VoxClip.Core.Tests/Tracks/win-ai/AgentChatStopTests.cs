@@ -469,10 +469,10 @@ public sealed class AgentChatStopTests
         Assert.Single(a.Requests);
     }
 
-    /// <summary>r16 (decision 1): a question ends its turn (#114) and is recorded before that save, so a Stop from the save's
-    /// notification finds nothing running: the chat is idle and the question stays open.</summary>
+    /// <summary>r16 (decision 1): a question ends its turn (#114); a Stop that lands in that turn's finishing save still
+    /// catches the run, so the turn ends stopped with no card and the chat is idle.</summary>
     [Fact]
-    public async Task AStopFromTheSaveThatEndsAQuestionsTurnLeavesItOpen()
+    public async Task AStopWhileAQuestionIsBeingSavedEndsItAndLeavesTheChatIdle()
     {
         var replied = 0;
         var stops = 0;
@@ -493,7 +493,7 @@ public sealed class AgentChatStopTests
         await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Equal(1, stops);
-        Assert.Single(session.OpenQuestions);
+        Assert.Empty(session.OpenQuestions);
         Assert.False(session.IsBusy);
         Assert.Null(session.Binding);
         Assert.NotEqual(AgentTurnState.Running, session.Project.AgentThread!.Turns[^1].State);

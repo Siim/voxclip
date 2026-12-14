@@ -8,12 +8,17 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 internal sealed class QuotedRequests(AgentChatSession session, bool joined = true) : IEnumerable<string>
 {
     private readonly List<string> kept = [];
+    private readonly List<string> reasons = [];
+
+    /// <summary>Each quoted request's reason, in the order the session quoted them, as of the last read.</summary>
+    public IReadOnlyList<string> Reasons => reasons;
 
     public IEnumerator<string> GetEnumerator()
     {
         var refused = session.TakeRefusedRequests();
         if (refused.Count > 0)
         {
+            reasons.AddRange(refused.Select(item => item.Reason));
             if (joined) kept.Add(AgentChatSession.NotSentNotice(refused.Select(item => item.Request.Text)));
             else kept.AddRange(refused.Select(item => item.Request.Text));
         }

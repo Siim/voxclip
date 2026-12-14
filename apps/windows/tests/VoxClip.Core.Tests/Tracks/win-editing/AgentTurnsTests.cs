@@ -160,6 +160,41 @@ public sealed class AgentTurnsTests
         Assert.Empty(project.AgentThread.Turns.Single(turn => turn.Id == "kept-1").Changes[0].Patch);
     }
 
+    /// <summary>r16 (decision 6): every decision that settles the thread passes the rows a run holds, so count pressure prunes
+    /// the oldest unpinned kept row and never a pinned one: KeepChange's redirect to ChooseAlternate, ChooseAlternate itself
+    /// and Claude mode's KeepVersions.</summary>
+    [Theory]
+    [InlineData("KeepChange")]
+    [InlineData("ChooseAlternate")]
+    [InlineData("KeepVersions")]
+    public void ADecisionAtTheKeptCapNeverPrunesAPinnedRow(string path)
+    {
+        var before = Basis();
+        var after = Setting(JsonNode.Parse("""{"captions":{"styleId":"off"}}""")!, before);
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(before, after, "style", "Style", "Style"));
+        var project = AgentTurns.Record(ResumingRow(change), after, "th-test");
+        for (var index = 1; index <= 29; index++)
+            project = AgentTurns.Record(Turn($"kept-{index}", [change]) with { State = AgentTurnState.Kept, WasKept = true }, project, "th-test", Pinned);
+        var versioned = change with
+        {
+            Alternates = [new("A", "Version A", change.Patch), new("B", "Version B", change.Patch)],
+            ChosenAlternate = "A",
+        };
+        project = AgentTurns.Record(Turn("pending", [versioned]), project, "th-test", Pinned);
+        Assert.Equal(change.Patch.Count, project.AgentThread!.Turns.Single(turn => turn.Id == "kept-1").Changes[0].Patch.Count);
+
+        var decided = path switch
+        {
+            "KeepChange" => AgentTurns.KeepChange(project, "pending", "style", pinned: Pinned),
+            "ChooseAlternate" => AgentTurns.ChooseAlternate(project, "pending", "style", "A", pinned: Pinned),
+            _ => AgentTurns.KeepVersions(project, "pending", "style", Pinned),
+        };
+        var resuming = decided.AgentThread!.Turns.Single(turn => turn.Id == "resuming");
+        Assert.Equal(change.Patch.Count, resuming.Changes[0].Patch.Count);
+        Assert.Single(resuming.Steps);
+        Assert.Empty(decided.AgentThread.Turns.Single(turn => turn.Id == "kept-1").Changes[0].Patch);
+    }
+
     [Fact]
     public void BytePressureNeverClearsAPinnedRowsStepsOrPatches()
     {

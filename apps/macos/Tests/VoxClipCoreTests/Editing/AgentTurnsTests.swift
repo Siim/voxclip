@@ -187,6 +187,40 @@ import Testing
         #expect(project.agentThread?.turns.first { $0.id == "kept-1" }?.changes[0].patch.isEmpty == true)
     }
 
+    /// r16 (decision 6): every decision that settles the thread passes the rows a run holds, so count pressure prunes the
+    /// oldest unpinned kept row and never a pinned one: keepChange's redirect to chooseAlternate, chooseAlternate itself and
+    /// Claude mode's keepVersions.
+    @Test(arguments: ["keepChange", "chooseAlternate", "keepVersions"])
+    func aDecisionAtTheKeptCapNeverPrunesAPinnedRow(_ path: String) throws {
+        let before = try Self.base()
+        let after = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: before)
+        let change = try #require(try AgentTurns.change(from: before, to: after, id: "style", label: "Style", undoName: "Style"))
+        var project = try AgentTurns.record(Self.resumingRow(change), in: after, threadId: "th-test")
+        for index in 1...29 {
+            var kept = AgentTurn(id: "kept-\(index)", createdAt: Self.at, request: .init(text: "Edit this"), connector: "claude-code",
+                                 model: "default", summary: "Changed the edit", state: .kept, changes: [change])
+            kept.wasKept = true
+            project = try AgentTurns.record(kept, in: project, threadId: "th-test", pinned: ["resuming"])
+        }
+        var versioned = change
+        versioned.alternates = [.init(id: "A", label: "Version A", patch: change.patch), .init(id: "B", label: "Version B", patch: change.patch)]
+        versioned.chosenAlternate = "A"
+        let pending = AgentTurn(id: "pending", createdAt: Self.at, request: .init(text: "Try two styles"), connector: "claude-code",
+                                model: "default", summary: "Made two styles", state: .pending, changes: [versioned])
+        project = try AgentTurns.record(pending, in: project, threadId: "th-test", pinned: ["resuming"])
+        #expect(project.agentThread?.turns.first { $0.id == "kept-1" }?.changes[0].patch == change.patch)
+
+        let decided = switch path {
+        case "keepChange": try AgentTurns.keepChange(project, turnId: "pending", changeId: "style", pinned: ["resuming"])
+        case "chooseAlternate": try AgentTurns.chooseAlternate(project, turnId: "pending", changeId: "style", alternateId: "A", pinned: ["resuming"])
+        default: try AgentTurns.keepVersions(project, turnId: "pending", changeId: "style", pinned: ["resuming"])
+        }
+        let resuming = try #require(decided.agentThread?.turns.first { $0.id == "resuming" })
+        #expect(resuming.changes[0].patch == change.patch)
+        #expect(resuming.steps.count == 1)
+        #expect(decided.agentThread?.turns.first { $0.id == "kept-1" }?.changes[0].patch.isEmpty == true)
+    }
+
     @Test func bytePressureNeverClearsAPinnedRowsStepsOrPatches() throws {
         let before = try Self.base()
         let after = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: before)
