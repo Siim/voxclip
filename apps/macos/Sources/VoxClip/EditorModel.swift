@@ -1441,7 +1441,8 @@ struct EditorRenderSnapshot {
         noteEdit.title = newProject.title
         let notesOnly = project.notes != newProject.notes && noteEdit == newProject
         // A Versions-browser version is read-only.
-        guard capabilities.writable, notesOnly || capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return nil }
+        guard capabilities.writable, notesOnly || capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject)
+                || fromAgentChat && onlyQueuedRowsChanged(newProject) else { return nil }
         // The title follows the document's name, not the edit history (design §2), so
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
@@ -1584,6 +1585,22 @@ struct EditorRenderSnapshot {
     func recordDocumentChange() {
         document.updateChangeCount(undoManager?.isUndoing == true ? .changeUndone : undoManager?.isRedoing == true ? .changeRedone : .changeDone)
     }
+    /// Whether `candidate` differs from the project only in the chat's waiting rows (r23 C7): a request saved to wait, removed
+    /// from the queue or put in order. Those rows need no recording, so the queue the chat shows is the one the file keeps
+    /// while the recording is missing or still being looked up.
+    private func onlyQueuedRowsChanged(_ candidate: Project) -> Bool {
+        func settled(_ project: Project) -> Data? {
+            var copy = project
+            copy.modifiedAt = candidate.modifiedAt
+            copy.title = candidate.title
+            copy.agentThread?.turns.removeAll { $0.state == .queued }
+            return try? ProjectJSON.encode(copy)
+        }
+        // Compared as written, so the write pass the chat's own saves go through (schema, defaults) isn't a change.
+        guard let current = settled(project), let next = settled(candidate) else { return false }
+        return current == next
+    }
+
     private func onlyCaptionPositionChanged(_ candidate: Project) -> Bool {
         var positionEdit = project
         positionEdit.captions.position = candidate.captions.position

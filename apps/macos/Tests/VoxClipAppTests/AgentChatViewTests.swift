@@ -3988,6 +3988,73 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.isEmpty)
     }
 
+    private func savedQueue(_ texts: [String]) -> AgentThread {
+        .init(id: "held", turns: texts.enumerated().map { index, text in
+            AgentTurn(id: "t\(index + 1)", createdAt: Date(timeIntervalSince1970: 1_795_790_000 + Double(index)),
+                      request: .init(text: text, aim: .clip("fq-clip-1")), connector: "claude-code", model: "fixture", state: .queued)
+        })
+    }
+
+    /// r23 C7 (EE3): with the recording missing, a queued row's × still reaches the file. The removal changes only the chat's
+    /// waiting rows, which need no recording, so the document and a reopen hold just the other request. While the chat can't
+    /// change the project at all, the × stays, disabled, and says why.
+    @Test func removingAQueuedRequestWithTheRecordingMissingReachesTheFile() async throws {
+        let editor = try open(ScriptedConnector(replies: []), savedThread: savedQueue(["Saved A", "Saved B"]))
+        defer { editor.close() }
+        editor.mediaResolved = false
+        try #require(!editor.capabilities.media && editor.capabilities.writable)
+        let chat = editor.agentChat
+        try #require(chat.queuedBubbles.map(\.text) == ["Saved A", "Saved B"])
+
+        editor.projectSwitchLocked = true
+        #expect(chat.removeQueuedReason == "Wait for the project switch to finish.")
+        #expect(!chat.removeQueued(id: try #require(chat.queuedBubbles.first).id))
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved A", "Saved B"])
+        editor.projectSwitchLocked = false
+
+        #expect(chat.removeQueuedReason == nil)
+        #expect(chat.removeQueued(id: try #require(chat.queuedBubbles.first).id))
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved B"])
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: saved.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved B"])
+    }
+
+    /// r23 C7 (EE3 with B1): S is held, removed, and B starts its check from idle on S's clip. A Revert brings S back held
+    /// while the recording is still being looked up; B passes its check and yields to S. B's waiting row reaches the
+    /// document, so a save and reopen hold S then B.
+    @Test(.timeLimit(.minutes(1))) func aYieldDuringARevertWhileTheRecordingIsLookedUpReachesTheFile() async throws {
+        let checks = Mutex(0)
+        let checking = ParallelGate()
+        let connector = ScriptedConnector(script: [], availability: {
+            if checks.withLock({ $0 += 1; return $0 }) == 1 { await checking.wait() }
+            return .ready
+        })
+        let editor = try open(connector, savedThread: savedQueue(["Saved S"]))
+        defer { editor.close(); checking.open() }
+        let chat = editor.agentChat
+        let original = editor.project
+        #expect(chat.removeQueued(id: try #require(chat.queuedBubbles.first).id))
+        let sending = Task { await chat.send("Tighten B", aim: .clip("fq-clip-1")) }
+        defer { sending.cancel() }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.withLock { $0 } >= 1 })
+
+        editor.document.replaceProject(original)
+        editor.reloadFromDocument(previousProjectID: original.id)
+        editor.mediaResolved = false
+        try #require(!editor.capabilities.media)
+        checking.open()
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { chat.queuedBubbles.map(\.text) == ["Saved S", "Tighten B"] })
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved S", "Tighten B"])
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: saved.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved S", "Tighten B"])
+        #expect(await connector.requests.isEmpty)
+    }
+
     /// M1's Mac twin (#112): Run on while the composer's Stop is still unwinding a request it caught in its check. The first
     /// click reaches the chat: the caught request starts again once, the one queued behind it runs once.
     @Test(.timeLimit(.minutes(1))) func runOnWhileAStoppedCheckUnwindsReachesTheChatOnTheFirstClick() async throws {

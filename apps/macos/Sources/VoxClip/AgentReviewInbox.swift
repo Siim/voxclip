@@ -321,7 +321,10 @@ extension AgentChatViewModel {
                     Image(systemName: "xmark").font(.caption2.weight(.semibold))
                 }
                 .buttonStyle(.plain)
+                .disabled(chat.removeQueuedReason != nil)
+                .help(chat.removeQueuedReason ?? "Remove \(item.workingRowLabel)")
                 .accessibilityLabel("Remove \(item.workingRowLabel)")
+                .accessibilityHint(chat.removeQueuedReason ?? "")
             }
         }
     }

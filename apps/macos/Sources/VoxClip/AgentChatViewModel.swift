@@ -1595,15 +1595,23 @@ import VoxClipMedia
 
     func stop(turnID: String) { session?.stop(turnID: turnID) }
 
+    /// Why a queued row's × can't remove it now, or nil (r23 C7). The queue's rows are saved without the recording, so only a
+    /// project the chat can't change at all keeps them; the × then stays in sight, disabled, with this reason.
+    var removeQueuedReason: String? {
+        if editor.projectSwitchLocked { return "Wait for the project switch to finish." }
+        guard editor.capabilities.writable else {
+            return "This project opened read-only, so the chat can't change it. Save a copy to edit."
+        }
+        return nil
+    }
+
     /// A queued row's ×: the request leaves the queue and its saved row goes (#112).
     @discardableResult
     func removeQueued(id: String) -> Bool {
+        guard removeQueuedReason == nil else { return false }
         if let session {
             let removed = session.removeQueued(id: id)
-            if removed && session.projectRevision != syncedSessionProjectRevision {
-                syncedSessionProjectRevision = session.projectRevision
-                update(session.project, name: "Remove queued request")
-            }
+            if removed { syncSessionProject(name: "Remove queued request") }
             return removed
         }
         guard persistedQueuedTurns.contains(where: { $0.id == id }),
@@ -1707,10 +1715,7 @@ import VoxClipMedia
                     self.announceAnswerableQuestion()
                 }
                 let projectChanged = session.projectRevision != self.syncedSessionProjectRevision
-                if projectChanged {
-                    self.syncedSessionProjectRevision = session.projectRevision
-                    self.update(session.project, name: "Chat proposal")
-                }
+                if projectChanged { self.syncSessionProject(name: "Chat proposal") }
                 // Everything said here comes after the project update (#114 decision 4, r17 R11): the activity, then the
                 // progress and stop lines, then the quote, and last the question.
                 self.refreshActivity()
@@ -1728,6 +1733,16 @@ import VoxClipMedia
             self.session = session
             refreshActivity()
         } catch { postNotice(error.localizedDescription) }
+    }
+
+    /// Puts the session's project into the editor. Its revision counts as synced only once the editor takes it (r23 C7): a
+    /// rejected update stays pending and is tried again at the session's next change. It is marked first so an update that
+    /// reenters through the editor's own sync isn't applied twice.
+    private func syncSessionProject(name: String) {
+        guard let session, session.projectRevision != syncedSessionProjectRevision else { return }
+        let previous = syncedSessionProjectRevision
+        syncedSessionProjectRevision = session.projectRevision
+        if update(session.project, name: name) == nil { syncedSessionProjectRevision = previous }
     }
 
     @discardableResult private func update(_ project: Project, name: String) -> Project? {
