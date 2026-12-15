@@ -799,7 +799,7 @@ struct ChatTestKeys: ProviderKeyStore {
     #endif
 
     private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false,
-                      recording: URL? = nil, savedThread: AgentThread? = nil) throws -> EditorModel {
+                      recording: URL? = nil, savedThread: AgentThread? = nil, demo: Bool = true) throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
         app.providerKeyStoreOverride = ChatTestKeys()
         app.connectorOverride = { _ in connector ?? ScriptedConnector(replies: []) }
@@ -824,7 +824,7 @@ struct ChatTestKeys: ProviderKeyStore {
         }
         if let recording { project.media.source.absolutePath = recording.path }
         if let savedThread { project.agentThread = savedThread }
-        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: demo), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
         editor.refresh()
         if let connector { app.set("llm.connector", .string(connector.id.rawValue)) }
@@ -4057,6 +4057,151 @@ struct ChatTestKeys: ProviderKeyStore {
         defer { reopened.close() }
         #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved S", "Tighten B"])
         #expect(await connector.requests.isEmpty)
+    }
+
+    #if DEBUG
+    /// r24 D1 (WRITESREVERT1): a run's row update is refused after a Revert with the recording missing, so the chat's copy
+    /// holds a change the editor didn't take. × on the waiting request still reaches the document as its waiting rows alone,
+    /// and a save and reopen neither hold nor send it.
+    @Test(.timeLimit(.minutes(1))) func removingAQueuedRequestAfterARefusedRunSaveReachesTheFile() async throws {
+        let gate = ParallelGate()
+        let started = Mutex(0)
+        let connector = ScriptedConnector(script: [{ _, model in
+            started.withLock { $0 += 1 }
+            await gate.wait()
+            return RawCompletion(object: Self.doneReply, model: model, stop: .complete)
+        }])
+        let editor = try open(connector)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten clip one", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { started.withLock { $0 } == 1 })
+        let queueing = Task { await chat.send("Then trim the ending", aim: .clip("fq-clip-1")) }
+        defer { queueing.cancel() }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { chat.queuedBubbles.map(\.text) == ["Then trim the ending"] })
+        let saved = editor.project
+        try #require(saved.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Then trim the ending"])
+
+        editor.document.replaceProject(saved)
+        editor.reloadFromDocument(previousProjectID: saved.id)
+        editor.mediaResolved = false
+        try #require(!editor.capabilities.media)
+        gate.open()
+        await running.value
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { !chat.isRunning })
+        let first = { (project: Project) in project.agentThread?.turns.first { $0.request.text == "Tighten clip one" }?.state }
+        try #require(first(editor.project) == .running, "the run's last save was refused: the editor keeps its row running")
+
+        let id = try #require(chat.queuedBubbles.first).id
+        #expect(chat.removeQueuedReason(id: id) == nil)
+        #expect(chat.removeQueued(id: id))
+        #expect(editor.project.agentThread?.turns.contains { $0.state == .queued } == false)
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: file.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.isEmpty)
+        #expect(!reopened.agentChat.needsResumeQueued)
+        #expect(started.withLock { $0 } == 1, "the removed request was never sent")
+    }
+
+    /// r24 D1 (GG5): Rewrite measures a take and writes its speaking-rate sample straight to the document. × on a held
+    /// request afterwards, with the recording there, keeps that sample: the chat syncs from the editor first and only its
+    /// waiting rows change.
+    @Test func removingAQueuedRequestKeepsAMeasuredTakesSample() async throws {
+        let editor = try open(ScriptedConnector(replies: []), savedThread: savedQueue(["Saved A", "Saved B"]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        try #require(chat.sessionForTesting != nil && editor.capabilities.media)
+        try #require(chat.queuedBubbles.map(\.text) == ["Saved A", "Saved B"])
+        let rewrite = RewriteSession(editor: editor, scope: .selection(12...25),
+            envelope: AudioEnvelope(sampleRate: 48_000, levels: Array(repeating: 0.01, count: 10_000)),
+            connector: RewriteConnector(connector: RewriteFixtureConnector(), model: "fixture-local", name: "Fixture", group: "local", plan: ""))
+        let take = UUID()
+        rewrite.recordSpeakingRate(model: "eleven_multilingual_v2", recordID: "voice-1", take: take, measured: 1.3, baseline: 1)
+        let key = VoiceLabRateCalibration.projectKey("eleven_multilingual_v2")
+        try #require(editor.project.voiceLab.speakingRateSamples?[key]?.map(\.id) == [take.uuidString])
+
+        #expect(chat.removeQueued(id: try #require(chat.queuedBubbles.first).id))
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        #expect(file.voiceLab.speakingRateSamples?[key]?.map(\.id) == [take.uuidString])
+        #expect(file.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+    }
+
+    /// r24 D1 (GG3): Before shows a pending proposal while a Revert looks up the recording. × on a held request changes
+    /// only the waiting rows, so it never cancels that lookup: the removal is saved, and once the lookup answers the
+    /// recording is usable.
+    @Test(.timeLimit(.minutes(1))) func removingAQueuedRowInBeforeKeepsTheRevertsRecordingLookup() async throws {
+        var thread = savedQueue(["Saved A", "Saved B"])
+        var pending = AgentTurn(id: "p1", createdAt: Date(timeIntervalSince1970: 1_795_789_000), request: .init(text: "Tighten clip one"),
+                                connector: "claude-code", model: "fixture", summary: "Tightened.", state: .pending)
+        pending.completedAt = pending.createdAt
+        thread.turns.insert(pending, at: 0)
+        let editor = try open(ScriptedConnector(replies: []), savedThread: thread, demo: false)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        editor.agentPreviewChoice = .before
+        try #require(editor.agentPreviewMode == .before)
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            lookups.withLock { $0 += 1 }
+            await lookup.wait()
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+        let original = editor.project
+        editor.document.replaceProject(original)
+        editor.reloadFromDocument(previousProjectID: original.id)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
+        try #require(!editor.capabilities.media && editor.agentPreviewMode == .before)
+        try #require(chat.queuedBubbles.map(\.text) == ["Saved A", "Saved B"])
+
+        #expect(chat.removeQueued(id: try #require(chat.queuedBubbles.first).id))
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+        lookup.open()
+        let usable = await TestDeadline.until(timeout: .seconds(5)) { editor.capabilities.media }
+        #expect(usable, "the Revert's lookup answered, so the recording is usable")
+        #expect(lookups.withLock { $0 } == 1)
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        #expect(file.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+    }
+    #endif
+
+    /// r24 D7 (HH3's Mac twin): an older project's waiting row can hold a receipt. Its × moves the receipt into the history,
+    /// which needs the recording, so with the recording missing the × stays in sight, disabled, with its reason, and the
+    /// queue is as it was. Once the recording is back the × works, and the file and a reopen count the receipt once.
+    @Test func aQueuedRowWithAReceiptWaitsForTheRecordingToLeave() async throws {
+        var thread = savedQueue(["Saved A", "Saved B"])
+        var kept = AgentTurn(id: "h1", createdAt: Date(timeIntervalSince1970: 1_795_789_000), request: .init(text: "Add music"),
+                             connector: "claude-code", model: "fixture", summary: "Added.", state: .kept)
+        kept.completedAt = kept.createdAt
+        thread.turns.insert(kept, at: 0)
+        thread.turns[1].events = [.init(kind: .bought, undoName: "Add music", target: "Clip 1", at: thread.turns[1].createdAt)]
+        let editor = try open(ScriptedConnector(replies: []), savedThread: thread)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let receipts = { (project: Project) in (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }.count }
+        let id = try #require(chat.queuedBubbles.first { $0.text == "Saved A" }).id
+        editor.mediaResolved = false
+        try #require(!editor.capabilities.media && editor.capabilities.writable)
+        #expect(chat.removeQueuedReason(id: id) == AgentChatViewModel.receiptRowNeedsRecordingReason)
+        #expect(chat.removeQueuedReason(id: try #require(chat.queuedBubbles.last).id) == nil)
+        #expect(!chat.removeQueued(id: id))
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved A", "Saved B"])
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved A", "Saved B"])
+
+        editor.mediaResolved = true
+        #expect(chat.removeQueuedReason(id: id) == nil)
+        #expect(chat.removeQueued(id: id))
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved B"])
+        #expect(receipts(editor.project) == 1)
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        #expect(receipts(file) == 1 && file.agentThread?.turns.first { $0.id == "h1" }?.events.count == 1)
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: file.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved B"])
+        #expect(receipts(reopened.project) == 1)
     }
 
     /// M1's Mac twin (#112): Run on while the composer's Stop is still unwinding a request it caught in its check. The first

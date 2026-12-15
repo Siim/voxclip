@@ -1434,7 +1434,8 @@ struct EditorRenderSnapshot {
 
     @discardableResult
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
-                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil) -> Project? {
+                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil,
+                 queueOnly: Bool = false) -> Project? {
         var noteEdit = project
         noteEdit.notes = newProject.notes
         noteEdit.modifiedAt = newProject.modifiedAt
@@ -1442,7 +1443,7 @@ struct EditorRenderSnapshot {
         let notesOnly = project.notes != newProject.notes && noteEdit == newProject
         // A Versions-browser version is read-only.
         guard capabilities.writable, notesOnly || capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject)
-                || fromAgentChat && onlyQueuedRowsChanged(newProject) else { return nil }
+                || queueOnly else { return nil }
         // The title follows the document's name, not the edit history (design §2), so
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
@@ -1492,7 +1493,8 @@ struct EditorRenderSnapshot {
             } catch {}
         }
         guard newProject != project else { return project }
-        let previewAffected = !notesOnly && (!fromAgentChat || beforePreviewTimeline != nil || agentPreviewMode == .before
+        // A change to the chat's waiting rows alone leaves the preview and the recording lookup as they are (r24 D1).
+        let previewAffected = !notesOnly && !queueOnly && (!fromAgentChat || beforePreviewTimeline != nil || agentPreviewMode == .before
             || !AgentChatSession.clipInputsMatch(project, newProject, clipID: renderedActiveClipID))
         if previewAffected {
             preview.pause(); isPlaying = false
@@ -1581,24 +1583,35 @@ struct EditorRenderSnapshot {
         }
     }
     func markMediaCheckedForAudit() { mediaChecked = true }
+    /// Test seam: the file system's answer to a recording lookup, so a test can hold a real lookup (r24 D1).
+    @ObservationIgnored var mediaLookupForTests: ((Project) async throws -> URL)?
     #endif
     func recordDocumentChange() {
         document.updateChangeCount(undoManager?.isUndoing == true ? .changeUndone : undoManager?.isRedoing == true ? .changeRedone : .changeDone)
     }
-    /// Whether `candidate` differs from the project only in the chat's waiting rows (r23 C7): a request saved to wait, removed
-    /// from the queue or put in order. Those rows need no recording, so the queue the chat shows is the one the file keeps
-    /// while the recording is missing or still being looked up.
-    private func onlyQueuedRowsChanged(_ candidate: Project) -> Bool {
-        func settled(_ project: Project) -> Data? {
-            var copy = project
-            copy.modifiedAt = candidate.modifiedAt
-            copy.title = candidate.title
-            copy.agentThread?.turns.removeAll { $0.state == .queued }
-            return try? ProjectJSON.encode(copy)
+    /// A chat change to its waiting rows alone (r24 D1): a request saved to wait, removed from the queue or put in order. The
+    /// chat's waiting rows go onto the editor's latest project, never the chat's whole copy, which can be older than a write
+    /// the editor made since. They need no recording, so the queue the chat shows is the one the file keeps while the
+    /// recording is missing or still being looked up, and the preview and the recording lookup stay as they are. A waiting
+    /// row that holds a receipt can't leave this way, as its receipt moves into the history (r24 D7). False when the
+    /// project can't take the rows.
+    @discardableResult
+    func mergeQueuedRows(of candidate: Project, name: String) -> Bool {
+        guard capabilities.writable else { return false }
+        let rows = candidate.agentThread?.turns.filter { $0.state == .queued } ?? []
+        let staying = Set(rows.map(\.id))
+        guard project.agentThread?.turns.contains(where: {
+            $0.state == .queued && !staying.contains($0.id) && $0.events.contains { $0.kind == .bought }
+        }) != true else { return false }
+        var merged = AgentTurns.replacingQueuedRows(project, with: rows, thread: candidate.agentThread)
+        // A new waiting row can take the thread past 200 turns or 2 MiB: the save's retention pass makes room, as the chat's
+        // own save did.
+        if let thread = merged.agentThread, thread != project.agentThread {
+            guard let retained = try? AgentTurns.retainCheckpoints(thread, pinned: agentChat.pinnedTurnIDs) else { return false }
+            merged.agentThread = retained
         }
-        // Compared as written, so the write pass the chat's own saves go through (schema, defaults) isn't a change.
-        guard let current = settled(project), let next = settled(candidate) else { return false }
-        return current == next
+        guard merged != project else { return true }
+        return replace(merged, name: name, joinsEarlierUndo: name == "Chat proposal", fromAgentChat: true, queueOnly: true) != nil
     }
 
     private func onlyCaptionPositionChanged(_ candidate: Project) -> Bool {
@@ -1615,7 +1628,14 @@ struct EditorRenderSnapshot {
         // Found, missing, unreadable or cancelled, the check has answered unless a newer one replaced it.
         defer { if check == mediaCheck { mediaChecked = true } }
         let reference = project.media.source
-        let resolved = try await app.projectStore.resolveSource(for: project, projectURL: document.fileURL ?? sourceURL.deletingLastPathComponent().appendingPathComponent("Untitled.voxclip"))
+        let projectURL = document.fileURL ?? sourceURL.deletingLastPathComponent().appendingPathComponent("Untitled.voxclip")
+        #if DEBUG
+        let resolved: URL
+        if let lookup = mediaLookupForTests { resolved = try await lookup(project) }
+        else { resolved = try await app.projectStore.resolveSource(for: project, projectURL: projectURL) }
+        #else
+        let resolved = try await app.projectStore.resolveSource(for: project, projectURL: projectURL)
+        #endif
         try Task.checkCancellation()
         // Only a change to the media itself makes this check stale. A Save As or Move that
         // lands meanwhile rewrites the relative path, and the check still holds.

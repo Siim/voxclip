@@ -150,10 +150,10 @@ import VoxClipCore
                     Image(systemName: "xmark").font(.caption2.weight(.semibold))
                 }
                 .buttonStyle(.plain)
-                .disabled(chat.removeQueuedReason != nil)
-                .help(chat.removeQueuedReason ?? "Remove queued request")
+                .disabled(chat.removeQueuedReason(id: item.id) != nil)
+                .help(chat.removeQueuedReason(id: item.id) ?? "Remove queued request")
                 .accessibilityLabel("Remove queued request")
-                .accessibilityHint(chat.removeQueuedReason ?? "")
+                .accessibilityHint(chat.removeQueuedReason(id: item.id) ?? "")
             }
             HStack(spacing: 6) {
                 Text(item.statusLabel).font(.caption.weight(.medium))

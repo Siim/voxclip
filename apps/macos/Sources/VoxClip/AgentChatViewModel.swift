@@ -252,6 +252,12 @@ import VoxClipMedia
     /// The chat's one session (#112): made when the chat attaches and never replaced, only closed with the chat.
     @ObservationIgnored private var session: AgentChatSession?
     @ObservationIgnored private var syncedSessionProjectRevision: UInt64 = 0
+    /// The project the session and the editor last agreed on (r24 D1): a session change measured against it that touches
+    /// only the waiting rows goes onto the editor's latest project as those rows.
+    @ObservationIgnored private var syncedSessionBase: Project?
+    /// Set while a refused change's waiting rows go onto the editor (r24 D1): the editor's own sync then leaves the
+    /// session's copy, so the rest of the change stays pending.
+    @ObservationIgnored private var keepsPendingSessionChange = false
     #if DEBUG
     /// Test seam: the attached session, so a test can stand in for one of its callbacks (#114 NM3).
     var sessionForTesting: AgentChatSession? { session }
@@ -1151,7 +1157,10 @@ import VoxClipMedia
         noteAim()
         validateWordAim()
         validateMarkAim()
-        session?.updateProject(editor.project)
+        if let session, !keepsPendingSessionChange {
+            session.updateProject(editor.project)
+            syncedSessionBase = session.project
+        }
         // The cards follow the project the chat now has: an Undo to before a question takes its card away (#114 W5).
         refreshActivity()
         announceAnswerableQuestion()
@@ -1177,7 +1186,9 @@ import VoxClipMedia
     }
 
     func resetOnReload() {
-        // The reloaded file's saved queue replaces the one in memory, matched by ID (#112).
+        // The reloaded file's saved queue replaces the one in memory, matched by ID (#112). The file is what the session and
+        // the editor agree on now (r24 D1): the live rows the session records into it again are its own change.
+        if session != nil { syncedSessionBase = editor.project }
         session?.reloadProject(editor.project)
         allowRefusals.removeAll()
         // The file wins: a saved row it brings back as held replaces the quoted refusal of that same row, matched by the
@@ -1613,11 +1624,25 @@ import VoxClipMedia
         return nil
     }
 
+    static let receiptRowNeedsRecordingReason = "Locate the recording to remove this request. Its receipt moves to the chat history."
+
+    /// Why row `id`'s × can't remove it now, or nil. Beyond `removeQueuedReason`, a waiting row that holds a receipt (an older
+    /// project's) needs the recording: its receipt moves into the history, which only a full write can change (r24 D7).
+    func removeQueuedReason(id: String) -> String? {
+        if let reason = removeQueuedReason { return reason }
+        guard !editor.capabilities.media else { return nil }
+        let row = (session?.project ?? editor.project).agentThread?.turns.first { $0.id == id && $0.state == .queued }
+        return row?.events.contains { $0.kind == .bought } == true ? Self.receiptRowNeedsRecordingReason : nil
+    }
+
     /// A queued row's ×: the request leaves the queue and its saved row goes (#112).
     @discardableResult
     func removeQueued(id: String) -> Bool {
-        guard removeQueuedReason == nil else { return false }
+        guard removeQueuedReason(id: id) == nil else { return false }
         if let session {
+            // From the editor's latest project first, as Send does (r24 D1): the chat's copy can be older than a write the
+            // editor made since, such as a measured take.
+            syncProject()
             let removed = session.removeQueued(id: id)
             if removed { syncSessionProject(name: "Remove queued request") }
             return removed
@@ -1697,6 +1722,7 @@ import VoxClipMedia
             session.readReviewLevel = { [weak self] in self?.editor.app.agentReviewLevel ?? .balanced }
             session.readContext = { [weak self] in self?.liveContext ?? .init() }
             self.syncedSessionProjectRevision = session.projectRevision
+            self.syncedSessionBase = session.project
             session.learnings = editor.app.learnings.store
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
             session.onMarkCut = { [weak self] fallback in self?.postNotice(Self.markCutRequestNotice(fallback)) }
@@ -1746,11 +1772,43 @@ import VoxClipMedia
     /// Puts the session's project into the editor. Its revision counts as synced only once the editor takes it (r23 C7): a
     /// rejected update stays pending and is tried again at the session's next change. It is marked first so an update that
     /// reenters through the editor's own sync isn't applied twice.
+    ///
+    /// A change to the waiting rows alone is never the session's whole project (r24 D1): only those rows go onto the
+    /// editor's latest project, with or without the recording, as do a refused change's waiting rows while the rest of it
+    /// stays pending.
     private func syncSessionProject(name: String) {
         guard let session, session.projectRevision != syncedSessionProjectRevision else { return }
         let previous = syncedSessionProjectRevision
         syncedSessionProjectRevision = session.projectRevision
-        if update(session.project, name: name) == nil { syncedSessionProjectRevision = previous }
+        let candidate = session.project
+        if changesOnlyQueuedRows(candidate) {
+            if !editor.mergeQueuedRows(of: candidate, name: name) { syncedSessionProjectRevision = previous }
+            return
+        }
+        guard update(candidate, name: name) == nil else { return }
+        syncedSessionProjectRevision = previous
+        keepsPendingSessionChange = true
+        defer { keepsPendingSessionChange = false }
+        editor.mergeQueuedRows(of: candidate, name: name)
+    }
+
+    /// Whether `candidate`, the session's project, differs from the one the session and the editor last agreed on only in
+    /// the chat's waiting rows (r24 D1). Compared as written when the values differ, so the write pass the chat's own saves
+    /// go through (schema, defaults) isn't a change.
+    private func changesOnlyQueuedRows(_ candidate: Project) -> Bool {
+        guard let base = syncedSessionBase, base.id == candidate.id else { return false }
+        func settled(_ project: Project) -> Project {
+            var copy = project
+            copy.modifiedAt = base.modifiedAt
+            copy.title = base.title
+            copy.agentThread?.turns.removeAll { $0.state == .queued }
+            if copy.agentThread?.turns.isEmpty == true { copy.agentThread = nil }
+            return copy
+        }
+        let next = settled(candidate), agreed = settled(base)
+        if next == agreed { return true }
+        guard let written = try? ProjectJSON.encode(next), let agreedWritten = try? ProjectJSON.encode(agreed) else { return false }
+        return written == agreedWritten
     }
 
     @discardableResult private func update(_ project: Project, name: String) -> Project? {
