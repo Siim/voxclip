@@ -313,9 +313,92 @@ public sealed class LearningsSettingsTests
         public bool RevealChange(string turnId, string changeId) => false;
         public void RecordCharge(string turnId, string skill, decimal amount)
         {
+            if (closed) return;
             Charges.Add(amount);
             record?.Invoke(turnId, skill, amount);
         }
+
+        // The chat's charge hold, as AgentChatViewModel keeps it (r24 D3).
+        private readonly List<(AgentSkillDraft.Dispatch Dispatch, Action Capture, Action Withdrawn)> held = [];
+        private bool closed;
+        public object? HoldCharge(AgentSkillDraft.Dispatch dispatch, Action capture, Action withdrawn)
+        {
+            if (closed) return null;
+            var charge = (dispatch, capture, withdrawn);
+            held.Add(charge);
+            return charge;
+        }
+        public void ReleaseCharge(object charge) => held.Remove(((AgentSkillDraft.Dispatch, Action, Action))charge);
+        public void Close()
+        {
+            foreach (var charge in held.ToArray())
+                if (charge.Dispatch.Withdraw()) charge.Withdrawn(); else charge.Capture();
+            held.Clear();
+            closed = true;
+        }
+    }
+
+    /// <summary>r24 D3 (TEARDOWN1): the project closes between a priced Approve and the request going out. The request is
+    /// withdrawn and never goes out: nothing is charged, no receipt is owed, and the learning says why it wasn't sent.</summary>
+    [Fact]
+    public async Task ClosingTheProjectBeforeAPricedApproveGoesOutWithdrawsIt()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!;
+        using var fixture = Open(usesApiKey: true);
+        var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = false;
+        var billed = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (request, model, _) =>
+            {
+                // The connector's own wait before anything goes out, which ignores cancellation.
+                probing.TrySetResult();
+                await release.Task;
+                if (request.SkillDraftDispatch?.BeginSend() == false) throw new OperationCanceledException();
+                request.SkillDraftDispatch?.MarkSent();
+                sent = true;
+                return Edit(replay["approve"]!["edit"]!, model);
+            },
+        }, authMethod: "api_key");
+        fixture.Model.Connector = _ => billed;
+        var priced = new PricedChat();
+        fixture.Model.Register(fixture.Project.Id, priced);
+        await fixture.Model.ApproveAsync(fixture.Learning, Cancellation);
+        var confirming = fixture.Model.ConfirmQuoteAsync(Cancellation);
+        await probing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        priced.Close();
+        release.TrySetResult();
+        await confirming.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.False(sent);
+        Assert.Empty(priced.Charges);
+        var learning = fixture.Model.Learnings.Single();
+        Assert.Equal(LearningState.NotSaved, learning.State);
+        Assert.Equal(LearningsSettingsModel.ClosedBeforeSent, learning.Reason);
+    }
+
+    /// <summary>r24 D3: the chat settles its held charges when its page closes. One that hasn't started going out is withdrawn;
+    /// one already going out is captured while the page is still here. Afterwards the closed chat holds nothing and records
+    /// nothing.</summary>
+    [Fact]
+    public void ClosingTheChatSettlesItsHeldCharges()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        ILearningsChat learnings = chat;
+        var settled = new List<string>();
+        var idle = new AgentSkillDraft.Dispatch();
+        var going = new AgentSkillDraft.Dispatch();
+        Assert.True(going.BeginSend());
+        Assert.NotNull(learnings.HoldCharge(idle, () => settled.Add("idle captured"), () => settled.Add("idle withdrawn")));
+        Assert.NotNull(learnings.HoldCharge(going, () => settled.Add("going captured"), () => settled.Add("going withdrawn")));
+        chat.CloseSession();
+        Assert.Equal(["idle withdrawn", "going captured"], settled);
+        Assert.True(idle.WasWithdrawn && !idle.BeginSend());
+        Assert.Null(learnings.HoldCharge(new AgentSkillDraft.Dispatch(), () => settled.Add("late"), () => settled.Add("late")));
+        var before = project;
+        learnings.RecordCharge("t1", "music-bed", 0.03m);
+        Assert.Same(before, project);
     }
 
     private static RawCompletion Edit(JsonNode edit, string model) => new(null, edit.DeepClone().AsObject(), model, new StopKind.Complete(), null, null);

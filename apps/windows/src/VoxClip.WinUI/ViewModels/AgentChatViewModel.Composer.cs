@@ -526,6 +526,8 @@ internal sealed partial class AgentChatViewModel
     /// <summary>Closes the chat's one session when the page goes (#112): the only place it closes.</summary>
     internal void CloseSession()
     {
+        // Held charges settle first, while their receipts can still reach the project (r24 D3).
+        SettleCharges();
         sessionClosed = true;
         leaseWaitCts?.Cancel();
         leaseWaitCts?.Dispose();

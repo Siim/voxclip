@@ -66,6 +66,11 @@ internal interface ILearningsChat
     bool RevealChange(string turnId, string changeId);
     /// <summary>Records a paid learning request on the project as it is sent, so a reopened editor counts it against the video's cap.</summary>
     void RecordCharge(string turnId, string skill, decimal amount);
+    /// <summary>Holds a paid request's charge until it settles (r24 D3): if the chat closes first, a request that hasn't
+    /// started going out is withdrawn and <paramref name="withdrawn"/> runs, and one already going out is captured then.
+    /// Null once the chat closed: nothing may be sent for it.</summary>
+    object? HoldCharge(AgentSkillDraft.Dispatch dispatch, Action capture, Action withdrawn) => new object();
+    void ReleaseCharge(object held) { }
 }
 
 /// <summary>The creator's learnings (#113): the line under an agent turn and Settings → Learnings.</summary>
@@ -490,17 +495,27 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
                 if (ui is null) Capture();
                 else ui.Post(_ => Capture(), null);
             });
+            // The chat holds the charge until it settles (r24 D3): if its page closes first, a request that hasn't started going
+            // out is withdrawn and never goes out, and one already going out has its receipt recorded then.
+            var held = chat.HoldCharge(dispatch, Capture, () => cancellation.Cancel());
             try
             {
+                if (held is null)
+                {
+                    dispatch.Withdraw();
+                    throw new OperationCanceledException();
+                }
                 // The Core sends only when the thread approved this request's own binding (#112).
                 var edit = await chat.SendEditAsync(quote.Prepared, dispatch, cancellation.Token);
                 cancellation.Token.ThrowIfCancellationRequested();
                 Complete(learning.Id, request, edit, skills);
             }
+            catch (Exception) when (dispatch.WasWithdrawn) { Withdrawn(learning.Id, request); }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception error) { Fail(learning.Id, request, error, dispatch.WasSent); }
             finally
             {
+                if (held is not null) chat.ReleaseCharge(held);
                 if (dispatch.WasSent) Capture();
                 approval = null;
                 Busy = null;
@@ -546,6 +561,16 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     /// A failed request. Once it went out it may have been charged, so unless Claude's reply itself was unusable, the offer keeps its
     /// request and shows as interrupted; the creator retries it knowingly. Before that, nothing started: Not saved.
     /// </summary>
+    internal const string ClosedBeforeSent = "The project closed before this was sent, so nothing was charged. Approve again to try.";
+
+    /// <summary>The request was withdrawn before it went out because its project closed (r24 D3): nothing was sent or charged.</summary>
+    private void Withdrawn(string id, string request)
+    {
+        try { store.NotSaved(id, request, ClosedBeforeSent); }
+        catch (LearningsStore.SupersededException) { }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { rowErrors[id] = ClosedBeforeSent; }
+    }
+
     private void Fail(string id, string request, Exception error, bool sent)
     {
         if (sent && error is not SkillEditorStore.EditException) return;
