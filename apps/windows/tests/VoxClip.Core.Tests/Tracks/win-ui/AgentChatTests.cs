@@ -8856,6 +8856,84 @@ public sealed class AgentChatTests
         }
     }
 
+    /// <summary>Runs <paramref name="body"/> on one thread that owns a <see cref="SynchronizationContext"/>, as the WinUI app
+    /// runs the chat on its UI thread (r26b G4). The session resumes its runs on the context it was called from, so two runs
+    /// that finish together and the view model's callbacks for them take turns, as in the app. On the test host's thread pool
+    /// they could overlap, and one callback's stale project could overwrite the other run's stop row.</summary>
+    private static Task OnUiThread(Func<Task> body)
+    {
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            var context = new UiThreadContext();
+            SynchronizationContext.SetSynchronizationContext(context);
+            Task task;
+            try { task = body(); }
+            catch (Exception error) { task = Task.FromException(error); }
+            task.ContinueWith(_ => context.Complete(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            context.Run();
+            if (context.Failure is { } failure) finished.TrySetException(failure);
+            else if (task.Exception is { } faulted) finished.TrySetException(faulted.InnerExceptions);
+            else if (task.IsCanceled) finished.TrySetCanceled();
+            else finished.TrySetResult();
+        }) { IsBackground = true, Name = "Test UI thread" };
+        thread.Start();
+        return finished.Task;
+    }
+
+    /// <summary>The one-thread context <see cref="OnUiThread"/> pumps until its body ends.</summary>
+    private sealed class UiThreadContext : SynchronizationContext
+    {
+        private readonly Queue<(SendOrPostCallback Callback, object? State)> queue = new();
+        private bool completed;
+
+        internal Exception? Failure { get; private set; }
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            lock (queue)
+            {
+                if (!completed)
+                {
+                    queue.Enqueue((d, state));
+                    Monitor.Pulse(queue);
+                    return;
+                }
+            }
+            // Work posted after the body ended (a run still unwinding) has no pump left, so it runs on the pool.
+            ThreadPool.QueueUserWorkItem(_ => d(state));
+        }
+
+        public override void Send(SendOrPostCallback d, object? state) => throw new NotSupportedException();
+
+        public override SynchronizationContext CreateCopy() => this;
+
+        internal void Complete()
+        {
+            lock (queue)
+            {
+                completed = true;
+                Monitor.Pulse(queue);
+            }
+        }
+
+        internal void Run()
+        {
+            while (true)
+            {
+                (SendOrPostCallback Callback, object? State) item;
+                lock (queue)
+                {
+                    while (queue.Count == 0 && !completed) Monitor.Wait(queue);
+                    if (queue.Count == 0) return;
+                    item = queue.Dequeue();
+                }
+                try { item.Callback(item.State); }
+                catch (Exception error) { Failure ??= error; }
+            }
+        }
+    }
+
     private static Project FiveQuestions() =>
         ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/five-questions.voxclip"));
 
@@ -9793,7 +9871,8 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task ComposerStopReadsStopAllAndAnnouncesWhenMultipleRequestsRun()
+    // Both requests finish together after Stop all, so the test runs on one thread, as the app's UI thread does (r26b G4).
+    public Task ComposerStopReadsStopAllAndAnnouncesWhenMultipleRequestsRun() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
@@ -9855,7 +9934,7 @@ public sealed class AgentChatTests
             Assert.Contains("model.ComposerStopHelp", composerView);
         }
         finally { releaseAll.TrySetResult(); }
-    }
+    });
 
     // Stop all cancels a request still checking its connector as well as running ones, so the label, its help and the
     // announcement count it too.
