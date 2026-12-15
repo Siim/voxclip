@@ -2332,6 +2332,8 @@ public sealed class AgentChatSessionTests
         var refused = Assert.Single(session.TakeRefusedRequests());
         Assert.Equal("Tighten these words.", refused.Request.Text);
         Assert.Equal(AgentChatSession.ChatFullReason, refused.Reason);
+        // A steer handed back never had a row of its own (r23 FF5).
+        Assert.Null(refused.SourceTurnId);
         var final = session.Project.AgentThread!;
         Assert.Contains(final.Turns, turn => turn.Id == "pad");
         Assert.Equal(AgentAim.Clip("clip-2f1c"), final.Turns[^1].Request.Aim);

@@ -847,6 +847,8 @@ public sealed class AgentChatStopTests
             Assert.DoesNotContain(direct, QueuedRowTexts(session.Project));
             var quoted = session.TakeRefusedRequests().Where(item => item.Request.Text == direct).ToArray();
             Assert.Equal(AgentChatSession.StoppedBeforeSentReason, Assert.Single(quoted).Reason);
+            // Its saved row left with it, so the quote names no row (r23 FF5).
+            Assert.Null(Assert.Single(quoted).SourceTurnId);
             sCheck.TrySetResult();
         }
         finally { r1.TrySetResult(); bCheck.TrySetResult(); sCheck.TrySetResult(); }

@@ -1060,7 +1060,8 @@ public sealed partial class AgentChatSession : IDisposable
         if (pendingRequests.Remove(id, out var pending))
         {
             removedTurnId = pending.TurnId;
-            if (quote) RefuseLocked(pending.Request, StoppedBeforeSentReason, pending.TurnId);
+            // Its row leaves with it, so the quote names no saved row (r23 FF5).
+            if (quote) RefuseLocked(pending.Request, StoppedBeforeSentReason);
         }
         // A removed resume leaves its turn an ordinary stopped row (#112).
         resumingRuns.Remove(id);
@@ -1886,7 +1887,8 @@ public sealed partial class AgentChatSession : IDisposable
                     else
                     {
                         scheduler.RemoveQueuedWithoutScheduling(entry.Id);
-                        if (pendingRequests.Remove(entry.Id, out var dropped)) RefuseLocked(dropped.Request, ChatFullReason, dropped.TurnId);
+                        // No row could be saved for it, so the quote names none (r23 FF5).
+                        if (pendingRequests.Remove(entry.Id, out var dropped)) RefuseLocked(dropped.Request, ChatFullReason);
                     }
                     fallbackNext = scheduler.Schedule();
                     yielded = true;
