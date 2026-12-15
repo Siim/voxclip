@@ -281,10 +281,13 @@ public enum BillingRecency {
     }
     public var onChange: (() -> Void)?
     public var saveProposal: ((Project) -> Project?)?
-    /// Whether the editor holds a request's running row, asked once it is admitted and before anything goes out (r24 D8).
-    /// The chat puts the row into the editor then; false means the editor couldn't take it (its recording went missing), so
-    /// the request waits behind Run on with its queued row instead of going out unrecorded.
+    /// Whether the editor holds a run's running row, asked at the connector gate right before each send (r24 D8, r25 E1).
+    /// The chat puts the row into the editor then; false means the editor couldn't take it, so the run stops there and a
+    /// request that never went out waits behind Run on with its row instead of going out unrecorded.
     public var admitsRunningRow: ((String) -> Bool)?
+    /// Why the chat can't write its project now, or nil (r25 E1): the app's one predicate. Nothing starts and nothing goes out
+    /// while it gives a reason.
+    public var writeReason: (() -> String?)?
     /// The creator's learnings (#113). When set, each request carries the skills and recent decisions, and a valid
     /// `learn` offer on a finished turn is added here. Nil sends neither and drops every offer.
     public var learnings: LearningsStore?
@@ -575,6 +578,15 @@ public enum BillingRecency {
         /// The saved queued row the request was admitted from, if any (#112): its refusal names it, so a reload that brings
         /// that row back replaces the quoted copy.
         var unsentSourceTurnID: String?
+        /// Stopped because the chat couldn't write its project (r25 E1): an unsent request waits again behind Run on, and a
+        /// Continue keeps its checkpoint.
+        var heldForWrite = false
+        /// Started by Continue or an approval's resume.
+        var resumed = false
+        /// Something went out since this admission (r25 E1): only the first send of an admission asks whether the project can
+        /// be written and holds the run's row. Later steps rely on the pause, which stops a run at once when the project can't
+        /// be written, so a short hold such as a project switch never cuts a turn in half.
+        var sentSinceAdmission = false
 
         /// The request parts that last went out, or that admission gave the run (r20 Z1, Z2): its aim, the aim's range and the
         /// aimed change. A step retargeted for steers that never crossed the gate gives them back when the run ends, so
@@ -795,8 +807,6 @@ public enum BillingRecency {
     /// A local server with no model selected (#139); the composer never offers Send then, and this is its backstop.
     public static let needsModelReason = "Choose a model for this local server in Settings › AI."
     public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
-    /// Said when a request waits because the editor couldn't record it running (r24 D8).
-    public static let runNeedsRecordingReason = "Locate the recording to run this request. It waits behind Run on."
     /// A request or steer a stop (or its caller's cancellation) caught before it went out comes back with this (#112).
     public static let stoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again."
     /// A request whose connector check failed comes back with this in the quote (#112).
@@ -1336,6 +1346,29 @@ public enum BillingRecency {
         finishIdleIfNeeded()
     }
 
+    /// The chat can't write its project now (r25 E1): work in flight stops at once, as Stop does, before any further step,
+    /// send or charge, and waiting work goes behind Run on. A request admitted but not yet sent waits again at its place
+    /// behind Run on, with its row, rather than in the quote, and a Continue keeps its checkpoint. True when it stopped
+    /// anything.
+    @discardableResult
+    public func pauseForUnwritable() -> Bool {
+        // A resume waiting or in its check keeps its checkpoint and its Continue (JJ6), though Stop drops it.
+        let waitingResumes = Array(resumingRuns.values)
+        for live in activeRuns.values { live.heldForWrite = true }
+        let busy = isBusy
+        if busy {
+            stop()
+        } else if !scheduler.queued.isEmpty, !awaitingResume {
+            awaitingResume = true
+            refreshStatusAndNotify()
+        }
+        if resumableRun == nil, let kept = waitingResumes.last {
+            resumableRun = kept
+            refreshStatusAndNotify()
+        }
+        return busy
+    }
+
     public func close() {
         // Closing is the strongest stop: nothing authorized before it goes on (#112).
         stopEpoch &+= 1
@@ -1603,6 +1636,12 @@ public enum BillingRecency {
                 settled += settleGated(entry.id, byStop: true)
                 continue
             }
+            // Nothing starts while the chat can't write its project (r25 E1): the request waits behind Run on with its row,
+            // and a Continue keeps its checkpoint.
+            if writeReason?() != nil {
+                holdUnwritable(entry)
+                continue
+            }
             preflightingIDs.insert(entry.id)
             let task: Task<Void, Never> = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1612,6 +1651,47 @@ public enum BillingRecency {
             if let existing = resumingRuns[entry.id] { existing.task = task }
         }
         if !settled.isEmpty { launch(settled) }
+    }
+
+    /// A promotion the chat can't start because it can't write its project (r25 E1): back at its place behind Run on, saved
+    /// as a waiting row; a Continue goes back to the run's Continue.
+    private func holdUnwritable(_ entry: AgentChatScheduler.Entry) {
+        if let resuming = resumingRuns.removeValue(forKey: entry.id) {
+            if !scheduler.queued.isEmpty { awaitingResume = true }
+            launch(releaseSlot(entry.id))
+            if resumableRun == nil { resumableRun = resuming }
+            return
+        }
+        scheduler.requeueFront(id: entry.id)
+        awaitingResume = true
+        guard let pending = pendingRequests[entry.id], !persistQueuedRequest(entry.id) else { return }
+        _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
+        pendingRequests.removeValue(forKey: entry.id)
+        refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
+        endHoldIfNoVisibleRows()
+    }
+
+    /// A request admitted, then stopped before it went out because the chat couldn't write its project (r25 E1): it waits
+    /// again at its place behind Run on, with its row, rather than in the quote.
+    private func holdUnsent(_ request: AgentTurn.Request, from live: LiveRun) {
+        let id = live.run.requestID
+        // Its row never ended: it never went out, so it waits again, under its own ID (r25 E7), instead of a running row.
+        let turnID = live.run.turn.id
+        unsentTurnIDs.remove(turnID)
+        savedAims[turnID] = nil
+        if var thread = project.agentThread, thread.turns.contains(where: { $0.id == turnID && $0.state != .queued }) {
+            thread.turns.removeAll { $0.id == turnID }
+            project.agentThread = thread
+        }
+        pendingRequests[id] = .init(request: request, turnID: live.run.turn.id)
+        let scope = AgentChatScope.resolve(request: request, in: project, defaultClipID: openClipID)
+        scheduler.enqueueWithoutScheduling(.init(id: id, scope: scope), order: request.acceptance)
+        awaitingResume = true
+        guard !persistQueuedRequest(id) else { return }
+        _ = scheduler.removeQueuedWithoutScheduling(id: id)
+        pendingRequests.removeValue(forKey: id)
+        refuse(request, reason: Self.chatFullReason, sourceTurnID: live.run.turn.id)
+        endHoldIfNoVisibleRows()
     }
 
     /// Whether a request that passed its check must wait for an earlier-accepted request now waiting on an overlapping scope
@@ -1782,6 +1862,8 @@ public enum BillingRecency {
             }
             resuming.committed = Committed(resuming.run, scope: saved.request.aim == nil ? nil
                 : AgentChatScope.resolve(request: saved.request, in: project, defaultClipID: openClipID))
+            resuming.resumed = true
+            resuming.sentSinceAdmission = false
             live = resuming
         } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
             let turnID = pending.turnID ?? allocateTurnID()
@@ -1799,7 +1881,6 @@ public enum BillingRecency {
             // The running row is recorded without notifying; the chat hears of it once the run is its owner (#112). Admission
             // is the first of the row aim's two writers: the request's own aim (r19 W1).
             savedAims[turn.id] = SavedAim(aim: turn.request.aim)
-            let beforeAdmission = project
             if !admit(turn) {
                 savedAims[turn.id] = nil
                 // The chat can't save the running row: refuse the request into the quote before anything is sent, even
@@ -1809,25 +1890,6 @@ public enum BillingRecency {
                 if let queuedID = pending.turnID { removePersistedQueuedTurn(queuedID) }
                 let nextEntries = releaseSlot(entry.id)
                 launch(nextEntries)
-                refreshStatusAndNotify()
-                finishIdleIfNeeded()
-                return
-            }
-            // The editor holds the running row before anything goes out (r24 D8). When it can't, the admission is undone: the
-            // request waits at its place behind Run on, with its queued row, and nothing is sent.
-            if let admits = admitsRunningRow, !admits(turn.id) {
-                savedAims[turn.id] = nil
-                project = beforeAdmission
-                projectRevision &+= 1
-                pendingRequests[entry.id] = pending
-                scheduler.requeueFront(id: entry.id)
-                awaitingResume = true
-                if !persistQueuedRequest(entry.id) {
-                    _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
-                    pendingRequests.removeValue(forKey: entry.id)
-                    refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
-                    endHoldIfNoVisibleRows()
-                }
                 refreshStatusAndNotify()
                 finishIdleIfNeeded()
                 return
@@ -1955,7 +2017,8 @@ public enum BillingRecency {
                     // when it landed after the turn finished: nothing goes to the agent after Stop. A fresh request stopped
                     // before it ever reached the connector comes back too: its row ends stopped and empty.
                     if let unsent = live.unsentRequest {
-                        refuse(unsent, reason: Self.stoppedBeforeSentReason, sourceTurnID: live.unsentSourceTurnID)
+                        if live.heldForWrite { holdUnsent(unsent, from: live) }
+                        else { refuse(unsent, reason: Self.stoppedBeforeSentReason, sourceTurnID: live.unsentSourceTurnID) }
                     }
                     live.unsentRequest = nil
                     live.unsentSourceTurnID = nil
@@ -2192,7 +2255,11 @@ public enum BillingRecency {
             outcome = live.stopping || Task.isCancelled ? .stopped : failure(error, turn: live.run.turn)
             // A run whose request never reached its connector has nothing to continue (r19 W2): Continue would send it a
             // second time, after its question's card could already answer again (r18 V4).
-            resumable = outcome != .stopped && !unsentTurnIDs.contains(live.run.turn.id)
+            // A Continue stopped because the chat couldn't write its project keeps its Continue (r25 E1, JJ6).
+            resumable = (outcome != .stopped || live.heldForWrite && live.resumed) && !unsentTurnIDs.contains(live.run.turn.id)
+            // A request held because the chat couldn't write its project never went out: its row waits again rather than
+            // ending stopped (r25 E1).
+            if outcome == .stopped, live.heldForWrite, live.unsentRequest != nil { return }
             do { try finish(live, status: outcome) }
             catch {
                 saveFailed = true
@@ -2364,6 +2431,14 @@ public enum BillingRecency {
         }
         // Stop and cancellation are checked again right before the request goes out: nothing reaches the connector after a
         // stop, whatever was awaited while the request was built (#112).
+        // The project must be writable, and the editor must hold this run's row, right before anything goes out (r25 E1,
+        // II7): an Undo of Locate, for one, can take both away after admission. Otherwise the run stops here, its request
+        // waiting behind Run on if it never went out. Asking may call the app, so Stop is checked after it.
+        if !live.sentSinceAdmission, writeReason?() != nil || admitsRunningRow?(live.run.turn.id) == false {
+            live.heldForWrite = true
+            live.stopping = true
+            throw LLMError.cancelled
+        }
         // The gate's third point (#112).
         guard passesGate(live.epoch, live: live), !Task.isCancelled else { throw LLMError.cancelled }
         // The second of the row aim's two writers: the aim of what goes out, after rechecks, rebuilds and taken steers
@@ -2389,6 +2464,7 @@ public enum BillingRecency {
         // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
         live.undispatched.removeAll()
         live.unsentRequest = nil
+        live.sentSinceAdmission = true
         unsentTurnIDs.remove(live.run.turn.id)
         reachedConnectorTurnIDs.insert(live.run.turn.id)
         if let asked = live.run.answers { answeredQuestions[TurnKey(live.run.turn)] = asked }

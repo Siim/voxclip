@@ -1049,10 +1049,10 @@ import VoxClipTestSupport
         #expect(await sentTexts(connector, [q]) == [q])
     }
 
-    /// r24 D8 (HH4's Mac twin): a request goes out only once the editor holds its running row. R runs and Q waits behind it
-    /// on the same clip; the editor stops taking rows (its recording went missing) before Q is admitted. Q never goes out
-    /// unrecorded: it waits behind Run on with its queued row. Once the editor takes rows again, Run on sends it once, and a
-    /// save and reopen send nothing more.
+    /// r24 D8 (HH4's Mac twin), asked at the connector gate since r25 E1 (II7): a request goes out only once the editor holds
+    /// its running row. R runs and Q waits behind it on the same clip; the editor stops taking rows before Q goes out. Q
+    /// never goes out unrecorded: it waits behind Run on with its queued row. Once the editor takes rows again, Run on sends
+    /// it once, and a save and reopen send nothing more.
     @Test(.timeLimit(.minutes(1))) func aRequestTheEditorCantRecordRunningWaitsBehindRunOn() async throws {
         final class Editor { var takesRows = true; var asked: [String] = [] }
         let r = Gate()
@@ -1093,6 +1093,42 @@ import VoxClipTestSupport
         #expect(queuedRowTexts(saved).isEmpty)
         let reopened = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: connector, model: "fixture")
         #expect(reopened.queuedRequests.isEmpty && !reopened.needsResume)
+    }
+
+    /// r25 E1 (II7): right before a request goes out, the connector gate itself asks whether the project can be written. An
+    /// Undo of Locate while the request is being prepared takes that away: the request never goes out and waits behind Run
+    /// on with its queued row, not in the quote. Once the project can be written, Run on sends it once.
+    @Test(.timeLimit(.minutes(1))) func theGateHoldsARequestWhoseProjectBecameUnwritableWhileItWasPrepared() async throws {
+        final class Editor { var missing = false; var reads = 0; var released = false }
+        let done = Self.done
+        let connector = ScriptedConnector(script: Array(repeating: { _, model in .init(object: done, model: model, stop: .complete) }, count: 2))
+        let (session, clips) = try session(connector)
+        let editor = Editor()
+        let context = session.context
+        session.writeReason = { editor.missing ? "Locate the recording to chat." : nil }
+        session.readContext = {
+            // The first read places the request as it is accepted; a later one builds it after its admission, and the Undo
+            // lands then, before it goes out.
+            editor.reads += 1
+            if editor.reads >= 2, !editor.released { editor.missing = true }
+            return context
+        }
+        let text = "Tighten clip one"
+        #expect(await session.send(.init(text: text, aim: .clip(clips.clip1))) == nil)
+        await session.waitUntilIdle()
+        #expect(editor.reads >= 2)
+        #expect(await connector.requests.isEmpty)
+        #expect(queuedRowTexts(session.project) == [text])
+        #expect(session.needsResume)
+        #expect(session.takeRefusedRequests().isEmpty)
+
+        editor.released = true
+        editor.missing = false
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, [text]) == [text])
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(queuedRowTexts(saved).isEmpty)
     }
 
     /// A finished row of another chat session, for a version built by hand (r25 E7).
