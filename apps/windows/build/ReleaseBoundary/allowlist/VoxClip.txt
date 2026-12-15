@@ -2949,6 +2949,7 @@ member VoxClip.App.Pages.EditorPage :: field private canvasViewerVisible
 member VoxClip.App.Pages.EditorPage :: field private captions
 member VoxClip.App.Pages.EditorPage :: field private changeCardView
 member VoxClip.App.Pages.EditorPage :: field private chatAvailability
+member VoxClip.App.Pages.EditorPage :: field private chatPickRevision
 member VoxClip.App.Pages.EditorPage :: field private chatProbeKey
 member VoxClip.App.Pages.EditorPage :: field private chatProbeRevision
 member VoxClip.App.Pages.EditorPage :: field private chatProviderOverride

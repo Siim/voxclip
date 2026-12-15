@@ -5737,6 +5737,24 @@ public sealed class AgentChatTests
         return (editor, chat);
     }
 
+    /// <summary>r24 HH6 (FF6): picking the same agent twice starts two probes. The first pick's probe can finish while the
+    /// second's is out; that pick is no longer the latest, so it opens nothing, whatever agent it chose. The guard reads a
+    /// pick generation, not just the agent.</summary>
+    [Fact]
+    public void AnAgentPickALaterPickTookOverOpensNothingEvenForTheSameAgent()
+    {
+        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
+        var page = File.ReadAllText(Path.Combine(app, "Pages/EditorPage.AgentChat.cs"));
+        var start = page.IndexOf("private async Task SelectChatAgentAsync(", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var body = page[start..page.IndexOf("App.OpenSettings(", start, StringComparison.Ordinal)];
+        var pick = body.IndexOf("var pick = ++chatPickRevision;", StringComparison.Ordinal);
+        var probe = body.IndexOf("await RefreshChatAgentsAsync(force: true);", StringComparison.Ordinal);
+        Assert.True(pick >= 0 && probe > pick, "Each pick takes its generation before its probe.");
+        Assert.Contains("pick != chatPickRevision", body[probe..], StringComparison.Ordinal);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(page, @"\+\+chatPickRevision"));
+    }
+
     /// <summary>r24 D2 (HH2): the restore warning is visible whatever the right column shows. The page hands its transcript
     /// pane to the right column, which hides it on every tab but Transcript and while the transcript body is hidden, so the
     /// warning is its own bar beside the editor notice in the notice row above the column, with its own close, and the stage
