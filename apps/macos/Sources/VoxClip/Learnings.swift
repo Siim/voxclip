@@ -305,19 +305,33 @@ import VoxClipCore
                 chat.recordLearningCharge(turnID: learning.turnId, skill: quote.skill, usd: amount)
             }
             let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
+            // The chat holds the charge until it settles (r24 D3): if its project closes first, a request that hasn't
+            // started going out is withdrawn and never goes out, and one already going out has its receipt recorded then.
+            let held = chat.holdCharge(.init(dispatch: dispatch, capture: { capture() },
+                                             withdrawn: { [weak self] in self?.task?.cancel() }))
             defer {
+                if let held { chat.releaseCharge(held) }
                 if dispatch.wasSent { capture() }
                 hold.release()
                 self?.busy = nil
                 self?.task = nil
             }
             guard let self else { return }
+            // A chat that already closed holds nothing: the request is withdrawn before it is sent.
+            guard held != nil else {
+                _ = dispatch.withdraw()
+                withdrawn(learning.id, request: request, store: store)
+                return
+            }
             do {
                 // The Core sends only when the thread approved this request's own binding (#112).
                 let edit = try await chat.sendEdit(prepared, dispatch: dispatch)
                 try Task.checkCancellation()
                 complete(learning.id, request: request, edit: edit, store: store, skills: skills)
-            } catch { fail(learning.id, request: request, error, sent: dispatch.wasSent) }
+            } catch {
+                if dispatch.wasWithdrawn { withdrawn(learning.id, request: request, store: store) }
+                else { fail(learning.id, request: request, error, sent: dispatch.wasSent) }
+            }
         }
         self.task = task
         return task
@@ -371,6 +385,14 @@ import VoxClipCore
         catch { rowErrors[id] = (error as? SkillEditorStore.EditError)?.message ?? Self.replyHeld }
         reload()
         if let app, app.skillsSettings.store != nil, !app.skillsSettings.hasUnsaved { app.skillsSettings.load(skills) }
+    }
+
+    static let closedBeforeSent = "The project closed before this was sent, so nothing was charged. Approve again to try."
+
+    /// The request was withdrawn before it went out because its project closed (r24 D3): nothing was sent or charged.
+    private func withdrawn(_ id: String, request: String, store: LearningsStore) {
+        _ = try? store.notSaved(id, request: request, reason: Self.closedBeforeSent)
+        reload()
     }
 
     /// A failed request. Once it went out it may have been charged, so unless Claude's reply itself was unusable, the offer

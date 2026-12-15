@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
 import VoxClipTestSupport
 @testable import VoxClip
@@ -322,6 +323,69 @@ import VoxClipTestSupport
         #expect(model.learnings.first?.state == .approved)
         // P2: each request is recorded once, when it is sent: the interrupted one and the fresh Try again.
         #expect(fixture.editor.project.agentThread?.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount).count == 2)
+    }
+
+    /// r24 D3 (TEARDOWN1, GG1): the project closes between a priced Approve and the request going out, and its editor is
+    /// released. The request is withdrawn and never goes out: nothing traps, nothing is charged, no receipt is owed, and the
+    /// learning says why it wasn't sent.
+    @Test(.timeLimit(.minutes(1))) func closingTheProjectBeforeAPricedApproveGoesOutWithdrawsIt() async throws {
+        actor Probe {
+            private var open = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async {
+                if open { return }
+                await withCheckedContinuation { waiters.append($0) }
+            }
+            func release() {
+                open = true
+                waiters.forEach { $0.resume() }
+                waiters = []
+            }
+        }
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
+            .appending(path: "fixtures/agent-chat/replays/learnings.json")))
+        // The connector's own wait before anything goes out (the CLI's login-shell PATH probe), which ignores cancellation.
+        let probe = Probe()
+        let sent = Mutex(false)
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { request, model in
+                await probe.wait()
+                guard request.skillDraftDispatch?.beginSend() != false else { throw CancellationError() }
+                request.skillDraftDispatch?.markSent()
+                sent.withLock { $0 = true }
+                return RawCompletion(object: replay[ai: "approve"][ai: "edit"], model: model, stop: .complete)
+            },
+        ])
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        weak var closedEditor: EditorModel?
+        let app: AppModel
+        let learningID: String
+        let approving: Task<Void, Never>
+        do {
+            let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5", root: root)
+            app = fixture.app
+            learningID = fixture.learning.id
+            fixture.editor.mediaResolved = true
+            fixture.editor.refresh()
+            app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+            app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+            await fixture.chat.send("Approve the key for this thread.")
+            guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
+            await fixture.chat.respond(approval, allow: true)
+            await app.learnings.approve(fixture.learning)?.value
+            approving = try #require(app.learnings.confirmQuote())
+            try #require(await TestDeadline.until(timeout: .seconds(10)) { await connector.requests.count == 2 })
+            fixture.editor.close()
+            closedEditor = fixture.editor
+        }
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { closedEditor == nil })
+        await probe.release()
+        await approving.value
+        #expect(!sent.withLock { $0 })
+        let learning = try #require(app.learnings.learnings.first { $0.id == learningID })
+        #expect(learning.state == .notSaved && learning.reason == LearningsModel.closedBeforeSent)
     }
 
     /// P3 parity: an evidence line shows a chat message that spans lines with its line breaks collapsed to spaces, as on Windows.

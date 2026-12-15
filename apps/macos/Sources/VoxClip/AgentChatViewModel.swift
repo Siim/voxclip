@@ -1547,6 +1547,14 @@ import VoxClipMedia
 
     func close() {
         skillDraftTask?.cancel()
+        // A paid request sent for this chat from outside it settles while the editor is still here (r24 D3): one that hasn't
+        // started going out is withdrawn and never goes out, so nothing is charged; one already going out may be charged,
+        // so its receipt is recorded now, before the chat closes.
+        let charges = pendingCharges.values
+        pendingCharges.removeAll()
+        for charge in charges {
+            if charge.dispatch.withdraw() { charge.withdrawn() } else { charge.capture() }
+        }
         editor.app.unregisterChat(self, project: learningProject)
         closed = true
         endEffectAdjustment()
@@ -2247,7 +2255,30 @@ import VoxClipMedia
         recordPurchase(offerID: offer.id, assetID: assetID, title: title, usd: price, usedExtra: usedExtra)
     }
 
+    /// A paid request sent for this chat from outside it, such as a learning's Approve, until it is captured or ends (r24 D3).
+    struct PendingCharge {
+        let dispatch: AgentSkillDraft.Dispatch
+        /// Captures the charge and records its receipt on this chat's project.
+        let capture: @MainActor () -> Void
+        /// The request was withdrawn before it went out: nothing was charged.
+        let withdrawn: @MainActor () -> Void
+    }
+    @ObservationIgnored private var pendingCharges: [UUID: PendingCharge] = [:]
+
+    /// Holds `charge` until it settles; the close settles it if the chat closes first. Nil once the chat closed: nothing may
+    /// be sent for it.
+    func holdCharge(_ charge: PendingCharge) -> UUID? {
+        guard !closed else { return nil }
+        let id = UUID()
+        pendingCharges[id] = charge
+        return id
+    }
+
+    func releaseCharge(_ id: UUID) { pendingCharges[id] = nil }
+
     func recordPurchase(offerID: String, assetID: String?, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false) {
+        // A closed chat's editor may be gone; its receipts were settled when it closed (r24 D3).
+        guard !closed else { return }
         // Matched by the offer's stable ID, also after its version was withdrawn (#114 S8).
         guard let project = AgentOffers.recordPurchase(editor.project, offerID: offerID, assetID: assetID, title: title, usd: usd,
                                                        at: Date(), continuing: continuing) else { return }
@@ -2262,13 +2293,14 @@ import VoxClipMedia
     var receiptRoomReason: String? { AgentTurns.hasReceiptRoom(editor.project) ? nil : AgentChatSession.chatFullReason }
 
     func recordLearningCharge(turnID: String, skill: String, usd: Decimal) {
+        guard !closed else { return }
         let receipt = AgentTurn.Event(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue,
                                       target: "Learning for \(skill)", at: Date())
         update(AgentTurns.recordCharge(receipt, sourceTurnId: turnID, in: editor.project, mode: mode), name: "Record chat purchase")
     }
 
     private func attachPurchase(offerID: String, assetID: String) {
-        guard let project = AgentOffers.attachPurchase(editor.project, offerID: offerID, assetID: assetID) else { return }
+        guard !closed, let project = AgentOffers.attachPurchase(editor.project, offerID: offerID, assetID: assetID) else { return }
         update(project, name: "Attach chat purchase")
     }
 }
