@@ -9,6 +9,8 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root"
+# Swift tests start at most four at a time, as the hosted core and app steps do.
+export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-4}
 lanes=(python-setup swift-debug-build swift-release-build dotnet-build hygiene recorder hevc-fixture
        release-checks swift-app swift-media swift-caption swift-core macos-e2e caption-parity
        dotnet-core dotnet-media dotnet-ui harness plan-parity release-boundary release-bundle)
