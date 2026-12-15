@@ -6474,6 +6474,47 @@ struct ChatTestKeys: ProviderKeyStore {
         await running.value
     }
 
+    /// r23 C3 (WARNINGSCARDS1): the card's reason comes from observed chat state. While the card's own answer runs, it reads
+    /// "Claude is working on this clip.". Read inside observation tracking, as the card's body reads it, that observation
+    /// fires when the answer finishes, is stopped after it went out, or is refused at the gate by a Stop before it went out,
+    /// and the reason changes.
+    @Test(arguments: ["finish", "stop", "gate"]) func theCardsReasonRedrawsWhenItsAnswerEnds(_ ending: String) async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(Self.doneReply, entered: started, released: released)])
+        let editor = try open(connector)
+        let preparing = ParallelGate()
+        defer { editor.close(); release.finish(); preparing.open() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        let (prepared, preparingStarted) = AsyncStream<Void>.makeStream()
+        if ending == "gate" {
+            try #require(chat.sessionForTesting).preparingRequest = {
+                preparingStarted.yield(())
+                await preparing.wait()
+            }
+        }
+        let answering = Task { await chat.answer("Yes") }
+        if ending == "gate" { for await _ in prepared { break } } else { for await _ in entered { break } }
+        let redrawn = Mutex(false)
+        let reason = withObservationTracking { chat.questionReason(for: card) } onChange: { redrawn.withLock { $0 = true } }
+        #expect(reason == "Claude is working on this clip.")
+        switch ending {
+        case "finish": release.yield(())
+        case "stop": chat.stop()
+        default:
+            chat.stop()
+            preparing.open()
+        }
+        await answering.value
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { redrawn.withLock { $0 } })
+        #expect(chat.questionReason(for: card) != "Claude is working on this clip.")
+        if ending != "finish" { #expect(await connector.requests.count == (ending == "stop" ? 2 : 1)) }
+    }
+
     /// #114 R2, round 8: the question card answers only while its turn is the latest and nothing runs. While the answer is
     /// out, and after it, the card stays under its turn with its buttons disabled and a reason, so a second answer can't go
     /// out.
