@@ -383,9 +383,11 @@ public sealed partial class EditorPage
     private async Task SelectChatAgentAsync(ConnectorId id, bool setup = false)
     {
         // While busy the agent is pinned: the picker and the fixes that change it wait (#112).
-        if (agentChat is not { AgentChangeReason: null }) return;
+        if (agentChat is not { AgentChangeReason: null } chat) return;
         chatProviderOverride = id;
         await RefreshChatAgentsAsync(force: true);
+        // A pick that finishes after the page closed, its chat was replaced or a later pick took over opens nothing (r23 FF6).
+        if (disposed || !ReferenceEquals(agentChat, chat) || chatProviderOverride != id) return;
         if (setup || chatAvailability is not ConnectorStatus.Ready) App.OpenSettings(SettingsSections.ProvidersAndKeys);
     }
 
