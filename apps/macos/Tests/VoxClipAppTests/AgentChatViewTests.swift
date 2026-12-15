@@ -86,6 +86,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await unchosen.requests.isEmpty)
     }
 
+    #if DEBUG
     /// r23 C4 (EE4): the document closes while an ordinary idle Send waits for its marked picture, and the editor is released
     /// while the chat itself lives on. When the picture comes back, the stopped run builds nothing: it never reads the released
     /// editor (that would trap on `unowned`), announces nothing and sends nothing.
@@ -185,6 +186,7 @@ struct ChatTestKeys: ProviderKeyStore {
         editor.refresh()
         return (shell, document)
     }
+    #endif
 
     /// #114 H1: a steer whose marked frame was cut goes out with its clip, and the line says so about that queued message.
     /// It doesn't follow the composer: pointing at another mark, clearing it or restoring it leaves the line as it is.
@@ -3933,6 +3935,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.quote.isEmpty && chat.queuedBubbles.isEmpty)
     }
 
+    #if DEBUG
     /// r23 C6 (EE2): two refusals of the same saved request with a Revert between them are each spoken once. The Revert
     /// takes the first quote back and forgets that it was said, so the second refusal, under the same acceptance number, is
     /// said again; an ordinary refresh afterwards says nothing.
@@ -3987,6 +3990,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(spoken() == 2)
         #expect(await connector.requests.isEmpty)
     }
+    #endif
 
     private func savedQueue(_ texts: [String]) -> AgentThread {
         .init(id: "held", turns: texts.enumerated().map { index, text in
@@ -6596,6 +6600,7 @@ struct ChatTestKeys: ProviderKeyStore {
         await running.value
     }
 
+    #if DEBUG
     /// r23 C3 (WARNINGSCARDS1): the card's reason comes from observed chat state. While the card's own answer runs, it reads
     /// "Claude is working on this clip.". Read inside observation tracking, as the card's body reads it, that observation
     /// fires when the answer finishes, is stopped after it went out, or is refused at the gate by a Stop before it went out,
@@ -6636,6 +6641,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.questionReason(for: card) != "Claude is working on this clip.")
         if ending != "finish" { #expect(await connector.requests.count == (ending == "stop" ? 2 : 1)) }
     }
+    #endif
 
     /// #114 R2, round 8: the question card answers only while its turn is the latest and nothing runs. While the answer is
     /// out, and after it, the card stays under its turn with its buttons disabled and a reason, so a second answer can't go
