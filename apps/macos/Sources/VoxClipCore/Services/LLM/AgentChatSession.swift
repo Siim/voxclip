@@ -281,6 +281,10 @@ public enum BillingRecency {
     }
     public var onChange: (() -> Void)?
     public var saveProposal: ((Project) -> Project?)?
+    /// Whether the editor holds a request's running row, asked once it is admitted and before anything goes out (r24 D8).
+    /// The chat puts the row into the editor then; false means the editor couldn't take it (its recording went missing), so
+    /// the request waits behind Run on with its queued row instead of going out unrecorded.
+    public var admitsRunningRow: ((String) -> Bool)?
     /// The creator's learnings (#113). When set, each request carries the skills and recent decisions, and a valid
     /// `learn` offer on a finished turn is added here. Nil sends neither and drops every offer.
     public var learnings: LearningsStore?
@@ -786,6 +790,8 @@ public enum BillingRecency {
     /// A local server with no model selected (#139); the composer never offers Send then, and this is its backstop.
     public static let needsModelReason = "Choose a model for this local server in Settings › AI."
     public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
+    /// Said when a request waits because the editor couldn't record it running (r24 D8).
+    public static let runNeedsRecordingReason = "Locate the recording to run this request. It waits behind Run on."
     /// A request or steer a stop (or its caller's cancellation) caught before it went out comes back with this (#112).
     public static let stoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again."
     /// A request whose connector check failed comes back with this in the quote (#112).
@@ -1752,6 +1758,7 @@ public enum BillingRecency {
             // The running row is recorded without notifying; the chat hears of it once the run is its owner (#112). Admission
             // is the first of the row aim's two writers: the request's own aim (r19 W1).
             savedAims[turn.id] = SavedAim(aim: turn.request.aim)
+            let beforeAdmission = project
             if !admit(turn) {
                 savedAims[turn.id] = nil
                 // The chat can't save the running row: refuse the request into the quote before anything is sent, even
@@ -1761,6 +1768,25 @@ public enum BillingRecency {
                 if let queuedID = pending.turnID { removePersistedQueuedTurn(queuedID) }
                 let nextEntries = releaseSlot(entry.id)
                 launch(nextEntries)
+                refreshStatusAndNotify()
+                finishIdleIfNeeded()
+                return
+            }
+            // The editor holds the running row before anything goes out (r24 D8). When it can't, the admission is undone: the
+            // request waits at its place behind Run on, with its queued row, and nothing is sent.
+            if let admits = admitsRunningRow, !admits(turn.id) {
+                savedAims[turn.id] = nil
+                project = beforeAdmission
+                projectRevision &+= 1
+                pendingRequests[entry.id] = pending
+                scheduler.requeueFront(id: entry.id)
+                awaitingResume = true
+                if !persistQueuedRequest(entry.id) {
+                    _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
+                    pendingRequests.removeValue(forKey: entry.id)
+                    refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
+                    endHoldIfNoVisibleRows()
+                }
                 refreshStatusAndNotify()
                 finishIdleIfNeeded()
                 return

@@ -1049,6 +1049,52 @@ import VoxClipTestSupport
         #expect(await sentTexts(connector, [q]) == [q])
     }
 
+    /// r24 D8 (HH4's Mac twin): a request goes out only once the editor holds its running row. R runs and Q waits behind it
+    /// on the same clip; the editor stops taking rows (its recording went missing) before Q is admitted. Q never goes out
+    /// unrecorded: it waits behind Run on with its queued row. Once the editor takes rows again, Run on sends it once, and a
+    /// save and reopen send nothing more.
+    @Test(.timeLimit(.minutes(1))) func aRequestTheEditorCantRecordRunningWaitsBehindRunOn() async throws {
+        final class Editor { var takesRows = true; var asked: [String] = [] }
+        let r = Gate()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten clip one") { await r.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 4))
+        let (session, clips) = try session(connector)
+        let editor = Editor()
+        session.admitsRunningRow = { id in
+            editor.asked.append(id)
+            return editor.takesRows
+        }
+        let q = "Then trim the ending"
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R") { await connector.requests.count == 1 }
+        #expect(await session.send(.init(text: q, aim: .clip(clips.clip1))) == nil)
+        let rowID = try #require(session.queuedTurnIDs.first)
+        editor.takesRows = false
+        await r.open()
+        await first.value
+        await session.waitUntilIdle()
+        #expect(editor.asked.last == rowID)
+        #expect(await sentTexts(connector, [q]).isEmpty)
+        #expect(session.queuedTurnIDs == [rowID])
+        #expect(session.needsResume)
+        #expect(queuedRowTexts(session.project) == [q])
+        #expect(session.project.agentThread?.turns.filter { $0.id == rowID }.map(\.state) == [.queued])
+        #expect(session.takeRefusedRequests().isEmpty)
+
+        editor.takesRows = true
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, [q]) == [q])
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(queuedRowTexts(saved).isEmpty)
+        let reopened = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        #expect(reopened.queuedRequests.isEmpty && !reopened.needsResume)
+    }
+
     /// `version` with its thread at the 200-row cap: the row `oldest` first, then plain finished rows that can give way.
     static func atCapacity(_ version: Project, oldest: String) -> Project {
         var version = version
