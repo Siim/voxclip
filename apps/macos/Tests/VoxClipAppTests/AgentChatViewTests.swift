@@ -5663,6 +5663,8 @@ struct ChatTestKeys: ProviderKeyStore {
         chat.aim = .clip("fq-clip-2")
         await chat.send("Ask Clip 2")
         chat.clearAim()
+        // Both questions are open before either is answered; a slow run fails here rather than indexing a missing card.
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { chat.openQuestions.count == 2 })
         let cards = chat.openQuestions
         #expect(cards.map { chat.scopeLabel($0.scope) } == ["Clip 1", "Clip 2"])
         #expect(chat.answerableQuestions.count == 2)
