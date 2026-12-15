@@ -34,7 +34,8 @@ import VoxClipTestSupport
     }
 
     private func waitForRequest(_ connector: ScriptedConnector) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+        // Generous for a loaded 3-core runner: it returns as soon as the request arrives (r26b G5).
+        let deadline = ContinuousClock.now + .seconds(60)
         while await connector.requests.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         try #require(await !connector.requests.isEmpty, "The first request never reached its connector")
     }

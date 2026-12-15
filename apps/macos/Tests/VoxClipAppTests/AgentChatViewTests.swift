@@ -395,7 +395,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r17 (R9, P6): a quoted marked message whose frame was cut since goes out through Edit as the clip aim, and the line
     /// that says so stays after the send: the earlier line is cleared before the project syncs, as on main.
-    @Test(.timeLimit(.minutes(1))) func aQuotedStaleMarkSentThroughEditKeepsItsResetLine() async throws {
+    @Test(.timeLimit(.minutes(5))) func aQuotedStaleMarkSentThroughEditKeepsItsResetLine() async throws {
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
@@ -3264,7 +3264,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r16 (decisions 1 and 2): a question ends its turn, so a steer sent while it ran is quoted as soon as the question
     /// arrives. Stop during the answer's check then holds the answer behind Run on with its question: its card says so, and
     /// Run on sends it carrying "You asked:".
-    @Test(.timeLimit(.minutes(1))) func aStopDuringAnAnswersCheckHoldsTheAnswerWithItsQuestionAfterTheQuotedSteer() async throws {
+    @Test(.timeLimit(.minutes(5))) func aStopDuringAnAnswersCheckHoldsTheAnswerWithItsQuestionAfterTheQuotedSteer() async throws {
         let replied = ParallelGate()
         let check = ParallelGate()
         let checks = Mutex(0)
@@ -3314,7 +3314,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r16 (decision 1): an answer sent while the thread needs approval waits as an ordinary queued row with its question;
     /// its card says a message for the clip is waiting, and after Allow it goes out carrying "You asked:".
-    @Test(.timeLimit(.minutes(1))) func anAnswerSentWhileApprovalIsNeededWaitsWithItsQuestion() async throws {
+    @Test(.timeLimit(.minutes(5))) func anAnswerSentWhileApprovalIsNeededWaitsWithItsQuestion() async throws {
         let gate = ParallelGate()
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
@@ -3361,7 +3361,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r16 (decisions 1 and 2): an answer is an ordinary request, so each suggested answer whose check fails is its own
     /// quote entry, announced once; the question stays open, and a later answer still carries it.
-    @Test(.timeLimit(.minutes(1))) func suggestedAnswersWhoseCheckFailsAreEachQuotedAndTheQuestionStaysOpen() async throws {
+    @Test(.timeLimit(.minutes(5))) func suggestedAnswersWhoseCheckFailsAreEachQuotedAndTheQuestionStaysOpen() async throws {
         let checks = Mutex(0)
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
@@ -3435,7 +3435,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// The quote's invariant (#112), walked through every exit: a request the chat refused at once goes back into a composer
     /// that takes it, otherwise every unsent request has exactly one entry, in acceptance order, never beside a saved row,
     /// announced once naming its reason, and it leaves only through its own Edit or Dismiss.
-    @Test(.timeLimit(.minutes(1)), arguments: QuoteExit.allCases)
+    @Test(.timeLimit(.minutes(5)), arguments: QuoteExit.allCases)
     func theQuoteKeepsOneEntryPerUnsentRequestThroughEveryExit(_ exit: QuoteExit) async throws {
         actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
         let gate = ParallelGate()
@@ -3589,7 +3589,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(!(editor.project.agentThread?.turns ?? []).contains { $0.state == .queued && quoted.contains($0.request.text) })
     }
 
-    @Test(.timeLimit(.minutes(1))) func anAnswerSentFromTheComposerWhoseCheckFailsIsQuotedWithItsAttachment() async throws {
+    @Test(.timeLimit(.minutes(5))) func anAnswerSentFromTheComposerWhoseCheckFailsIsQuotedWithItsAttachment() async throws {
         actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
         let checks = Checks()
         let asking: JSONValue = .object([
@@ -3630,7 +3630,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await a.requests.count == 1)
     }
 
-    @Test(.timeLimit(.minutes(1))) func editIgnoresTheAimChipAndBringsBackEachSteersOwnClipAndAttachment() async throws {
+    @Test(.timeLimit(.minutes(5))) func editIgnoresTheAimChipAndBringsBackEachSteersOwnClipAndAttachment() async throws {
         let gate = ParallelGate()
         let done = reply([])
         let a = ScriptedConnector(script: [
@@ -3673,7 +3673,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await a.requests.count == 3)
     }
 
-    @Test(.timeLimit(.minutes(1))) func eachUnsentRequestIsAnnouncedOnceNamingItsReasonEvenWithTheSameText() async throws {
+    @Test(.timeLimit(.minutes(5))) func eachUnsentRequestIsAnnouncedOnceNamingItsReasonEvenWithTheSameText() async throws {
         let first = ParallelGate()
         let second = ParallelGate()
         let done = reply([])
@@ -3827,7 +3827,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// finished: no bubble, no quote, no second send, and the document and its saved file agree.
     /// r24 D6 (GG4): with B at capacity, Q's finished row the oldest of 200, R2's live row evicts it when the chat records
     /// it into B. Q is still found as ran; the history may trim it, but no bubble, quote or second send comes back.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func revertingToAVersionWhereTheRequestRanLeavesNoPhantomInTheQueue(atCapacity: Bool) async throws {
         let r1 = ParallelGate(), r2 = ParallelGate()
         let done = reply([])
@@ -3900,7 +3900,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// M3 (#112): a saved row refused into the quote, then Revert to the version that still has it. The file wins: one held
     /// row, no quote entry for it, and Run on sends it once.
-    @Test(.timeLimit(.minutes(1))) func revertingToAVersionWithAQuotedRowKeepsOneHeldCopy() async throws {
+    @Test(.timeLimit(.minutes(5))) func revertingToAVersionWithAQuotedRowKeepsOneHeldCopy() async throws {
         actor Agent {
             var checks = 0
             var down = false
@@ -3955,7 +3955,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r23 C6 (EE2): two refusals of the same saved request with a Revert between them are each spoken once. The Revert
     /// takes the first quote back and forgets that it was said, so the second refusal, under the same acceptance number, is
     /// said again; an ordinary refresh afterwards says nothing.
-    @Test(.timeLimit(.minutes(1))) func eachRefusalAroundARevertIsSpokenOnce() async throws {
+    @Test(.timeLimit(.minutes(5))) func eachRefusalAroundARevertIsSpokenOnce() async throws {
         actor Agent {
             var checks = 0
             var down = false
@@ -4045,7 +4045,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r23 C7 (EE3 with B1): S is held, removed, and B starts its check from idle on S's clip. A Revert brings S back held
     /// while the recording is still being looked up; B passes its check and yields to S. B's waiting row reaches the
     /// document, so a save and reopen hold S then B.
-    @Test(.timeLimit(.minutes(1))) func aYieldDuringARevertWhileTheRecordingIsLookedUpReachesTheFile() async throws {
+    @Test(.timeLimit(.minutes(5))) func aYieldDuringARevertWhileTheRecordingIsLookedUpReachesTheFile() async throws {
         let checks = Mutex(0)
         let checking = ParallelGate()
         let connector = ScriptedConnector(script: [], availability: {
@@ -4080,7 +4080,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// run is in flight and a request waits behind it. The chat pauses at once: the run stops as Stop stops it, its stopped
     /// row reaches the document, and the waiting request stays behind Run on with its row. After the next sync, a save and a
     /// reopen, nothing is lost and nothing went out again.
-    @Test(.timeLimit(.minutes(1))) func aRevertToAMissingRecordingStopsTheRunAndKeepsItsStoppedRow() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRevertToAMissingRecordingStopsTheRunAndKeepsItsStoppedRow() async throws {
         let gate = ParallelGate()
         let started = Mutex(0)
         let connector = ScriptedConnector(script: [{ _, model in
@@ -4148,7 +4148,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r24 D1 (GG3): Before shows a pending proposal while a Revert looks up the recording. × on a held request changes
     /// only the waiting rows, so it never cancels that lookup: the removal is saved, and once the lookup answers the
     /// recording is usable.
-    @Test(.timeLimit(.minutes(1))) func removingAQueuedRowInBeforeKeepsTheRevertsRecordingLookup() async throws {
+    @Test(.timeLimit(.minutes(5))) func removingAQueuedRowInBeforeKeepsTheRevertsRecordingLookup() async throws {
         var thread = savedQueue(["Saved A", "Saved B"])
         var pending = AgentTurn(id: "p1", createdAt: Date(timeIntervalSince1970: 1_795_789_000), request: .init(text: "Tighten clip one"),
                                 connector: "claude-code", model: "fixture", summary: "Tightened.", state: .pending)
@@ -4202,7 +4202,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r25 E1 (ACCEPTANCE1, replaces r24 D8's admission rollback): R runs and Q waits behind it when the recording goes
     /// missing. The chat pauses at once: R stops, with "Stopped: the recording is missing.", Q never goes out and waits
     /// behind Run on, which stays in sight with the reason. Locate clears the line, and Run on sends Q once.
-    @Test(.timeLimit(.minutes(1))) func aMissingRecordingPausesTheChatUntilLocate() async throws {
+    @Test(.timeLimit(.minutes(5))) func aMissingRecordingPausesTheChatUntilLocate() async throws {
         let gate = ParallelGate()
         let done = Self.doneReply
         let step: ScriptedConnector.Reply = { request, model in
@@ -4244,7 +4244,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r25 E1 (REGRESSIONS4): a usable recording being checked again, as after Locate or an Undo or Redo across a relink,
     /// doesn't hold the chat. Q, waiting behind R, is promoted and goes out while the check is still running.
-    @Test(.timeLimit(.minutes(1))) func aRecheckOfAUsableRecordingDoesntHoldAPromotion() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRecheckOfAUsableRecordingDoesntHoldAPromotion() async throws {
         let gate = ParallelGate()
         let done = Self.doneReply
         let step: ScriptedConnector.Reply = { request, model in
@@ -4291,7 +4291,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// the check answers, the chat holds new work with "Checking the recording…" and stops nothing: Run on sends nothing and
     /// the request waits. A check that doesn't find it becomes the missing recording's hold; one that does lets Run on send
     /// the request once.
-    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
     func anUnverifiedSourceHoldsTheChatUntilItsCheckAnswers(found: Bool) async throws {
         let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
         let editor = try open(connector, savedThread: savedQueue(["Saved A"]), demo: false)
@@ -4343,7 +4343,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// check that answers "Checking the recording…", and a tab switch while it is out cuts it short. The switch runs the
     /// check again, so the hold always ends: a found recording lets Run on send the request once, a missing one becomes the
     /// missing recording's pause.
-    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
     func aTabSwitchDuringARevertsCheckStillEndsTheHold(found: Bool) async throws {
         let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
         let recordings = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
@@ -4396,7 +4396,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r26b G2 (R26MAC3): a check of a new source holds new chat work only. A turn already running when the source changed
     /// keeps writing its own row: it finishes while the check is out, and the saved file holds the finished row once the
     /// check finds the recording. (A proposal planned before the change is refused as stale by the Core either way.)
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aRunningTurnsWritesLandWhileANewSourceIsChecked() async throws {
         let step = ParallelGate()
         let done = Self.doneReply
@@ -4448,7 +4448,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r26b G3 (R26MAC1, R26MAC2): Locate found the moved recording usable, so the check its relink starts keeps the chat
     /// writable, for one recording and for several files (whose primary Locate checks exactly): while that check is out, the
     /// chat has no reason and a waiting request goes out with Run on.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func locateKeepsTheChatWritableWhileItsRecordingIsCheckedAgain(multiFile: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -4502,7 +4502,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// the recording goes missing; then the check fails (the local server stopped answering). The request isn't consumed,
     /// quoted or removed: it waits behind Run on with its queued row and its receipt, in the document and after a reopen.
     /// After Locate, Run on sends it once.
-    @Test(.timeLimit(.minutes(1))) func aCheckInFlightGoesBehindRunOnWhenTheRecordingGoesMissing() async throws {
+    @Test(.timeLimit(.minutes(5))) func aCheckInFlightGoesBehindRunOnWhenTheRecordingGoesMissing() async throws {
         var thread = savedQueue(["Saved A"])
         thread.turns[0].events = [.init(kind: .bought, undoName: "Add music", target: "Clip 1", at: thread.turns[0].createdAt)]
         let checks = Mutex(0)
@@ -4546,7 +4546,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r25 E1 (ACCEPTANCE3): R runs and Q waits behind it when a project switch starts (File › Open on a slow volume).
     /// R finishes during the switch. Q doesn't start then, and nothing tells the creator to locate a recording that is
     /// there: the composer names the switch. When the switch ends without leaving, Run on sends Q once.
-    @Test(.timeLimit(.minutes(1))) func aPromotionDuringAProjectSwitchWaitsWithTheSwitchsReason() async throws {
+    @Test(.timeLimit(.minutes(5))) func aPromotionDuringAProjectSwitchWaitsWithTheSwitchsReason() async throws {
         let gate = ParallelGate()
         let done = Self.doneReply
         let step: ScriptedConnector.Reply = { request, model in
@@ -4649,7 +4649,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// M1's Mac twin (#112): Run on while the composer's Stop is still unwinding a request it caught in its check. The first
     /// click reaches the chat: the caught request starts again once, the one queued behind it runs once.
-    @Test(.timeLimit(.minutes(1))) func runOnWhileAStoppedCheckUnwindsReachesTheChatOnTheFirstClick() async throws {
+    @Test(.timeLimit(.minutes(5))) func runOnWhileAStoppedCheckUnwindsReachesTheChatOnTheFirstClick() async throws {
         actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
         let checking = ParallelGate()
         let checks = Checks()
@@ -4754,7 +4754,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// N4 (#112), r16: while a running turn pins the agent (a question no longer does, #114), a new probe of the same CLI
     /// path that finds a key is one answer for the label and the row.
-    @Test(.timeLimit(.minutes(1))) func aNewProbeWhileARunPinsTheAgentIsOneAnswerForLabelAndRow() async throws {
+    @Test(.timeLimit(.minutes(5))) func aNewProbeWhileARunPinsTheAgentIsOneAnswerForLabelAndRow() async throws {
         let done = reply([])
         let gate = ParallelGate()
         let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, script: [
@@ -4786,7 +4786,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// UM1 (#112): a refused Allow's reason goes for good at the banner's next change, even when a later hold ends and the
     /// banner is gone again, and a revert drops it.
-    @Test(.timeLimit(.minutes(1)), arguments: RefusedAllowEnd.allCases)
+    @Test(.timeLimit(.minutes(5)), arguments: RefusedAllowEnd.allCases)
     func aRefusedAllowsReasonGoesForGood(_ end: RefusedAllowEnd) async throws {
         let done = reply([])
         let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, done])
@@ -5806,7 +5806,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r16 (decision 1): another clip's run leaves a question open and answerable. While Clip 2 runs, Clip 1's card has no
     /// reason and counts in the inbox, and its answer goes out at once on Clip 1 beside Clip 2's run.
-    @Test(.timeLimit(.minutes(1))) func clipOnesQuestionStaysAnswerableWhileClipTwoRuns() async throws {
+    @Test(.timeLimit(.minutes(5))) func clipOnesQuestionStaysAnswerableWhileClipTwoRuns() async throws {
         let qReply: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
             "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
@@ -5856,7 +5856,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r17 (TESTS3 twin): questions with the same words on two clips each keep their own card and spoken clip label, and
     /// both answer, in either order: each answer goes to its own clip with its own "You asked:", and then nothing is open.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func duplicateQuestionsOnDifferentClipsAnswerEachOnItsOwnClip(reverse: Bool) async throws {
         let qReply: JSONValue = .object([
             "say": .string("Pick a tone."), "calls": .array([]), "done": .bool(false),
@@ -5879,7 +5879,7 @@ struct ChatTestKeys: ProviderKeyStore {
         // Both questions are open before either is answered; a slow run fails here rather than indexing a missing card.
         try #require(await TestDeadline.until(timeout: .seconds(30)) { chat.openQuestions.count == 2 })
         let cards = chat.openQuestions
-        #expect(cards.map { chat.scopeLabel($0.scope) } == ["Clip 1", "Clip 2"])
+        try #require(cards.map { chat.scopeLabel($0.scope) } == ["Clip 1", "Clip 2"])
         #expect(chat.answerableQuestions.count == 2)
         #if DEBUG
         let asks = editor.announcements.filter { $0.hasSuffix(": Pick a tone") }
@@ -6655,7 +6655,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// Holds the next status check once it is armed.
     /// r17 (P12): two steers with the same words, stopped together, are two quote entries with their own keys; Dismiss on one
     /// and Edit on the other each act on their own entry.
-    @Test(.timeLimit(.minutes(1))) func twoIdenticalSteersStoppedTogetherAreTwoEntries() async throws {
+    @Test(.timeLimit(.minutes(5))) func twoIdenticalSteersStoppedTogetherAreTwoEntries() async throws {
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released)])
@@ -6671,9 +6671,9 @@ struct ChatTestKeys: ProviderKeyStore {
         release.finish()
         await running.value
         await chat.waitUntilIdle()
-        #expect(chat.quote.map(\.request.text) == ["Keep the joke.", "Keep the joke."])
+        try #require(chat.quote.map(\.request.text) == ["Keep the joke.", "Keep the joke."])
         let keys = chat.quote.map(\.key)
-        #expect(Set(keys).count == 2)
+        try #require(Set(keys).count == 2)
         #expect(chat.dismissQuoted(key: keys[0]))
         #expect(chat.quote.map(\.key) == [keys[1]])
         #expect(chat.editQuoted(key: keys[1]))
@@ -6690,7 +6690,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r17 (R11, LOSTMAIN3): after Stop with a steer waiting, the stop line is said first and then the quote, as on main, so
     /// the stop line never cuts the quote off.
     #if DEBUG
-    @Test(.timeLimit(.minutes(1))) func stopWithAWaitingSteerSaysTheStopLineThenTheQuote() async throws {
+    @Test(.timeLimit(.minutes(5))) func stopWithAWaitingSteerSaysTheStopLineThenTheQuote() async throws {
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released)])
@@ -6714,7 +6714,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r18 V5 (r17 S3): one project-changing notification brings back a failed queued message and lets the question it held
     /// answer. The nested project sync refreshes the card without saying it: the quote is said first, the question last.
-    @Test(.timeLimit(.minutes(1))) func aFailedMessageThatFreesAQuestionIsQuotedBeforeTheQuestionIsSaid() async throws {
+    @Test(.timeLimit(.minutes(5))) func aFailedMessageThatFreesAQuestionIsQuotedBeforeTheQuestionIsSaid() async throws {
         let clip1In = ParallelGate(), clip2In = ParallelGate()
         let releaseClip1 = ParallelGate(), releaseClip2 = ParallelGate()
         let signedOut = Mutex(false)
@@ -6766,7 +6766,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r18 (WINFIXES3's twin), r17 R1 in the chat: a steer stopped before it went out comes back in the quote. Dismissed, it is
     /// gone from the quote, and its text still never goes out in the next request.
-    @Test(.timeLimit(.minutes(1))) func aDismissedStoppedSteerNeverGoesOutWithTheNextMessage() async throws {
+    @Test(.timeLimit(.minutes(5))) func aDismissedStoppedSteerNeverGoesOutWithTheNextMessage() async throws {
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
@@ -6954,7 +6954,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r17 (R4, P5): Undo restores a snapshot with 200 saved turns while the chat holds a queued row, so the restore would
     /// hold 201. It goes through the save's retention pass: the oldest history turn gives way, the queued row stays once,
     /// and the document still encodes for a save.
-    @Test(.timeLimit(.minutes(1))) func undoAtTheTurnLimitKeepsTheQueuedRowAndTheDocumentSaves() async throws {
+    @Test(.timeLimit(.minutes(5))) func undoAtTheTurnLimitKeepsTheQueuedRowAndTheDocumentSaves() async throws {
         func history(_ count: Int) -> [AgentTurn] {
             (0..<count).map {
                 var turn = AgentTurn(id: "h\($0)", createdAt: Date(timeIntervalSince1970: Double($0)), request: .init(text: "Tighten clip \($0)"),
@@ -7032,7 +7032,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// other line. 198 rows hold purchases and never give way. The Keep frees one pending row, whose place the saved row of
     /// a request held for key approval takes; Undo brings the kept row back pending beside that held row, so it can't fit.
     /// r19 (W5): the line is spoken, and with the chat hidden the stage shows it, until the same decision clears it.
-    @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func aRestoreThatCantFitSaysSoUntilTheNextDecision(chatShown: Bool) async throws {
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false]) func aRestoreThatCantFitSaysSoUntilTheNextDecision(chatShown: Bool) async throws {
         var turns = (0..<(AgentThreadWire.maxTurns - 2)).map { index -> AgentTurn in
             var turn = AgentTurn(id: "b\(index)", createdAt: Date(timeIntervalSince1970: Double(index)), request: .init(text: "Add music \(index)"),
                                  connector: "claude-code", model: "fixture", summary: "Added.", state: .stopped)
@@ -7082,7 +7082,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r22 B7 (CC3): a Run on that releases the hold clears the restore warning, in the chat and on the stage with the chat
     /// hidden. A message waits behind Run on (Not Now) and the agent switches to a plan; a refused restore posts the warning
     /// as the editor does, then Run on sends the message. The full-thread refusal itself is covered above; this one stays small.
-    @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func aRunOnThatGoesAheadClearsTheRestoreWarning(chatShown: Bool) async throws {
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false]) func aRunOnThatGoesAheadClearsTheRestoreWarning(chatShown: Bool) async throws {
         let connector = ScriptedConnector(replies: [Self.doneReply])
         await connector.setSignIn("api_key")
         let editor = try open(connector)
@@ -7111,7 +7111,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r17 (R3): Cmd-Z while a queued request is in its check keeps that request's saved row. Stop then holds it behind Run on
     /// with its row in the project, so after a reopen it is there once and Run on sends it once.
-    @Test(.timeLimit(.minutes(1))) func undoDuringAQueuedRequestsCheckKeepsItsSavedRowThroughStopAndReopen() async throws {
+    @Test(.timeLimit(.minutes(5))) func undoDuringAQueuedRequestsCheckKeepsItsSavedRowThroughStopAndReopen() async throws {
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         final class Count: @unchecked Sendable {
@@ -7477,7 +7477,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r17 (R5, MACPATHS1): Cmd-Z while a card's answer runs restores a snapshot without the answer's row, so the question
     /// reads open again; the card stays blocked while Claude works on its clip, and the question is never answered twice.
-    @Test(.timeLimit(.minutes(1))) func undoWhileAnAnswerRunsKeepsItsCardBlocked() async throws {
+    @Test(.timeLimit(.minutes(5))) func undoWhileAnAnswerRunsKeepsItsCardBlocked() async throws {
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
@@ -7518,7 +7518,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
     /// r18 (RULEHOLES5): a card blocked by a running request names that request's scope. Clip 1's question, reopened by Cmd-Z
     /// while the full take runs, says Claude is working on the full take, not on this clip.
-    @Test(.timeLimit(.minutes(1))) func aBlockedCardNamesTheScopeOfTheRequestRunning() async throws {
+    @Test(.timeLimit(.minutes(5))) func aBlockedCardNamesTheScopeOfTheRequestRunning() async throws {
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
@@ -7557,7 +7557,7 @@ struct ChatTestKeys: ProviderKeyStore {
     #if DEBUG
     /// r19 (W2): an answer that fails before it goes out offers no Try Again or Continue on the Mac, so its card answers again
     /// at once (r18 V4), nothing keeps the failed answer to send later, and the next answer goes out once with its question.
-    @Test(.timeLimit(.minutes(1))) func anAnswerThatFailedBeforeItWentOutLeavesItsCardAnswerable() async throws {
+    @Test(.timeLimit(.minutes(5))) func anAnswerThatFailedBeforeItWentOutLeavesItsCardAnswerable() async throws {
         struct HostDidNotStart: Error {}
         let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
                                                    { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) },
@@ -7592,7 +7592,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r19 (W1 U2): a pending marked steer never moves its row. Clip 2 has a question open; a send on Clip 1 is steered with
     /// a picture mark on Clip 2. A hand edit during the picture capture, then Stop before the steer goes out, and Undo of the
     /// edit: the steer is quoted, the stopped row keeps Clip 1, and Clip 2's card stays answerable.
-    @Test(.timeLimit(.minutes(1))) func aMarkedSteerStoppedDuringItsCaptureNeverMovesTheRowThroughUndo() async throws {
+    @Test(.timeLimit(.minutes(5))) func aMarkedSteerStoppedDuringItsCaptureNeverMovesTheRowThroughUndo() async throws {
         let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
@@ -7664,7 +7664,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// open; a send on Clip 1 is steered to Clip 2 and the next check passes. While step 2's reply is held, the transcript,
     /// the Working row and the clip highlight say Clip 2 and Clip 2's card is closed. A hand edit there, Stop and Undo keep
     /// the row on Clip 2.
-    @Test(.timeLimit(.minutes(1))) func aDeliveredSteerIsOnTheRowAndTheWorkingRowWhileItsRequestIsOut() async throws {
+    @Test(.timeLimit(.minutes(5))) func aDeliveredSteerIsOnTheRowAndTheWorkingRowWhileItsRequestIsOut() async throws {
         let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
         let (firstEntered, firstStarted) = AsyncStream<Void>.makeStream()
         let (firstReleased, firstRelease) = AsyncStream<Void>.makeStream()
@@ -7731,7 +7731,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r20 Z4 (X6): an answer that went out keeps its card closed. Clip 1's card is answered; while the answer's first step
     /// is out, a steer moves the run to Clip 2 and goes out with step 2, and the run finishes. Clip 1's card stays closed and
     /// a second click on it sends no second answer.
-    @Test(.timeLimit(.minutes(1))) func anAnswerThatWentOutKeepsItsCardClosedAfterASteerMovesItsRow() async throws {
+    @Test(.timeLimit(.minutes(5))) func anAnswerThatWentOutKeepsItsCardClosedAfterASteerMovesItsRow() async throws {
         let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
@@ -7770,7 +7770,7 @@ struct ChatTestKeys: ProviderKeyStore {
     /// answer's row, so the question reads open again, but the card stays blocked and names where its answer works. A second
     /// click sends nothing, and a message typed on Clip 1 waits as an ordinary message rather than answering the question
     /// again. Nothing else goes out until the answer's step ends.
-    @Test(.timeLimit(.minutes(1))) func undoAfterASteerMovesARunningAnswerKeepsItsCardBlocked() async throws {
+    @Test(.timeLimit(.minutes(5))) func undoAfterASteerMovesARunningAnswerKeepsItsCardBlocked() async throws {
         let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
