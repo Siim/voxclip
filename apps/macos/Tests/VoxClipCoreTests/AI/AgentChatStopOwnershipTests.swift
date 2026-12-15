@@ -946,6 +946,9 @@ import VoxClipTestSupport
         #expect(waitingTexts(session) == ["Tighten B"])
         sending.cancel()
         _ = await sending.value
+        // The decision, read while S still holds the clip (r23 C5): B is already out of the queue and the file.
+        #expect(waitingTexts(session).isEmpty)
+        #expect(!queuedRowTexts(session.project).contains("Tighten B"))
         await s.open()
         await session.waitUntilIdle()
         #expect(await sentTexts(connector, ["Saved S", "Tighten B"]) == ["Saved S"])

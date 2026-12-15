@@ -786,7 +786,8 @@ public sealed class AgentChatStopTests
     /// <summary>r22 B4 (DD2): a caller's cancellation and a passing check race. B checks at once on a free Clip 2 with its own
     /// token; the Clip 1 run converts the earlier steer S meanwhile. B's token is cancelled, and while the cancellation is
     /// starting, B's check passes and B yields to S. The cancellation still takes B out with its saved row and quotes it once;
-    /// only S is sent on Clip 2, even after S finishes.</summary>
+    /// only S is sent on Clip 2, even after S finishes. S is held in its own check until the cancellation has returned (r23
+    /// C5), so B can't be promoted again before the decision is read.</summary>
     [Fact]
     public async Task ACancellationRacingAYieldStillTakesTheRequestOut()
     {
@@ -797,6 +798,8 @@ public sealed class AgentChatStopTests
         var r1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var bHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var bCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var checks = 0;
         ScriptedConnector.Reply reply = async (request, model, token) =>
         {
@@ -807,10 +810,10 @@ public sealed class AgentChatStopTests
         {
             StatusProbe = async (_, token) =>
             {
-                if (Interlocked.Increment(ref checks) == 2)
+                switch (Interlocked.Increment(ref checks))
                 {
-                    bHeld.TrySetResult();
-                    await bCheck.Task.WaitAsync(token);
+                    case 2: bHeld.TrySetResult(); await bCheck.Task.WaitAsync(token); break;
+                    case 3: sHeld.TrySetResult(); await sCheck.Task.WaitAsync(token); break;
                 }
                 return new ConnectorStatus.Ready();
             },
@@ -838,14 +841,20 @@ public sealed class AgentChatStopTests
             await Task.Run(own.Cancel, Cancellation);
             session.CancellingRequest = null;
             Assert.Equal(1, raced);
+            // The decision, read while S still holds Clip 2 in its check: B is out of the queue and the file, quoted once.
+            await sHeld.Task.WaitAsync(Bound, Cancellation);
+            Assert.DoesNotContain(session.QueuedRequests, queued => queued.Request.Text == direct);
+            Assert.DoesNotContain(direct, QueuedRowTexts(session.Project));
+            var quoted = session.TakeRefusedRequests().Where(item => item.Request.Text == direct).ToArray();
+            Assert.Equal(AgentChatSession.StoppedBeforeSentReason, Assert.Single(quoted).Reason);
+            sCheck.TrySetResult();
         }
-        finally { r1.TrySetResult(); bCheck.TrySetResult(); }
+        finally { r1.TrySetResult(); bCheck.TrySetResult(); sCheck.TrySetResult(); }
         await one!.WaitAsync(Bound, Cancellation);
         try { await two!.WaitAsync(Bound, Cancellation); } catch (OperationCanceledException) { }
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Equal([steer], SentTexts(connector, [steer, direct]));
-        var quoted = session.TakeRefusedRequests().Where(item => item.Request.Text == direct).ToArray();
-        Assert.Equal(AgentChatSession.StoppedBeforeSentReason, Assert.Single(quoted).Reason);
+        Assert.DoesNotContain(session.TakeRefusedRequests(), item => item.Request.Text == direct);
         Assert.DoesNotContain(direct, QueuedRowTexts(session.Project));
         Assert.Empty(session.QueuedRequests);
     }
