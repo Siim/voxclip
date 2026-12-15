@@ -4182,6 +4182,51 @@ struct ChatTestKeys: ProviderKeyStore {
     }
     #endif
 
+    /// r24 D8 (HH4's Mac twin): R runs, Q waits behind it on the same clip, and the recording goes missing before Q is
+    /// admitted. The editor can't record Q running, so Q never goes out: it waits behind Run on with its queued row, and the
+    /// line says why. A save and reopen with the recording back, then Run on, send Q exactly once.
+    @Test(.timeLimit(.minutes(1))) func aRequestAdmittedAfterTheRecordingWentMissingWaitsAndGoesOutOnce() async throws {
+        let gate = ParallelGate()
+        @Sendable func message(_ request: LLMRequest) -> String {
+            let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+            guard let range = request.instruction.range(of: marker) else { return request.instruction }
+            return String(request.instruction[range.upperBound...].prefix { $0 != "\n" })
+        }
+        let done = Self.doneReply
+        let step: ScriptedConnector.Reply = { request, model in
+            if message(request).contains("Tighten Clip 1") { await gate.wait() }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try open(connector)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        let q = "Then trim the ending"
+        let first = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 1 })
+        await chat.send(q, aim: .clip("fq-clip-1"))
+        try #require(chat.queuedBubbles.map(\.text) == [q])
+
+        editor.mediaResolved = false
+        try #require(!editor.capabilities.media)
+        gate.open()
+        await first.value
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1, "Q never went out unrecorded")
+        #expect(chat.queuedBubbles.map(\.text) == [q])
+        #expect(chat.queueRunOn != nil)
+        #expect(chat.notice == AgentChatSession.runNeedsRecordingReason)
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == [q])
+
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = try open(connector, savedThread: file.agentThread)
+        defer { reopened.close() }
+        try #require(reopened.agentChat.queuedBubbles.map(\.text) == [q])
+        reopened.agentChat.resumeQueued(binding: try #require(reopened.agentChat.queueRunOn).binding)
+        await reopened.agentChat.waitUntilIdle()
+        #expect(await connector.requests.filter { message($0).contains("\"\(q)\"") }.count == 1)
+    }
+
     /// r24 D7 (HH3's Mac twin): an older project's waiting row can hold a receipt. Its × moves the receipt into the history,
     /// which needs the recording, so with the recording missing the × stays in sight, disabled, with its reason, and the
     /// queue is as it was. Once the recording is back the × works, and the file and a reopen count the receipt once.

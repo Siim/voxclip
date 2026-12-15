@@ -1578,6 +1578,7 @@ import VoxClipMedia
             session.onMarkCut = nil
             session.onPicturesCapped = nil
             session.onPictureUnavailable = nil
+            session.admitsRunningRow = nil
         }
         session?.close()
         session = nil
@@ -1735,6 +1736,10 @@ import VoxClipMedia
                 self.syncedSessionProjectRevision = session.projectRevision
                 return self.update(project, name: "Chat proposal")
             }
+            session.admitsRunningRow = { [weak self, weak session] turnID in
+                guard let self, let session, self.session === session else { return false }
+                return self.editorTakesRunningRow(turnID, from: session)
+            }
             session.onChange = { [weak self, weak session] in
                 guard let self, let session, self.session === session else { return }
                 let previousStatus = self.status
@@ -1809,6 +1814,19 @@ import VoxClipMedia
         if next == agreed { return true }
         guard let written = try? ProjectJSON.encode(next), let agreedWritten = try? ProjectJSON.encode(agreed) else { return false }
         return written == agreedWritten
+    }
+
+    /// A request's running row goes into the editor before the request goes out (r24 D8). When the editor can't take it, its
+    /// recording missing, the line says why and the request waits behind Run on.
+    private func editorTakesRunningRow(_ turnID: String, from session: AgentChatSession) -> Bool {
+        if session.projectRevision != syncedSessionProjectRevision {
+            let previous = syncedSessionProjectRevision
+            syncedSessionProjectRevision = session.projectRevision
+            if update(session.project, name: "Chat proposal") == nil { syncedSessionProjectRevision = previous }
+        }
+        if editor.project.agentThread?.turns.contains(where: { $0.id == turnID && $0.state == .running }) == true { return true }
+        postNotice(AgentChatSession.runNeedsRecordingReason)
+        return false
     }
 
     @discardableResult private func update(_ project: Project, name: String) -> Project? {
