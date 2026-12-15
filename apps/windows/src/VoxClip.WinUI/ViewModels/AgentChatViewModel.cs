@@ -409,17 +409,23 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal void UpdateProject()
     {
         var current = project();
-        if (ReferenceEquals(current, presentedProject)) return;
+        // Rendered isn't synchronized (r26 F2): a refresh, such as a writability change during Locate, can render the
+        // editor's project before the session has it, so the session is brought up to date whatever was rendered.
+        if (ReferenceEquals(current, presentedProject) && (session is null || ReferenceEquals(current, sessionSyncedProject))) return;
         NoteAim();
         ValidateAim();
         if (effectRedo is { } redo && !SameProjectIgnoringScope(current, redo.From)) effectRedo = null;
         if (session is { } active)
         {
             active.UpdateProject(current);
+            sessionSyncedProject = current;
             syncedSessionProjectRevision = active.ProjectRevision;
         }
         Refresh();
     }
+
+    /// <summary>The editor project this chat last put into its session through <see cref="UpdateProject"/> (r26 F2).</summary>
+    private Project? sessionSyncedProject;
 
     /// <summary>A message went out with <paramref name="fallback"/>, not its mark, because the marked frame was cut
     /// (ADR-R48). The line is about that message, not the composer's aim (#114 H1, QW1).</summary>

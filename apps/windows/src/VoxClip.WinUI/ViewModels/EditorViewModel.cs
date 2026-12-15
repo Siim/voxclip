@@ -157,10 +157,9 @@ public sealed partial class EditorViewModel : ObservableObject
                 }
                 await store.SaveAsync(relinked, projectPath, ct);
                 if (relinked.Media.Source.ContentKey != project.Media.Source.ContentKey) importPreview = null;
-                // The chat's queue edits made while the relink waited stay (r24 D1): its waiting rows go onto the relinked
-                // project, and the page saves the difference.
-                var waiting = QueuedRows(project);
-                project = waiting.SequenceEqual(QueuedRows(relinked)) ? relinked : AgentTurns.ReplacingQueuedRows(relinked, waiting, project.AgentThread);
+                // The chat's writes made while the relink waited stay (r24 D1, r26 F4): its waiting rows, receipts and stop
+                // rows go onto the relinked project, as the chat's own merge takes them, and the page saves the difference.
+                project = ChatRowsOnto(relinked, project) ?? relinked with { AgentThread = project.AgentThread };
                 MarkSaved(relinked);
                 if (requiresOriginal) await RefreshRecordingMediaAsync(store, projectPath, relinked.Media.Source.AbsolutePath, ct);
                 SetMediaUnavailable(false);
@@ -204,8 +203,6 @@ public sealed partial class EditorViewModel : ObservableObject
     private static string DirtyIdentity(Project snapshot) => System.Text.Json.JsonSerializer.Serialize(
         snapshot with { Edits = snapshot.Edits with { ActiveClipId = null } }, ProjectJsonContext.Default.Project);
     public bool IsDirty => !ReferenceEquals(project, savedProject) && DirtyIdentity(project) != savedJson;
-    private static List<AgentTurn> QueuedRows(Project source)
-        => source.AgentThread?.Turns.Where(turn => turn.State == AgentTurnState.Queued).ToList() ?? [];
     /// <summary>What the page saves once a relink ends (r24 D1): after a relink, writes that start from its saved file. A
     /// change made while it waited (a queue edit, or one whose autosave Locate held) is marked either way, so it is
     /// written even though the relink's own save is already on disk.</summary>

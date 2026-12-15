@@ -187,8 +187,29 @@ public sealed partial class EditorViewModel
     /// the project is leaving or can't take the rows.</summary>
     internal bool MergeChatRows(Project next)
     {
-        if (isLeaving) return false;
-        var basis = project;
+        if (isLeaving || ChatRowsOnto(project, next) is not { } merged) return false;
+        if (merged.AgentThread is { } thread && project.AgentThread?.Turns.SequenceEqual(thread.Turns) == true) return true;
+        if (merged.AgentThread is { } grown)
+        {
+            // A new waiting row can take the thread past its bounds: the save's retention pass makes room, as the chat's own
+            // save did.
+            try { merged = merged with { AgentThread = AgentTurns.RetainCheckpoints(grown, AgentChatPinnedTurns) }; }
+            catch (AgentTurnException) { return false; }
+        }
+        else return true;
+        var changedAt = now();
+        project = merged with { ModifiedAt = changedAt > project.ModifiedAt ? changedAt : project.ModifiedAt.AddTicks(1) };
+        Refresh(previewAffected: false, editsChanged: false);
+        return true;
+    }
+
+    /// <summary><paramref name="basis"/> with the chat rows of <paramref name="chat"/> that need no recording (r25 E1, r26
+    /// F4): its waiting rows, its receipts and a run's stop row over a row <paramref name="basis"/> still has running. Null
+    /// when a receipt either side has would be lost.</summary>
+    private static Project? ChatRowsOnto(Project basis, Project chat)
+    {
+        var next = chat;
+        var start = basis;
         if (basis.AgentThread is { } mine && next.AgentThread is { } theirs)
         {
             var byId = new Dictionary<string, AgentTurn>(StringComparer.Ordinal);
@@ -216,37 +237,25 @@ public sealed partial class EditorViewModel
         var owed = Receipts(next);
         foreach (var item in Receipts(merged)) owed.Remove(item);
         foreach (var item in owed) merged = AgentTurns.RecordCharge(merged, item, null, next.AgentThread?.Mode ?? AgentMode.Propose);
-        var lost = Receipts(project);
+        var lost = Receipts(start);
         foreach (var item in Receipts(merged)) lost.Remove(item);
-        if (lost.Count > 0) return false;
-        if (merged.AgentThread is { } thread && project.AgentThread?.Turns.SequenceEqual(thread.Turns) == true) return true;
-        if (merged.AgentThread is { } grown)
-        {
-            // A new waiting row can take the thread past its bounds: the save's retention pass makes room, as the chat's own
-            // save did.
-            try { merged = merged with { AgentThread = AgentTurns.RetainCheckpoints(grown, AgentChatPinnedTurns) }; }
-            catch (AgentTurnException) { return false; }
-        }
-        else return true;
-        var changedAt = now();
-        project = merged with { ModifiedAt = changedAt > project.ModifiedAt ? changedAt : project.ModifiedAt.AddTicks(1) };
-        Refresh(previewAffected: false, editsChanged: false);
-        return true;
+        return lost.Count > 0 ? null : merged;
     }
 
     private static List<AgentEvent> Receipts(Project source) =>
         [.. (source.AgentThread?.Turns ?? []).SelectMany(turn => turn.Events).Where(item => item.Kind == AgentEventKind.Bought)];
 
     /// <summary>Whether <paramref name="next"/> differs from the project only in the chat's waiting rows (r23 C7). Compared
-    /// as written, so the write pass's own normalization and the session's copies of unchanged parts aren't changes. A thread
-    /// that holds only waiting rows is no thread beyond them, so the chat's first held request is a queue change too (r25
-    /// JJ2).</summary>
+    /// as written, so the write pass's own normalization and the session's copies of unchanged parts aren't changes. While the
+    /// project has no thread yet, a thread that holds only waiting rows is no thread beyond them, so the chat's first held
+    /// request is a queue change too (r25 JJ2). Once a thread exists, a change to its mode or any other field is not (r26
+    /// F3).</summary>
     private bool OnlyQueuedRowsChanged(Project next)
     {
         Project Settled(Project source) => source with
         {
             ModifiedAt = project.ModifiedAt,
-            AgentThread = source.AgentThread is { } thread && thread.Turns.Any(turn => turn.State != AgentTurnState.Queued)
+            AgentThread = source.AgentThread is { } thread && (project.AgentThread is not null || thread.Turns.Any(turn => turn.State != AgentTurnState.Queued))
                 ? thread with { Turns = [.. thread.Turns.Where(turn => turn.State != AgentTurnState.Queued)] }
                 : null,
         };

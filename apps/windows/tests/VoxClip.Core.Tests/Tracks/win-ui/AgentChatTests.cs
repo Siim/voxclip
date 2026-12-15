@@ -6121,6 +6121,126 @@ public sealed class AgentChatTests
         Assert.Equal(["Saved B"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
     }
 
+    /// <summary>r26 F4 (LL2): a learning's receipt and a run's stop row reach the editor while Locate's own save is awaited.
+    /// The relink keeps both when it installs its result, as the chat's row merge takes them, and the page's save writes
+    /// them: each is in the file once, and again after a reopen.</summary>
+    [Fact]
+    public async Task AReceiptAndAStopRowDuringASuccessfulRelinkSurviveAndAreSaved()
+    {
+        var running = HeldRow("r1", "Tighten clip one", 0) with { State = AgentTurnState.Running };
+        var (editor, chat, _) = OpenHeldQueue(FiveQuestions() with
+        {
+            AgentThread = new("held", AgentMode.Propose, [running, HeldRow("t1", "Saved A", 1)]),
+        });
+        static int Receipts(Project project) => project.AgentThread!.Turns.SelectMany(turn => turn.Events).Count(item => item.Kind == AgentEventKind.Bought);
+        static AgentTurnState First(Project project) => project.AgentThread!.Turns.Single(turn => turn.Id == "r1").State;
+        editor.SetMediaUnavailable(true);
+        var writes = new PendingProjectSave(editor.Project, editor.MarkSaved);
+        var picks = new Queue<string?>(["chosen.mp4"]);
+        var store = new global::VoxClip.Ui.Tests.RelinkViewModelTests.Store(different: false, whileSaving: () =>
+        {
+            ((ILearningsChat)chat).RecordCharge(editor.Project.Id, "r1", "music-bed", 0.03m);
+            var thread = editor.Project.AgentThread!;
+            var stopped = editor.Project with
+            {
+                AgentThread = thread with { Turns = [.. thread.Turns.Select(turn => turn.Id == "r1" ? turn with { State = AgentTurnState.Stopped } : turn)] },
+            };
+            Assert.True(editor.ReplaceChatProject(stopped, "Chat update"));
+        });
+        var relinked = await editor.RelinkAsync(store, "project.voxclip", () => Task.FromResult(picks.Dequeue()),
+            selected => Task.FromResult(Located(selected, editor.Project)), () => throw new InvalidOperationException(), TestContext.Current.CancellationToken);
+        Assert.True(relinked);
+        Assert.Equal(1, Receipts(editor.Project));
+        Assert.Equal(AgentTurnState.Stopped, First(editor.Project));
+        writes = editor.WritesAfterRelink(writes, relinked);
+        var file = Assert.IsType<Project>(await Written(writes));
+        Assert.Equal("chosen.mp4", file.Media.Source.AbsolutePath);
+        Assert.Equal(1, Receipts(file));
+        Assert.Equal(AgentTurnState.Stopped, First(file));
+        var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(file));
+        Assert.Equal(1, Receipts(reopened));
+        Assert.Equal(["Saved A"], QueuedTexts(reopened));
+    }
+
+    /// <summary>r26 F2 (LL3): Locate succeeds, then Run on sends the waiting request. The chat's session has the relinked
+    /// project before anything goes out, though the writability change already rendered it, so the run's row is written on
+    /// the relinked project: the editor and the saved file keep the new path, and the file has the run's row.</summary>
+    [Fact]
+    public async Task RunOnAfterLocateKeepsTheNewRecordingPath()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(Completion(model))) { AuthMethod = "plan" };
+        var (editor, chat) = OpenWired(FiveQuestions() with
+        {
+            AgentThread = new("held", AgentMode.Propose, [HeldRow("t1", "Saved A", 1)]),
+        }, connector);
+        editor.SetMediaUnavailable(true);
+        var picks = new Queue<string?>(["chosen.mp4"]);
+        var store = new global::VoxClip.Ui.Tests.RelinkViewModelTests.Store(different: false);
+        Assert.True(await editor.RelinkAsync(store, "project.voxclip", () => Task.FromResult(picks.Dequeue()),
+            selected => Task.FromResult(Located(selected, editor.Project)), () => throw new InvalidOperationException(), ct));
+        Assert.Equal("chosen.mp4", editor.Project.Media.Source.AbsolutePath);
+
+        await chat.ResumeQueuedAsync(ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Single(connector.Requests);
+        Assert.Equal("chosen.mp4", editor.Project.Media.Source.AbsolutePath);
+        var file = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
+        Assert.Equal("chosen.mp4", file.Media.Source.AbsolutePath);
+        Assert.Contains(file.AgentThread!.Turns, turn => turn.Request.Text == "Saved A" && turn.State != AgentTurnState.Queued);
+    }
+
+    /// <summary>r26 F3 (LL4): a thread whose only rows are waiting requests still takes a mode change. The first request is
+    /// stopped in its check, the mode becomes Claude does it all, and Run on sends the request in that mode; the file keeps
+    /// the mode. The same holds on that thread reopened from its file.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AModeChangeOnAQueueOnlyThreadIsSavedAndUsed(bool reopen)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string ClaudeRule = "Claude mode: answer any questions yourself.";
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(Completion(model)))
+        {
+            AuthMethod = "plan",
+            StatusProbe = async (call, token) =>
+            {
+                if (call == 1)
+                {
+                    checking.TrySetResult();
+                    await checkedIn.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (editor, chat) = OpenWired(FiveQuestions() with { AgentThread = null }, connector);
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        var sending = chat.SendAsync("Tighten clip one", ct);
+        try
+        {
+            await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.Stop();
+        }
+        finally { checkedIn.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Equal(["Tighten clip one"], QueuedTexts(editor.Project));
+        Assert.Equal(AgentMode.Propose, editor.Project.AgentThread!.Mode);
+        if (reopen)
+            (editor, chat) = OpenWired(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project)), connector);
+
+        Assert.True(chat.SetMode(AgentMode.Claude));
+        Assert.Equal(AgentMode.Claude, editor.Project.AgentThread!.Mode);
+        await chat.ResumeQueuedAsync(ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        var sent = Assert.Single(connector.Requests);
+        Assert.Contains(ClaudeRule, sent.Instruction, StringComparison.Ordinal);
+        var file = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
+        Assert.Equal(AgentMode.Claude, file.AgentThread!.Mode);
+    }
+
     /// <summary>An editor and its chat wired as the page wires them (r25 E1): the chat reads the editor's one predicate, and
     /// the editor tells the chat when it may have changed.</summary>
     private static (EditorViewModel Editor, AgentChatViewModel Chat) OpenWired(Project project, ScriptedConnector connector, int stepBudget = 8)
