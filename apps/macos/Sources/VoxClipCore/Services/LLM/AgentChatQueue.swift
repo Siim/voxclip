@@ -146,13 +146,21 @@ public struct AgentChatScheduler {
 
     @discardableResult
     public mutating func enqueueFront(_ entry: Entry) -> [Entry] {
+        guard !holds(entry.id) else { return [] }
         queued.insert(entry, at: 0)
         return schedule()
     }
 
+    /// Whether an entry with `id` is queued or running. An ID names one request (r25 E7): a second entry under it is never
+    /// created.
+    public func holds(_ id: String) -> Bool {
+        queued.contains { $0.id == id } || running.contains { $0.id == id }
+    }
+
     /// Queues `entry` at its place in acceptance order: ahead of the first waiting entry accepted after it, behind the
-    /// held Continues at the front.
+    /// held Continues at the front. An ID already queued or running is refused (r25 E7).
     public mutating func enqueueWithoutScheduling(_ entry: Entry, order number: UInt64? = nil) {
+        guard !holds(entry.id) else { return }
         let mine = number ?? lastOrder &+ 1
         lastOrder = max(lastOrder, mine)
         order[entry.id] = mine
@@ -164,6 +172,7 @@ public struct AgentChatScheduler {
     }
 
     public mutating func enqueueFrontWithoutScheduling(_ entry: Entry) {
+        guard !holds(entry.id) else { return }
         queued.insert(entry, at: 0)
     }
 

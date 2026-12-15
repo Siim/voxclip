@@ -1095,6 +1095,163 @@ import VoxClipTestSupport
         #expect(reopened.queuedRequests.isEmpty && !reopened.needsResume)
     }
 
+    /// A finished row of another chat session, for a version built by hand (r25 E7).
+    static func finished(_ id: String, _ text: String, aim: AgentAim? = nil) -> AgentTurn {
+        var turn = AgentTurn(id: id, createdAt: Date(timeIntervalSince1970: 1_795_000_000), request: .init(text: text, aim: aim),
+                             connector: "claude-code", model: "fixture", summary: "Done.", state: .kept)
+        turn.completedAt = turn.createdAt
+        return turn
+    }
+
+    /// r25 E7: the app's turn IDs are `t<N>-<8 hex>`, numbered in order and unique, and a test process keeps plain `t<N>`.
+    @Test func theAppsTurnIDsAreNumberedAndUnique() async throws {
+        let ids = (1...200).map { AgentTurnIDs.unique.make($0) }
+        #expect(Set(ids).count == ids.count)
+        #expect(ids.allSatisfy { $0.wholeMatch(of: /t\d+-[0-9a-f]{8}/) != nil && !AgentTurnIDs.isLegacy($0) })
+        #expect(ids.map(AgentTurnIDs.ordinal(of:)) == (1...200).map(Optional.some))
+        #expect(AgentTurnIDs.sequential.make(7) == "t7" && AgentTurnIDs.isLegacy("t7") && !AgentTurnIDs.isLegacy("q7"))
+        #expect(TestProcess.isRunning)
+        let connector = ScriptedConnector(script: [reply(Self.done)])
+        let (session, clips) = try session(connector)
+        session.turnIDs = .unique
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        await session.waitUntilIdle()
+        let id = try #require(session.project.agentThread?.turns.last?.id)
+        #expect(id.wholeMatch(of: /t\d+-[0-9a-f]{8}/) != nil)
+    }
+
+    /// r25 E7: a request ID names one scheduler entry; a second entry under it is never created.
+    @Test func aSecondEntryUnderAnExistingIDIsNeverCreated() {
+        var scheduler = AgentChatScheduler(maxConcurrent: 1)
+        scheduler.enqueueWithoutScheduling(.init(id: "a", scope: .clip("c1")))
+        scheduler.enqueueWithoutScheduling(.init(id: "a", scope: .clip("c2")))
+        scheduler.enqueueFrontWithoutScheduling(.init(id: "a", scope: .clip("c3")))
+        #expect(scheduler.queued.map(\.id) == ["a"])
+        _ = scheduler.schedule()
+        scheduler.enqueueWithoutScheduling(.init(id: "a", scope: .clip("c1")))
+        #expect(scheduler.queued.isEmpty && scheduler.running.map(\.id) == ["a"])
+    }
+
+    /// r25 E7 (II1): numbering restarts after a reopen, so version B, from another chat session, has a finished request
+    /// under the number Q later gets in version A. A revert to B while R works keeps Q; Run on; then a revert to A finds the
+    /// same Q, not a second copy. With the app's IDs nothing collides. Either way one entry, one row, one send.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aSecondRevertAfterAnIDCollisionKeepsOneCopyOfTheRequest(unique: Bool) async throws {
+        let r = Gate()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten clip one") { await r.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 6))
+        let (session, clips) = try session(connector)
+        if unique { session.turnIDs = .unique }
+        let q = "Add captions"
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R") { await connector.requests.count == 1 }
+        #expect(await session.send(.init(text: q, aim: .clip(clips.clip1))) == nil)
+        let versionA = session.project
+        let rowID = try #require(session.queuedTurnIDs.first)
+        var versionB = versionA
+        let number = try #require(AgentTurnIDs.ordinal(of: rowID))
+        versionB.agentThread?.turns = [Self.finished("t\(number)" + (unique ? "-0badc0de" : ""), "Read the clips")]
+
+        session.reloadProject(versionB)
+        #expect(session.queuedRequests.map(\.request.text) == [q])
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        session.reloadProject(versionA)
+        #expect(session.queuedRequests.map(\.request.text) == [q])
+        #expect(queuedRowTexts(session.project) == [q])
+        await r.open()
+        await first.value
+        await session.waitUntilIdle()
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, [q]) == [q])
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(queuedRowTexts(saved).isEmpty)
+        let reopened = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        #expect(reopened.queuedRequests.isEmpty && !reopened.needsResume)
+    }
+
+    /// r25 E7 (II2): version B has a different request queued under the number Q has. A revert to B keeps both: B's request
+    /// under its row, Q under a row of its own, so the bubbles and the file agree, and Run on sends each once.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func twoDifferentQueuedRequestsUnderOneNumberBothStay(unique: Bool) async throws {
+        let r = Gate()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten clip one") { await r.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 6))
+        let (session, clips) = try session(connector)
+        if unique { session.turnIDs = .unique }
+        let q = "Add captions", other = "Read the clips"
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R") { await connector.requests.count == 1 }
+        #expect(await session.send(.init(text: q, aim: .clip(clips.clip1))) == nil)
+        let rowID = try #require(session.queuedTurnIDs.first)
+        var versionB = session.project
+        let number = try #require(AgentTurnIDs.ordinal(of: rowID))
+        var queued = Self.finished("t\(number)" + (unique ? "-0badc0de" : ""), other, aim: .clip(clips.clip2))
+        queued.state = .queued
+        queued.completedAt = nil
+        versionB.agentThread?.turns = [queued]
+
+        session.reloadProject(versionB)
+        #expect(Set(session.queuedRequests.map(\.request.text)) == [q, other])
+        #expect(Set(queuedRowTexts(session.project)) == [q, other])
+        #expect(session.queuedTurnIDs.count == 2 && Set(session.queuedTurnIDs).count == 2)
+        let reopened = try AgentChatSession(project: ProjectJSON.decode(ProjectJSON.encode(session.project)),
+                                            shared: SharedResources.locate(), connector: connector, model: "fixture")
+        #expect(Set(reopened.queuedRequests.map(\.request.text)) == [q, other])
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        await r.open()
+        await first.value
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, [q, other]).sorted() == [other, q].sorted())
+    }
+
+    /// r25 E7 (E4, REGRESSIONS1): a delivered steer can move a run's saved aim to another clip. A revert to the version where
+    /// the request finished, its row now aimed at Clip 2, still finds it ran: it isn't queued or sent again.
+    @Test(.timeLimit(.minutes(1))) func aRequestWhoseRunMovedToAnotherClipStillCountsAsRan() async throws {
+        let r1 = Gate(), r2 = Gate()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            let text = Self.message(request)
+            if text.contains("Tighten clip one") { await r1.wait() }
+            if text.contains("Shorten clip one") { await r2.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 6))
+        let (session, clips) = try session(connector)
+        let q = "Then trim the ending"
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R1") { await connector.requests.count == 1 }
+        #expect(await session.send(.init(text: q, aim: .clip(clips.clip1))) == nil)
+        let versionA = session.project
+        let rowID = try #require(session.queuedTurnIDs.first)
+        await r1.open()
+        await first.value
+        await session.waitUntilIdle()
+        var versionB = session.project
+        let index = try #require(versionB.agentThread?.turns.firstIndex { $0.id == rowID })
+        versionB.agentThread?.turns[index].request.aim = .clip(clips.clip2)
+
+        let second = Task { await session.send(.init(text: "Shorten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R2") { await connector.requests.count == 3 }
+        session.reloadProject(versionA)
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        session.reloadProject(versionB)
+        #expect(session.queuedRequests.isEmpty)
+        #expect(queuedRowTexts(session.project).isEmpty)
+        await r2.open()
+        await second.value
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, [q]) == [q])
+    }
+
     /// `version` with its thread at the 200-row cap: the row `oldest` first, then plain finished rows that can give way.
     static func atCapacity(_ version: Project, oldest: String) -> Project {
         var version = version

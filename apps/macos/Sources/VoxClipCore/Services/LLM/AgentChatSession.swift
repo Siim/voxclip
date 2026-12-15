@@ -393,6 +393,11 @@ public enum BillingRecency {
     var scheduler: AgentChatScheduler
     private var nextRequestOrdinal = 0
     private var nextTurnOrdinal = 0
+    /// How new turn IDs are made (r25 E7). The app's are unique across a document's versions; tests keep sequential ones.
+    public var turnIDs: AgentTurnIDs = .standard
+    /// A waiting request's earlier row IDs, from before a reload saved it again under a fresh one (r25 E7): a later reload to
+    /// a version with one of those rows finds the same request, matched by its text, as legacy IDs repeat.
+    private var turnAliases: [String: Set<String>] = [:]
     /// A request waiting to go out (#112): the request and its saved queued row. Session only: the question it answers,
     /// bound when it was accepted (#114 XM4), and for a steer turned into a request, its aimed row as it was when the steer
     /// was accepted (#114 V3). A reload reopens a saved row as an ordinary request.
@@ -1011,10 +1016,12 @@ public enum BillingRecency {
         }
         // Waiting requests: the file's queued rows in file order, then the rest in their current order.
         var waiting: [String: String] = [:]
+        var aliased: [String: String] = [:]
         var current: [String] = []
         for entry in scheduler.queued where !entry.isResume {
             guard scheduler.removeQueuedWithoutScheduling(id: entry.id), let pending = pendingRequests[entry.id] else { continue }
             if let turnID = pending.turnID { waiting[turnID] = entry.id }
+            for alias in turnAliases[entry.id] ?? [] { aliased[alias] = entry.id }
             current.append(entry.id)
         }
         // Acceptance numbers are given once per request and never renumbered (r21 A1): a request the session already holds
@@ -1024,7 +1031,22 @@ public enum BillingRecency {
         var fresh: Set<String> = []
         var fileRows: Set<String> = []
         for turn in (project.agentThread?.turns ?? []) where turn.state == .queued && !liveIDs.contains(turn.id) {
-            let requestID = waiting.removeValue(forKey: turn.id) ?? turn.id
+            // A row ID names one request (r25 E7). A legacy `t<N>` ID can repeat across versions, so there it is the same
+            // request only with the same text: another request's row leaves the waiter to be saved again under a fresh ID.
+            var matched = waiting.removeValue(forKey: turn.id)
+            if let id = matched, AgentTurnIDs.isLegacy(turn.id), pendingRequests[id]?.request.text != turn.request.text {
+                pendingRequests[id]?.turnID = nil
+                turnAliases[id, default: []].insert(turn.id)
+                matched = nil
+            }
+            // A waiter saved again under a fresh ID finds its earlier row (r25 E7, II1): it takes that row back.
+            if matched == nil, let id = aliased[turn.id], !order.contains(id), pendingRequests[id]?.request.text == turn.request.text {
+                aliased.removeValue(forKey: turn.id)
+                if let fresh = pendingRequests[id]?.turnID { waiting.removeValue(forKey: fresh) }
+                matched = id
+            }
+            // A new entry never takes an ID another request holds (r25 E7).
+            let requestID = matched ?? (pendingRequests[turn.id] == nil && !scheduler.holds(turn.id) ? turn.id : allocateRequestID())
             let known = pendingRequests[requestID]?.request
             // A reopened row is an ordinary request: what only the session knew about it (an answer, a steer's row) goes.
             var request = known ?? turn.request
@@ -1049,12 +1071,23 @@ public enum BillingRecency {
             // version, so it leaves the queue without going out again or coming back in the quote. Only when that row is this
             // request (r24 D4): IDs repeat across a document's versions, so another request's row under the same ID leaves
             // this one waiting, saved again under a fresh ID.
+            // r25 E7: a row ID names one request; only a legacy `t<N>` ID, which can repeat, also needs the same text. An
+            // earlier row ID of a request saved again under a fresh one counts too.
             if let row = pending.turnID, let ran = ranInFile[row] {
-                if Self.ran(pending.request, as: ran) {
+                if Self.ran(pending.request, as: ran, rowID: row) {
                     pendingRequests.removeValue(forKey: requestID)
+                    turnAliases.removeValue(forKey: requestID)
                     continue
                 }
                 pendingRequests[requestID]?.turnID = nil
+                turnAliases[requestID, default: []].insert(row)
+            }
+            if let aliases = turnAliases[requestID], aliases.contains(where: { alias in
+                ranInFile[alias].map { Self.ran(pending.request, as: $0, rowID: alias) } == true
+            }) {
+                pendingRequests.removeValue(forKey: requestID)
+                turnAliases.removeValue(forKey: requestID)
+                continue
             }
             missing.insert(requestID)
             order.append(requestID)
@@ -1091,10 +1124,11 @@ public enum BillingRecency {
         refreshStatusAndNotify()
     }
 
-    /// Whether `row`, a saved row's request, is `request` as it went out (r24 D4): the same text on the same clip. A mark is
-    /// re-checked and a steer can move the aim when the request goes out, but never to another clip.
-    static func ran(_ request: AgentTurn.Request, as row: AgentTurn.Request) -> Bool {
-        request.text == row.text && request.aim?.clipId == row.aim?.clipId
+    /// Whether the saved row `rowID`, whose request is `row`, is `request` having run (r25 E7). A row ID names one request;
+    /// a legacy `t<N>` ID can repeat across a document's versions, so there the text must match too. The aim isn't
+    /// compared: a steer can move a run's aim, even to another clip.
+    static func ran(_ request: AgentTurn.Request, as row: AgentTurn.Request, rowID: String) -> Bool {
+        !AgentTurnIDs.isLegacy(rowID) || request.text == row.text
     }
 
     /// A live row the reloaded file can't take: its owner ends rather than run on without a row (#112).
@@ -1549,9 +1583,16 @@ public enum BillingRecency {
     }
 
     private func allocateTurnID() -> String {
-        let existingMax = (project.agentThread?.turns ?? []).compactMap { Int($0.id.dropFirst()) }.max() ?? 0
+        let turns = project.agentThread?.turns ?? []
+        let existingMax = turns.compactMap { AgentTurnIDs.ordinal(of: $0.id) }.max() ?? 0
         nextTurnOrdinal = max(nextTurnOrdinal, existingMax) + 1
-        return "t\(nextTurnOrdinal)"
+        let taken = Set(turns.map(\.id))
+        var id = turnIDs.make(nextTurnOrdinal)
+        while taken.contains(id) {
+            nextTurnOrdinal += 1
+            id = turnIDs.make(nextTurnOrdinal)
+        }
+        return id
     }
 
     private func launch(_ entries: [AgentChatScheduler.Entry]) {
