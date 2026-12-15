@@ -341,9 +341,14 @@ public sealed partial class AgentChatSession : IDisposable
     /// with the aim it went out with instead: the mark's clip, or the full take. It is about that message, never the
     /// composer's aim (#114 H1).</summary>
     public Action<AgentAim>? MarkCut { get; set; }
-    /// <summary>Told when a request waits because the editor couldn't record it running (r24 D8), with
-    /// <see cref="RunNeedsRecordingReason"/> to say.</summary>
-    public Action<string>? RunHeld { get; set; }
+    /// <summary>Why the chat can't write its project now, or null (r25 E1): the app's one predicate. Nothing starts while it
+    /// gives a reason, and a request's first send asks it again right before it goes out. Read under the session's lock,
+    /// so it only reads state.</summary>
+    public Func<string?>? WriteReason { get; set; }
+    /// <summary>Whether the editor holds a run's running row, asked at the connector gate right before a request's first
+    /// send (r24 D8, r25 E1 II7). False means the editor couldn't take it: the run stops there and a request that never
+    /// went out waits behind Run on with its row instead of going out unrecorded. Read under the session's lock.</summary>
+    public Func<string, bool>? AdmitsRunningRow { get; set; }
     /// <summary>Called when a request goes out with more marks than it carries pictures for, with how many pictures went and
     /// how many marks went as their positions only, counted after the final check (#114 H1, I1). Never for a connector that
     /// takes no images.</summary>
@@ -479,6 +484,10 @@ public sealed partial class AgentChatSession : IDisposable
         set { awaitingResumeValue = value; SyncPromotionHoldLocked(); }
     }
     public bool NeedsResume { get { lock (gate) return awaitingResume && scheduler.Queued.Count > 0; } }
+    /// <summary>A Continue or an approval's resume the chat held because it couldn't write its project (r25 E1, JJ6): the turn
+    /// keeps its checkpoint, and Continue resumes it once the project can be written.</summary>
+    public bool ResumeHeldForWrite { get { lock (gate) return resumeHeldForWrite && resumableRun is not null; } }
+    private bool resumeHeldForWrite;
     private readonly Dictionary<string, LiveRun> activeRuns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveRun> resumingRuns = new(StringComparer.Ordinal);
     private LiveRun? resumableRun;
@@ -767,6 +776,15 @@ public sealed partial class AgentChatSession : IDisposable
         /// <summary>A fresh request's own text until its first connector send (#112). A run stopped before that send ends
         /// stopped, and this comes back in the quote, so its input is never lost.</summary>
         internal AgentRequest? UnsentRequest;
+        /// <summary>Stopped because the chat couldn't write its project (r25 E1): an unsent request waits again behind Run on,
+        /// and a Continue keeps its checkpoint.</summary>
+        internal bool HeldForWrite;
+        /// <summary>Started by Continue or an approval's resume.</summary>
+        internal bool Resumed;
+        /// <summary>Something went out since this admission (r25 E1): only the first send of an admission asks whether the
+        /// project can be written and holds the run's row. Later steps rely on the pause, which stops a run at once when the
+        /// project can't be written, so a short hold such as a project switch never cuts a turn in half.</summary>
+        internal bool SentSinceAdmission;
         // Published its approval stop and hasn't registered yet (#112).
         internal bool WaitsForApproval;
         internal string Progress = "";
@@ -1356,6 +1374,7 @@ public sealed partial class AgentChatSession : IDisposable
         {
             {
                 if (IsRunningLocked || resumableRun is not { } live) return;
+                resumeHeldForWrite = false;
                 if (approvalNeeded is not null)
                 {
                     // Nothing starts while the thread needs spending approval: the banner stays and the turn stays
@@ -1713,22 +1732,79 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary><paramref name="turnId"/> when the chat still keeps that row, else null: the saved row a quote may name.</summary>
     private string? KeptRowLocked(string turnId) => project.AgentThread?.Turns.Any(turn => turn.Id == turnId) == true ? turnId : null;
 
-    /// <summary>Undoes an admission the editor couldn't record (r24 D8): the run goes before anything is sent, and its
-    /// request waits at its place behind Run on with its queued row, or, when the chat can't hold that row, in the quote.</summary>
-    private void UndoAdmissionLocked(AgentChatScheduler.Entry entry, LiveRun live, PendingRequest pending)
+    /// <summary>The chat can't write its project (r25 E1): nothing starts. A resume stays stopped and resumable, keeping its
+    /// checkpoint and its Continue; a request goes back to the front of the queue behind Run on and is saved as an ordinary
+    /// queued row (an answer keeps its question), or refused when the chat can't hold it. Returns what starts instead.</summary>
+    private IReadOnlyList<AgentChatScheduler.Entry> HoldUnwritableLocked(string entryId)
     {
-        activeRuns.Remove(entry.Id);
-        unsentTurnIds.Remove(live.Run.Turn.Id);
-        savedAims.Remove(live.Run.Turn.Id);
-        pendingRequests[entry.Id] = pending;
-        entryEpochs[entry.Id] = live.Epoch;
-        scheduler.RequeueFront(entry.Id);
+        if (resumingRuns.Remove(entryId, out var resuming))
+        {
+            scheduler.StopWithoutScheduling(entryId);
+            resumableRun = resuming;
+            resumeHeldForWrite = true;
+            return scheduler.Schedule();
+        }
         awaitingResume = true;
-        if (PersistQueuedLocked(entry.Id)) return;
-        scheduler.RemoveQueuedWithoutScheduling(entry.Id);
-        pendingRequests.Remove(entry.Id);
-        RefuseLocked(pending.Request, ChatFullReason, pending.TurnId);
+        scheduler.RequeueFront(entryId);
+        if (!PersistQueuedLocked(entryId))
+        {
+            scheduler.RemoveQueuedWithoutScheduling(entryId);
+            if (pendingRequests.Remove(entryId, out var dropped)) RefuseLocked(dropped.Request, ChatFullReason);
+            EndHoldIfNoVisibleRowsLocked();
+        }
+        return scheduler.Schedule();
+    }
+
+    /// <summary>A request admitted, then stopped before it went out because the chat couldn't write its project (r25 E1): it
+    /// waits again at its place behind Run on, with its row under its own ID (r25 E7), rather than in the quote.</summary>
+    private void HoldUnsentLocked(LiveRun live, AgentRequest request)
+    {
+        var id = live.Run.RequestId;
+        var turnId = live.Run.Turn.Id;
+        unsentTurnIds.Remove(turnId);
+        savedAims.Remove(turnId);
+        if (project.AgentThread is { } thread && thread.Turns.Any(turn => turn.Id == turnId && turn.State != AgentTurnState.Queued))
+        {
+            project = project with { AgentThread = thread with { Turns = [.. thread.Turns.Where(turn => turn.Id != turnId)] } };
+            projectRevision++;
+        }
+        pendingRequests[id] = new PendingRequest(request, turnId);
+        // Its run leaves the scheduler first, so the request goes back as itself (r25 E7).
+        scheduler.StopWithoutScheduling(id);
+        scheduler.EnqueueWithoutScheduling(new AgentChatScheduler.Entry(id, AgentChatScope.Resolve(request, project)), request.Acceptance);
+        awaitingResume = true;
+        if (PersistQueuedLocked(id)) return;
+        scheduler.RemoveQueuedWithoutScheduling(id);
+        pendingRequests.Remove(id);
+        RefuseLocked(request, ChatFullReason, KeptRowLocked(turnId));
         EndHoldIfNoVisibleRowsLocked();
+    }
+
+    /// <summary>The chat can't write its project now (r25 E1): work in flight stops at once, as Stop does, before any further
+    /// step, send or charge, and waiting work goes behind Run on. A request admitted but not yet sent waits again at its
+    /// place behind Run on, with its row, rather than in the quote, and a Continue keeps its checkpoint. True when it
+    /// stopped anything.</summary>
+    public bool PauseForUnwritable()
+    {
+        bool busy;
+        LiveRun? keptResume = null;
+        lock (gate)
+        {
+            // A Continue waiting or in its check keeps its checkpoint and its Continue (JJ6), though Stop drops it.
+            keptResume = resumingRuns.Values.LastOrDefault();
+            foreach (var live in activeRuns.Values) live.HeldForWrite = true;
+            busy = IsBusyLocked;
+            if (!busy && scheduler.Queued.Count > 0) awaitingResume = true;
+        }
+        if (busy) Stop();
+        lock (gate)
+            if (resumableRun is null && keptResume is not null)
+            {
+                resumableRun = keptResume;
+                resumeHeldForWrite = true;
+            }
+        RefreshStatusAndNotify();
+        return busy;
     }
 
     /// <summary>Whether a request that passed its check must wait for an earlier-accepted request now waiting on an
@@ -1885,7 +1961,6 @@ public sealed partial class AgentChatSession : IDisposable
             var yieldSaved = false;
             var stopHeldSaved = false;
             string? refusedTurnId = null;
-            PendingRequest? admitted = null;
             // The commit gate keeps a save that is publishing a proposal from overwriting the row reserved here.
             lock (commitGate)
             lock (gate)
@@ -1903,6 +1978,13 @@ public sealed partial class AgentChatSession : IDisposable
                     // Read under the start's own locks: while the thread needs approval nothing starts, even when this
                     // request's own check found plan billing (#112).
                     fallbackNext = HoldForApprovalLocked(entry.Id, held);
+                    heldAtStart = true;
+                    ReleaseCancellationLocked(entry.Id, cts);
+                }
+                else if (WriteReason?.Invoke() is not null)
+                {
+                    // Nothing starts while the chat can't write its project (r25 E1).
+                    fallbackNext = HoldUnwritableLocked(entry.Id);
                     heldAtStart = true;
                     ReleaseCancellationLocked(entry.Id, cts);
                 }
@@ -1966,6 +2048,8 @@ public sealed partial class AgentChatSession : IDisposable
                     else
                     {
                         resuming.Stopping = false;
+                        resuming.Resumed = true;
+                        resuming.SentSinceAdmission = false;
                         resuming.RunCancellation = cts;
                         resuming.Run.Turn = project.AgentThread!.Turns.First(item => item.Id == resuming.Run.Turn.Id);
                         savedAims[resuming.Run.Turn.Id] = new(resuming.Run.Turn.Request.Aim);
@@ -2021,7 +2105,6 @@ public sealed partial class AgentChatSession : IDisposable
                             OwnAim = pending.Request.Aim?.Kind == AgentAimKind.Mark ? request.Aim : null,
                         };
                         live = new LiveRun(run, now()) { RunCancellation = cts, UnsentRequest = pending.Request };
-                        admitted = pending;
                         unsentTurnIds.Add(turn.Id);
                         // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
                         if (cut is { } cutAim) live.Provisional.Add(() => Notify(MarkCut, cutAim));
@@ -2046,27 +2129,6 @@ public sealed partial class AgentChatSession : IDisposable
             }
 
             if (reservedRow) Notify(OnChange);
-            // The editor holds the running row before anything goes out (r24 D8). Its sync on that change put the editor's
-            // project back here, so a row it couldn't take (its recording went missing) isn't running now. The admission is
-            // undone: the request waits at its place behind Run on, with its queued row, and nothing is sent.
-            if (live is not null && admitted is not null)
-            {
-                bool undone;
-                lock (commitGate)
-                lock (gate)
-                {
-                    undone = activeRuns.TryGetValue(entry.Id, out var still) && ReferenceEquals(still, live) && !live.Stopping
-                        && project.AgentThread?.Turns.Any(turn => turn.Id == live.Run.Turn.Id && turn.State == AgentTurnState.Running) != true;
-                    if (undone) UndoAdmissionLocked(entry, live, admitted);
-                }
-                if (undone)
-                {
-                    Notify(RunHeld is { } held ? () => held(RunNeedsRecordingReason) : null);
-                    RefreshStatusAndNotify();
-                    FinishIdleIfNeeded();
-                    return;
-                }
-            }
             if (fullAtStart && refusedTurnId is not null) RemovePersistedQueuedTurn(refusedTurnId);
 
             if (refusedAtStart)
@@ -2346,7 +2408,23 @@ public sealed partial class AgentChatSession : IDisposable
             outcome = live.Stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error, live.Run.Turn);
             // A run whose request never reached its connector has nothing to continue (r19 W2): Continue would send it a
             // second time, after its question's card could already answer again (r18 V4). Try Again resends it instead.
-            lock (gate) resumable = outcome is not SessionStatus.Stopped && !unsentTurnIds.Contains(live.Run.Turn.Id);
+            // A Continue stopped because the chat couldn't write its project keeps its Continue (r25 E1, JJ6).
+            lock (gate)
+            {
+                resumable = (outcome is not SessionStatus.Stopped || live.HeldForWrite && live.Resumed)
+                    && !unsentTurnIds.Contains(live.Run.Turn.Id);
+                if (resumable && live.HeldForWrite) resumeHeldForWrite = true;
+            }
+            // A request held because the chat couldn't write its project never went out: its row waits again rather than
+            // ending stopped (r25 E1).
+            // A held resume whose row the editor never took keeps the checkpoint it had and its Continue (JJ6).
+            if (outcome is SessionStatus.Stopped && live.HeldForWrite)
+            {
+                bool rowRunning;
+                lock (gate)
+                    rowRunning = project.AgentThread?.Turns.Any(turn => turn.Id == live.Run.Turn.Id && turn.State == AgentTurnState.Running) == true;
+                if (live.UnsentRequest is not null || !rowRunning) return;
+            }
             try { Finish(live, outcome); }
             catch (Exception)
             {
@@ -2443,7 +2521,11 @@ public sealed partial class AgentChatSession : IDisposable
                     {
                         // A fresh request stopped before it ever reached the connector comes back too: its row ends stopped,
                         // and the quote names that row when the chat kept it (r24 HH5).
-                        if (live.UnsentRequest is { } unsent) RefuseLocked(unsent, StoppedBeforeSentReason, KeptRowLocked(live.Run.Turn.Id));
+                        if (live.UnsentRequest is { } unsent)
+                        {
+                            if (live.HeldForWrite) HoldUnsentLocked(live, unsent);
+                            else RefuseLocked(unsent, StoppedBeforeSentReason, KeptRowLocked(live.Run.Turn.Id));
+                        }
                         live.UnsentRequest = null;
                         foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, StoppedBeforeSentReason);
                     }
@@ -2759,6 +2841,15 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     // Stop and cancellation are checked again right before the request goes out: nothing reaches the connector
                     // after a stop, whatever was awaited while the request was built (#112).
+                    // The project must be writable, and the editor must hold this run's row, right before an admission's
+                    // first send (r25 E1, II7): an Undo of Locate, for one, can take both away after admission. Otherwise the
+                    // run stops here, and a request that never went out waits behind Run on with its row.
+                    if (!live.SentSinceAdmission && (WriteReason?.Invoke() is not null || AdmitsRunningRow?.Invoke(live.Run.Turn.Id) == false))
+                    {
+                        live.HeldForWrite = true;
+                        live.Stopping = true;
+                        throw new OperationCanceledException(ct);
+                    }
                     // The gate's third point (#112).
                     if (!PassesGateLocked(live.Epoch, live) || ct.IsCancellationRequested) throw new OperationCanceledException(ct);
                     if (projectRevision != builtAt) throw new ProjectMovedException(projectRevision);
@@ -2784,11 +2875,16 @@ public sealed partial class AgentChatSession : IDisposable
                             project = RecordRowLocked(turn, project with { AgentThread = thread }, thread.Id);
                             projectRevision++;
                         }
-                        catch (AgentTurnException)
+                        catch (AgentTurnException error)
                         {
                             if (before is null) savedAims.Remove(live.Run.Turn.Id);
                             else savedAims[live.Run.Turn.Id] = before;
-                            throw new ChatFullAtGateException();
+                            // Only a thread that can't take the row is full (r25 E1, JJ6). A row the editor's project no longer
+                            // runs (its write was refused) holds the run as an unwritable project does.
+                            if (error.Error == AgentTurnError.ThreadFull) throw new ChatFullAtGateException();
+                            live.HeldForWrite = true;
+                            live.Stopping = true;
+                            throw new OperationCanceledException(ct);
                         }
                         // An explicit aim needs no default clip, so no outside reader runs after the Stop check (r21 BB1).
                         if (delivered is not null) live.CommittedScope = AgentChatScope.Resolve(live.Run.Turn.Request, project);
@@ -2797,6 +2893,7 @@ public sealed partial class AgentChatSession : IDisposable
                     // The request goes out: its steers count as sent, and its notices are told now, outside the lock (#114 Y5, I4).
                     live.Undispatched.Clear();
                     live.UnsentRequest = null;
+                    live.SentSinceAdmission = true;
                     unsentTurnIds.Remove(live.Run.Turn.Id);
                     reachedConnectorTurnIds.Add(live.Run.Turn.Id);
                     if (live.Run.Answers is { } asked) answeredQuestions[TurnKey.Of(live.Run.Turn)] = asked;
@@ -2951,8 +3048,6 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     public const string ChatFullReason = "This chat is full. Start a new chat or remove queued requests.";
-    /// <summary>Said when a request waits because the editor couldn't record it running (r24 D8).</summary>
-    public const string RunNeedsRecordingReason = "Locate the recording to run this request. It waits behind Run on.";
     /// <summary>A request or steer a stop (or its caller's cancellation) caught before it went out comes back with this
     /// (#112).</summary>
     public const string StoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again.";

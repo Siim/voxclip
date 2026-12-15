@@ -436,6 +436,43 @@ public sealed class AgentChatSessionTests
         Assert.Matches("^t[0-9]+-[0-9a-f]{8}$", session.Project.AgentThread!.Turns[^1].Id);
     }
 
+    /// <summary>r25 E1 (II7): right before a request goes out, the connector gate itself asks whether the project can be
+    /// written. An Undo of Locate while the request is being prepared takes that away: the request never goes out and waits
+    /// behind Run on with its queued row, not in the quote. Once the project can be written, Run on sends it once.</summary>
+    [Fact]
+    public async Task TheGateHoldsARequestWhoseProjectBecameUnwritableWhileItWasPrepared()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connector = new ScriptedConnector([Reply("Done.", true), Reply("Done.", true)]);
+        var session = SyntheticSession(connector);
+        var missing = false;
+        var released = false;
+        var reads = 0;
+        var context = session.LiveContext;
+        session.WriteReason = () => missing ? "Locate the recording to chat." : null;
+        session.ReadLiveContext = () =>
+        {
+            // The first read places the request as it is accepted; a later one builds it after its admission, and the Undo
+            // lands then, before it goes out.
+            if (Interlocked.Increment(ref reads) >= 2 && !released) missing = true;
+            return context;
+        };
+        await session.SendAsync(new AgentRequest("Tighten this.", []), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.True(reads >= 2);
+        Assert.Empty(connector.Requests);
+        Assert.True(session.NeedsResume);
+        Assert.Equal(["Tighten this."], session.Project.AgentThread!.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Request.Text));
+        Assert.Empty(session.TakeRefusedRequests());
+
+        released = true;
+        missing = false;
+        Assert.Null(session.ResumeQueued());
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Single(connector.Requests);
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.State == AgentTurnState.Queued);
+    }
+
     /// <summary>r25 E7: a request ID names one scheduler entry; a second entry under it is never created.</summary>
     [Fact]
     public void ASecondEntryUnderAnExistingIdIsNeverCreated()

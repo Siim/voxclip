@@ -156,11 +156,15 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     /// entry under it is never created.</summary>
     public bool Holds(string id) => queued.Any(entry => entry.Id == id) || running.Any(entry => entry.Id == id);
 
+    /// <summary>Whether <paramref name="entry"/> would be a second entry for its request. A resume continues the request
+    /// whose run is still finishing, so only a queued entry under its ID makes it one.</summary>
+    private bool IsSecond(Entry entry) => entry.IsResume ? queued.Any(other => other.Id == entry.Id) : Holds(entry.Id);
+
     /// <summary>Queues <paramref name="entry"/> at its place in acceptance order: ahead of the first waiting entry accepted
     /// after it, behind the held Continues at the front. An ID already queued or running is refused (r25 E7).</summary>
     public void EnqueueWithoutScheduling(Entry entry, long? number = null)
     {
-        if (Holds(entry.Id)) return;
+        if (IsSecond(entry)) return;
         var mine = number ?? lastOrder + 1;
         lastOrder = Math.Max(lastOrder, mine);
         order[entry.Id] = mine;
@@ -175,14 +179,14 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     public IReadOnlyList<Entry> EnqueueFront(Entry entry)
     {
-        if (Holds(entry.Id)) return [];
+        if (IsSecond(entry)) return [];
         queued.Insert(0, entry);
         return Schedule();
     }
 
     public void EnqueueFrontWithoutScheduling(Entry entry)
     {
-        if (!Holds(entry.Id)) queued.Insert(0, entry);
+        if (!IsSecond(entry)) queued.Insert(0, entry);
     }
 
     /// <summary>
@@ -329,7 +333,8 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     private void RemoveActive(string id)
     {
-        order.Remove(id);
+        // A request held again behind Run on keeps its place (r25 E1).
+        if (!queued.Any(entry => entry.Id == id)) order.Remove(id);
         var index = running.FindIndex(entry => entry.Id == id);
         if (index >= 0) running.RemoveAt(index);
     }
