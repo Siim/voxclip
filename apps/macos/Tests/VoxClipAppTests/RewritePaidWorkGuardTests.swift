@@ -386,6 +386,9 @@ import VoxClipTestSupport
         let fixture = try await fixture(.takes, clip: "fq-clip-1", range: 12...21)
         defer { fixture.close() }
         let editor = fixture.editor, session = fixture.session
+        // The fixture installs takes without the review they were planned from; set it, as a real plan does, so the
+        // chat turn's save doesn't see the takes as made for an older review and close the question.
+        session.takePlanReview = session.review
         let (running, runStarted) = AsyncStream<Void>.makeStream()
         let (ran, finishRun) = AsyncStream<Void>.makeStream()
         let done: JSONValue = .object(["say": .string("Read it."), "done": .bool(true), "calls": .array([])])
@@ -405,6 +408,7 @@ import VoxClipTestSupport
         let sending = Task { await editor.agentChat.send("Read the clips") }
         for await _ in running { break }
         let reason = "Stop the running turn to change this proposal."
+        #expect(session.task.confirm?.confirm.id == "discardPaidWork")
         session.task.confirm?.confirm.perform()
         asks(fixture, "Remove this clip and discard ")
         #expect(session.task.confirm?.detail == reason)
@@ -416,7 +420,6 @@ import VoxClipTestSupport
         #expect(editor.chatDecisionReason("fq-clip-1", fromChatCard: true) == nil)
         let undo = UndoManager()
         editor.undoManager = undo
-        // The turn's save made the takes stale, which closes the question; the creator asks again.
         if session.task.confirm == nil { editor.removeClip("fq-clip-1", fromChatCard: true) }
         asks(fixture, "Remove this clip and discard ")
         session.task.confirm?.confirm.perform()
