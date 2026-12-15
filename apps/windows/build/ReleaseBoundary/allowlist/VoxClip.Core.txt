@@ -21488,6 +21488,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private IsStopped(Vo
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private IsolationRefusal(string,string,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private JsonStringProp(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private JsonStringSet(System.Text.Json.JsonElement)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private KeptRowLocked(string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Launch(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatScheduler+Entry>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private LearningsBlock(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private MakeRequest(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Text.Json.Nodes.JsonObject,VoxClip.Core.Services.LLM.AgentChatSession+MarkPictures)

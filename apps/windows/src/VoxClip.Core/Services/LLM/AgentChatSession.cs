@@ -1702,6 +1702,9 @@ public sealed partial class AgentChatSession : IDisposable
         return row is not { State: AgentTurnState.Running } || row.Request.Aim != delivered;
     }
 
+    /// <summary><paramref name="turnId"/> when the chat still keeps that row, else null: the saved row a quote may name.</summary>
+    private string? KeptRowLocked(string turnId) => project.AgentThread?.Turns.Any(turn => turn.Id == turnId) == true ? turnId : null;
+
     /// <summary>Undoes an admission the editor couldn't record (r24 D8): the run goes before anything is sent, and its
     /// request waits at its place behind Run on with its queued row, or, when the chat can't hold that row, in the quote.</summary>
     private void UndoAdmissionLocked(AgentChatScheduler.Entry entry, LiveRun live, PendingRequest pending)
@@ -2430,8 +2433,9 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                     else if (stopping)
                     {
-                        // A fresh request stopped before it ever reached the connector comes back too: its row ends stopped.
-                        if (live.UnsentRequest is { } unsent) RefuseLocked(unsent, StoppedBeforeSentReason);
+                        // A fresh request stopped before it ever reached the connector comes back too: its row ends stopped,
+                        // and the quote names that row when the chat kept it (r24 HH5).
+                        if (live.UnsentRequest is { } unsent) RefuseLocked(unsent, StoppedBeforeSentReason, KeptRowLocked(live.Run.Turn.Id));
                         live.UnsentRequest = null;
                         foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, StoppedBeforeSentReason);
                     }

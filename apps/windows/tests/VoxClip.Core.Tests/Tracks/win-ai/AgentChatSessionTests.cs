@@ -449,6 +449,12 @@ public sealed class AgentChatSessionTests
         await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
         lock (reads) Assert.Empty(reads);
         Assert.Empty(connector.Requests);
+        // r24 HH5: the stopped original comes back in the quote naming its row, which the chat kept stopped.
+        var row = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Blur this.");
+        Assert.Equal(AgentTurnState.Stopped, row.State);
+        var quoted = Assert.Single(session.TakeRefusedRequests());
+        Assert.Equal(("Blur this.", AgentChatSession.StoppedBeforeSentReason), (quoted.Request.Text, quoted.Reason));
+        Assert.Equal(row.Id, quoted.SourceTurnId);
     }
 
     [Fact]
