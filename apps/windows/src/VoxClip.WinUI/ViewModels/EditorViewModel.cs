@@ -76,7 +76,18 @@ public sealed partial class EditorViewModel : ObservableObject
         ExportStatesChanged?.Invoke(this, EventArgs.Empty);
     }
     public bool IsReadOnly { get; private set; }
-    public bool IsRelinking { get; private set; }
+    /// <summary>A relink is choosing or confirming a recording. The chat's queued rows show why their × waits (r24 D1).</summary>
+    public bool IsRelinking
+    {
+        get => isRelinking;
+        private set
+        {
+            if (isRelinking == value) return;
+            isRelinking = value;
+            Chat?.Refresh();
+        }
+    }
+    private bool isRelinking;
     private bool HasAdditionalSources => project.Media.AdditionalSources is { Count: > 0 };
 
     public void SetMediaUnavailable(bool unavailable)
@@ -133,7 +144,10 @@ public sealed partial class EditorViewModel : ObservableObject
                 }
                 await store.SaveAsync(relinked, projectPath, ct);
                 if (relinked.Media.Source.ContentKey != project.Media.Source.ContentKey) importPreview = null;
-                project = relinked;
+                // The chat's queue edits made while the relink waited stay (r24 D1): its waiting rows go onto the relinked
+                // project, and the page saves the difference.
+                var waiting = QueuedRows(project);
+                project = waiting.SequenceEqual(QueuedRows(relinked)) ? relinked : AgentTurns.ReplacingQueuedRows(relinked, waiting, project.AgentThread);
                 MarkSaved(relinked);
                 if (requiresOriginal) await RefreshRecordingMediaAsync(store, projectPath, relinked.Media.Source.AbsolutePath, ct);
                 SetMediaUnavailable(false);
@@ -177,6 +191,17 @@ public sealed partial class EditorViewModel : ObservableObject
     private static string DirtyIdentity(Project snapshot) => System.Text.Json.JsonSerializer.Serialize(
         snapshot with { Edits = snapshot.Edits with { ActiveClipId = null } }, ProjectJsonContext.Default.Project);
     public bool IsDirty => !ReferenceEquals(project, savedProject) && DirtyIdentity(project) != savedJson;
+    private static List<AgentTurn> QueuedRows(Project source)
+        => source.AgentThread?.Turns.Where(turn => turn.State == AgentTurnState.Queued).ToList() ?? [];
+    /// <summary>What the page saves once a relink ends (r24 D1): after a relink, writes that start from its saved file. A
+    /// change made while it waited (a queue edit, or one whose autosave Locate held) is marked either way, so it is
+    /// written even though the relink's own save is already on disk.</summary>
+    internal PendingProjectSave WritesAfterRelink(PendingProjectSave writes, bool relinked)
+    {
+        if (relinked) writes = new(savedProject, MarkSaved);
+        if (IsDirty) writes.Mark(project);
+        return writes;
+    }
     internal void MarkSaved(Project snapshot)
     {
         savedProject = snapshot;

@@ -58,6 +58,7 @@ public sealed partial class EditorPage
             ? level : AgentReviewLevel.Balanced;
         chat.WriteReviewLevel = level => _ = RunAsync(() => App.Services.SetAsync("llm.reviewLevel", level.ToString().ToLowerInvariant(), lifetime.Token), "Save settings");
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
+        chat.IsRelinking = () => ViewModel.IsRelinking;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
         chat.CurrentBinding = () => ResolveChatBinding().Bound is { } bound ? (bound.Binding, bound.Provider.ShortName) : null;
         chat.ConnectorBinding = ChatConnectorBinding;

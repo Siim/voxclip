@@ -999,9 +999,34 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal bool NeedsResumeQueued => session?.NeedsResume ??
         (project().AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) == true);
 
+    internal const string RelinkingQueueReason = "Finish locating the recording first.";
+    internal const string ReceiptRowNeedsRecordingReason = "Locate the recording to remove this request. Its receipt moves to the chat history.";
+
+    /// <summary>Whether a relink waits for its confirmation (r24 D1): the page's answer. A queued row's × waits for it.</summary>
+    internal Func<bool>? IsRelinking { get; set; }
+
+    /// <summary>Why row <paramref name="id"/>'s × can't remove it now, or null; the × stays in sight, disabled, with it. A
+    /// relink waiting for its confirmation holds the queue (r24 D1). A waiting row that holds a receipt (an older
+    /// project's) needs the recording, as its receipt moves into the history, which only a full write can change (r24
+    /// D7).</summary>
+    internal string? RemoveQueuedReason(string id)
+    {
+        if (IsRelinking?.Invoke() == true) return RelinkingQueueReason;
+        if (editReason() is null) return null;
+        var row = (session?.Project ?? project()).AgentThread?.Turns.FirstOrDefault(turn => turn.Id == id && turn.State == AgentTurnState.Queued);
+        return row?.Events.Any(item => item.Kind == AgentEventKind.Bought) == true ? ReceiptRowNeedsRecordingReason : null;
+    }
+
     internal bool RemoveQueued(string id)
     {
-        if (session is { } active) return active.RemoveQueued(id);
+        if (RemoveQueuedReason(id) is not null) return false;
+        if (session is { } active)
+        {
+            // From the editor's latest project first, as Send does (r24 D1).
+            active.UpdateProject(project());
+            syncedSessionProjectRevision = active.ProjectRevision;
+            return active.RemoveQueued(id);
+        }
         var current = project();
         if (current.AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Queued) != true)
             return false;

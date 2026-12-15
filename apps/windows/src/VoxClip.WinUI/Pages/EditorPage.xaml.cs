@@ -631,10 +631,12 @@ public sealed partial class EditorPage : Page
                 $"Original: {Path.GetFileName(snapshot.Media.Source.AbsolutePath)} · {EditorViewModel.Duration(snapshot.Media.Source.DurationSeconds)}\nSelected: {Path.GetFileName(selectedMedia?.Path)} · {EditorViewModel.Duration(selectedMedia?.DurationSeconds ?? 0)}",
                 lifetime.Token);
         }, lifetime.Token);
+        // Whatever the relink did, a change made while it waited is saved now (r24 D1).
+        projectWrites = ViewModel.WritesAfterRelink(projectWrites, relinked);
+        if (projectWrites.HasChanges) SaveRequested(this, EventArgs.Empty);
         if (!relinked) return;
         // Another file may have another content key: the lease moves with the project.
         cacheLease?.Hold(ViewModel.Project.Media.Source.ContentKey);
-        projectWrites = new(ViewModel.Project, ViewModel.MarkSaved);
         MediaPath = ViewModel.Project.Media.Source.AbsolutePath;
         media = selectedMedia;
         mediaState = media?.Video is null ? EditorMediaState.AudioOnly : EditorMediaState.Ready;

@@ -291,7 +291,7 @@ public sealed partial class AgentChatView
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var title = DetailLine(item.WorkingRowLabel);
         title.VerticalAlignment = VerticalAlignment.Center;
-        var remove = ActionButton("×", null, () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.WorkingQueued.{item.Id}.remove");
+        var remove = ActionButton("×", model.RemoveQueuedReason(item.Id), () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.WorkingQueued.{item.Id}.remove");
         Grid.SetColumn(remove, 1);
         grid.Children.Add(title);
         grid.Children.Add(remove);

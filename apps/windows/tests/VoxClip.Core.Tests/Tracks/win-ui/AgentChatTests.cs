@@ -5975,6 +5975,129 @@ public sealed class AgentChatTests
         Assert.Equal(["Saved B"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
     }
 
+    private static (EditorViewModel Editor, AgentChatViewModel Chat, AgentChatSession Session) OpenHeldQueue(Project project)
+    {
+        var editor = new EditorViewModel(project);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            editReason: () => editor.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null)
+        { IsRelinking = () => editor.IsRelinking };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, new ScriptedConnector(Array.Empty<JsonNode?>(), ConnectorId.ClaudeCode), "fixture");
+        chat.AttachSession(session);
+        return (editor, chat, session);
+    }
+
+    private static AgentTurn HeldRow(string id, string text, int second, params AgentEvent[] events) => new(id, AgentTurnKind.Agent,
+        DateTimeOffset.UnixEpoch.AddSeconds(second), new(text, []), "claude-code", "fixture", "", [], AgentTurnState.Queued, [], [], events);
+
+    private static IEnumerable<string> QueuedTexts(Project project)
+        => project.AgentThread?.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Request.Text) ?? [];
+
+    private static async Task<Project?> Written(PendingProjectSave writes)
+    {
+        Project? written = null;
+        await writes.FlushAsync((project, _) => { written = project; return Task.CompletedTask; }, TestContext.Current.CancellationToken);
+        return written;
+    }
+
+    private static MediaInfo Located(string path, Project project)
+        => new(path, project.Media.Source.DurationSeconds, null, null, new(16, 9), null, null, false, 0, 0, 0);
+
+    /// <summary>r24 D1 (HH1): while Locate waits for its "looks different" confirmation, a queued row's × waits too, disabled
+    /// with its reason. A queue change the chat makes meanwhile, and the relink's cancel, still reach the file through the
+    /// page's pending save, so a reopen finds the queue the chat shows.</summary>
+    [Fact]
+    public async Task TheQueuesXWaitsForALocateConfirmationAndACancelSavesTheQueueAsShown()
+    {
+        var (editor, chat, session) = OpenHeldQueue(FiveQuestions() with
+        {
+            AgentThread = new("held", AgentMode.Propose, [HeldRow("t1", "Saved A", 1), HeldRow("t2", "Saved B", 2), HeldRow("t3", "Saved C", 3)]),
+        });
+        editor.SetMediaUnavailable(true);
+        var writes = new PendingProjectSave(editor.Project, editor.MarkSaved);
+        var picks = new Queue<string?>(["chosen.mp4", null]);
+        string? reason = null;
+        var removed = true;
+        var relinked = await editor.RelinkAsync(new global::VoxClip.Ui.Tests.RelinkViewModelTests.Store(different: true), "project.voxclip",
+            () => Task.FromResult(picks.Dequeue()), selected => Task.FromResult(Located(selected, editor.Project)), () =>
+            {
+                reason = chat.RemoveQueuedReason("t1");
+                removed = chat.RemoveQueued("t1");
+                // A change the chat makes on its own while the confirmation waits.
+                Assert.True(session.RemoveQueued("t3"));
+                return Task.FromResult(false);
+            }, TestContext.Current.CancellationToken);
+        Assert.False(relinked);
+        Assert.Equal(AgentChatViewModel.RelinkingQueueReason, reason);
+        Assert.False(removed);
+        Assert.Null(chat.RemoveQueuedReason("t1"));
+        Assert.Equal(["Saved A", "Saved B"], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        writes = editor.WritesAfterRelink(writes, relinked);
+        var file = Assert.IsType<Project>(await Written(writes));
+        Assert.Equal(["Saved A", "Saved B"], QueuedTexts(file));
+        var (_, reopened, _) = OpenHeldQueue(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(file)));
+        Assert.Equal(["Saved A", "Saved B"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
+    }
+
+    /// <summary>r24 D1 (HH1): a queue change the chat makes while the relink's own save is awaited survives its success, and
+    /// the page's pending save writes it after that save.</summary>
+    [Fact]
+    public async Task AQueueChangeDuringASuccessfulRelinkSurvivesAndIsSaved()
+    {
+        var (editor, chat, session) = OpenHeldQueue(FiveQuestions() with
+        {
+            AgentThread = new("held", AgentMode.Propose, [HeldRow("t1", "Saved A", 1), HeldRow("t2", "Saved B", 2)]),
+        });
+        editor.SetMediaUnavailable(true);
+        var writes = new PendingProjectSave(editor.Project, editor.MarkSaved);
+        var picks = new Queue<string?>(["chosen.mp4"]);
+        var store = new global::VoxClip.Ui.Tests.RelinkViewModelTests.Store(different: false, whileSaving: () => Assert.True(session.RemoveQueued("t1")));
+        var relinked = await editor.RelinkAsync(store, "project.voxclip", () => Task.FromResult(picks.Dequeue()),
+            selected => Task.FromResult(Located(selected, editor.Project)), () => throw new InvalidOperationException(), TestContext.Current.CancellationToken);
+        Assert.True(relinked);
+        Assert.False(editor.IsReadOnly);
+        Assert.Equal(["Saved B"], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        Assert.Equal(["Saved B"], QueuedTexts(editor.Project));
+        writes = editor.WritesAfterRelink(writes, relinked);
+        var file = Assert.IsType<Project>(await Written(writes));
+        Assert.Equal("chosen.mp4", file.Media.Source.AbsolutePath);
+        Assert.Equal(["Saved B"], QueuedTexts(file));
+        var (_, reopened, _) = OpenHeldQueue(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(file)));
+        Assert.Equal(["Saved B"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
+    }
+
+    /// <summary>r24 D7 (HH3): an older project's waiting row can hold a receipt. Its × moves the receipt into the history,
+    /// which needs the recording, so with the recording unavailable the × stays, disabled, with its reason, and the chat's
+    /// queue is as accepted. With the recording back the × works, and the file and a reopen count the receipt once.</summary>
+    [Fact]
+    public void AQueuedRowWithAReceiptWaitsForTheRecordingToLeave()
+    {
+        var kept = new AgentTurn("h1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Add music", []), "claude-code", "fixture", "Added.", [],
+            AgentTurnState.Kept, [], [], []);
+        var receipt = new AgentEvent(AgentEventKind.Bought, "Add music", "Clip 1", DateTimeOffset.UnixEpoch);
+        var (editor, chat, _) = OpenHeldQueue(FiveQuestions() with
+        {
+            AgentThread = new("held", AgentMode.Propose, [kept, HeldRow("t1", "Saved A", 1, receipt), HeldRow("t2", "Saved B", 2)]),
+        });
+        static int Receipts(Project project) => project.AgentThread!.Turns.SelectMany(turn => turn.Events).Count(item => item.Kind == AgentEventKind.Bought);
+        editor.SetMediaUnavailable(true);
+        Assert.Equal(AgentChatViewModel.ReceiptRowNeedsRecordingReason, chat.RemoveQueuedReason("t1"));
+        Assert.Null(chat.RemoveQueuedReason("t2"));
+        Assert.False(chat.RemoveQueued("t1"));
+        Assert.Equal(["Saved A", "Saved B"], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        Assert.Equal(["Saved A", "Saved B"], QueuedTexts(editor.Project));
+
+        editor.SetMediaUnavailable(false);
+        Assert.Null(chat.RemoveQueuedReason("t1"));
+        Assert.True(chat.RemoveQueued("t1"));
+        Assert.Equal(["Saved B"], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        var file = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
+        Assert.Equal(1, Receipts(file));
+        Assert.Single(file.AgentThread!.Turns.Single(turn => turn.Id == "h1").Events);
+        var (_, reopened, _) = OpenHeldQueue(file);
+        Assert.Equal(["Saved B"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
+    }
+
     /// <summary>r18 (WINFIXES3), r17 R1 in the chat: a promoted marked steer stopped while its frame is taken comes back in
     /// the quote. Dismissed, it is gone from the quote, and its text still never goes out in the next request.</summary>
     [Fact]

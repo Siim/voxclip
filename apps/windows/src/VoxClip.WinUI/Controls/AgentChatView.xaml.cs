@@ -381,7 +381,7 @@ public sealed partial class AgentChatView : UserControl
             : item.StyleKitName is { } kit ? $"@{kit} {item.Text}".Trim()
             : item.Text;
         top.Children.Add(Line(label));
-        var remove = ActionButton("×", null, () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.Queued.{item.Id}.remove");
+        var remove = ActionButton("×", model.RemoveQueuedReason(item.Id), () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.Queued.{item.Id}.remove");
         Grid.SetColumn(remove, 1);
         top.Children.Add(remove);
         box.Children.Add(top);

@@ -166,19 +166,40 @@ public sealed partial class EditorViewModel
     internal bool ReplaceChatProject(Project next, string name)
     {
         if (name == "Chat proposal") return SaveChatProposal(next) is not null;
-        // The chat's waiting rows need no recording (r23 C7): a change to them alone reaches the file while the recording is
-        // unavailable, so the queue the chat shows is the one a reopen finds.
-        if (IsReadOnly && !isLeaving && OnlyQueuedRowsChanged(next))
-        {
-            var changedAt = now();
-            project = project with { AgentThread = next.AgentThread, ModifiedAt = changedAt > project.ModifiedAt ? changedAt : project.ModifiedAt };
-            Refresh(previewAffected: false, editsChanged: false);
-            return true;
-        }
+        // A change to the chat's waiting rows alone is those rows, never the chat's whole copy (r24 D1).
+        if (OnlyQueuedRowsChanged(next)) return MergeQueuedRows(next);
         if (name != "Chat purchase") return CommitProject(next, name, joinsEarlierUndo: name == "Chat update", allowsUntranscribed: true, fromAgentChat: name == "Chat update") is not null;
         if (IsReadOnly || next.Id != project.Id || !ReferenceEquals(next.Edits, project.Edits)) return false;
         var modifiedAt = now();
         project = project with { AgentThread = next.AgentThread, ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
+        Refresh(previewAffected: false, editsChanged: false);
+        return true;
+    }
+
+    /// <summary>A chat change to its waiting rows alone (r24 D1): a request saved to wait, removed from the queue or put in
+    /// order. The chat's waiting rows go onto the editor's latest project, with or without the recording, so the queue the
+    /// chat shows is the one a reopen finds, and the preview stays as it is. A waiting row that holds a receipt can't leave
+    /// this way, as its receipt moves into the history (r24 D7). False when the project can't take the rows.</summary>
+    internal bool MergeQueuedRows(Project next)
+    {
+        if (isLeaving) return false;
+        var rows = next.AgentThread?.Turns.Where(turn => turn.State == AgentTurnState.Queued).ToList() ?? [];
+        var staying = rows.Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
+        if (project.AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued && !staying.Contains(turn.Id)
+                && turn.Events.Any(item => item.Kind == AgentEventKind.Bought)) == true)
+            return false;
+        var merged = AgentTurns.ReplacingQueuedRows(project, rows, next.AgentThread);
+        if (merged.AgentThread is { } thread && project.AgentThread?.Turns.SequenceEqual(thread.Turns) == true) return true;
+        if (merged.AgentThread is { } grown)
+        {
+            // A new waiting row can take the thread past its bounds: the save's retention pass makes room, as the chat's own
+            // save did.
+            try { merged = merged with { AgentThread = AgentTurns.RetainCheckpoints(grown, AgentChatPinnedTurns) }; }
+            catch (AgentTurnException) { return false; }
+        }
+        else return true;
+        var changedAt = now();
+        project = merged with { ModifiedAt = changedAt > project.ModifiedAt ? changedAt : project.ModifiedAt.AddTicks(1) };
         Refresh(previewAffected: false, editsChanged: false);
         return true;
     }
