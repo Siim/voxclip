@@ -23,6 +23,26 @@ struct HTTPConnectorTests {
         #expect(signal.wasSent)
         #expect(HTTPStubProtocol.requests.count == 1)
     }
+
+    /// r24 D3: a request its owner withdrew before it started never reaches the transport, so nothing is charged; once a
+    /// request went out it can't be withdrawn.
+    @Test func aWithdrawnDispatchNeverStarts() async throws {
+        let id = ConnectorID.anthropic
+        let harness = try HTTPHarness(id, replies: [HTTPFixtures.success(id)])
+        defer { harness.finish() }
+        var request = try harness.catalog.connectionTest(for: id)
+        let withdrawn = AgentSkillDraft.Dispatch()
+        request.skillDraftDispatch = withdrawn
+        #expect(withdrawn.withdraw())
+        await #expect(throws: (any Error).self) { _ = try await harness.connector.send(request, model: harness.model) }
+        #expect(!withdrawn.wasSent && withdrawn.wasWithdrawn)
+        #expect(HTTPStubProtocol.requests.isEmpty)
+
+        let sent = AgentSkillDraft.Dispatch()
+        request.skillDraftDispatch = sent
+        _ = try await harness.connector.send(request, model: harness.model)
+        #expect(sent.wasSent && !sent.withdraw())
+    }
 }
 
 struct HTTPReply: Sendable {

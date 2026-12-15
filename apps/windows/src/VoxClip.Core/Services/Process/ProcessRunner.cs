@@ -19,6 +19,8 @@ public sealed partial class ProcessRunner
         var stopwatch = Stopwatch.StartNew();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(request.Timeout);
+        // A request its owner withdrew before it started never starts (r24 D3).
+        if (request.SkillDraftDispatch is { } dispatch && !dispatch.BeginSend()) throw new OperationCanceledException();
         using var child = StartChild(request, CheckLaunchDeadline);
         request.SkillDraftDispatch?.MarkSent();
         using var drain = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);

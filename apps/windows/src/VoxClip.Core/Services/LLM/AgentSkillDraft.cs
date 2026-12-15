@@ -10,13 +10,38 @@ namespace VoxClip.Core.Services.LLM;
 #pragma warning disable CS1591
 public static class AgentSkillDraft
 {
+    /// <summary>Where one request stands against its sender (r24 D3): it is claimed right before it goes out, and one its
+    /// owner withdrew first never goes out. One lock decides, so a request is either withdrawn or sent, never both.</summary>
     public sealed class Dispatch(Action? onSent = null)
     {
-        private int sent;
-        public bool WasSent => Volatile.Read(ref sent) != 0;
-        internal void MarkSent()
+        private const int Idle = 0, Sending = 1, Sent = 2, Withdrawn = 3;
+        private int state;
+        /// <summary>Whether the request went out, or is going out now, so it may have been charged.</summary>
+        public bool WasSent => Volatile.Read(ref state) is Sending or Sent;
+        public bool WasWithdrawn => Volatile.Read(ref state) == Withdrawn;
+
+        /// <summary>Claims the request right before it goes out. False when its owner withdrew it: nothing may be sent.</summary>
+        public bool BeginSend()
         {
-            if (Interlocked.Exchange(ref sent, 1) == 0) onSent?.Invoke();
+            var previous = Interlocked.CompareExchange(ref state, Sending, Idle);
+            return previous != Withdrawn;
+        }
+
+        /// <summary>Withdraws a request that hasn't started going out. False once it has: it may have been charged.</summary>
+        public bool Withdraw() => Interlocked.CompareExchange(ref state, Withdrawn, Idle) == Idle;
+
+        /// <summary>The request went out. False, telling no one, when it had been withdrawn.</summary>
+        public bool MarkSent()
+        {
+            while (true)
+            {
+                var current = Volatile.Read(ref state);
+                if (current == Withdrawn) return false;
+                if (current == Sent) return true;
+                if (Interlocked.CompareExchange(ref state, Sent, current) != current) continue;
+                onSent?.Invoke();
+                return true;
+            }
         }
     }
 

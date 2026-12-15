@@ -2,18 +2,46 @@ import Foundation
 import os
 
 public enum AgentSkillDraft {
+    /// Where one request stands against its sender (r23 D3): a request is claimed right before it goes out, and one its
+    /// owner withdrew first never goes out. One lock decides, so a request is either withdrawn or sent, never both.
     public final class Dispatch: Sendable, Equatable {
-        private let sent = OSAllocatedUnfairLock(initialState: false)
+        private enum State { case idle, sending, sent, withdrawn }
+        private let state = OSAllocatedUnfairLock(initialState: State.idle)
         private let onSent: @Sendable () -> Void
         public init(onSent: @escaping @Sendable () -> Void = {}) { self.onSent = onSent }
-        public var wasSent: Bool { sent.withLock { $0 } }
-        func markSent() {
-            let first = sent.withLock { sent in
-                let first = !sent
-                sent = true
-                return first
+        /// Whether the request went out, or is going out right now, so it may have been charged.
+        public var wasSent: Bool { state.withLock { $0 == .sending || $0 == .sent } }
+        public var wasWithdrawn: Bool { state.withLock { $0 == .withdrawn } }
+        /// Claims the request right before it goes out. False when its owner withdrew it: nothing may be sent.
+        public func beginSend() -> Bool {
+            state.withLock { state in
+                if state == .withdrawn { return false }
+                if state == .idle { state = .sending }
+                return true
             }
+        }
+        /// Withdraws a request that hasn't started going out. False once it has: it may have been charged.
+        public func withdraw() -> Bool {
+            state.withLock { state in
+                guard state == .idle else { return false }
+                state = .withdrawn
+                return true
+            }
+        }
+        /// The request went out. Returns false, and tells no one, when it had been withdrawn.
+        @discardableResult public func markSent() -> Bool {
+            let first: Bool? = state.withLock { state in
+                switch state {
+                case .withdrawn: return nil
+                case .sent: return false
+                case .idle, .sending:
+                    state = .sent
+                    return true
+                }
+            }
+            guard let first else { return false }
             if first { onSent() }
+            return true
         }
         public static func == (left: Dispatch, right: Dispatch) -> Bool { left === right }
     }

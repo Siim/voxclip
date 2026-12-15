@@ -283,7 +283,8 @@ public actor HTTPConnector: LLMConnector {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let started = state.withLock { state in
-                    guard !state.cancelled else { return false }
+                    // A request its owner withdrew before it started never starts (r23 D3).
+                    guard !state.cancelled, signal.beginSend() else { return false }
                     let task = session.dataTask(with: request) { data, response, error in
                         if let error { continuation.resume(throwing: error) }
                         else if let data, let response { continuation.resume(returning: (data, response)) }
