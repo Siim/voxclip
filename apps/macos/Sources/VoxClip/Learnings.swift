@@ -196,6 +196,9 @@ import VoxClipCore
     func priceReason(_ learning: Learning) -> String? {
         guard let prepared = quote?.prepared, quote?.id == learning.id, let amount = prepared.maximumUSD else { return nil }
         guard let chat = app?.openChat(project: learning.projectId) else { return Self.openProjectReason }
+        // A priced request writes its receipt into its project, so nothing is paid while that project can't take it (r25 E1,
+        // E2): a missing recording, a read-only version, a switch or a close.
+        if let reason = chat.writeReason { return reason }
         if !chat.keyApproved(prepared) { return AgentSkillDraft.keyApprovalReason }
         if let full = chat.receiptRoomReason { return full }
         guard let left = chat.capLeft, left >= amount else { return "This request would exceed the video's cap." }
@@ -302,7 +305,7 @@ import VoxClipCore
                 guard !captured else { return }
                 captured = true
                 _ = hold.capture(amount)
-                chat.recordLearningCharge(turnID: learning.turnId, skill: quote.skill, usd: amount)
+                chat.recordLearningCharge(project: learning.projectId, turnID: learning.turnId, skill: quote.skill, usd: amount)
             }
             let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
             // The chat holds the charge until it settles (r24 D3): if its project closes first, a request that hasn't

@@ -676,15 +676,32 @@ struct EditorRenderSnapshot {
     var exportTotal: Int?
     var exportStartedAt: Date?
     var sourceURL: URL { URL(fileURLWithPath: project.media.source.absolutePath) }
-    var mediaResolved = false { didSet { document.setMediaResolved(mediaResolved); if !mediaResolved { suspendWorkWithoutVideo() }; followWaveformKey() } }
+    var mediaResolved = false { didSet { document.setMediaResolved(mediaResolved); if !mediaResolved { suspendWorkWithoutVideo() }; followWaveformKey(); chatWritabilityChanged() } }
     /// The video's check (as the project opens or reverts, or after its video changes) has answered, found or not. A
     /// video not resolved before then is only not checked yet, so Locate… and the read-only note wait for the answer
     /// rather than flash while a slow or external volume reads.
-    private(set) var mediaChecked = false
+    private(set) var mediaChecked = false { didSet { chatWritabilityChanged() } }
     /// The latest check, so one that a newer check replaced doesn't answer for it.
     @ObservationIgnored private var mediaCheck = 0
     /// The video's check answered without finding it: Locate… shows and the editor only reads.
     var mediaMissing: Bool { mediaChecked && !mediaResolved }
+    static let chatRecordingMissingReason = "Locate the recording to chat. Your edits are all here."
+    static let chatSwitchReason = "Wait for the project switch to finish."
+    static let chatReadOnlyReason = "This project opened read-only, so the chat can't change it. Save a copy to edit."
+    static let chatLeavingReason = "This project is closing."
+    /// Why the chat can't write this project now, or nil: the one question every chat action asks (r25 E1). A recording that
+    /// is usable but being checked again (after Locate, or Undo or Redo across a relink) counts as writable; one the check
+    /// didn't find, can't read or that waits for the creator to confirm a different-looking file doesn't.
+    var chatWriteReason: String? {
+        if projectSwitchLocked { return Self.chatSwitchReason }
+        if document.isVersion { return Self.chatReadOnlyReason }
+        if isLeaving { return Self.chatLeavingReason }
+        if mediaMissing || mediaUnreadable || mediaRelinkCandidate != nil { return Self.chatRecordingMissingReason }
+        return nil
+    }
+    /// Tells the chat when `chatWriteReason` may have changed (r25 E1).
+    private func chatWritabilityChanged() { chatObservesWritability?() }
+    @ObservationIgnored var chatObservesWritability: (() -> Void)?
     func markRecordingMediaReady() { mediaResolved = true; mediaChecked = true }
     /// The project has a transcript. Unlike `project`, views observe it, so a transcript
     /// that arrives or is undone redraws the transcript column.
@@ -694,7 +711,7 @@ struct EditorRenderSnapshot {
     @ObservationIgnored let exportsFingerprintCache = ExportsFingerprintCache()
     private(set) var projectRevision = 0
     /// The video is there but can't be read (design §5.4.4 f, corrupt file).
-    var mediaUnreadable = false { didSet { if mediaUnreadable { suspendWorkWithoutVideo() }; followWaveformKey() } }
+    var mediaUnreadable = false { didSet { if mediaUnreadable { suspendWorkWithoutVideo() }; followWaveformKey(); chatWritabilityChanged() } }
 
     private func suspendWorkWithoutVideo() {
         transcription.close()
@@ -886,9 +903,11 @@ struct EditorRenderSnapshot {
     /// Set by the shell's leave boundary: edits freeze, and late results cannot
     /// change a project that is leaving. Its Rewrite is discarded without asking: the boundary asked about its paid work
     /// before setting this (`WorkspaceShell.leave`).
-    var projectSwitchLocked = false
+    var projectSwitchLocked = false { didSet { chatWritabilityChanged() } }
     var pendingVideoVoiceMatches = 0
-    var isLeaving = false { didSet { if isLeaving { seekIntent &+= 1; cancelEffectRetrack(); agentChat.endEffectAdjustment(); app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
+    /// The leave boundary (r25 E2): before the last save or a path change, while the project can still be written, the chat
+    /// settles every priced request sent for it from outside, so the save carries any receipt.
+    var isLeaving = false { willSet { if newValue, !isLeaving { agentChat.settleCharges() } } didSet { chatWritabilityChanged(); if isLeaving { seekIntent &+= 1; cancelEffectRetrack(); agentChat.endEffectAdjustment(); app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
     /// Called when a refresh finds a different active clip, for example after Undo.
     @ObservationIgnored var onActiveClipChange: ((String?) -> Void)?
     /// Called when a refresh finds the clips changed: made, kept, dismissed, removed, or back after Undo. The tabs follow it.
@@ -1167,7 +1186,7 @@ struct EditorRenderSnapshot {
         planningSegments = nil; planningWordIndex = [:]; summaryCache.removeAll()
         correctionID = nil; selectedWordIDs = []; selectedPauseIDs = []; timelineRange = nil
         fallbackNote = nil; findNotices = SkillRunNotices(); focusedSuggestion = nil; clipError = nil; error = nil; previewError = nil
-        mediaResolved = document.demo; mediaChecked = false
+        mediaChecked = false; mediaResolved = document.demo
         refresh()
         updateTask = Task { [weak self] in
             guard let self else { return }
@@ -1442,8 +1461,10 @@ struct EditorRenderSnapshot {
         noteEdit.title = newProject.title
         let notesOnly = project.notes != newProject.notes && noteEdit == newProject
         // A Versions-browser version is read-only.
+        // The chat writes whenever it may (r25 E1): its one predicate, which counts a usable recording that is being checked
+        // again as writable.
         guard capabilities.writable, notesOnly || capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject)
-                || queueOnly else { return nil }
+                || queueOnly || fromAgentChat && chatWriteReason == nil else { return nil }
         // The title follows the document's name, not the edit history (design §2), so
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
@@ -1557,13 +1578,18 @@ struct EditorRenderSnapshot {
     /// Updates the preview a moment after a project change, after checking a changed video first.
     func schedulePreviewUpdate(mediaChanged: Bool, load: Bool? = nil, debounce: Duration = .milliseconds(150)) {
         stopRecordingAudition(restore: false)
+        // A recording check this update cuts short is run again by it (r25 E1), so a preview refresh never leaves the
+        // recording unchecked and unusable.
+        let recheck = mediaChanged || !mediaChecked && !mediaResolved
         cancelPendingPreviewUpdate()
         let shouldLoad = load ?? mediaChanged
         updateTask = Task { [weak self] in
             guard let self else { return }
             do {
-                if mediaChanged, !document.demo, !checksPrimaryRecording {
-                    mediaResolved = false; mediaChecked = false
+                if recheck, !document.demo, !checksPrimaryRecording {
+                    // Unchecked first: a usable recording being checked again never reads as missing, even for a moment,
+                    // so the chat doesn't pause for it (r25 E1, REGRESSIONS4).
+                    mediaChecked = false; mediaResolved = false
                     _ = try await resolveMediaIdentity()
                 }
                 if !document.demo, recordingMedia?.inputs != recordingMediaInputs { await refreshRecordingMedia() }
@@ -1572,7 +1598,11 @@ struct EditorRenderSnapshot {
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
     }
-    func cancelPendingPreviewUpdate() { updateTask?.cancel(); previewRevision &+= 1; seekIntent &+= 1 }
+    func cancelPendingPreviewUpdate() {
+        updateTask?.cancel(); previewRevision &+= 1; seekIntent &+= 1
+        // A check cut short doesn't answer: the one that replaces it does (r25 E1).
+        if !mediaChecked { mediaCheck &+= 1 }
+    }
     #if DEBUG
     /// Preview renders the editor accepted as installed, for checks of discarded and retried builds.
     @ObservationIgnored private(set) var previewInstallCountForAudit = 0
@@ -1589,21 +1619,41 @@ struct EditorRenderSnapshot {
     func recordDocumentChange() {
         document.updateChangeCount(undoManager?.isUndoing == true ? .changeUndone : undoManager?.isRedoing == true ? .changeRedone : .changeDone)
     }
-    /// A chat change to its waiting rows alone (r24 D1): a request saved to wait, removed from the queue or put in order. The
-    /// chat's waiting rows go onto the editor's latest project, never the chat's whole copy, which can be older than a write
-    /// the editor made since. They need no recording, so the queue the chat shows is the one the file keeps while the
-    /// recording is missing or still being looked up, and the preview and the recording lookup stay as they are. A waiting
-    /// row that holds a receipt can't leave this way, as its receipt moves into the history (r24 D7). False when the
-    /// project can't take the rows.
+    /// The chat's writes that need no recording, and so are always taken (r24 D1, r25 E1): its waiting rows (a request saved
+    /// to wait, removed from the queue or put in order), its receipts, and a run's stop row. They go onto the editor's latest
+    /// project, never the chat's whole copy, which can be older than a write the editor made since, and nothing else in the
+    /// project changes, so the preview and the recording lookup stay as they are. A stop row replaces a row the editor still
+    /// has running with the chat's stopped, failed or waiting one, adding no change. A charge that happened is never
+    /// unrecorded: every receipt the editor or the chat has stays, once. False when the project can't take the rows.
     @discardableResult
-    func mergeQueuedRows(of candidate: Project, name: String) -> Bool {
+    func mergeChatRows(of candidate: Project, name: String) -> Bool {
         guard capabilities.writable else { return false }
+        var base = project
+        if var thread = base.agentThread {
+            let theirs = Dictionary((candidate.agentThread?.turns ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for index in thread.turns.indices {
+                let mine = thread.turns[index]
+                guard let other = theirs[mine.id] else { continue }
+                if mine.state == .running, [.stopped, .failed, .queued].contains(other.state), other.changes.count <= mine.changes.count {
+                    thread.turns[index] = other
+                } else {
+                    let added = other.events.filter { event in event.kind == .bought && !mine.events.contains(event) }
+                    thread.turns[index].events += added
+                }
+            }
+            base.agentThread = thread
+        }
         let rows = candidate.agentThread?.turns.filter { $0.state == .queued } ?? []
-        let staying = Set(rows.map(\.id))
-        guard project.agentThread?.turns.contains(where: {
-            $0.state == .queued && !staying.contains($0.id) && $0.events.contains { $0.kind == .bought }
-        }) != true else { return false }
-        var merged = AgentTurns.replacingQueuedRows(project, with: rows, thread: candidate.agentThread)
+        var merged = AgentTurns.replacingQueuedRows(base, with: rows, thread: candidate.agentThread)
+        // A receipt the chat filed on a row the editor doesn't have, or on a receipt row of its own, is filed again here.
+        let have = Self.receipts(in: merged)
+        var owed = Self.receipts(in: candidate)
+        for event in have { if let index = owed.firstIndex(of: event) { owed.remove(at: index) } }
+        for event in owed { merged = AgentTurns.recordCharge(event, sourceTurnId: nil, in: merged) }
+        let kept = Self.receipts(in: merged)
+        var lost = Self.receipts(in: project)
+        for event in kept { if let index = lost.firstIndex(of: event) { lost.remove(at: index) } }
+        guard lost.isEmpty else { return false }
         // A new waiting row can take the thread past 200 turns or 2 MiB: the save's retention pass makes room, as the chat's
         // own save did.
         if let thread = merged.agentThread, thread != project.agentThread {
@@ -1612,6 +1662,10 @@ struct EditorRenderSnapshot {
         }
         guard merged != project else { return true }
         return replace(merged, name: name, joinsEarlierUndo: name == "Chat proposal", fromAgentChat: true, queueOnly: true) != nil
+    }
+
+    private static func receipts(in project: Project) -> [AgentTurn.Event] {
+        (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }
     }
 
     private func onlyCaptionPositionChanged(_ candidate: Project) -> Bool {
@@ -1664,6 +1718,7 @@ struct EditorRenderSnapshot {
     var mediaRelinkCandidate: MediaRelinkCandidate? {
         didSet {
             if mediaRelinkCandidate != nil { suspendWorkWithoutVideo() }
+            chatWritabilityChanged()
         }
     }
     private var mediaRelinkRevision = 0

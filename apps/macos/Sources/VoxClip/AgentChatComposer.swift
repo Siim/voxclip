@@ -258,8 +258,10 @@ import VoxClipCore
             }
             HStack {
                 Button("Allow for This Thread") { Task { await chat.respond(approval, allow: true) } }
+                    .disabled(chat.allowReason != nil)
                 Button("Not Now") { Task { await chat.respond(approval, allow: false) } }
             }.controlSize(.small)
+            if let reason = chat.allowReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(8)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))

@@ -261,6 +261,8 @@ import VoxClipMedia
     #if DEBUG
     /// Test seam: the attached session, so a test can stand in for one of its callbacks (#114 NM3).
     var sessionForTesting: AgentChatSession? { session }
+    /// Test seam: the chat as it is without a session, as an install missing its shared resources leaves it (r25 E6).
+    func detachSessionForTesting() { session?.close(); session = nil }
     /// Test seam: requests the session handed back, as its change callback passes them to the quote (#112).
     func quoteForTesting(_ items: [AgentChatSession.RefusedRequest]) { addToQuote(items) }
     #endif
@@ -270,6 +272,39 @@ import VoxClipMedia
         learningProject = editor.project.id
         editor.app.registerChat(self, project: learningProject)
         attachSession()
+        lastWriteReason = editor.chatWriteReason
+        editor.chatObservesWritability = { [weak self] in self?.writabilityChanged() }
+    }
+
+    /// Why the chat can't write its project now, or nil (r25 E1).
+    var writeReason: String? { editor.chatWriteReason }
+    /// Allow on the spending banner starts what it releases, so it waits while the project can't be written (r25 E1).
+    var allowReason: String? { writeReason }
+
+    /// What `EditorModel.chatWriteReason` said last (r25 E1).
+    @ObservationIgnored private var lastWriteReason: String?
+    static let stoppedRecordingMissing = "Stopped: the recording is missing."
+    static let stoppedReadOnly = "Stopped: this project can't be changed."
+    private static let pauseLines: Set<String> = [stoppedRecordingMissing, stoppedReadOnly]
+
+    /// A project the chat can't write pauses the chat (r25 E1). Work in flight stops at once, as Stop does, and waiting work
+    /// goes behind Run on; nothing starts again until the project can be written, when the stop line clears and Run on
+    /// works.
+    func writabilityChanged() {
+        guard !closed else { return }
+        let reason = editor.chatWriteReason
+        guard reason != lastWriteReason else { return }
+        lastWriteReason = reason
+        if reason == EditorModel.chatLeavingReason || reason == EditorModel.chatSwitchReason {
+            // A close or a project switch holds new work but stops nothing at once: one the creator cancels or the app
+            // refuses carries on, and a close that goes ahead closes the chat, which stops it then.
+        } else if let reason {
+            let stopped = reason == EditorModel.chatRecordingMissingReason ? Self.stoppedRecordingMissing : Self.stoppedReadOnly
+            if session?.pauseForUnwritable() == true { postNotice(stopped) }
+        } else if let notice, Self.pauseLines.contains(notice) {
+            clearNotice()
+        }
+        refreshActivity()
     }
 
     @ObservationIgnored private let learningProject: String
@@ -763,6 +798,8 @@ import VoxClipMedia
     }
 
     var skillDraftReason: String? {
+        // A priced draft writes its receipt into this project (r25 E1).
+        if let reason = writeReason { return reason }
         if isRunning { return "Wait until the running turn finishes." }
         if skillDraftBusy { return "VoxClip is drafting a skill." }
         if skillDraftQuote != nil { return "Answer the skill price first." }
@@ -983,15 +1020,15 @@ import VoxClipMedia
     }
 
     var disabledReason: String? {
-        if editor.projectSwitchLocked { return "Wait for the project switch to finish." }
+        if editor.projectSwitchLocked { return EditorModel.chatSwitchReason }
         if status.isApprovalRequired { return "Approve this key for the thread to send." }
-        guard editor.capabilities.writable else {
-            return "This project opened read-only, so the chat can't change it. Save a copy to edit."
-        }
+        // The one predicate (r25 E1): read-only, closing, or a recording that is missing. A usable recording being checked
+        // again doesn't hold the chat.
+        if let reason = editor.chatWriteReason { return reason }
         guard shownProvider != nil else { return Self.noAgentReason }
         if let connectorDisabledReason { return connectorDisabledReason }
         if let transcription { return "The chat starts when \(transcription.label) is transcribed · \(transcription.percent)%." }
-        if !editor.capabilities.edit { return "Locate the recording to chat. Your edits are all here." }
+        if !editor.capabilities.transcript { return EditorModel.chatRecordingMissingReason }
         return nil
     }
 
@@ -1558,14 +1595,7 @@ import VoxClipMedia
 
     func close() {
         skillDraftTask?.cancel()
-        // A paid request sent for this chat from outside it settles while the editor is still here (r24 D3): one that hasn't
-        // started going out is withdrawn and never goes out, so nothing is charged; one already going out may be charged,
-        // so its receipt is recorded now, before the chat closes.
-        let charges = pendingCharges.values
-        pendingCharges.removeAll()
-        for charge in charges {
-            if charge.dispatch.withdraw() { charge.withdrawn() } else { charge.capture() }
-        }
+        settleCharges()
         editor.app.unregisterChat(self, project: learningProject)
         closed = true
         endEffectAdjustment()
@@ -1579,6 +1609,7 @@ import VoxClipMedia
             session.onPicturesCapped = nil
             session.onPictureUnavailable = nil
             session.admitsRunningRow = nil
+            session.writeReason = nil
         }
         session?.close()
         session = nil
@@ -1625,16 +1656,9 @@ import VoxClipMedia
         return nil
     }
 
-    static let receiptRowNeedsRecordingReason = "Locate the recording to remove this request. Its receipt moves to the chat history."
-
-    /// Why row `id`'s × can't remove it now, or nil. Beyond `removeQueuedReason`, a waiting row that holds a receipt (an older
-    /// project's) needs the recording: its receipt moves into the history, which only a full write can change (r24 D7).
-    func removeQueuedReason(id: String) -> String? {
-        if let reason = removeQueuedReason { return reason }
-        guard !editor.capabilities.media else { return nil }
-        let row = (session?.project ?? editor.project).agentThread?.turns.first { $0.id == id && $0.state == .queued }
-        return row?.events.contains { $0.kind == .bought } == true ? Self.receiptRowNeedsRecordingReason : nil
-    }
+    /// Why row `id`'s × can't remove it now, or nil. A waiting row that holds a receipt leaves like any other: its receipt
+    /// moves into the history, which the chat's row merge takes without the recording (r25 E1).
+    func removeQueuedReason(id: String) -> String? { removeQueuedReason }
 
     /// A queued row's ×: the request leaves the queue and its saved row goes (#112).
     @discardableResult
@@ -1650,8 +1674,8 @@ import VoxClipMedia
         }
         guard persistedQueuedTurns.contains(where: { $0.id == id }),
               let updated = try? AgentTurns.removeQueued(editor.project, turnId: id, pinned: pinnedTurnIDs) else { return false }
-        update(updated, name: "Remove queued request")
-        return true
+        // Through the same row merge as the chat's own × (r25 E6), so it works without the recording.
+        return editor.mergeChatRows(of: updated, name: "Remove queued request")
     }
 
     /// Run on (#112): runs the saved queue on the agent its header named. It carries that agent's binding, so a change since
@@ -1661,7 +1685,7 @@ import VoxClipMedia
         syncProject()
         if let refusal = session.resumeQueued(binding: binding) {
             postNotice(refusal)
-        } else if line == EditorModel.restoreRoomNotice {
+        } else if let line, line == EditorModel.restoreRoomNotice || Self.pauseLines.contains(line) {
             // The hold released, so the restore warning goes with it, as a send clears it (r22 B7); a newer line stays.
             clearNotice()
         }
@@ -1675,7 +1699,7 @@ import VoxClipMedia
     /// Allow or Not Now. Allow carries the binding the banner showed; when the agent changed since, it is refused, the hold
     /// ends and the reason shows on the composer line (#112).
     func respond(_ approval: AgentChatApproval, allow: Bool) async {
-        guard let session else { return }
+        guard let session, !allow || allowReason == nil else { return }
         if allow { sending += 1 }
         defer { if allow { sending -= 1 } }
         if let refusal = await session.respond(to: approval, allow: allow) { postNotice(refusal) }
@@ -1740,6 +1764,8 @@ import VoxClipMedia
                 guard let self, let session, self.session === session else { return false }
                 return self.editorTakesRunningRow(turnID, from: session)
             }
+            // The one predicate (r25 E1): nothing starts, and nothing goes out, while the chat can't write the project.
+            session.writeReason = { [weak self] in self?.editor.chatWriteReason }
             session.onChange = { [weak self, weak session] in
                 guard let self, let session, self.session === session else { return }
                 let previousStatus = self.status
@@ -1787,14 +1813,14 @@ import VoxClipMedia
         syncedSessionProjectRevision = session.projectRevision
         let candidate = session.project
         if changesOnlyQueuedRows(candidate) {
-            if !editor.mergeQueuedRows(of: candidate, name: name) { syncedSessionProjectRevision = previous }
+            if !editor.mergeChatRows(of: candidate, name: name) { syncedSessionProjectRevision = previous }
             return
         }
         guard update(candidate, name: name) == nil else { return }
         syncedSessionProjectRevision = previous
         keepsPendingSessionChange = true
         defer { keepsPendingSessionChange = false }
-        editor.mergeQueuedRows(of: candidate, name: name)
+        editor.mergeChatRows(of: candidate, name: name)
     }
 
     /// Whether `candidate`, the session's project, differs from the one the session and the editor last agreed on only in
@@ -1824,9 +1850,7 @@ import VoxClipMedia
             syncedSessionProjectRevision = session.projectRevision
             if update(session.project, name: "Chat proposal") == nil { syncedSessionProjectRevision = previous }
         }
-        if editor.project.agentThread?.turns.contains(where: { $0.id == turnID && $0.state == .running }) == true { return true }
-        postNotice(AgentChatSession.runNeedsRecordingReason)
-        return false
+        return editor.project.agentThread?.turns.contains(where: { $0.id == turnID && $0.state == .running }) == true
     }
 
     @discardableResult private func update(_ project: Project, name: String) -> Project? {
@@ -2344,13 +2368,24 @@ import VoxClipMedia
     /// Holds `charge` until it settles; the close settles it if the chat closes first. Nil once the chat closed: nothing may
     /// be sent for it.
     func holdCharge(_ charge: PendingCharge) -> UUID? {
-        guard !closed else { return nil }
+        guard !closed, !editor.isLeaving else { return nil }
         let id = UUID()
         pendingCharges[id] = charge
         return id
     }
 
     func releaseCharge(_ id: UUID) { pendingCharges[id] = nil }
+
+    /// Settles every paid request sent for this chat from outside it (r24 D3), at the leave boundary before the last save
+    /// (r25 E2) and at the latest when the chat closes. One that hasn't started going out is withdrawn and never goes out,
+    /// so nothing is charged; one already going out may be charged, so its receipt is written into this project now.
+    func settleCharges() {
+        let charges = pendingCharges.values
+        pendingCharges.removeAll()
+        for charge in charges {
+            if charge.dispatch.withdraw() { charge.withdrawn() } else { charge.capture() }
+        }
+    }
 
     func recordPurchase(offerID: String, assetID: String?, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false) {
         // A closed chat's editor may be gone; its receipts were settled when it closed (r24 D3).
@@ -2360,7 +2395,8 @@ import VoxClipMedia
                                                        at: Date(), continuing: continuing) else { return }
         let extra = allowedTopUps[offerID] ?? 0
         allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
-        update(project, name: "Record chat purchase")
+        // A receipt needs no recording (r25 E1): when the whole change can't be written, the receipt still is.
+        if update(project, name: "Record chat purchase") == nil { editor.mergeChatRows(of: project, name: "Record chat purchase") }
     }
 
     /// A paid learning request, recorded when it is sent as a purchase on the turn that offered the rule, else on the latest
@@ -2368,11 +2404,15 @@ import VoxClipMedia
     /// Why a priced action can't run: the chat has nowhere durable for its receipt (#112). Nil when it has.
     var receiptRoomReason: String? { AgentTurns.hasReceiptRoom(editor.project) ? nil : AgentChatSession.chatFullReason }
 
-    func recordLearningCharge(turnID: String, skill: String, usd: Decimal) {
-        guard !closed else { return }
+    /// Writes a learning's receipt into `project`, this chat's own (r25 E2). Once the project is leaving or closed, or for
+    /// any other project, nothing is written: the leave boundary already settled every charge this chat held.
+    func recordLearningCharge(project: String, turnID: String, skill: String, usd: Decimal) {
+        guard !closed, !editor.isLeaving, project == learningProject else { return }
         let receipt = AgentTurn.Event(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue,
                                       target: "Learning for \(skill)", at: Date())
-        update(AgentTurns.recordCharge(receipt, sourceTurnId: turnID, in: editor.project, mode: mode), name: "Record chat purchase")
+        let charged = AgentTurns.recordCharge(receipt, sourceTurnId: turnID, in: editor.project, mode: mode)
+        // A receipt needs no recording (r25 E1): when the whole change can't be written, the receipt still is.
+        if update(charged, name: "Record chat purchase") == nil { editor.mergeChatRows(of: charged, name: "Record chat purchase") }
     }
 
     private func attachPurchase(offerID: String, assetID: String) {

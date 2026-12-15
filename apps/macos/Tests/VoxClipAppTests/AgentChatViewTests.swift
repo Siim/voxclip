@@ -4074,10 +4074,11 @@ struct ChatTestKeys: ProviderKeyStore {
     }
 
     #if DEBUG
-    /// r24 D1 (WRITESREVERT1): a run's row update is refused after a Revert with the recording missing, so the chat's copy
-    /// holds a change the editor didn't take. × on the waiting request still reaches the document as its waiting rows alone,
-    /// and a save and reopen neither hold nor send it.
-    @Test(.timeLimit(.minutes(1))) func removingAQueuedRequestAfterARefusedRunSaveReachesTheFile() async throws {
+    /// r25 E1 (MERGE1, replaces r24 D1's refused run save): a Revert to a version whose recording is missing lands while a
+    /// run is in flight and a request waits behind it. The chat pauses at once: the run stops as Stop stops it, its stopped
+    /// row reaches the document, and the waiting request stays behind Run on with its row. After the next sync, a save and a
+    /// reopen, nothing is lost and nothing went out again.
+    @Test(.timeLimit(.minutes(1))) func aRevertToAMissingRecordingStopsTheRunAndKeepsItsStoppedRow() async throws {
         let gate = ParallelGate()
         let started = Mutex(0)
         let connector = ScriptedConnector(script: [{ _, model in
@@ -4094,28 +4095,28 @@ struct ChatTestKeys: ProviderKeyStore {
         defer { queueing.cancel() }
         try #require(await TestDeadline.until(timeout: .seconds(30)) { chat.queuedBubbles.map(\.text) == ["Then trim the ending"] })
         let saved = editor.project
-        try #require(saved.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Then trim the ending"])
 
         editor.document.replaceProject(saved)
         editor.reloadFromDocument(previousProjectID: saved.id)
-        editor.mediaResolved = false
-        try #require(!editor.capabilities.media)
+        Self.loseRecording(editor)
+        #expect(chat.notice == AgentChatViewModel.stoppedRecordingMissing)
         gate.open()
         await running.value
-        try #require(await TestDeadline.until(timeout: .seconds(30)) { !chat.isRunning })
+        await chat.waitUntilIdle()
         let first = { (project: Project) in project.agentThread?.turns.first { $0.request.text == "Tighten clip one" }?.state }
-        try #require(first(editor.project) == .running, "the run's last save was refused: the editor keeps its row running")
+        let queued = { (project: Project) in project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) }
+        #expect(first(editor.project) == .stopped, "the stopped row reaches the document without the recording")
+        #expect(queued(editor.project) == ["Then trim the ending"])
+        #expect(chat.queuedBubbles.map(\.text) == ["Then trim the ending"] && chat.queueRunOn != nil)
 
-        let id = try #require(chat.queuedBubbles.first).id
-        #expect(chat.removeQueuedReason(id: id) == nil)
-        #expect(chat.removeQueued(id: id))
-        #expect(editor.project.agentThread?.turns.contains { $0.state == .queued } == false)
+        chat.syncProject()
         let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        #expect(first(file) == .stopped && queued(file) == ["Then trim the ending"])
         let reopened = try open(ScriptedConnector(replies: []), savedThread: file.agentThread)
         defer { reopened.close() }
-        #expect(reopened.agentChat.queuedBubbles.isEmpty)
-        #expect(!reopened.agentChat.needsResumeQueued)
-        #expect(started.withLock { $0 } == 1, "the removed request was never sent")
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Then trim the ending"])
+        #expect(reopened.agentChat.needsResumeQueued)
+        #expect(started.withLock { $0 } == 1, "nothing went out after the recording went missing")
     }
 
     /// r24 D1 (GG5): Rewrite measures a take and writes its speaking-rate sample straight to the document. × on a held
@@ -4182,19 +4183,28 @@ struct ChatTestKeys: ProviderKeyStore {
     }
     #endif
 
-    /// r24 D8 (HH4's Mac twin): R runs, Q waits behind it on the same clip, and the recording goes missing before Q is
-    /// admitted. The editor can't record Q running, so Q never goes out: it waits behind Run on with its queued row, and the
-    /// line says why. A save and reopen with the recording back, then Run on, send Q exactly once.
-    @Test(.timeLimit(.minutes(1))) func aRequestAdmittedAfterTheRecordingWentMissingWaitsAndGoesOutOnce() async throws {
+    #if DEBUG
+    /// The recording's check answered without finding it, as a Revert to a version whose recording is gone or an ejected
+    /// drive leaves it (r25 E1).
+    static func loseRecording(_ editor: EditorModel) {
+        editor.markMediaCheckedForAudit()
+        editor.mediaResolved = false
+    }
+
+    nonisolated private static func message(_ request: LLMRequest) -> String {
+        let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+        guard let range = request.instruction.range(of: marker) else { return request.instruction }
+        return String(request.instruction[range.upperBound...].prefix { $0 != "\n" })
+    }
+
+    /// r25 E1 (ACCEPTANCE1, replaces r24 D8's admission rollback): R runs and Q waits behind it when the recording goes
+    /// missing. The chat pauses at once: R stops, with "Stopped: the recording is missing.", Q never goes out and waits
+    /// behind Run on, which stays in sight with the reason. Locate clears the line, and Run on sends Q once.
+    @Test(.timeLimit(.minutes(1))) func aMissingRecordingPausesTheChatUntilLocate() async throws {
         let gate = ParallelGate()
-        @Sendable func message(_ request: LLMRequest) -> String {
-            let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
-            guard let range = request.instruction.range(of: marker) else { return request.instruction }
-            return String(request.instruction[range.upperBound...].prefix { $0 != "\n" })
-        }
         let done = Self.doneReply
         let step: ScriptedConnector.Reply = { request, model in
-            if message(request).contains("Tighten Clip 1") { await gate.wait() }
+            if Self.message(request).contains("Tighten Clip 1") { await gate.wait() }
             return RawCompletion(object: done, model: model, stop: .complete)
         }
         let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
@@ -4207,30 +4217,196 @@ struct ChatTestKeys: ProviderKeyStore {
         await chat.send(q, aim: .clip("fq-clip-1"))
         try #require(chat.queuedBubbles.map(\.text) == [q])
 
-        editor.mediaResolved = false
-        try #require(!editor.capabilities.media)
+        Self.loseRecording(editor)
+        #expect(chat.notice == AgentChatViewModel.stoppedRecordingMissing)
         gate.open()
         await first.value
         await chat.waitUntilIdle()
-        #expect(await connector.requests.count == 1, "Q never went out unrecorded")
+        #expect(await connector.requests.count == 1, "Q never went out while the recording was missing")
         #expect(chat.queuedBubbles.map(\.text) == [q])
-        #expect(chat.queueRunOn != nil)
-        #expect(chat.notice == AgentChatSession.runNeedsRecordingReason)
-        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == [q])
+        let runOn = try #require(chat.queueRunOn)
+        #expect(chat.disabledReason == EditorModel.chatRecordingMissingReason)
+        chat.resumeQueued(binding: runOn.binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1, "Run on waits with its reason")
+        #expect(editor.project.agentThread?.turns.first { $0.request.text == "Tighten Clip 1" }?.state == .stopped)
 
-        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
-        let reopened = try open(connector, savedThread: file.agentThread)
-        defer { reopened.close() }
-        try #require(reopened.agentChat.queuedBubbles.map(\.text) == [q])
-        reopened.agentChat.resumeQueued(binding: try #require(reopened.agentChat.queueRunOn).binding)
-        await reopened.agentChat.waitUntilIdle()
-        #expect(await connector.requests.filter { message($0).contains("\"\(q)\"") }.count == 1)
+        editor.mediaResolved = true
+        #expect(chat.notice == nil, "Locate clears the hold line")
+        #expect(chat.disabledReason == nil)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.count == 1)
+        #expect(chat.queuedBubbles.isEmpty && chat.queueRunOn == nil)
     }
 
-    /// r24 D7 (HH3's Mac twin): an older project's waiting row can hold a receipt. Its × moves the receipt into the history,
-    /// which needs the recording, so with the recording missing the × stays in sight, disabled, with its reason, and the
-    /// queue is as it was. Once the recording is back the × works, and the file and a reopen count the receipt once.
-    @Test func aQueuedRowWithAReceiptWaitsForTheRecordingToLeave() async throws {
+    /// r25 E1 (REGRESSIONS4): a usable recording being checked again, as after Locate or an Undo or Redo across a relink,
+    /// doesn't hold the chat. Q, waiting behind R, is promoted and goes out while the check is still running.
+    @Test(.timeLimit(.minutes(1))) func aRecheckOfAUsableRecordingDoesntHoldAPromotion() async throws {
+        let gate = ParallelGate()
+        let done = Self.doneReply
+        let step: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten Clip 1") { await gate.wait() }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try open(connector, demo: false)
+        defer { editor.close(); gate.open() }
+        await editor.waitForPendingPreviewForAudit()
+        editor.markRecordingMediaReady()
+        let chat = editor.agentChat
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            lookups.withLock { $0 += 1 }
+            await lookup.wait()
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+        let q = "Then trim the ending"
+        let first = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 1 })
+        await chat.send(q, aim: .clip("fq-clip-1"))
+        try #require(chat.queuedBubbles.map(\.text) == [q])
+
+        // The recording's check starts again, as an Undo or Redo across a relink starts it.
+        editor.schedulePreviewUpdate(mediaChanged: true)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
+        try #require(!editor.mediaMissing && editor.chatWriteReason == nil)
+        gate.open()
+        await first.value
+        let sent = await TestDeadline.until(timeout: .seconds(30)) {
+            await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.count == 1
+        }
+        #expect(sent, "the promotion went out while the check ran")
+        #expect(chat.queueRunOn == nil && chat.notice == nil)
+        lookup.open()
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.count == 1)
+    }
+
+    /// r25 E1 (II8): a waiting request that holds a receipt is run with Run on, and its connector check is still out when
+    /// the recording goes missing; then the check fails (the local server stopped answering). The request isn't consumed,
+    /// quoted or removed: it waits behind Run on with its queued row and its receipt, in the document and after a reopen.
+    /// After Locate, Run on sends it once.
+    @Test(.timeLimit(.minutes(1))) func aCheckInFlightGoesBehindRunOnWhenTheRecordingGoesMissing() async throws {
+        var thread = savedQueue(["Saved A"])
+        thread.turns[0].events = [.init(kind: .bought, undoName: "Add music", target: "Clip 1", at: thread.turns[0].createdAt)]
+        let checks = Mutex(0)
+        let checking = ParallelGate()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }],
+                                          availability: {
+            if checks.withLock({ $0 += 1; return $0 }) == 1 {
+                await checking.wait()
+                return .unavailable(reason: "The local server stopped answering.")
+            }
+            return .ready
+        })
+        let editor = try open(connector, savedThread: thread)
+        defer { editor.close(); checking.open() }
+        let chat = editor.agentChat
+        let receipts = { (project: Project) in (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }.count }
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.withLock { $0 } == 1 })
+
+        Self.loseRecording(editor)
+        checking.open()
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.isEmpty)
+        #expect(chat.quote.isEmpty, "the request is held, not quoted back")
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved A"] && chat.queueRunOn != nil)
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved A"])
+        #expect(receipts(editor.project) == 1)
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: file.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved A"])
+
+        editor.mediaResolved = true
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+        #expect(chat.queuedBubbles.isEmpty)
+        #expect(receipts(editor.project) == 1)
+    }
+
+    /// r25 E1 (ACCEPTANCE3): R runs and Q waits behind it when a project switch starts (File › Open on a slow volume).
+    /// R finishes during the switch. Q doesn't start then, and nothing tells the creator to locate a recording that is
+    /// there: the composer names the switch. When the switch ends without leaving, Run on sends Q once.
+    @Test(.timeLimit(.minutes(1))) func aPromotionDuringAProjectSwitchWaitsWithTheSwitchsReason() async throws {
+        let gate = ParallelGate()
+        let done = Self.doneReply
+        let step: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten Clip 1") { await gate.wait() }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try open(connector)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        let q = "Then trim the ending"
+        let first = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 1 })
+        await chat.send(q, aim: .clip("fq-clip-1"))
+        try #require(chat.queuedBubbles.map(\.text) == [q])
+
+        editor.projectSwitchLocked = true
+        gate.open()
+        await first.value
+        await chat.waitUntilIdle()
+        #expect(editor.project.agentThread?.turns.first { $0.request.text == "Tighten Clip 1" }?.state != .stopped,
+                "a switch stops nothing at once")
+        #expect(await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.isEmpty)
+        #expect(chat.disabledReason == "Wait for the project switch to finish.")
+        #expect(chat.notice?.contains("Locate the recording") != true)
+        #expect(chat.queuedBubbles.map(\.text) == [q])
+
+        editor.projectSwitchLocked = false
+        #expect(chat.notice?.contains("Locate the recording") != true)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.count == 1)
+    }
+
+    /// r25 E1 (ACCEPTANCE3): while a project switch is under way the chat names the switch, even with the recording missing
+    /// too, and once the switch ends it names the recording.
+    @Test func aProjectSwitchShowsItsOwnReason() throws {
+        let editor = try open(ScriptedConnector(replies: []), savedThread: savedQueue(["Saved A"]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        Self.loseRecording(editor)
+        editor.projectSwitchLocked = true
+        #expect(chat.disabledReason == EditorModel.chatSwitchReason)
+        #expect(chat.removeQueuedReason == EditorModel.chatSwitchReason)
+        editor.projectSwitchLocked = false
+        #expect(chat.disabledReason == EditorModel.chatRecordingMissingReason)
+        #expect(chat.removeQueuedReason == nil, "× works without the recording")
+        editor.mediaResolved = true
+        #expect(chat.disabledReason == nil)
+    }
+
+    /// r25 E6: a chat without a session (an install missing its shared resources) removes a waiting row through the same
+    /// row merge as the chat's own ×, so it works with the recording missing: the row leaves the document, the file and a
+    /// reopen.
+    @Test func aChatWithoutASessionRemovesAQueuedRowWithTheRecordingMissing() throws {
+        let editor = try open(ScriptedConnector(replies: []), savedThread: savedQueue(["Saved A", "Saved B"]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.detachSessionForTesting()
+        Self.loseRecording(editor)
+        try #require(chat.sessionForTesting == nil && editor.mediaMissing)
+        let id = try #require(chat.queuedBubbles.first { $0.text == "Saved A" }).id
+        #expect(chat.removeQueued(id: id))
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: file.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved B"])
+    }
+
+    /// r25 E1 (MERGE2, replaces r24 D7's receipt-row hold): an older project's waiting row can hold a receipt. Its × works
+    /// with the recording missing: the receipt moves into the history, and the document, the file and a reopen count it once.
+    @Test func aQueuedRowWithAReceiptLeavesWithTheRecordingMissing() async throws {
         var thread = savedQueue(["Saved A", "Saved B"])
         var kept = AgentTurn(id: "h1", createdAt: Date(timeIntervalSince1970: 1_795_789_000), request: .init(text: "Add music"),
                              connector: "claude-code", model: "fixture", summary: "Added.", state: .kept)
@@ -4242,19 +4418,13 @@ struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         let receipts = { (project: Project) in (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }.count }
         let id = try #require(chat.queuedBubbles.first { $0.text == "Saved A" }).id
-        editor.mediaResolved = false
-        try #require(!editor.capabilities.media && editor.capabilities.writable)
-        #expect(chat.removeQueuedReason(id: id) == AgentChatViewModel.receiptRowNeedsRecordingReason)
-        #expect(chat.removeQueuedReason(id: try #require(chat.queuedBubbles.last).id) == nil)
-        #expect(!chat.removeQueued(id: id))
-        #expect(chat.queuedBubbles.map(\.text) == ["Saved A", "Saved B"])
-        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved A", "Saved B"])
-
-        editor.mediaResolved = true
+        Self.loseRecording(editor)
+        try #require(editor.mediaMissing)
         #expect(chat.removeQueuedReason(id: id) == nil)
         #expect(chat.removeQueued(id: id))
         #expect(chat.queuedBubbles.map(\.text) == ["Saved B"])
         #expect(receipts(editor.project) == 1)
+        #expect(editor.project.agentThread?.turns.first { $0.id == "h1" }?.events.count == 1)
         let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
         #expect(receipts(file) == 1 && file.agentThread?.turns.first { $0.id == "h1" }?.events.count == 1)
         let reopened = try open(ScriptedConnector(replies: []), savedThread: file.agentThread)
@@ -4262,6 +4432,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved B"])
         #expect(receipts(reopened.project) == 1)
     }
+    #endif
 
     /// M1's Mac twin (#112): Run on while the composer's Stop is still unwinding a request it caught in its check. The first
     /// click reaches the chat: the caught request starts again once, the one queued behind it runs once.
@@ -4639,7 +4810,7 @@ struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         let cap = Decimal(editor.app.settings.clipsAutopilot.capUSD)
         // The learning's source turn aged out of the history; the last row is a queued request.
-        chat.recordLearningCharge(turnID: "aged-out", skill: "Tighten", usd: Decimal(string: "0.05")!)
+        chat.recordLearningCharge(project: editor.project.id, turnID: "aged-out", skill: "Tighten", usd: Decimal(string: "0.05")!)
         #expect(chat.removeQueued(id: "t2"))
         let project = editor.project
         editor.close()

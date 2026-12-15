@@ -388,6 +388,106 @@ import VoxClipTestSupport
         #expect(learning.state == .notSaved && learning.reason == LearningsModel.closedBeforeSent)
     }
 
+    #if DEBUG
+    /// r25 E2 (CHARGES1, JJ3's Mac side): the project starts to close while a priced Approve is going out. The leave boundary
+    /// settles it before the last save, so the receipt is written into the project then: the saved file and a reopen hold
+    /// it exactly once, and the request's own end writes nothing more. The Mac's chat belongs to one project, so JJ3's switch
+    /// race (a late receipt landing in the next project) can't happen here; the receipt writer still names its project.
+    @Test(.timeLimit(.minutes(1))) func aPricedApproveGoingOutAsTheProjectClosesIsSavedOnce() async throws {
+        actor Probe {
+            private var open = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async {
+                if open { return }
+                await withCheckedContinuation { waiters.append($0) }
+            }
+            func release() {
+                open = true
+                waiters.forEach { $0.resume() }
+                waiters = []
+            }
+        }
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
+            .appending(path: "fixtures/agent-chat/replays/learnings.json")))
+        // The handoff: the request is already going out, and its sent mark is still on the way.
+        let probe = Probe()
+        let handedOff = Mutex(false)
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { request, model in
+                guard request.skillDraftDispatch?.beginSend() != false else { throw CancellationError() }
+                handedOff.withLock { $0 = true }
+                await probe.wait()
+                request.skillDraftDispatch?.markSent()
+                return RawCompletion(object: replay[ai: "approve"][ai: "edit"], model: model, stop: .complete)
+            },
+        ])
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5", root: root)
+        let app = fixture.app
+        fixture.editor.mediaResolved = true
+        fixture.editor.refresh()
+        app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        await fixture.chat.send("Approve the key for this thread.")
+        guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
+        await fixture.chat.respond(approval, allow: true)
+        await app.learnings.approve(fixture.learning)?.value
+        let approving = try #require(app.learnings.confirmQuote())
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { handedOff.withLock { $0 } })
+        let receipts = { (project: Project) in (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }.count }
+        let before = receipts(fixture.editor.project)
+
+        // The close starts, as the workspace starts it, and then the project saves for the last time.
+        fixture.editor.isLeaving = true
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(fixture.editor.project))
+        #expect(receipts(saved) == before + 1, "the receipt is in the last save")
+        await probe.release()
+        await approving.value
+        #expect(receipts(fixture.editor.project) == before + 1, "the request's end writes no second receipt")
+        fixture.editor.close()
+        let reopened = EditorModel(document: VoxClipDocument(project: saved, demo: true), app: app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        #expect(receipts(reopened.project) == before + 1)
+    }
+
+    /// r25 E1 (MERGE2): a priced Approve waits while its project's recording is missing, since its receipt goes into that
+    /// project. The price's Approve stays in sight, disabled with the chat's reason, and nothing is sent or charged; once the
+    /// recording is back it can go. A close holds it the same way.
+    @Test(.timeLimit(.minutes(1))) func aPricedApproveWaitsWhileItsProjectCantBeWritten() async throws {
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+        ])
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5", root: root)
+        defer { fixture.editor.close() }
+        let app = fixture.app
+        fixture.editor.mediaResolved = true
+        fixture.editor.refresh()
+        app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        await fixture.chat.send("Approve the key for this thread.")
+        guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
+        await fixture.chat.respond(approval, allow: true)
+        await app.learnings.approve(fixture.learning)?.value
+        try #require(app.learnings.quote != nil && app.learnings.priceReason(fixture.learning) == nil)
+
+        fixture.editor.markMediaCheckedForAudit()
+        fixture.editor.mediaResolved = false
+        #expect(app.learnings.priceReason(fixture.learning) == EditorModel.chatRecordingMissingReason)
+        #expect(app.learnings.confirmQuote() == nil)
+        #expect(app.learnings.quote != nil, "the price stays, waiting")
+        #expect(await connector.requests.count == 1, "nothing was sent")
+        fixture.editor.mediaResolved = true
+        #expect(app.learnings.priceReason(fixture.learning) == nil)
+        fixture.editor.isLeaving = true
+        #expect(app.learnings.priceReason(fixture.learning) == EditorModel.chatLeavingReason)
+        fixture.editor.isLeaving = false
+    }
+    #endif
+
     /// r25 E3 (CHARGES2, REGRESSIONS2, II5): a priced Approve whose CLI never starts sent nothing. The claim is given back,
     /// so nothing is charged and no receipt is written, and the learning says it wasn't saved, not that it may have been
     /// charged.
