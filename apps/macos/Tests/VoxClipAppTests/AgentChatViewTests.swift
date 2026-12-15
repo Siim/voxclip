@@ -799,7 +799,8 @@ struct ChatTestKeys: ProviderKeyStore {
     #endif
 
     private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false,
-                      recording: URL? = nil, savedThread: AgentThread? = nil, demo: Bool = true) throws -> EditorModel {
+                      recording: URL? = nil, savedThread: AgentThread? = nil, demo: Bool = true,
+                      adjusting adjust: (inout Project) throws -> Void = { _ in }) throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
         app.providerKeyStoreOverride = ChatTestKeys()
         app.connectorOverride = { _ in connector ?? ScriptedConnector(replies: []) }
@@ -823,6 +824,7 @@ struct ChatTestKeys: ProviderKeyStore {
             ]
         }
         if let recording { project.media.source.absolutePath = recording.path }
+        try adjust(&project)
         if let savedThread { project.agentThread = savedThread }
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: demo), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
@@ -4335,6 +4337,165 @@ struct ChatTestKeys: ProviderKeyStore {
             #expect(await connector.requests.isEmpty)
             #expect(chat.queuedBubbles.map(\.text) == ["Saved A"])
         }
+    }
+
+    /// r26b G1 (MM1, R26MAC4): with several spoken recordings, a Revert to a version whose recording differs starts the one
+    /// check that answers "Checking the recording…", and a tab switch while it is out cuts it short. The switch runs the
+    /// check again, so the hold always ends: a found recording lets Run on send the request once, a missing one becomes the
+    /// missing recording's pause.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func aTabSwitchDuringARevertsCheckStillEndsTheHold(found: Bool) async throws {
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let recordings = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
+        let spoken = try JSONProjectStore.decode(Data(contentsOf: recordings))
+        let editor = try open(connector, savedThread: savedQueue(["Saved A"]), demo: false) { $0 = spoken }
+        defer { editor.close() }
+        try #require(editor.checksPrimaryRecording && editor.project.edits.activeClipId != nil)
+        await editor.waitForPendingPreviewForAudit()
+        editor.markRecordingMediaReady()
+        let chat = editor.agentChat
+        try #require(chat.queuedBubbles.map(\.text) == ["Saved A"] && chat.disabledReason == nil)
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            lookups.withLock { $0 += 1 }
+            await lookup.wait()
+            if !found { throw CocoaError(.fileNoSuchFile) }
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+
+        // Revert To a version that used another copy of the recording, on a slow volume.
+        var version = editor.project
+        version.media.source.absolutePath = "/Volumes/Slow/DJI_0007.MOV"
+        version.media.source.relativePath = nil
+        editor.document.replaceProject(version)
+        editor.reloadFromDocument(previousProjectID: version.id)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
+        #expect(chat.disabledReason == "Checking the recording…")
+        // Full Take while the volume reads: the tab switch reschedules the preview and cuts the check short.
+        editor.activate(nil)
+        try #require(editor.project.edits.activeClipId == nil)
+
+        lookup.open()
+        let answered = await TestDeadline.until(timeout: .seconds(20)) { editor.mediaChecked }
+        #expect(answered, "the check a tab switch cut short runs again and answers")
+        if found {
+            #expect(chat.disabledReason == nil)
+            chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+            await chat.waitUntilIdle()
+            #expect(await connector.requests.count == 1)
+            #expect(chat.queuedBubbles.isEmpty)
+        } else {
+            #expect(chat.disabledReason == EditorModel.chatRecordingMissingReason)
+            #expect(await connector.requests.isEmpty)
+            #expect(chat.queuedBubbles.map(\.text) == ["Saved A"])
+        }
+    }
+
+    /// r26b G2 (R26MAC3): a check of a new source holds new chat work only. A turn already running when the source changed
+    /// keeps writing its own row: it finishes while the check is out, and the saved file holds the finished row once the
+    /// check finds the recording. (A proposal planned before the change is refused as stale by the Core either way.)
+    @Test(.timeLimit(.minutes(1)))
+    func aRunningTurnsWritesLandWhileANewSourceIsChecked() async throws {
+        let step = ParallelGate()
+        let done = Self.doneReply
+        let connector = ScriptedConnector(script: [{ _, model in await step.wait(); return RawCompletion(object: done, model: model, stop: .complete) }])
+        let editor = try open(connector, demo: false)
+        defer { editor.close(); step.open() }
+        await editor.waitForPendingPreviewForAudit()
+        editor.markRecordingMediaReady()
+        let chat = editor.agentChat
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            lookups.withLock { $0 += 1 }
+            await lookup.wait()
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+        let run = Task { await chat.send("Make a clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 1 })
+        let row = try #require(editor.project.agentThread?.turns.first { $0.request.text == "Make a clip" })
+        try #require(row.state == .running)
+
+        // The source changes under the running turn (an Undo across Locate media), and its check is slow.
+        var undone = editor.project
+        undone.media.source.absolutePath = "/Volumes/Slow/talk.mov"
+        undone.media.source.relativePath = nil
+        try #require(editor.replace(undone, name: "Locate media") != nil)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
+        try #require(chat.disabledReason == "Checking the recording…")
+
+        step.open()
+        let landed = await TestDeadline.until(timeout: .seconds(10)) {
+            editor.project.agentThread?.turns.first { $0.id == row.id }?.state == .kept
+        }
+        #expect(landed, "the running turn's finished row lands while the check is out")
+        #expect(!editor.mediaChecked && chat.disabledReason == "Checking the recording…")
+
+        lookup.open()
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { editor.mediaChecked })
+        await run.value
+        await chat.waitUntilIdle()
+        #expect(chat.disabledReason == nil)
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let savedRow = saved.agentThread?.turns.first { $0.id == row.id }
+        #expect(savedRow?.state == .kept)
+        #expect(savedRow?.summary == "Opened on the result.")
+    }
+
+    /// r26b G3 (R26MAC1, R26MAC2): Locate found the moved recording usable, so the check its relink starts keeps the chat
+    /// writable, for one recording and for several files (whose primary Locate checks exactly): while that check is out, the
+    /// chat has no reason and a waiting request goes out with Run on.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func locateKeepsTheChatWritableWhileItsRecordingIsCheckedAgain(multiFile: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let moved = directory.appendingPathComponent("talk.mov")
+        let bytes = Data("the moved recording".utf8)
+        try bytes.write(to: moved)
+        let key = try JSONProjectStore.contentKey(for: moved)
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector, savedThread: savedQueue(["Saved A"]), demo: false) { project in
+            project.media.source.absolutePath = "/Volumes/Gone/talk.mov"
+            project.media.source.relativePath = nil
+            project.media.source.contentKey = key
+            project.media.source.sizeBytes = Int64(bytes.count)
+            if multiFile {
+                var companion = project.media.source
+                companion.contentKey = "companion"
+                companion.absolutePath = "/Volumes/Gone/companion.mov"
+                project.media.additionalSources = [companion]
+            }
+        }
+        defer { editor.close() }
+        try #require(editor.requiresExactPrimaryLocate == multiFile && !editor.checksPrimaryRecording)
+        await editor.waitForPendingPreviewForAudit()
+        let chat = editor.agentChat
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            if lookups.withLock({ $0 += 1; return $0 }) == 1 { throw CocoaError(.fileNoSuchFile) }
+            await lookup.wait()
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+        editor.schedulePreviewUpdate(mediaChanged: true)
+        await editor.waitForPendingPreviewForAudit()
+        try #require(editor.mediaMissing && chat.disabledReason == EditorModel.chatRecordingMissingReason)
+
+        await editor.prepareMediaRelink(url: moved, probe: MediaProbeResult(durationSeconds: editor.project.media.source.durationSeconds, isPlayable: true))
+        if editor.mediaRelinkCandidate != nil { await editor.confirmMediaRelink() }
+        try #require(editor.project.media.source.absolutePath == moved.path)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 2 })
+        #expect(!editor.mediaChecked, "the relink's own check is still out")
+        #expect(editor.chatWriteReason == nil)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1, "the waiting request went out")
+        #expect(chat.queuedBubbles.isEmpty)
     }
 
     /// r25 E1 (II8): a waiting request that holds a receipt is run with Run on, and its connector check is still out when

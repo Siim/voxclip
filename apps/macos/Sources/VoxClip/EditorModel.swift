@@ -712,6 +712,8 @@ struct EditorRenderSnapshot {
         if checkingUnverifiedSource { return Self.chatCheckingReason }
         return nil
     }
+    /// A chat turn already running may write now (r26b G2): a new source being checked holds only new chat work.
+    var chatTakesRunningWrites: Bool { chatWriteReason == nil || chatWriteReason == Self.chatCheckingReason }
     /// Tells the chat when `chatWriteReason` may have changed (r25 E1).
     private func chatWritabilityChanged() { chatObservesWritability?() }
     @ObservationIgnored var chatObservesWritability: (() -> Void)?
@@ -1480,7 +1482,7 @@ struct EditorRenderSnapshot {
         // receipt captured then is money spent (r26 F1). Only a version or a project already leaving refuses them.
         let chatRowsOnly = queueOnly && !document.isVersion && !isLeaving
         guard capabilities.writable || chatRowsOnly, notesOnly || capabilities.media || name == "Locate media"
-                || onlyCaptionPositionChanged(newProject) || queueOnly || fromAgentChat && chatWriteReason == nil else { return nil }
+                || onlyCaptionPositionChanged(newProject) || queueOnly || fromAgentChat && chatTakesRunningWrites else { return nil }
         // The title follows the document's name, not the edit history (design §2), so
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
@@ -1595,14 +1597,16 @@ struct EditorRenderSnapshot {
     func schedulePreviewUpdate(mediaChanged: Bool, load: Bool? = nil, debounce: Duration = .milliseconds(150)) {
         stopRecordingAudition(restore: false)
         // A recording check this update cuts short is run again by it (r25 E1), so a preview refresh never leaves the
-        // recording unchecked and unusable.
-        let recheck = mediaChanged || !mediaChecked && !mediaResolved
+        // recording unchecked and unusable. With several spoken recordings too (r26b G1): a Revert's check that a tab switch
+        // cuts short is the only one that answers "Checking the recording…".
+        let cutShort = !mediaChecked && !mediaResolved
+        let recheck = mediaChanged || cutShort
         cancelPendingPreviewUpdate()
         let shouldLoad = load ?? mediaChanged
         updateTask = Task { [weak self] in
             guard let self else { return }
             do {
-                if recheck, !document.demo, !checksPrimaryRecording {
+                if recheck, !document.demo, cutShort || !checksPrimaryRecording {
                     // Unchecked first: a usable recording being checked again never reads as missing, even for a moment,
                     // so the chat doesn't pause for it (r25 E1, REGRESSIONS4).
                     mediaChecked = false; mediaResolved = false
@@ -1818,10 +1822,14 @@ struct EditorRenderSnapshot {
     }
     private func applyMediaRelink(_ next: Project) async {
         mediaResolved = true; mediaUnreadable = false; previewError = nil
-        // Locate found this file usable, so its own check that follows keeps the chat writable (r26 F5).
-        verifiedSource = Self.identity(of: next.media.source)
-        replace(next, name: "Locate media")
+        replaceLocated(next)
         await updatePreview(load: true)
+    }
+    /// Puts in the recording Locate found usable, so its own check that follows keeps the chat writable (r26 F5), on every
+    /// Locate path (r26b G3). A refused replace verifies nothing.
+    func replaceLocated(_ next: Project) {
+        replace(next, name: "Locate media")
+        if project.media.source == next.media.source { verifiedSource = Self.identity(of: next.media.source) }
     }
     func apply(_ command: EditCommand, name: String, base: Project? = nil, announcing message: String? = nil) {
         guard capabilities.edit else { return }

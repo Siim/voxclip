@@ -409,7 +409,7 @@ extension EditorModel {
         recordingMediaCheck = nil
         recordingIdentityCache.remember(cache)
         if isPrimary, !mediaResolved { markRecordingMediaReady() }
-        replace(next, name: "Locate media")
+        if isPrimary { replaceLocated(next) } else { replace(next, name: "Locate media") }
         recordingImportError = nil
         if var resolutions = oldResolutions {
             resolutions[reference.contentKey] = resolution
