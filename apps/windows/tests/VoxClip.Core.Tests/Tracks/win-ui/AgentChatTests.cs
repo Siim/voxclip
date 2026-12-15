@@ -124,7 +124,7 @@ public sealed class AgentChatTests
     private static AgentChatViewModel Watched(Project project, Func<bool> closed, List<string> touched)
     {
         void Note(string what) { if (closed()) lock (touched) touched.Add(what); }
-        return new AgentChatViewModel(() => { Note("project"); return project; }, (_, _) => { Note("replace"); return false; })
+        return new AgentChatViewModel(() => { Note("project"); return project; }, (next, _) => { Note("replace"); project = next; return true; })
         {
             ReadLiveContext = () => { Note("context"); return new(); },
             ReadReviewLevel = () => { Note("review level"); return AgentReviewLevel.Balanced; },
@@ -207,7 +207,7 @@ public sealed class AgentChatTests
     public async Task SteerWhoseMarkedFrameWasCutSaysItWentWithItsClip()
     {
         var project = Basis();
-        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         JsonObject Step(string say, bool done) => new() { ["say"] = say, ["done"] = done, ["calls"] = done ? new JsonArray()
@@ -263,7 +263,7 @@ public sealed class AgentChatTests
     public async Task MoreMarkedSteersThanPicturesSaySoInTheComposer()
     {
         var project = Basis();
-        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         JsonObject Step(string say, bool done) => new() { ["say"] = say, ["done"] = done, ["calls"] = done ? new JsonArray()
@@ -341,7 +341,7 @@ public sealed class AgentChatTests
     public async Task ATurnsOwnMarkCutBetweenStepsSaysAMessageWentWithItsClip()
     {
         var project = Basis();
-        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         JsonObject Step(string say, bool done) => new() { ["say"] = say, ["done"] = done, ["calls"] = done ? new JsonArray()
@@ -728,7 +728,7 @@ public sealed class AgentChatTests
                 return new ConnectorStatus.Ready();
             }
         };
-        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
         var cancellation = TestContext.Current.CancellationToken;
 
@@ -762,7 +762,7 @@ public sealed class AgentChatTests
         var finished = Turn() with { Connector = "anthropic", CompletedAt = DateTimeOffset.UnixEpoch };
         var project = Basis() with { AgentThread = new("thread", AgentMode.Propose, [finished]) };
         var budget = new MakeItBudget(2m);
-        var chat = new AgentChatViewModel(() => project, (_, _) => false, cap: () => budget)
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; }, cap: () => budget)
         {
             PrepareSkill = (turn, ct) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, ct),
             OpenSkill = _ => throw new InvalidOperationException("No skill request should start."),
@@ -6102,6 +6102,64 @@ public sealed class AgentChatTests
         Assert.Equal(["Saved B"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
     }
 
+    /// <summary>r24 D8 (HH4): R runs and Q waits behind it on the same clip; the recording goes missing before Q is admitted.
+    /// The editor can't record Q running, so Q never goes out unrecorded: it waits behind Run on with its queued row, and the
+    /// line says why. A reopen with the recording back, then Run on, sends Q exactly once.</summary>
+    [Fact]
+    public async Task ARequestAdmittedAfterTheRecordingWentMissingWaitsAndGoesOutOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string Q = "Then trim the ending";
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new List<string>();
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            lock (calls) calls.Add(request.Instruction);
+            if (request.Instruction.Contains("Tighten Clip 1", StringComparison.Ordinal))
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(cancellation);
+            }
+            return Completion(model);
+        }) { AuthMethod = "plan" };
+        (EditorViewModel, AgentChatViewModel) Open(Project project)
+        {
+            var editor = new EditorViewModel(project);
+            var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+                editReason: () => editor.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null);
+            editor.Changed += (_, _) => chat.UpdateProject();
+            chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+            return (editor, chat);
+        }
+        int SentQ() { lock (calls) return calls.Count(call => call.Contains($"\"{Q}\"", StringComparison.Ordinal)); }
+        var (editor, chat) = Open(FiveQuestions());
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        var first = chat.SendAsync("Tighten Clip 1", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            await chat.SendAsync(Q, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal([Q], chat.QueuedBubbles.Select(bubble => bubble.Text));
+            editor.SetMediaUnavailable(true);
+        }
+        finally { release.TrySetResult(); }
+        await first.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Equal(0, SentQ());
+        Assert.Equal([Q], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        Assert.True(chat.NeedsResumeQueued);
+        Assert.Equal(AgentChatSession.RunNeedsRecordingReason, chat.Notice?.Text);
+        Assert.Equal([Q], QueuedTexts(editor.Project));
+
+        var (_, reopened) = Open(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project)));
+        Assert.Equal([Q], reopened.QueuedBubbles.Select(bubble => bubble.Text));
+        await reopened.ResumeQueuedAsync(ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await reopened.WaitUntilIdleAsync(ct);
+        Assert.Equal(1, SentQ());
+    }
+
     /// <summary>r24 D7 (HH3): an older project's waiting row can hold a receipt. Its × moves the receipt into the history,
     /// which needs the recording, so with the recording unavailable the × stays, disabled, with its reason, and the chat's
     /// queue is as accepted. With the recording back the × works, and the file and a reopen count the receipt once.</summary>
@@ -7580,7 +7638,7 @@ public sealed class AgentChatTests
     public async Task AQueuedMarksPictureWarningShowsAfterTheComposerMovedOn()
     {
         var project = Basis();
-        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         RawCompletion Completion(JsonNode reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);

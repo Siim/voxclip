@@ -541,6 +541,7 @@ internal sealed partial class AgentChatViewModel
             session.SaveProposal = null;
             session.BeforeStartAsync = null;
             session.MarkCut = null;
+            session.RunHeld = null;
             session.PicturesCapped = null;
             session.PictureUnavailable = null;
             session.ReadLiveContext = null;

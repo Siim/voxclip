@@ -345,6 +345,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.BeforeStartAsync = null;
             if (!ReferenceEquals(session, next)) session.Close();
             session.MarkCut = null;
+            session.RunHeld = null;
             session.PicturesCapped = null;
             session.PictureUnavailable = null;
         }
@@ -359,6 +360,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session.OnChange = SessionChanged;
         session.BeforeStartAsync = WaitToStartAsync;
         session.MarkCut = QueuedMarkCut;
+        session.RunHeld = reason =>
+        {
+            PostNotice(reason);
+            Refresh();
+        };
         session.PicturesCapped = PicturesCapped;
         session.PictureUnavailable = PictureUnavailable;
         session.Log ??= UiError.FailureLog;
