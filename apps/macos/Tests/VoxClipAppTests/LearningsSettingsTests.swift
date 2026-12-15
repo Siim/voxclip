@@ -388,6 +388,40 @@ import VoxClipTestSupport
         #expect(learning.state == .notSaved && learning.reason == LearningsModel.closedBeforeSent)
     }
 
+    /// r25 E3 (CHARGES2, REGRESSIONS2, II5): a priced Approve whose CLI never starts sent nothing. The claim is given back,
+    /// so nothing is charged and no receipt is written, and the learning says it wasn't saved, not that it may have been
+    /// charged.
+    @Test(.timeLimit(.minutes(1))) func aPricedApproveWhoseCLINeverStartsChargesNothing() async throws {
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { request, _ in
+                guard request.skillDraftDispatch?.beginSend() != false else { throw CancellationError() }
+                // The process runner's own step when the CLI doesn't spawn.
+                request.skillDraftDispatch?.failedToStart()
+                throw LLMError.cliMissing
+            },
+        ])
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5", root: root)
+        defer { fixture.editor.close() }
+        let app = fixture.app
+        fixture.editor.mediaResolved = true
+        fixture.editor.refresh()
+        app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        await fixture.chat.send("Approve the key for this thread.")
+        guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
+        await fixture.chat.respond(approval, allow: true)
+        await app.learnings.approve(fixture.learning)?.value
+        await try #require(app.learnings.confirmQuote()).value
+        let learning = try #require(app.learnings.learnings.first { $0.id == fixture.learning.id })
+        #expect(learning.state == .notSaved)
+        #expect(learning.reason != LearningsModel.interruptedText)
+        let receipts = (fixture.editor.project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }
+        #expect(receipts.isEmpty)
+    }
+
     /// P3 parity: an evidence line shows a chat message that spans lines with its line breaks collapsed to spaces, as on Windows.
     @Test func aTwoLineMessageShowsOnOneEvidenceLine() {
         let said = Learning.Evidence(kind: .said, turnId: "t1", summary: "Keep the music low.\nAnd no drums\r\nunder my voice.")
