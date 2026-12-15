@@ -30,6 +30,10 @@ public static class AgentSkillDraft
         /// <summary>Withdraws a request that hasn't started going out. False once it has: it may have been charged.</summary>
         public bool Withdraw() => Interlocked.CompareExchange(ref state, Withdrawn, Idle) == Idle;
 
+        /// <summary>The request couldn't start (its process didn't launch), so nothing went out (r25 E3): it isn't sent,
+        /// isn't charged, and its owner can still withdraw it.</summary>
+        public void FailedToStart() => Interlocked.CompareExchange(ref state, Idle, Sending);
+
         /// <summary>The request went out. False, telling no one, when it had been withdrawn.</summary>
         public bool MarkSent()
         {

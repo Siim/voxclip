@@ -21,7 +21,15 @@ public sealed partial class ProcessRunner
         deadline.CancelAfter(request.Timeout);
         // A request its owner withdrew before it started never starts (r24 D3).
         if (request.SkillDraftDispatch is { } dispatch && !dispatch.BeginSend()) throw new OperationCanceledException();
-        using var child = StartChild(request, CheckLaunchDeadline);
+        Child started;
+        try { started = StartChild(request, CheckLaunchDeadline); }
+        catch
+        {
+            // Nothing started, so nothing went out (r25 E3).
+            request.SkillDraftDispatch?.FailedToStart();
+            throw;
+        }
+        using var child = started;
         request.SkillDraftDispatch?.MarkSent();
         using var drain = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         long stdoutBytes = 0;

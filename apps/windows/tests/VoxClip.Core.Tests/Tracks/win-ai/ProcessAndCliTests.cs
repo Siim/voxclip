@@ -16,6 +16,20 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class ProcessAndCliTests
 {
+    /// <summary>r25 E3 (CHARGES2, JJ5): a process that never starts sent nothing. A priced request's claim is given back: it
+    /// isn't sent, so nothing is charged, and its owner can still withdraw it.</summary>
+    [Fact]
+    public async Task AProcessThatNeverStartsLeavesItsRequestNotSent()
+    {
+        var directory = Path.GetTempPath();
+        var dispatch = new VoxClip.Core.Services.LLM.AgentSkillDraft.Dispatch();
+        var request = new ProcessRequest(Path.Combine(directory, "missing-cli-" + Guid.NewGuid().ToString("N")), [], directory, null,
+            TimeSpan.FromSeconds(5)) { SkillDraftDispatch = dispatch };
+        await Assert.ThrowsAnyAsync<Exception>(() => new ProcessRunner().RunAsync(request, null, TestContext.Current.CancellationToken));
+        Assert.False(dispatch.WasSent);
+        Assert.True(dispatch.Withdraw());
+    }
+
     [Fact]
     public async Task PaidWindowsProcessChargesOnlyAfterLaunch()
     {

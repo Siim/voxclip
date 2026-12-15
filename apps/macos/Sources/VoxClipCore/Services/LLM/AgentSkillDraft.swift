@@ -20,6 +20,11 @@ public enum AgentSkillDraft {
                 return true
             }
         }
+        /// The request couldn't start (its process didn't spawn), so nothing went out (r25 E3): it isn't sent, isn't charged,
+        /// and its owner can still withdraw it.
+        public func failedToStart() {
+            state.withLock { state in if state == .sending { state = .idle } }
+        }
         /// Withdraws a request that hasn't started going out. False once it has: it may have been charged.
         public func withdraw() -> Bool {
             state.withLock { state in

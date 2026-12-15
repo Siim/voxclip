@@ -166,6 +166,8 @@ private enum CLIProcessExecution {
             }
         }
         guard spawnError == 0 else {
+            // Nothing started, so nothing went out (r25 E3).
+            request.skillDraftDispatch?.failedToStart()
             if spawnError == ENOENT { throw LLMError.cliMissing }
             throw LLMError.cliFailed("Unable to start CLI (error \(spawnError)).")
         }

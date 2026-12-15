@@ -5,6 +5,19 @@ import Testing
 
 @Suite("CLI native process lifecycle", .serialized, .timeLimit(.minutes(1)), .offlineFixtures)
 struct CLIProcessRunnerTests {
+    /// r25 E3 (CHARGES2, II5, JJ5): a process that never starts sent nothing. A priced request's claim is given back: it
+    /// isn't sent, so nothing is charged, and its owner can still withdraw it.
+    @Test func aProcessThatNeverStartsLeavesItsRequestNotSent() async throws {
+        let directory = try CLITestDirectory()
+        var request = ProcessRequest(executable: directory.url.appendingPathComponent("missing-cli"), arguments: [],
+                                     workingDirectory: directory.url, environment: [:], timeout: .seconds(5))
+        let dispatch = AgentSkillDraft.Dispatch()
+        request.skillDraftDispatch = dispatch
+        await #expect(throws: LLMError.cliMissing) { try await FoundationProcessRunner().run(request) }
+        #expect(!dispatch.wasSent)
+        #expect(dispatch.withdraw())
+    }
+
     /// The escaped holder outlives any runner delay, so finding it alive with the pipe still open
     /// when the run ends proves the runner did not wait for it; no wall-clock bound is involved.
     @Test(arguments: [false, true])
