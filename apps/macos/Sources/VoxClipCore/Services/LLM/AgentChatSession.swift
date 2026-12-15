@@ -231,16 +231,20 @@ public enum BillingRecency {
         let running = runningTurns
         let queued = queuedRequests
         let questions = openQuestions
+        var answering: [TurnKey: AgentChatScope] = [:]
+        for live in activeRuns.values { if let key = live.run.answers { answering[key] = live.committed.scope } }
         if let primary = primaryLiveRun {
             return .init(state: status, turnID: primary.run.turn.id, startedAt: primary.startedAt, endedAt: nil,
                          activeStep: primary.activeStep, finishedSteps: primary.finishedSteps, workers: visible,
                          thoughtSummary: primary.thoughtSummary, runningTurns: running, queuedTurns: queued, openQuestions: questions,
-                         stoppableRequestCount: stoppableRequestCount, approvalBanner: approvalBanner, neededApproval: neededApproval)
+                         stoppableRequestCount: stoppableRequestCount, approvalBanner: approvalBanner, neededApproval: neededApproval,
+                         answeringScopes: answering)
         }
         return .init(state: status, turnID: lastActivityTurnID, startedAt: lastActivityStartedAt, endedAt: lastActivityEndedAt,
                      activeStep: nil, finishedSteps: lastFinishedSteps, workers: visible, thoughtSummary: "",
                      runningTurns: running, queuedTurns: queued, openQuestions: questions,
-                     stoppableRequestCount: stoppableRequestCount, approvalBanner: approvalBanner, neededApproval: neededApproval)
+                     stoppableRequestCount: stoppableRequestCount, approvalBanner: approvalBanner, neededApproval: neededApproval,
+                     answeringScopes: answering)
     }
 
     private let agentWorkers: AgentChatWorkers

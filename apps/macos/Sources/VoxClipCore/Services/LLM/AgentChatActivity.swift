@@ -108,11 +108,16 @@ public struct AgentChatActivity: Equatable, Sendable {
     /// The approval the thread needs while work waits for it. Not Now ends the hold, so this is always the banner's;
     /// the saved queue then waits for Run on (#112).
     public let neededApproval: AgentChatApproval?
+    /// Where each question's own answer works while it runs, by the question's turn (r22 B5). It is part of the snapshot, so
+    /// a card that names it redraws when the answer finishes, stops or is refused (r23 C3).
+    public let answeringScopes: [AgentChatSession.TurnKey: AgentChatScope]
 
     init(state: AgentChatSession.Status, turnID: String?, startedAt: Date?, endedAt: Date?, activeStep: Step?,
          finishedSteps: [FinishedStep], workers: [Worker], thoughtSummary: String = "",
          runningTurns: [RunningTurn] = [], queuedTurns: [QueuedTurn] = [], openQuestions: [OpenQuestion] = [],
-         stoppableRequestCount: Int = 0, approvalBanner: AgentChatApproval? = nil, neededApproval: AgentChatApproval? = nil) {
+         stoppableRequestCount: Int = 0, approvalBanner: AgentChatApproval? = nil, neededApproval: AgentChatApproval? = nil,
+         answeringScopes: [AgentChatSession.TurnKey: AgentChatScope] = [:]) {
+        self.answeringScopes = answeringScopes
         self.approvalBanner = approvalBanner
         self.neededApproval = neededApproval
         self.state = state
