@@ -10,6 +10,7 @@
     "changeAlternates": "/agentThread/turns/0/changes/0/alternates",
     "changeChosenAlternate": "/agentThread/turns/0/changes/0/chosenAlternate",
     "changeDecided": "/agentThread/turns/0/changes/0/decidedAt",
+    "queuedTurn": "/agentThread/turns/1",
     "notes": "/notes"
   },
   "cases": [
@@ -23,6 +24,7 @@
         "changeAlternates",
         "changeChosenAlternate",
         "changeDecided",
+        "queuedTurn",
         "notes"
       ],
       "writes": 10
@@ -82,6 +84,13 @@
       "name": "a change row's decidedAt only",
       "keep": [
         "changeDecided"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a queued turn only",
+      "keep": [
+        "queuedTurn"
       ],
       "writes": 10
     },

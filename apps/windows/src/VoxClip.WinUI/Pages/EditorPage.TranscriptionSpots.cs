@@ -26,6 +26,9 @@ public sealed partial class EditorPage
 
     private void EditorNoticeClosed(InfoBar sender, object args) => ViewModel.CancelPaidSpotRetry();
 
+    /// <summary>The restore warning's own InfoBar was closed: it stays closed until the next refusal (r23 C1).</summary>
+    private void RestoreWarningClosed(InfoBar sender, object args) => ViewModel.DismissRestoreWarning();
+
     private Task RetryTranscriptionSpotsAsync(IReadOnlySet<string>? ids, TranscriptEngine? choice, EditorViewModel.PaidSpotRetry? approved) => RunAsync(async () =>
     {
         if (ViewModel.Busy || ViewModel.IsReadOnly || MediaPath is not { } path || ViewModel.Project.Transcript is not { } transcript) return;

@@ -128,16 +128,51 @@ import VoxClipCore
         if quote != nil { return "Answer the price first." }
         guard let app, app.shared != nil else { return "The skill library is unavailable." }
         guard let connector = ConnectorID(rawValue: learning.connector) else { return "The connector that offered this rule is unavailable." }
-        let chat = app.openChat(project: learning.projectId)
         switch connector {
         case .ollama, .lmstudio, .appleFoundation: return nil
-        case .claudeCode, .codex:
-            guard let signIn = app.cliSignIn(connector) else { return "Select this agent in the chat to check how it’s signed in." }
-            if signIn != .apiKey { return nil }
         default: break
         }
-        guard let chat else { return "Open the project this rule came from to approve it with an API key." }
-        return chat.learningKeyApproved(connector) ? nil : AgentSkillDraft.keyApprovalReason
+        // A priced rule is drafted only on a binding its own project's chat can name and allow (#112). That chat's one
+        // classification of the binding decides here as it does for the line's Allow; with the project closed, the app's probe.
+        guard let chat = app.openChat(project: learning.projectId) else {
+            if connector == .claudeCode || connector == .codex {
+                guard let signIn = app.cliSignIn(connector) else { return "Select this agent in the chat to check how it’s signed in." }
+                if signIn != .apiKey { return nil }
+            }
+            return Self.openProjectReason
+        }
+        switch chat.pricedBinding(for: learning.connector, model: learning.model) {
+        case .ready: return nil
+        case .needsApproval: return AgentSkillDraft.keyApprovalReason
+        case .unavailable(let reason): return reason
+        }
+    }
+
+    static let openProjectReason = "Open the project this rule came from to draft this skill."
+
+    /// A line's Allow as it renders (#112): the label and the exact offer its button grants.
+    struct NeededApproval {
+        let label: String
+        let offer: AgentChatViewModel.PricedOffer
+    }
+
+    /// The binding a priced rule still needs this thread to allow, or nil (#112): its line then shows Allow inline. Only
+    /// where Approve could follow: never on an approved, declined or still-checking rule.
+    func neededApproval(_ learning: Learning) -> NeededApproval? {
+        guard learning.state != .approved, learning.state != .declined, checkingReason(learning) == nil, quote == nil, busy == nil,
+              let chat = app?.openChat(project: learning.projectId),
+              let offer = chat.pricedOffer(for: learning.connector, model: learning.model) else { return nil }
+        return NeededApproval(label: chat.pricedLabel(for: learning.connector, model: learning.model), offer: offer)
+    }
+
+    /// The learning line's own Allow (#112): its project's chat allows exactly the offer the button showed; Approve then
+    /// prices it. When anything changed since, nothing is granted and the line shows what it needs now.
+    func allow(_ learning: Learning, offer: AgentChatViewModel.PricedOffer) async {
+        if let chat = app?.openChat(project: learning.projectId), chat.allowPriced(offer, row: learning.id),
+           let refused = chat.allowRefusalReason(row: learning.id, for: learning.connector, model: learning.model) {
+            rowErrors[learning.id] = refused
+        }
+        reload()
     }
 
     /// A rule whose approval may already be in its skill is read-only until recovery has checked that skill: reloading
@@ -160,8 +195,12 @@ import VoxClipCore
 
     func priceReason(_ learning: Learning) -> String? {
         guard let prepared = quote?.prepared, quote?.id == learning.id, let amount = prepared.maximumUSD else { return nil }
-        guard let chat = app?.openChat(project: learning.projectId) else { return "Open the project this rule came from to approve it with an API key." }
-        if !chat.learningKeyApproved(prepared.connectorID) { return AgentSkillDraft.keyApprovalReason }
+        guard let chat = app?.openChat(project: learning.projectId) else { return Self.openProjectReason }
+        // A priced request writes its receipt into its project, so nothing is paid while that project can't take it (r25 E1,
+        // E2): a missing recording, a read-only version, a switch or a close.
+        if let reason = chat.writeReason { return reason }
+        if !chat.keyApproved(prepared) { return AgentSkillDraft.keyApprovalReason }
+        if let full = chat.receiptRoomReason { return full }
         guard let left = chat.capLeft, left >= amount else { return "This request would exceed the video's cap." }
         return chat.isRunning ? "Wait until the running turn finishes." : nil
     }
@@ -188,9 +227,22 @@ import VoxClipCore
             guard let self else { return }
             defer { if quote == nil { busy = nil }; self.task = nil }
             do {
-                let prepared = try await AgentSkillDraft.prepareLearning(learning, skills: skills, shared: shared, connector: app.connector(learning.connector))
+                // It sends on the agent its approval is checked for (#112).
+                let chat = app.openChat(project: learning.projectId)
+                let connector = chat?.requestConnector(for: learning.connector) ?? app.connector(learning.connector)
+                var binding: AgentChatBinding?
+                if case .ready(let ready) = chat?.pricedBinding(for: learning.connector, model: learning.model) { binding = ready }
+                let prepared = try await AgentSkillDraft.prepareLearning(learning, skills: skills, shared: shared, connector: connector,
+                                                                         binding: binding)
                 try Task.checkCancellation()
                 if prepared.maximumUSD != nil {
+                    // A priced quote is kept only for a binding this thread allowed; otherwise the line says what to do.
+                    guard prepared.binding != nil, chat?.keyApproved(prepared) == true else {
+                        // The real check found a key: the line offers Allow for that binding from now on (#112).
+                        chat?.noteNeedsApproval(prepared.binding)
+                        rowErrors[learning.id] = chat == nil ? Self.openProjectReason : AgentSkillDraft.keyApprovalReason
+                        return
+                    }
                     quote = (learning.id, learning.rule, learning.skill, prepared)
                     busy = nil
                     return
@@ -199,7 +251,7 @@ import VoxClipCore
                                           skills: skills) else { return }
                 let dispatch = AgentSkillDraft.Dispatch()
                 do {
-                    let edit = try await prepared.sendEdit(approved: false, dispatch: dispatch)
+                    let edit = try await prepared.sendEdit(approved: false, approvedIn: nil, dispatch: dispatch)
                     try Task.checkCancellation()
                     complete(learning.id, request: request, edit: edit, store: store, skills: skills)
                 } catch { fail(learning.id, request: request, error, sent: dispatch.wasSent) }
@@ -245,7 +297,6 @@ import VoxClipCore
             return nil
         }
         busy = learning.id
-        let keyApproved = chat.learningKeyApproved(prepared.connectorID)
         let task = Task { [weak self] in
             var captured = false
             // Charged once, when the request is sent: held against the cap now, and recorded on the project so a reopened
@@ -254,21 +305,36 @@ import VoxClipCore
                 guard !captured else { return }
                 captured = true
                 _ = hold.capture(amount)
-                chat.recordLearningCharge(turnID: learning.turnId, skill: quote.skill, usd: amount)
+                chat.recordLearningCharge(project: learning.projectId, turnID: learning.turnId, skill: quote.skill, usd: amount)
             }
             let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
+            // The chat holds the charge until it settles (r24 D3): if its project closes first, a request that hasn't
+            // started going out is withdrawn and never goes out, and one already going out has its receipt recorded then.
+            let held = chat.holdCharge(.init(dispatch: dispatch, capture: { capture() },
+                                             withdrawn: { [weak self] in self?.task?.cancel() }))
             defer {
+                if let held { chat.releaseCharge(held) }
                 if dispatch.wasSent { capture() }
                 hold.release()
                 self?.busy = nil
                 self?.task = nil
             }
             guard let self else { return }
+            // A chat that already closed holds nothing: the request is withdrawn before it is sent.
+            guard held != nil else {
+                _ = dispatch.withdraw()
+                withdrawn(learning.id, request: request, store: store)
+                return
+            }
             do {
-                let edit = try await prepared.sendEdit(approved: true, keyApproved: keyApproved, dispatch: dispatch)
+                // The Core sends only when the thread approved this request's own binding (#112).
+                let edit = try await chat.sendEdit(prepared, dispatch: dispatch)
                 try Task.checkCancellation()
                 complete(learning.id, request: request, edit: edit, store: store, skills: skills)
-            } catch { fail(learning.id, request: request, error, sent: dispatch.wasSent) }
+            } catch {
+                if dispatch.wasWithdrawn { withdrawn(learning.id, request: request, store: store) }
+                else { fail(learning.id, request: request, error, sent: dispatch.wasSent) }
+            }
         }
         self.task = task
         return task
@@ -322,6 +388,14 @@ import VoxClipCore
         catch { rowErrors[id] = (error as? SkillEditorStore.EditError)?.message ?? Self.replyHeld }
         reload()
         if let app, app.skillsSettings.store != nil, !app.skillsSettings.hasUnsaved { app.skillsSettings.load(skills) }
+    }
+
+    static let closedBeforeSent = "The project closed before this was sent, so nothing was charged. Approve again to try."
+
+    /// The request was withdrawn before it went out because its project closed (r24 D3): nothing was sent or charged.
+    private func withdrawn(_ id: String, request: String, store: LearningsStore) {
+        _ = try? store.notSaved(id, request: request, reason: Self.closedBeforeSent)
+        reload()
     }
 
     /// A failed request. Once it went out it may have been charged, so unless Claude's reply itself was unusable, the offer
@@ -472,6 +546,13 @@ import VoxClipCore
                     Button("Not now") { model.cancelQuote() }.controlSize(.small)
                 }
             } else {
+                if let needed = model.neededApproval(learning) {
+                    // The rule's own binding asks first, here on its line (#112); Approve then shows the price. The button
+                    // grants the offer it rendered.
+                    Button("Allow \(needed.label) for This Thread") { Task { await model.allow(learning, offer: needed.offer) } }
+                        .controlSize(.small)
+                        .accessibilityIdentifier("voxclip.learning.allow")
+                }
                 HStack(alignment: .top) {
                     ChatAction(title: model.approveTitle(learning), reason: model.approveReason(learning)) {
                         model.approve(learning.id, draft: draft)

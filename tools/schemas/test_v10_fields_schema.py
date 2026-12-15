@@ -29,7 +29,7 @@ def variant(case, version, cases=CASES):
         parent = project
         for key in keys[:-1]:
             parent = parent[int(key)] if isinstance(parent, list) else parent[key]
-        del parent[keys[-1]]
+        del parent[int(keys[-1]) if isinstance(parent, list) else keys[-1]]
     return project
 
 

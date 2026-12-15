@@ -73,7 +73,9 @@ public sealed class EditorLayoutTests
         var page = System.Xml.Linq.XDocument.Load(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml"));
         var names = System.Xml.Linq.XNamespace.Get("http://schemas.microsoft.com/winfx/2006/xaml");
         System.Xml.Linq.XElement Find(string name) => Assert.Single(page.Descendants(), element => (string?)element.Attribute(names + "Name") == name);
-        Assert.Equal(Find("CaptionsHost"), Find("EditorNotice").Parent);
+        // The notice row above the right column holds each notice as its own bar (r24 D2).
+        Assert.Equal(Find("CaptionsHost"), Find("EditorNotices").Parent);
+        Assert.Equal(Find("EditorNotices"), Find("EditorNotice").Parent);
         Assert.DoesNotContain(Find("TranscriptPane"), Find("EditorNotice").Ancestors());
     }
 

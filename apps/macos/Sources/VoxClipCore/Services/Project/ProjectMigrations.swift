@@ -9,7 +9,7 @@ enum ProjectMigrations {
     static let colorGradeVersion = frameVersion
     static let recordingNotesVersion = 9
     /// The v10 step (ADR-R60, ADR-R61): every agent-chat field an older reader would refuse. A change row's clip and
-    /// previous label, a picture-mark aim, and the marked region on footage and motion cues.
+    /// previous label, a picture-mark aim, the marked region on footage and motion cues, and a queued chat turn (#112).
     static let agentFieldsVersion = 10
     static let currentVersion = agentFieldsVersion
 
@@ -25,12 +25,13 @@ enum ProjectMigrations {
         return project.media.spokenSources != nil ? spokenSourcesVersion : 1
     }
 
-    /// Whether the project holds a v10 field: a change row naming its clip or previous label, carrying versions (#114) or
-    /// the creator's decision stamp (#113), a turn aimed at a picture mark or any aim with a mark's shape or source time (a file another
-    /// producer wrote may leave them on a clip aim), or a marked region on footage or a motion cue.
+    /// Whether the project holds a v10 field: a queued chat turn (#112), a change row naming its clip or previous label,
+    /// carrying versions (#114) or the creator's decision stamp (#113), a turn aimed at a picture mark or any aim with a mark's
+    /// shape or source time (a file another producer wrote may leave them on a clip aim), or a marked region on footage or a
+    /// motion cue.
     static func usesAgentFields(_ project: Project) -> Bool {
         project.agentThread?.turns.contains(where: { turn in
-            turn.request.aim.map(hasMarkFields) == true || turn.changes.contains {
+            turn.state == .queued || turn.request.aim.map(hasMarkFields) == true || turn.changes.contains {
                 $0.clipId != nil || $0.previousLabel != nil || $0.alternates != nil || $0.chosenAlternate != nil || $0.decidedAt != nil
             }
         }) == true ||

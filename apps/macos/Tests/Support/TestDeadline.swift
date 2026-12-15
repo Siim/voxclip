@@ -74,7 +74,9 @@ enum TestDeadline {
             // CPU-heavy audio suites run. Suspend between polls without extending the deadline.
             try? await Task.sleep(for: .milliseconds(1))
         }
-        Issue.record("Test condition did not become true within \(timeout)", sourceLocation: sourceLocation)
+        // A test that its time limit cancelled says so, rather than blaming the condition (r26b G5).
+        Issue.record(Task.isCancelled ? "Test cancelled before the condition became true"
+            : "Test condition did not become true within \(timeout)", sourceLocation: sourceLocation)
         return false
     }
 

@@ -64,7 +64,10 @@ public sealed partial class AgentChatView
         ReviewPanel.Children.Add(ReviewHeading("Needs you", count));
         if (count == 0) ReviewPanel.Children.Add(Line("Nothing waits on you."));
         foreach (var row in waiting) ReviewPanel.Children.Add(RenderReviewRow(row));
-        if (model.ReviewQuestion is { } card) RenderReviewQuestion(ReviewPanel, card, true);
+        // One card per answerable question, the list the count reads, in clip-tab order; each answers its own question on its
+        // own clip (#114 V7, #112, r17 R7).
+        foreach (var open in model.InboxQuestions)
+            RenderReviewQuestion(ReviewPanel, new(open.Turn, open.Question, model.QuestionReason(open.Turn), open.Scope), true);
         ReviewPanel.Children.Add(new Border { Height = 1, Background = Ui.ThemeBrush(this, "VcTextSecondaryBrush"), Opacity = 0.25 });
         var safeHeader = new Grid();
         safeHeader.Children.Add(ReviewHeading("Safe · Applied", safe.Length));
@@ -75,7 +78,18 @@ public sealed partial class AgentChatView
         ReviewPanel.Children.Add(safeHeader);
         if (keepReason is not null) ReviewPanel.Children.Add(DetailLine(keepReason));
         foreach (var row in safe) ReviewPanel.Children.Add(RenderReviewRow(row));
-        if (model.Session?.Status is AgentChatSession.SessionStatus.Running running)
+        var workingRows = model.WorkingRows;
+        var queuedRows = model.QueuedBubbles;
+        if (workingRows.Count > 0 || queuedRows.Count > 0)
+        {
+            var workingHeader = new Grid();
+            workingHeader.Children.Add(ReviewHeading("Working", workingRows.Count));
+            ReviewPanel.Children.Add(workingHeader);
+            foreach (var row in workingRows) ReviewPanel.Children.Add(RenderWorkingTurnRow(row));
+            if (queuedRows.Count > 0 && model.QueueRunOn is { } runOn) ReviewPanel.Children.Add(RenderQueueRunOnHeader(runOn, model.SendReason));
+            foreach (var item in queuedRows) ReviewPanel.Children.Add(RenderQueuedWorkingRow(item));
+        }
+        else if (model.Session?.Status is AgentChatSession.SessionStatus.Running running)
         {
             ReviewPanel.Children.Add(ReviewHeading("Working", 1));
             var work = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -183,22 +197,133 @@ public sealed partial class AgentChatView
         return button;
     }
 
+    private sealed record WorkingRowItem(string Key, AgentWorkingTurnRow? Turn = null, AgentQueuedBubble? Queued = null,
+        string? ActionReason = null, AgentQueueRunOn? RunOn = null);
+
+    private sealed record WorkingRowHolder(string Key, TextBlock? Primary = null, TextBlock? Secondary = null,
+        TextBlock? Detail = null, Button? Action = null);
+
+    private UIElement CreateWorkingListItem(WorkingRowItem item)
+    {
+        if (item.Turn is { } turn) return RenderWorkingTurnRow(turn, item.Key);
+        if (item.Queued is { } queued) return RenderQueuedWorkingRow(queued, item.Key);
+        return RenderQueueRunOnHeader(item.RunOn!, item.ActionReason, item.Key);
+    }
+
+    private void UpdateWorkingListItem(UIElement element, WorkingRowItem item)
+    {
+        if (element is not FrameworkElement { Tag: WorkingRowHolder holder }) return;
+        if (item.Turn is { } turn)
+        {
+            if (holder.Primary is { } scope && scope.Text != turn.ScopeLabel) scope.Text = turn.ScopeLabel;
+            if (holder.Secondary is { } label && label.Text != turn.Label) label.Text = turn.Label;
+            if (holder.Action is { } stop)
+            {
+                var stopText = turn.Stopping ? "Stopping…" : "Stop";
+                SetButtonText(stop, stopText, $"Stop {turn.ScopeLabel}");
+                SetAvailable(stop, turn.Stopping ? "Stopping at the next safe point." : null);
+            }
+            return;
+        }
+        if (item.Queued is { } queued)
+        {
+            if (holder.Primary is { } title)
+            {
+                if (title.Text != queued.WorkingRowLabel) title.Text = queued.WorkingRowLabel;
+            }
+            if (holder.Action is { } remove)
+            {
+                AutomationProperties.SetName(remove, $"Remove queued request: {queued.Text}");
+                // The × on screen follows its reason on every update (r25 E5).
+                SetAvailable(remove, queued.RemoveReason);
+            }
+            return;
+        }
+        if (item.RunOn is not null && holder.Action is { } action) SetAvailable(action, item.ActionReason);
+    }
+
+    /// <summary>The saved queue waits for the creator (#112): one line above the queued rows names the agent it would run on,
+    /// with one action that runs it there. The action carries the binding this line showed, so an agent changed since is
+    /// refused.</summary>
+    private Grid RenderQueueRunOnHeader(AgentQueueRunOn runOn, string? reason, string? key = null)
+    {
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var title = DetailLine(runOn.Header ?? "");
+        title.VerticalAlignment = VerticalAlignment.Center;
+        if (runOn.Header is null) title.Visibility = Visibility.Collapsed;
+        var binding = runOn.Binding;
+        var action = ActionButton(runOn.Action, reason, () => _ = runQueue(binding), runOn.Action, "Chat.Queue.runOn");
+        Grid.SetColumn(action, 1);
+        grid.Children.Add(title);
+        grid.Children.Add(action);
+        if (key is not null) grid.Tag = new WorkingRowHolder(key, Primary: title, Action: action);
+        return grid;
+    }
+
+    private Grid RenderWorkingTurnRow(AgentWorkingTurnRow row, string? key = null)
+    {
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var scope = DetailLine(row.ScopeLabel);
+        scope.VerticalAlignment = VerticalAlignment.Center;
+        var label = WorkingReviewLabel(row.Label);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        var spinner = new ProgressRing { Width = 14, Height = 14, IsActive = true, VerticalAlignment = VerticalAlignment.Center };
+        var stop = ActionButton(row.Stopping ? "Stopping…" : "Stop",
+            row.Stopping ? "Stopping at the next safe point." : null,
+            () => model.Stop(row.Id), $"Stop {row.ScopeLabel}", $"Chat.Working.{row.Id}.stop");
+        Grid.SetColumn(label, 1);
+        Grid.SetColumn(spinner, 2);
+        Grid.SetColumn(stop, 3);
+        grid.Children.Add(scope);
+        grid.Children.Add(label);
+        grid.Children.Add(spinner);
+        grid.Children.Add(stop);
+        if (key is not null) grid.Tag = new WorkingRowHolder(key, Primary: scope, Secondary: label, Action: stop);
+        return grid;
+    }
+
+    private StackPanel RenderQueuedWorkingRow(AgentQueuedBubble item, string? key = null)
+    {
+        var box = Ui.Stack(2);
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var title = DetailLine(item.WorkingRowLabel);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        var remove = ActionButton("×", item.RemoveReason, () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.WorkingQueued.{item.Id}.remove");
+        Grid.SetColumn(remove, 1);
+        grid.Children.Add(title);
+        grid.Children.Add(remove);
+        box.Children.Add(grid);
+        if (key is not null) box.Tag = new WorkingRowHolder(key, Primary: title, Action: remove);
+        return box;
+    }
+
+    /// <summary>One question card: its clip label, always shown and spoken, so two clips' questions are told apart, and its
+    /// options. An option answers this card's own question (#114 R2, V4, V7; #112); the card's reason disables it.</summary>
     private void RenderReviewQuestion(Panel panel, AgentChatQuestionCard card, bool inbox)
     {
-        var question = card.Question;
-        panel.Children.Add(Line(inbox ? $"All · {question.Text} · Needs your answer" : question.Text, strong: true));
-        for (var index = 0; index < question.Answers.Count; index++)
+        var scopeLabel = card.Scope is { } scope ? model.ScopeLabel(scope) : "All";
+        var presented = AgentChatViewModel.PresentQuestion(card.Question, inbox, scopeLabel);
+        var heading = Line(presented.HeaderText, strong: true);
+        AutomationProperties.SetName(heading, presented.SpokenHeader);
+        panel.Children.Add(heading);
+        var waitReason = model.QuestionWaitReason(card.Turn.Id);
+        var disabledReason = card.Reason ?? waitReason;
+        for (var index = 0; index < presented.Answers.Count; index++)
         {
-            var answer = question.Answers[index];
-            // An answer is an ordinary request with the composer's aim and attachments; the card answers only by the rule its
-            // reason gives (#114 R2, V4, V7).
+            var option = presented.Answers[index];
             // Each button is keyed by its card's turn and its answer, and stays focusable while disabled, so focus survives the
             // card rendering again with a new reason (#114 XR5).
             var actionId = $"{(inbox ? InboxQuestionPrefix : "Chat.Question.")}{card.Turn.Id}.{card.Turn.CreatedAtMs}.{index}";
-            var row = ActionRow($"{(char)('A' + index)} · {answer}", card.Reason, () =>
-            {
-                if (model.TakeAnswer(card.Turn, answer) is { } request) _ = send(request, false);
-            }, actionId: actionId);
+            var row = ActionRow(option.Label, disabledReason, () => _ = answerQuestion(card.Turn, option.Answer),
+                actionId: actionId, accessibleName: option.SpokenName);
             if (row.Children[0] is Button button)
             {
                 button.AllowFocusWhenDisabled = true;
@@ -207,5 +332,6 @@ public sealed partial class AgentChatView
             }
             panel.Children.Add(row);
         }
+        if (waitReason is not null) panel.Children.Add(DetailLine(waitReason, warning: true));
     }
 }

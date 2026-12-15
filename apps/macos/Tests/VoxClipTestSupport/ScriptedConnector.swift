@@ -13,6 +13,7 @@ package actor ScriptedConnector: LLMConnector {
     package func setImageSupport(_ supported: Bool) { imageSupport = supported }
     package func supportsImages() async -> Bool { imageSupport }
     package private(set) var requests: [LLMRequest] = []
+    private var signInOverride: String??
 
     package init(id: ConnectorID = .claudeCode, authMethod: String? = "plan", script: [Reply],
          contextSize: Int? = nil,
@@ -35,10 +36,11 @@ package actor ScriptedConnector: LLMConnector {
     }
 
     package func status() async -> ConnectorStatus { await availability() }
-    /// The sign-in the connector reports now; a test changes it to model billing changed outside the app.
-    private var signIn: String??
-    package func setSignIn(_ method: String?) { signIn = .some(method) }
-    package func knownCLIAuthMethod() -> String? { signIn ?? authMethod }
+    package func knownCLIAuthMethod() -> String? { signInOverride ?? authMethod }
+    /// Changes how the fake CLI reports its sign-in, as when the creator switches it to an API key or billing changes outside
+    /// the app.
+    package func setAuthMethod(_ value: String?) { signInOverride = .some(value) }
+    package func setSignIn(_ method: String?) { setAuthMethod(method) }
     package func models(refresh: Bool) -> [LLMModel] { [] }
     package func contextTokens(model: String) -> Int? { contextSize }
 

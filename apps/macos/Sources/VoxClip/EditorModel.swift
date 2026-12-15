@@ -131,6 +131,11 @@ struct EditorRenderSnapshot {
     var textSize = DesignValues.transcriptTextSize
     var error: String?
     var projectSaveNotice: String?
+    /// Said once, inline, when a hand edit applies but the full chat can't log it (#112).
+    var chatHistoryNotice: String?
+    /// Why Undo or Redo left the chat as it is (r17 R4): its history with the chat's queue can't fit. It is the chat's
+    /// passing line, so a later send or decision clears it (r18 S7).
+    static let restoreRoomNotice = "There isn’t room to restore the chat from then. Your chat is unchanged."
     var previewError: String?
     var previewRecordingRebinding = false
     private var previewRecordingFailureCheck: UInt64?
@@ -671,15 +676,47 @@ struct EditorRenderSnapshot {
     var exportTotal: Int?
     var exportStartedAt: Date?
     var sourceURL: URL { URL(fileURLWithPath: project.media.source.absolutePath) }
-    var mediaResolved = false { didSet { document.setMediaResolved(mediaResolved); if !mediaResolved { suspendWorkWithoutVideo() }; followWaveformKey() } }
+    var mediaResolved = false { didSet { document.setMediaResolved(mediaResolved); if mediaResolved { verifiedSource = Self.identity(of: project.media.source) }; if !mediaResolved { suspendWorkWithoutVideo() }; followWaveformKey(); chatWritabilityChanged() } }
+    /// The recording source last found usable (r26 F5): a check of that same source again keeps the chat writable, while a
+    /// first or changed source holds new chat work until its check answers.
+    @ObservationIgnored private var verifiedSource: SourceIdentity?
+    private struct SourceIdentity: Equatable { let contentKey: String; let sizeBytes: Int64; let absolutePath: String }
+    private static func identity(of source: MediaReference) -> SourceIdentity {
+        SourceIdentity(contentKey: source.contentKey, sizeBytes: source.sizeBytes, absolutePath: source.absolutePath)
+    }
+    /// The recording's check hasn't answered for a source not yet found usable (r26 F5).
+    private var checkingUnverifiedSource: Bool {
+        !mediaChecked && !mediaResolved && verifiedSource != Self.identity(of: project.media.source)
+    }
     /// The video's check (as the project opens or reverts, or after its video changes) has answered, found or not. A
     /// video not resolved before then is only not checked yet, so Locate… and the read-only note wait for the answer
     /// rather than flash while a slow or external volume reads.
-    private(set) var mediaChecked = false
+    private(set) var mediaChecked = false { didSet { chatWritabilityChanged() } }
     /// The latest check, so one that a newer check replaced doesn't answer for it.
     @ObservationIgnored private var mediaCheck = 0
     /// The video's check answered without finding it: Locate… shows and the editor only reads.
     var mediaMissing: Bool { mediaChecked && !mediaResolved }
+    static let chatRecordingMissingReason = "Locate the recording to chat. Your edits are all here."
+    static let chatSwitchReason = "Wait for the project switch to finish."
+    static let chatReadOnlyReason = "This project opened read-only, so the chat can't change it. Save a copy to edit."
+    static let chatLeavingReason = "This project is closing."
+    static let chatCheckingReason = "Checking the recording…"
+    /// Why the chat can't write this project now, or nil: the one question every chat action asks (r25 E1). A recording that
+    /// is usable but being checked again (after Locate, or Undo or Redo across a relink) counts as writable; one the check
+    /// didn't find, can't read or that waits for the creator to confirm a different-looking file doesn't.
+    var chatWriteReason: String? {
+        if projectSwitchLocked { return Self.chatSwitchReason }
+        if document.isVersion { return Self.chatReadOnlyReason }
+        if isLeaving { return Self.chatLeavingReason }
+        if mediaMissing || mediaUnreadable || mediaRelinkCandidate != nil { return Self.chatRecordingMissingReason }
+        if checkingUnverifiedSource { return Self.chatCheckingReason }
+        return nil
+    }
+    /// A chat turn already running may write now (r26b G2): a new source being checked holds only new chat work.
+    var chatTakesRunningWrites: Bool { chatWriteReason == nil || chatWriteReason == Self.chatCheckingReason }
+    /// Tells the chat when `chatWriteReason` may have changed (r25 E1).
+    private func chatWritabilityChanged() { chatObservesWritability?() }
+    @ObservationIgnored var chatObservesWritability: (() -> Void)?
     func markRecordingMediaReady() { mediaResolved = true; mediaChecked = true }
     /// The project has a transcript. Unlike `project`, views observe it, so a transcript
     /// that arrives or is undone redraws the transcript column.
@@ -689,7 +726,7 @@ struct EditorRenderSnapshot {
     @ObservationIgnored let exportsFingerprintCache = ExportsFingerprintCache()
     private(set) var projectRevision = 0
     /// The video is there but can't be read (design §5.4.4 f, corrupt file).
-    var mediaUnreadable = false { didSet { if mediaUnreadable { suspendWorkWithoutVideo() }; followWaveformKey() } }
+    var mediaUnreadable = false { didSet { if mediaUnreadable { suspendWorkWithoutVideo() }; followWaveformKey(); chatWritabilityChanged() } }
 
     private func suspendWorkWithoutVideo() {
         transcription.close()
@@ -728,6 +765,13 @@ struct EditorRenderSnapshot {
     var summary = EditSummary()
     var transcriptRevision = 0
     var transcriptLayoutRevision = 0
+    /// Revisions of the pending agent marks the transcript shows (spec/agent-chat-proposals.md): the open clip's words,
+    /// and every word while the surrounding context shows. A disjoint edit to another clip bumps neither, so the
+    /// transcript keeps its text.
+    private(set) var transcriptProposalRevision = 0
+    private(set) var transcriptContextProposalRevision = 0
+    @ObservationIgnored private var shownAgentMarks: [String: TranscriptAgentMark] = [:]
+    @ObservationIgnored private var allAgentMarks: [String: TranscriptAgentMark] = [:]
     var wordIndex: [String: Int] = [:]
     var pauseByAfterIndex: [Int: Pause] = [:]
     var transcriptPauseByAfterIndex: [Int: Pause] = [:]
@@ -842,7 +886,11 @@ struct EditorRenderSnapshot {
     @ObservationIgnored let exporter: any Exporter
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var updateTask: Task<Void, Never>?
-    @ObservationIgnored private var previewRevision: UInt64 = 0
+    @ObservationIgnored private(set) var previewRevision: UInt64 = 0
+    /// Preview renders discarded in a row because the open clip's render inputs changed while they built. At
+    /// `previewInputRetryLimit` the editor installs the latest complete render and builds once more.
+    @ObservationIgnored private var previewInputRetries = 0
+    static let previewInputRetryLimit = 3
     /// Moves each time the preview installs a new render, so overlays that read its picture mapping read it again.
     private(set) var previewInstalls = 0
     var stagedTimelineDucking: (revision: Int, contour: TimelineDuckingContour)?
@@ -870,9 +918,11 @@ struct EditorRenderSnapshot {
     /// Set by the shell's leave boundary: edits freeze, and late results cannot
     /// change a project that is leaving. Its Rewrite is discarded without asking: the boundary asked about its paid work
     /// before setting this (`WorkspaceShell.leave`).
-    var projectSwitchLocked = false
+    var projectSwitchLocked = false { didSet { chatWritabilityChanged() } }
     var pendingVideoVoiceMatches = 0
-    var isLeaving = false { didSet { if isLeaving { seekIntent &+= 1; cancelEffectRetrack(); agentChat.endEffectAdjustment(); app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
+    /// The leave boundary (r25 E2): before the last save or a path change, while the project can still be written, the chat
+    /// settles every priced request sent for it from outside, so the save carries any receipt.
+    var isLeaving = false { willSet { if newValue, !isLeaving { agentChat.settleCharges() } } didSet { chatWritabilityChanged(); if isLeaving { seekIntent &+= 1; cancelEffectRetrack(); agentChat.endEffectAdjustment(); app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
     /// Called when a refresh finds a different active clip, for example after Undo.
     @ObservationIgnored var onActiveClipChange: ((String?) -> Void)?
     /// Called when a refresh finds the clips changed: made, kept, dismissed, removed, or back after Undo. The tabs follow it.
@@ -1151,7 +1201,7 @@ struct EditorRenderSnapshot {
         planningSegments = nil; planningWordIndex = [:]; summaryCache.removeAll()
         correctionID = nil; selectedWordIDs = []; selectedPauseIDs = []; timelineRange = nil
         fallbackNote = nil; findNotices = SkillRunNotices(); focusedSuggestion = nil; clipError = nil; error = nil; previewError = nil
-        mediaResolved = document.demo; mediaChecked = false
+        mediaChecked = false; mediaResolved = document.demo
         refresh()
         updateTask = Task { [weak self] in
             guard let self else { return }
@@ -1167,9 +1217,20 @@ struct EditorRenderSnapshot {
         if hasSeveralRecordings { return try? EditState(project: project) }
         guard let transcript = project.transcript else { return nil }
         let edits = project.edits
-        return EditState(transcript: transcript, pauses: pauses, pauseThresholdSeconds: edits.pauseThresholdSeconds, pauseKeepSeconds: edits.pauseKeepSeconds, cutWordIds: Set(edits.cutWordIds), cutPauseIds: Set(edits.cutPauseIds), corrections: edits.corrections, clips: edits.clips, activeClipId: edits.activeClipId, cutEdges: edits.cutEdges)
+        var state = EditState(transcript: transcript, pauses: pauses, pauseThresholdSeconds: edits.pauseThresholdSeconds, pauseKeepSeconds: edits.pauseKeepSeconds, cutWordIds: Set(edits.cutWordIds), cutPauseIds: Set(edits.cutPauseIds), corrections: edits.corrections, clips: edits.clips, activeClipId: edits.activeClipId, cutEdges: edits.cutEdges)
+        state.keptPauseIds = Set(edits.keptPauseIds)
+        return state
     }
-    func refresh() {
+    /// Bumps the transcript's proposal revisions when the pending agent marks it shows change (see `refresh`).
+    func refreshTranscriptProposalRevisions() {
+        let all = transcriptAgentMarks()
+        let shown = scopeBounds.map { bounds in all.filter { wordIndex[$0.key].map(bounds.contains) ?? false } } ?? all
+        if shown != shownAgentMarks { shownAgentMarks = shown; transcriptProposalRevision &+= 1 }
+        if all != allAgentMarks { allAgentMarks = all; transcriptContextProposalRevision &+= 1 }
+    }
+
+    func refresh(activeClipAffected: Bool = true) {
+        defer { refreshTranscriptProposalRevisions() }
         let project = project
         dropRestoredSpokenRetakeCuts(keeping: project.edits.cutWordIds)
         agentChat.syncProject()
@@ -1198,6 +1259,48 @@ struct EditorRenderSnapshot {
             || (project.media.spokenSources?.isEmpty == false && renderedMedia?.additionalSources != project.media.additionalSources)
         let transcriptChanged = renderedTranscript != project.transcript || clockChanged
         let editChanged = renderedEdits != edits
+        if !activeClipAffected, !transcriptChanged,
+           renderedMedia == project.media,
+           renderedContextDemo == project.contextDemo,
+           let previousEdits = renderedEdits,
+           edits.activeClipId != nil,
+           previousEdits.activeClipId == edits.activeClipId {
+            let controlsChanged = renderedClipControls != project.clipControls
+            let motionChanged = renderedMotionCues != project.motionCues
+            let musicChanged = renderedMusic != project.music
+            let voiceLabChanged = renderedVoiceLab != project.voiceLab
+            if editChanged {
+                renderedEdits = edits
+                cutWordIDs = Set(edits.cutWordIds)
+                cutPauseIDs = Set(edits.cutPauseIds)
+                if previousEdits.corrections != edits.corrections {
+                    fillerCandidateIDs = Set(words.filter { word in
+                        isFiller(word, correctedText: edits.corrections[word.id])
+                    }.map(\.id))
+                }
+                if let state = editState() {
+                    if history == nil { history = EditHistory(state: state) }
+                    let coreSummary = summaryCache.first(where: { $0.edits == edits })?.summary ?? state.summary
+                    summary = coreSummary
+                    if !summaryCache.contains(where: { $0.edits == edits }) {
+                        summaryCache.append((edits, coreSummary))
+                        if summaryCache.count > 16 { summaryCache.removeFirst() }
+                    }
+                }
+            }
+            if voiceLabChanged { renderedVoiceLab = project.voiceLab }
+            if controlsChanged { renderedClipControls = project.clipControls }
+            if motionChanged { renderedMotionCues = project.motionCues }
+            if musicChanged { renderedMusic = project.music }
+            if editChanged || controlsChanged || motionChanged || musicChanged {
+                scopeDurations.removeAll(keepingCapacity: true)
+                scopeCards.removeAll(keepingCapacity: true)
+            }
+            if editChanged || clipEffectsChanged || agentThreadChanged || controlsChanged || motionChanged || musicChanged || voiceLabChanged {
+                projectRevision += 1
+            }
+            return
+        }
         guard transcriptChanged || editChanged || renderedMedia != project.media || renderedVoiceLab != project.voiceLab || renderedContextDemo != project.contextDemo || renderedMotionCues != project.motionCues || renderedMusic != project.music || renderedClipControls != project.clipControls || renderedEdits == nil else {
             if clipEffectsChanged || agentThreadChanged { projectRevision += 1 }
             return
@@ -1218,7 +1321,18 @@ struct EditorRenderSnapshot {
         projectRevision += 1
         scopeDurations.removeAll(keepingCapacity: true)
         scopeCards.removeAll(keepingCapacity: true)
-        if transcriptChanged || renderedEdits?.clips != edits.clips || renderedEdits?.activeClipId != edits.activeClipId || renderedVoiceLab != project.voiceLab {
+        let activeClipEditsChanged: Bool = {
+            guard let previousEdits = renderedEdits else { return true }
+            if previousEdits.activeClipId != edits.activeClipId { return true }
+            guard let activeClipID = edits.activeClipId else {
+                return previousEdits.clips != edits.clips
+                    || previousEdits.cutWordIds != edits.cutWordIds
+                    || previousEdits.cutPauseIds != edits.cutPauseIds
+            }
+            return previousEdits.clips.first { $0.id == activeClipID } != edits.clips.first { $0.id == activeClipID }
+                || (activeClipAffected && (previousEdits.cutWordIds != edits.cutWordIds || previousEdits.cutPauseIds != edits.cutPauseIds))
+        }()
+        if transcriptChanged || activeClipEditsChanged || renderedVoiceLab != project.voiceLab {
             transcriptLayoutRevision += 1
         }
         if transcriptChanged || renderedEdits?.corrections != edits.corrections {
@@ -1250,9 +1364,7 @@ struct EditorRenderSnapshot {
             return wordIndex[id].map(scopeBounds.contains) ?? false
         }
         let state = editState()
-        var transcriptState = state
-        transcriptState?.keptPauseIds = Set(edits.keptPauseIds)
-        let markers = transcriptState?.transcriptPauseMarkers() ?? (pauses: [], cutIDs: [])
+        let markers = state?.transcriptPauseMarkers() ?? (pauses: [], cutIDs: [])
         transcriptPauseByAfterIndex = Dictionary(uniqueKeysWithValues: markers.pauses.map { ($0.afterIndex, $0) })
         transcriptPauseIndex = Dictionary(uniqueKeysWithValues: markers.pauses.map { ($0.id, $0) })
         transcriptCutPauseIDs = markers.cutIDs
@@ -1356,20 +1468,47 @@ struct EditorRenderSnapshot {
 
     @discardableResult
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
-                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil) -> Project? {
+                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil,
+                 queueOnly: Bool = false) -> Project? {
         var noteEdit = project
         noteEdit.notes = newProject.notes
         noteEdit.modifiedAt = newProject.modifiedAt
         noteEdit.title = newProject.title
         let notesOnly = project.notes != newProject.notes && noteEdit == newProject
         // A Versions-browser version is read-only.
-        guard capabilities.writable, notesOnly || capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return nil }
+        // The chat writes whenever it may (r25 E1): its one predicate, which counts a usable recording that is being checked
+        // again as writable.
+        // The chat's rows that need no recording (waiting rows, receipts, stop rows) land during a project switch too: a
+        // receipt captured then is money spent (r26 F1). Only a version or a project already leaving refuses them.
+        let chatRowsOnly = queueOnly && !document.isVersion && !isLeaving
+        guard capabilities.writable || chatRowsOnly, notesOnly || capabilities.media || name == "Locate media"
+                || onlyCaptionPositionChanged(newProject) || queueOnly || fromAgentChat && chatTakesRunningWrites else { return nil }
         // The title follows the document's name, not the edit history (design §2), so
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
         newProject.title = project.title
-        // A restored snapshot never brings back a live turn: one it holds running is stopped unless the chat still runs it.
-        if restoringSnapshot { newProject = AgentTurns.recoveringAfterRelaunch(newProject, keeping: agentChat.liveTurnID) }
+        // A restored snapshot never brings back a live turn: one it holds running is stopped unless a run owns it now (a turn
+        // stopped for approval or one Continue can resume stays stopped). Its queued rows are the chat's own, in the chat's
+        // order, so a request that ran or was removed never waits again and one still waiting stays (#112).
+        if restoringSnapshot {
+            newProject = AgentTurns.recoveringAfterRelaunch(newProject, keeping: agentChat.runningTurnIDs)
+            if let queued = agentChat.queuedTurnIDs {
+                let current = project.agentThread?.turns ?? []
+                let rows = queued.compactMap { id in current.first { $0.id == id } }
+                newProject = AgentTurns.replacingQueuedRows(newProject, with: rows, thread: project.agentThread)
+            }
+            // The snapshot's rows with the chat's queued rows can pass 200 turns or 2 MiB, so they go through the save's
+            // retention pass. A thread that can't fit isn't restored: the chat and its queue stay as they are, and the line
+            // says why, so the document always saves (r17 R4).
+            if let thread = newProject.agentThread, thread != project.agentThread {
+                do {
+                    newProject.agentThread = try AgentTurns.retainCheckpoints(thread, pinned: agentChat.pinnedTurnIDs)
+                } catch {
+                    newProject.agentThread = project.agentThread
+                    agentChat.restoreDidNotFit(Self.restoreRoomNotice)
+                }
+            }
+        }
         // Undo and Redo never switch tabs (impl-plan §3.3): a restored snapshot keeps the
         // current scope while it still has that clip, else Full Take.
         if restoringSnapshot, !restoresRecordingScope { newProject.edits.activeClipId = scopeKept(in: newProject) }
@@ -1383,11 +1522,22 @@ struct EditorRenderSnapshot {
         if !notesOnly, !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
            newProject.agentThread == project.agentThread, newProject != project {
             let target = trimmedPart.flatMap { trimmedPartTarget($0, in: newProject) } ?? scopeName(renderedActiveClipID)
-            newProject = (try? AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
-                target: target, at: Date(), openClipID: renderedActiveClipID)) ?? newProject
+            do {
+                newProject = try AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
+                    target: target, at: Date(), openClipID: renderedActiveClipID, pinned: agentChat.pinnedTurnIDs)
+                chatHistoryNotice = nil
+            } catch AgentTurns.Refusal.threadFull {
+                // The edit still applies; only its chat history can't be kept while the chat is full.
+                if chatHistoryNotice == nil { chatHistoryNotice = AgentChatSession.chatFullReason }
+            } catch {}
         }
         guard newProject != project else { return project }
-        if !notesOnly { preview.pause(); isPlaying = false }
+        // A change to the chat's waiting rows alone leaves the preview and the recording lookup as they are (r24 D1).
+        let previewAffected = !notesOnly && !queueOnly && (!fromAgentChat || beforePreviewTimeline != nil || agentPreviewMode == .before
+            || !AgentChatSession.clipInputsMatch(project, newProject, clipID: renderedActiveClipID))
+        if previewAffected {
+            preview.pause(); isPlaying = false
+        }
         let previous = project
         let mediaChanged = previous.media.source != newProject.media.source
         if restoringSnapshot, let group = undoGroup {
@@ -1437,35 +1587,107 @@ struct EditorRenderSnapshot {
         if mediaChanged { holdCacheEntry() }
         if let onCardProjectChange { onCardProjectChange(changed) } else { recordDocumentChange() }
         error = nil
-        refresh()
-        if !notesOnly { schedulePreviewUpdate(mediaChanged: mediaChanged) }
+        refresh(activeClipAffected: previewAffected)
+        if previewAffected {
+            schedulePreviewUpdate(mediaChanged: mediaChanged)
+        }
         return changed
     }
     /// Updates the preview a moment after a project change, after checking a changed video first.
-    func schedulePreviewUpdate(mediaChanged: Bool) {
+    func schedulePreviewUpdate(mediaChanged: Bool, load: Bool? = nil, debounce: Duration = .milliseconds(150)) {
         stopRecordingAudition(restore: false)
+        // A recording check this update cuts short is run again by it (r25 E1), so a preview refresh never leaves the
+        // recording unchecked and unusable. With several spoken recordings too (r26b G1): a Revert's check that a tab switch
+        // cuts short is the only one that answers "Checking the recording…".
+        let cutShort = !mediaChecked && !mediaResolved
+        let recheck = mediaChanged || cutShort
         cancelPendingPreviewUpdate()
+        let shouldLoad = load ?? mediaChanged
         updateTask = Task { [weak self] in
             guard let self else { return }
             do {
-                if mediaChanged, !document.demo, !checksPrimaryRecording {
-                    mediaResolved = false; mediaChecked = false
+                if recheck, !document.demo, cutShort || !checksPrimaryRecording {
+                    // Unchecked first: a usable recording being checked again never reads as missing, even for a moment,
+                    // so the chat doesn't pause for it (r25 E1, REGRESSIONS4).
+                    mediaChecked = false; mediaResolved = false
                     _ = try await resolveMediaIdentity()
                 }
                 if !document.demo, recordingMedia?.inputs != recordingMediaInputs { await refreshRecordingMedia() }
-                try await Task.sleep(for: .milliseconds(150))
-                await updatePreview(load: mediaChanged)
+                if debounce > .zero { try await Task.sleep(for: debounce) }
+                await updatePreview(load: shouldLoad)
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
     }
-    func cancelPendingPreviewUpdate() { updateTask?.cancel(); previewRevision &+= 1; seekIntent &+= 1 }
+    func cancelPendingPreviewUpdate() {
+        updateTask?.cancel(); previewRevision &+= 1; seekIntent &+= 1
+        // A check cut short doesn't answer: the one that replaces it does (r25 E1).
+        if !mediaChecked { mediaCheck &+= 1 }
+    }
     #if DEBUG
-    func waitForPendingPreviewForAudit() async { await updateTask?.value }
+    /// Preview renders the editor accepted as installed, for checks of discarded and retried builds.
+    @ObservationIgnored private(set) var previewInstallCountForAudit = 0
+    func waitForPendingPreviewForAudit() async {
+        while let task = updateTask {
+            await task.value
+            if updateTask == nil || updateTask == task { break }
+        }
+    }
     func markMediaCheckedForAudit() { mediaChecked = true }
+    /// Test seam: the file system's answer to a recording lookup, so a test can hold a real lookup (r24 D1).
+    @ObservationIgnored var mediaLookupForTests: ((Project) async throws -> URL)?
     #endif
     func recordDocumentChange() {
         document.updateChangeCount(undoManager?.isUndoing == true ? .changeUndone : undoManager?.isRedoing == true ? .changeRedone : .changeDone)
     }
+    /// The chat's writes that need no recording, and so are always taken (r24 D1, r25 E1): its waiting rows (a request saved
+    /// to wait, removed from the queue or put in order), its receipts, and a run's stop row. They go onto the editor's latest
+    /// project, never the chat's whole copy, which can be older than a write the editor made since, and nothing else in the
+    /// project changes, so the preview and the recording lookup stay as they are. A stop row replaces a row the editor still
+    /// has running with the chat's stopped, failed or waiting one, adding no change. A charge that happened is never
+    /// unrecorded: every receipt the editor or the chat has stays, once. False when the project can't take the rows.
+    @discardableResult
+    func mergeChatRows(of candidate: Project, name: String) -> Bool {
+        guard !document.isVersion, !isLeaving else { return false }
+        var base = project
+        if var thread = base.agentThread {
+            let theirs = Dictionary((candidate.agentThread?.turns ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for index in thread.turns.indices {
+                let mine = thread.turns[index]
+                guard let other = theirs[mine.id] else { continue }
+                if mine.state == .running, [.stopped, .failed, .queued].contains(other.state), other.changes.count <= mine.changes.count {
+                    thread.turns[index] = other
+                } else {
+                    let added = other.events.filter { event in event.kind == .bought && !mine.events.contains(event) }
+                    thread.turns[index].events += added
+                }
+            }
+            base.agentThread = thread
+        }
+        let rows = candidate.agentThread?.turns.filter { $0.state == .queued } ?? []
+        var merged = AgentTurns.replacingQueuedRows(base, with: rows, thread: candidate.agentThread)
+        // A receipt the chat filed on a row the editor doesn't have, or on a receipt row of its own, is filed again here.
+        let have = Self.receipts(in: merged)
+        var owed = Self.receipts(in: candidate)
+        for event in have { if let index = owed.firstIndex(of: event) { owed.remove(at: index) } }
+        for event in owed { merged = AgentTurns.recordCharge(event, sourceTurnId: nil, in: merged) }
+        let kept = Self.receipts(in: merged)
+        var lost = Self.receipts(in: project)
+        for event in kept { if let index = lost.firstIndex(of: event) { lost.remove(at: index) } }
+        guard lost.isEmpty else { return false }
+        // A new waiting row can take the thread past 200 turns or 2 MiB: the save's retention pass makes room, as the chat's
+        // own save did.
+        if let thread = merged.agentThread, thread != project.agentThread {
+            guard let retained = try? AgentTurns.retainCheckpoints(thread, pinned: agentChat.pinnedTurnIDs) else { return false }
+            merged.agentThread = retained
+        }
+        guard merged != project else { return true }
+        return replace(merged, name: name, joinsEarlierUndo: name == "Chat proposal", fromAgentChat: true, queueOnly: true) != nil
+    }
+
+    private static func receipts(in project: Project) -> [AgentTurn.Event] {
+        (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }
+    }
+
     private func onlyCaptionPositionChanged(_ candidate: Project) -> Bool {
         var positionEdit = project
         positionEdit.captions.position = candidate.captions.position
@@ -1480,7 +1702,14 @@ struct EditorRenderSnapshot {
         // Found, missing, unreadable or cancelled, the check has answered unless a newer one replaced it.
         defer { if check == mediaCheck { mediaChecked = true } }
         let reference = project.media.source
-        let resolved = try await app.projectStore.resolveSource(for: project, projectURL: document.fileURL ?? sourceURL.deletingLastPathComponent().appendingPathComponent("Untitled.voxclip"))
+        let projectURL = document.fileURL ?? sourceURL.deletingLastPathComponent().appendingPathComponent("Untitled.voxclip")
+        #if DEBUG
+        let resolved: URL
+        if let lookup = mediaLookupForTests { resolved = try await lookup(project) }
+        else { resolved = try await app.projectStore.resolveSource(for: project, projectURL: projectURL) }
+        #else
+        let resolved = try await app.projectStore.resolveSource(for: project, projectURL: projectURL)
+        #endif
         try Task.checkCancellation()
         // Only a change to the media itself makes this check stale. A Save As or Move that
         // lands meanwhile rewrites the relative path, and the check still holds.
@@ -1509,6 +1738,7 @@ struct EditorRenderSnapshot {
     var mediaRelinkCandidate: MediaRelinkCandidate? {
         didSet {
             if mediaRelinkCandidate != nil { suspendWorkWithoutVideo() }
+            chatWritabilityChanged()
         }
     }
     private var mediaRelinkRevision = 0
@@ -1592,8 +1822,14 @@ struct EditorRenderSnapshot {
     }
     private func applyMediaRelink(_ next: Project) async {
         mediaResolved = true; mediaUnreadable = false; previewError = nil
-        replace(next, name: "Locate media")
+        replaceLocated(next)
         await updatePreview(load: true)
+    }
+    /// Puts in the recording Locate found usable, so its own check that follows keeps the chat writable (r26 F5), on every
+    /// Locate path (r26b G3). A refused replace verifies nothing.
+    func replaceLocated(_ next: Project) {
+        replace(next, name: "Locate media")
+        if project.media.source == next.media.source { verifiedSource = Self.identity(of: next.media.source) }
     }
     func apply(_ command: EditCommand, name: String, base: Project? = nil, announcing message: String? = nil) {
         guard capabilities.edit else { return }
@@ -1622,13 +1858,17 @@ struct EditorRenderSnapshot {
         announce(message ?? announcement(command, before: state, after: changed, fallback: name))
     }
     /// Applies several commands as one undo step. Returns false when nothing changed.
-    @discardableResult func apply(_ commands: [EditCommand], name: String) -> Bool {
+    /// `keepingPauseKeeps` leaves the creator's pause keeps as they are: taking back Claude's own pause cut restores the
+    /// pause without recording that the creator kept it from Tighten pauses.
+    @discardableResult func apply(_ commands: [EditCommand], name: String, keepingPauseKeeps: Bool = false) -> Bool {
         guard capabilities.edit, let state = editState() else { return false }
         preview.pause(); isPlaying = false
         if history?.state != state { history = EditHistory(state: state) }
         var next = project
         for command in commands { history?.apply(command, aiResults: next.ai.results) }
-        guard let changed = history?.state, changed != state else { return false }
+        guard var changed = history?.state else { return false }
+        if keepingPauseKeeps { changed.keptPauseIds = state.keptPauseIds }
+        guard changed != state else { return false }
         next.edits = changed.projectEdits
         let removedClips = Set(commands.compactMap { command -> String? in
             if case .removeClip(let id) = command { return id }
@@ -2290,7 +2530,8 @@ struct EditorRenderSnapshot {
     }
     func renderRequest(target: ExportTarget? = nil, snapshot: EditorRenderSnapshot? = nil, labelPosition: VoiceLabLabelPosition? = nil,
                        previewBaseline: Project? = nil,
-                       checkingRecordingIdentity: @escaping @Sendable (URL, MediaReference) -> RecordingMediaResolution = JSONProjectStore.recordingIdentity) async throws -> RenderRequest {
+                       checkingRecordingIdentity: @escaping @Sendable (URL, MediaReference) -> RecordingMediaResolution = JSONProjectStore.recordingIdentity,
+                       previewIsCurrent: (() -> Bool)? = nil) async throws -> RenderRequest {
         let snapshot = snapshot ?? renderSnapshot()
         let project = snapshot.project
         let state = snapshot.state
@@ -2330,7 +2571,10 @@ struct EditorRenderSnapshot {
         let recordingResolutions = project.media.spokenSources?.isEmpty == false
             ? await refreshRecordingMedia(for: project, usingLatest: target == nil, checking: checkingRecordingIdentity) : nil
         try Task.checkCancellation()
-        if target == nil, (previewBaseline ?? snapshot.project) != self.project || isLeaving { throw CancellationError() }
+        // A preview build passes its own check: only a change to the open clip's render inputs makes it stale.
+        if target == nil, isLeaving || !(previewIsCurrent?() ?? ((previewBaseline ?? snapshot.project) == self.project)) {
+            throw CancellationError()
+        }
         let source = project.media.source
         let primaryURL = recordingResolutions?[source.contentKey]?.url ?? URL(fileURLWithPath: source.absolutePath)
         let request = RenderRequest(sourceURL: primaryURL, plan: plan, captions: layout?.track ?? CaptionTrack(),
@@ -2446,20 +2690,40 @@ struct EditorRenderSnapshot {
             catch { noteAgentPreviewUnavailable(); snapshot = renderSnapshot(); usingTemporaryPreview = false }
         } else { snapshot = renderSnapshot(); usingTemporaryPreview = false }
         let mode = agentPreviewMode
+        let clipID = baseline.edits.activeClipId
         let expectedAlt = changePreviewAlternateID
-        func isCurrent() -> Bool {
-            revision == previewRevision && baseline == project && mode == agentPreviewMode && expectedAlt == changePreviewAlternateID && !isLeaving && !Task.isCancelled
+        // A render goes stale only when the open clip's own render inputs change; another clip's save leaves them as they
+        // were. The Before preview and a version's temporary preview also depend on the pending turns, so any change makes
+        // them stale, and so does choosing another version to preview (#112, #114).
+        func inputsChanged() -> Bool {
+            if expectedAlt != changePreviewAlternateID { return true }
+            guard baseline != project else { return false }
+            return usingTemporaryPreview || mode == .before || project.edits.activeClipId != clipID
+                || !AgentChatSession.clipInputsMatch(baseline, project, clipID: clipID)
         }
+        func isLive() -> Bool { revision == previewRevision && mode == agentPreviewMode && !isLeaving && !Task.isCancelled }
+        func isCurrent() -> Bool { isLive() && !inputsChanged() }
+        func rescheduleIfInvalidated() {
+            guard isLive(), inputsChanged() else { return }
+            previewInputRetries += 1
+            schedulePreviewUpdate(mediaChanged: false, load: load, debounce: .zero)
+        }
+        // After `previewInputRetryLimit` discarded renders in a row, a stale render installs anyway, then one more builds.
+        func installsStale() -> Bool { isLive() && inputsChanged() && previewInputRetries >= Self.previewInputRetryLimit }
         var preparedRequest: RenderRequest?
         while true {
             do {
-                if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot, previewBaseline: baseline) }
-                guard let request = preparedRequest, isCurrent() else { return }
+                if preparedRequest == nil {
+                    preparedRequest = try await renderRequest(snapshot: snapshot, previewBaseline: baseline,
+                                                              previewIsCurrent: { !inputsChanged() || installsStale() })
+                }
+                guard let request = preparedRequest, isCurrent() || installsStale() else { rescheduleIfInvalidated(); return }
                 if mode == .proposed && !usingTemporaryPreview { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
                 pendingPreviewRecordings = request.recordings
                 if usingTemporaryPreview { beforePreviewTimeline = request.timeline }
                 if load { try await preview.load(request) } else { try await preview.update(request) }
-                guard isCurrent() else { return }
+                let stale = installsStale()
+                guard isCurrent() || stale else { rescheduleIfInvalidated(); return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
                 viewerInstall = mode == .proposed && !usingTemporaryPreview ? nativePreview.map { (snapshot.project, $0.installs) } : nil
                 if mode == .proposed && !usingTemporaryPreview {
@@ -2471,10 +2735,21 @@ struct EditorRenderSnapshot {
                 }
                 previewRecordingRebinding = false
                 previewError = nil
+                previewInputRetries = 0
                 previewInstalls &+= 1
+                #if DEBUG
+                previewInstallCountForAudit += 1
+                #endif
+                if stale { schedulePreviewUpdate(mediaChanged: false, load: load, debounce: .zero) }
                 return
-            } catch is CancellationError { return } catch {
-                guard isCurrent() else { return }
+            } catch is CancellationError {
+                // Dropped before it installed: rebuild if the open clip's inputs changed (a counted retry), or if the
+                // project changed at all, since nothing else will rebuild it.
+                if inputsChanged() { rescheduleIfInvalidated() }
+                else if isLive(), baseline != project { schedulePreviewUpdate(mediaChanged: false, load: load, debounce: .zero) }
+                return
+            } catch {
+                guard isCurrent() else { rescheduleIfInvalidated(); return }
                 if load || preview.installedTimeline == nil { preview.close() } else { preview.pause() }
                 isPlaying = false; previewStop = nil
                 stagedTimelineDucking = nil
@@ -2483,7 +2758,7 @@ struct EditorRenderSnapshot {
                     previewRecordingFailureCheck = revision
                     defer { if previewRecordingFailureCheck == revision { previewRecordingFailureCheck = nil } }
                     let failures = await Self.failedPreviewRecordingBindings(pendingPreviewRecordings, inputs: inputs)
-                    guard isCurrent() else { return }
+                    guard isCurrent() else { rescheduleIfInvalidated(); return }
                     if !failures.isEmpty {
                         publishFailedPreviewRecordingBindings(failures, inputs: inputs)
                     } else if previewRecordingRebinding, recordingRenderReason() == nil,

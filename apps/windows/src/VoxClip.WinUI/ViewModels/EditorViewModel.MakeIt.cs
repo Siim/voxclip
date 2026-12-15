@@ -166,36 +166,143 @@ public sealed partial class EditorViewModel
     internal bool ReplaceChatProject(Project next, string name)
     {
         if (name == "Chat proposal") return SaveChatProposal(next) is not null;
-        if (name != "Chat purchase") return ReplaceProject(next, name, joinsEarlierUndo: name == "Chat update", allowsUntranscribed: true);
-        if (IsReadOnly || next.Id != project.Id || !ReferenceEquals(next.Edits, project.Edits)) return false;
+        // A change to the chat's waiting rows alone is those rows, never the chat's whole copy (r24 D1).
+        if (OnlyQueuedRowsChanged(next)) return MergeChatRows(next);
+        // While the chat can't write the project, its writes that need no recording still land (r25 E1): waiting rows,
+        // receipts and a run's stop row.
+        if (IsReadOnly || IsRelinking) return MergeChatRows(next);
+        if (name != "Chat purchase") return CommitProject(next, name, joinsEarlierUndo: name == "Chat update", allowsUntranscribed: true, fromAgentChat: name == "Chat update") is not null;
+        if (isLeaving || next.Id != project.Id || !ReferenceEquals(next.Edits, project.Edits)) return false;
         var modifiedAt = now();
         project = project with { AgentThread = next.AgentThread, ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
-        Refresh();
+        Refresh(previewAffected: false, editsChanged: false);
         return true;
     }
 
-    private Project LogHandEdit(Project next, string name, DateTimeOffset at) => next.AgentThread is not null && ReferenceEquals(project.AgentThread, next.AgentThread)
-        ? AgentTurns.LogHandEdit(project, next, name, next.Edits.Clips.FirstOrDefault(clip => clip.Id == next.Edits.ActiveClipId)?.Title ?? "Full Take", at) : next;
+    /// <summary>The chat's writes that need no recording, and so are always taken (r24 D1, r25 E1): its waiting rows (a
+    /// request saved to wait, removed from the queue or put in order), its receipts, and a run's stop row. They go onto the
+    /// editor's latest project, never the chat's whole copy, and nothing else in the project changes, so the preview stays as
+    /// it is. A stop row replaces a row the editor still has running with the chat's stopped, failed or waiting one, adding no
+    /// change. A charge that happened is never unrecorded: every receipt the editor or the chat has stays, once. False when
+    /// the project is leaving or can't take the rows.</summary>
+    internal bool MergeChatRows(Project next)
+    {
+        if (isLeaving || ChatRowsOnto(project, next) is not { } merged) return false;
+        if (merged.AgentThread is { } thread && project.AgentThread?.Turns.SequenceEqual(thread.Turns) == true) return true;
+        if (merged.AgentThread is { } grown)
+        {
+            // A new waiting row can take the thread past its bounds: the save's retention pass makes room, as the chat's own
+            // save did.
+            try { merged = merged with { AgentThread = AgentTurns.RetainCheckpoints(grown, AgentChatPinnedTurns) }; }
+            catch (AgentTurnException) { return false; }
+        }
+        else return true;
+        var changedAt = now();
+        project = merged with { ModifiedAt = changedAt > project.ModifiedAt ? changedAt : project.ModifiedAt.AddTicks(1) };
+        Refresh(previewAffected: false, editsChanged: false);
+        return true;
+    }
+
+    /// <summary><paramref name="basis"/> with the chat rows of <paramref name="chat"/> that need no recording (r25 E1, r26
+    /// F4): its waiting rows, its receipts and a run's stop row over a row <paramref name="basis"/> still has running. Null
+    /// when a receipt either side has would be lost.</summary>
+    private static Project? ChatRowsOnto(Project basis, Project chat)
+    {
+        var next = chat;
+        var start = basis;
+        if (basis.AgentThread is { } mine && next.AgentThread is { } theirs)
+        {
+            var byId = new Dictionary<string, AgentTurn>(StringComparer.Ordinal);
+            foreach (var turn in theirs.Turns) byId.TryAdd(turn.Id, turn);
+            basis = basis with
+            {
+                AgentThread = mine with
+                {
+                    Turns = [.. mine.Turns.Select(row =>
+                    {
+                        if (!byId.TryGetValue(row.Id, out var other)) return row;
+                        if (row.State == AgentTurnState.Running && other.State is AgentTurnState.Stopped or AgentTurnState.Failed
+                                or AgentTurnState.Queued && other.Changes.Count <= row.Changes.Count)
+                            return other;
+                        var added = other.Events.Where(item => item.Kind == AgentEventKind.Bought && !row.Events.Contains(item)).ToList();
+                        return added.Count == 0 ? row : row with { Events = [.. row.Events, .. added] };
+                    })],
+                },
+            };
+        }
+        var rows = next.AgentThread?.Turns.Where(turn => turn.State == AgentTurnState.Queued).ToList() ?? [];
+        var merged = AgentTurns.ReplacingQueuedRows(basis, rows, next.AgentThread);
+        // A receipt the chat filed on a row the editor doesn't have, or on a waiting row of its own that left, is filed
+        // again here; then no receipt the editor had may be missing.
+        var owed = Receipts(next);
+        foreach (var item in Receipts(merged)) owed.Remove(item);
+        foreach (var item in owed) merged = AgentTurns.RecordCharge(merged, item, null, next.AgentThread?.Mode ?? AgentMode.Propose);
+        var lost = Receipts(start);
+        foreach (var item in Receipts(merged)) lost.Remove(item);
+        return lost.Count > 0 ? null : merged;
+    }
+
+    private static List<AgentEvent> Receipts(Project source) =>
+        [.. (source.AgentThread?.Turns ?? []).SelectMany(turn => turn.Events).Where(item => item.Kind == AgentEventKind.Bought)];
+
+    /// <summary>Whether <paramref name="next"/> differs from the project only in the chat's waiting rows (r23 C7). Compared
+    /// as written, so the write pass's own normalization and the session's copies of unchanged parts aren't changes. While the
+    /// project has no thread yet, a thread that holds only waiting rows is no thread beyond them, so the chat's first held
+    /// request is a queue change too (r25 JJ2). Once a thread exists, a change to its mode or any other field is not (r26
+    /// F3).</summary>
+    private bool OnlyQueuedRowsChanged(Project next)
+    {
+        Project Settled(Project source) => source with
+        {
+            ModifiedAt = project.ModifiedAt,
+            AgentThread = source.AgentThread is { } thread && (project.AgentThread is not null || thread.Turns.Any(turn => turn.State != AgentTurnState.Queued))
+                ? thread with { Turns = [.. thread.Turns.Where(turn => turn.State != AgentTurnState.Queued)] }
+                : null,
+        };
+        try { return ProjectSerialization.Serialize(Settled(next)) == ProjectSerialization.Serialize(Settled(project)); }
+        catch (Exception) { return false; }
+    }
+
+    private Project LogHandEdit(Project next, string name, DateTimeOffset at)
+    {
+        if (next.AgentThread is null || !ReferenceEquals(project.AgentThread, next.AgentThread)) return next;
+        try
+        {
+            return AgentTurns.LogHandEdit(project, next, name, next.Edits.Clips.FirstOrDefault(clip => clip.Id == next.Edits.ActiveClipId)?.Title ?? "Full Take", at,
+                AgentChatPinnedTurns);
+        }
+        catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
+        {
+            // The edit still applies; only its chat history can't be kept while the chat is full. Said once, inline.
+            if (Notice != AgentChatSession.ChatFullReason) Notice = AgentChatSession.ChatFullReason;
+            return next;
+        }
+    }
 
     /// <summary>Replaces the project as one step named <paramref name="name"/> (or the open group's), rebuilding the edit state.</summary>
     internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false)
         => CommitProject(next, name, joinsEarlierUndo, allowsUntranscribed, rebasesHistory) is not null;
 
-    internal Project? SaveChatProposal(Project next) => CommitProject(next, "Chat proposal", allowsUntranscribed: true, rebasesHistory: true);
+    internal Project? SaveChatProposal(Project next) => CommitProject(next, "Chat proposal", allowsUntranscribed: true, rebasesHistory: true, fromAgentChat: true);
 
-    private Project? CommitProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false)
+    private Project? CommitProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false, bool fromAgentChat = false)
     {
         if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return null;
         var notesOnly = !ReferenceEquals(next.Notes, project.Notes) && next with { Notes = project.Notes } == project;
         next = CommittingCutEdges(project, next);
         next = ListenThroughEdits.AfterVoiceEdit(project, next);
-        var nextState = EditingEngine.FromProject(next);
+        var previewAffected = !fromAgentChat || !AgentChatSession.ClipInputsMatch(project, next, project.Edits.ActiveClipId);
+        var editsChanged = state is null || !ReferenceEquals(next.Edits, project.Edits) || !ReferenceEquals(next.Transcript, project.Transcript)
+            || !ReferenceEquals(next.Media, project.Media) || (previewAffected && !ReferenceEquals(next.VoiceLab, project.VoiceLab));
+        var transcriptLayoutAffected = previewAffected || state is null || !ReferenceEquals(next.Transcript, project.Transcript)
+            || !ReferenceEquals(next.Media, project.Media) || next.Edits.ActiveClipId != project.Edits.ActiveClipId;
+        var nextState = editsChanged ? EditingEngine.FromProject(next) : state;
         if (nextState is null && (!allowsUntranscribed || state is not null)) return null;
         var modifiedAt = now();
         next = LogHandEdit(next, name, modifiedAt);
         if (name == "Make it postable")
             next = AgentClipReference.RecordProposal(next, project, name, ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose);
-        CaptionDrag.Cancel();
+        if (previewAffected) CaptionDrag.Cancel();
         if (rebasesHistory)
         {
             if (undo.Count > 0 || redo.Count > 0)
@@ -212,7 +319,7 @@ public sealed partial class EditorViewModel
         var saved = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
         project = saved;
         if (switchedProject) DetachClaudeSpendBudget();
-        Refresh();
+        Refresh(previewAffected: previewAffected, editsChanged: editsChanged, transcriptLayoutAffected: transcriptLayoutAffected);
         return saved;
     }
 

@@ -494,14 +494,16 @@ internal static class ProjectValidation
         if (value.ValueKind != JsonValueKind.Object) throw Problem(path, "expected object");
     }
 
-    /// <summary>Below v10 (ADR-R60, ADR-R61) a turn's aim names no picture mark (no mark kind, shape or source frame) and its
-    /// change rows name no clip, previous label, versions (#114) or decision stamp (#113).</summary>
+    /// <summary>Below v10 (ADR-R60, ADR-R61) a turn is never queued (#112), its aim names no picture mark (no mark kind, shape or
+    /// source frame) and its change rows name no clip, previous label, versions (#114) or decision stamp (#113).</summary>
     private static void RejectAgentFields(JsonElement thread)
     {
         if (!thread.TryGetProperty("turns", out var turns) || turns.ValueKind != JsonValueKind.Array) return;
         foreach (var (turn, t) in turns.EnumerateArray().Select((turn, t) => (turn, t)))
         {
             if (turn.ValueKind != JsonValueKind.Object) continue;
+            if (turn.TryGetProperty("state", out var state) && state.ValueKind == JsonValueKind.String && state.GetString() == "queued")
+                throw Problem("agentThread", "queued chat turns need schema version 10");
             if (turn.TryGetProperty("request", out var request) && request.ValueKind == JsonValueKind.Object &&
                 request.TryGetProperty("aim", out var aim) && aim.ValueKind == JsonValueKind.Object &&
                 (aim.TryGetProperty("kind", out var kind) && kind.ValueKind == JsonValueKind.String && kind.GetString() == "mark" ||

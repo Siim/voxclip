@@ -181,7 +181,7 @@ public sealed partial class EditorViewModel
         try
         {
             return agentCard is not null
-                ? ReplaceChatProject(AgentTurns.UpdateEffect(project, next, agentCard), undoName)
+                ? ReplaceChatProject(AgentTurns.UpdateEffect(project, next, agentCard, AgentChatPinnedTurns), undoName)
                 : ReplaceProject(ClipEffects.Adding([next], project), undoName);
         }
         catch (Exception exception) when (exception is VoxClipException or AgentTurnException) { return false; }

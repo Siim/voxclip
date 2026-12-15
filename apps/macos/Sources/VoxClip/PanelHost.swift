@@ -118,6 +118,9 @@ extension WorkspaceShell {
         editor.agentChat.focusComposer(includeSelection: includeSelection)
     }
 
+    /// The chat line the stage shows because the chat is hidden: a restore that couldn't fit (r19 W5).
+    func stageChatNotice(for editor: EditorModel) -> String? { layout.chatVisible ? nil : editor.agentChat.restoreNotice }
+
     func toggleChat(for editor: EditorModel) {
         if layout.chatVisible { layout.chatVisible = false }
         else { focusChat(for: editor, includeSelection: false) }
@@ -359,6 +362,8 @@ extension WorkspaceShell {
                 }
             }
             if let notice = model.projectSaveNotice { InlineNotice(text: notice) }
+            if let notice = model.chatHistoryNotice { InlineNotice(text: notice) }
+            if let notice = shell.stageChatNotice(for: model) { InlineNotice(text: notice) }
             if let error = model.error, !error.isEmpty { InlineNotice(text: error) }
             if let error = model.previewError, !error.isEmpty, model.stagePreviewError == nil { InlineNotice(text: error) }
             MediaRelinkBanner(model: model)

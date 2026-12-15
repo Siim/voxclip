@@ -157,6 +157,8 @@ private enum CLIProcessExecution {
             for pointer in environmentPointers { free(pointer) }
         }
         var processID: pid_t = 0
+        // A request its owner withdrew before it started never starts (r23 D3).
+        if let dispatch = request.skillDraftDispatch, !dispatch.beginSend() { throw CancellationError() }
         let spawnError = argumentPointers.withUnsafeBufferPointer { argumentBuffer in
             environmentPointers.withUnsafeBufferPointer { environmentBuffer in
                 posix_spawn(&processID, request.executable.path, &actions, &attributes,
@@ -164,6 +166,8 @@ private enum CLIProcessExecution {
             }
         }
         guard spawnError == 0 else {
+            // Nothing started, so nothing went out (r25 E3).
+            request.skillDraftDispatch?.failedToStart()
             if spawnError == ENOENT { throw LLMError.cliMissing }
             throw LLMError.cliFailed("Unable to start CLI (error \(spawnError)).")
         }

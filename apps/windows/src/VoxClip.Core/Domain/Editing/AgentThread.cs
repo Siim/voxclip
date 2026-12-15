@@ -10,7 +10,7 @@ public enum AgentMode { Propose, Claude, AskFirst }
 [JsonConverter(typeof(AgentEnumConverter<AgentTurnKind>))]
 public enum AgentTurnKind { Agent, Run, Outside }
 [JsonConverter(typeof(AgentEnumConverter<AgentTurnState>))]
-public enum AgentTurnState { Running, Pending, Kept, Undone, Partial, Stopped, Failed }
+public enum AgentTurnState { Queued, Running, Pending, Kept, Undone, Partial, Stopped, Failed }
 [JsonConverter(typeof(AgentEnumConverter<AgentContextKind>))]
 public enum AgentContextKind { Clip, Part, Recording, Words, Line, Panel, LaneItem, TimeRange }
 [JsonConverter(typeof(AgentEnumConverter<AgentChangeState>))]
@@ -61,7 +61,19 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
 public sealed record AgentRequest(string Text, IReadOnlyList<AgentContext> Context,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentAim? Aim = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ResolvedSkill? Skill = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StyleKit? StyleKit = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StyleKit? StyleKit = null)
+{
+    /// <summary>The order the live chat accepted this request in (#112), stamped by the session so whatever it hands back is
+    /// shown in that order. Memory only: it is never saved and never makes two requests differ.</summary>
+    [JsonIgnore]
+    public long? Acceptance { get; init; }
+
+    public bool Equals(AgentRequest? other) => other is not null && (ReferenceEquals(this, other) ||
+        Text == other.Text && EqualityComparer<IReadOnlyList<AgentContext>>.Default.Equals(Context, other.Context) &&
+        Aim == other.Aim && Skill == other.Skill && StyleKit == other.StyleKit);
+
+    public override int GetHashCode() => HashCode.Combine(Text, Context, Aim, Skill, StyleKit);
+}
 public sealed record AgentContext(AgentContextKind Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ClipId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Part = null,

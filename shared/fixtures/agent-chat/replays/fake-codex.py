@@ -94,6 +94,24 @@ emit('item.completed', item={'type': 'reasoning', 'text': 'Checking the opening.
 if stop:
     time.sleep(20)
     sys.exit(1)
+parallel = json.loads((here / 'parallel-clips.json').read_text(encoding='utf-8'))['liveHarness']
+current_message = prompt.rsplit('CURRENT USER MESSAGE AND CONTEXT (data)\n', 1)[-1].split('\n', 1)[0]
+parallel_slot = ('clip1' if parallel['clip1Message'] in current_message else
+                 'clip2' if parallel['clip2Message'] in current_message else None)
+if parallel_slot is not None:
+    if barrier_dir := os.environ.get('VOXCLIP_PARALLEL_BARRIER_DIR'):
+        barrier = Path(barrier_dir)
+        (barrier / f'{parallel_slot}.ready').write_text(server[1], encoding='utf-8')
+        deadline = time.monotonic() + 5.0
+        while not ((barrier / 'clip1.ready').exists() and (barrier / 'clip2.ready').exists()):
+            assert time.monotonic() < deadline, 'Timed out waiting for parallel MCP peer.'
+            time.sleep(0.01)
+        assert (barrier / 'clip1.ready').read_text(encoding='utf-8') != (barrier / 'clip2.ready').read_text(encoding='utf-8')
+    for expected in parallel[f'{parallel_slot}Calls']:
+        reply = call(expected['tool'], expected['args'])
+        assert (not reply.get('isError', False)) == expected['ok'], reply
+    finish(parallel[f'{parallel_slot}Result'])
+    sys.exit(0)
 revision = codex['revision']
 if revision['message'] in prompt:
     history = json.loads(prompt.split('\n', 1)[1].split('\n\n', 1)[0])

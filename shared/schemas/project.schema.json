@@ -214,7 +214,7 @@
     },
     "agentThread": {
       "$ref": "#/$defs/agentThread",
-      "description": "Optional in schema v8 and later. Core validates patch semantics, distinct ids, and the 2 MiB thread cap."
+      "description": "Optional in schema v8 and later. Queued turns require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap."
     },
     "notes": {
       "type": "array",
@@ -747,7 +747,7 @@
       }
     },
     {
-      "$comment": "Change-row clips and alternates (ADR-R60), change-row decision stamps (#113) and picture marks (ADR-R61) need v10.",
+      "$comment": "Change-row clips and alternates (ADR-R60), change-row decision stamps (#113), picture marks (ADR-R61) and queued turns (#112) need v10.",
       "if": {
         "properties": {
           "schemaVersion": {
@@ -762,6 +762,11 @@
               "turns": {
                 "items": {
                   "properties": {
+                    "state": {
+                      "not": {
+                        "const": "queued"
+                      }
+                    },
                     "request": {
                       "properties": {
                         "aim": {
@@ -5738,6 +5743,7 @@
       ],
       "properties": {
         "id": {
+          "description": "The turn's ID. Turns made since #112 round 25 are t<N>-<8 hex>: the turn's number and eight random hex digits, so two versions of a file never give different requests the same ID. Older files keep t<N>; a reload compares only those by request text.",
           "type": "string",
           "minLength": 1
         },
@@ -5834,6 +5840,7 @@
         },
         "state": {
           "enum": [
+            "queued",
             "running",
             "pending",
             "kept",

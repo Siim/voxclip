@@ -15,7 +15,7 @@ public static class ProjectSerialization
     internal const int ColorGradeVersion = FrameVersion;
     internal const int RecordingNotesVersion = 9;
     /// <summary>The v10 step (ADR-R60, ADR-R61): every agent-chat field an older reader would refuse. A change row's clip and
-    /// previous label, a picture-mark aim, and the marked region on footage and motion cues.</summary>
+    /// previous label, a picture-mark aim, the marked region on footage and motion cues, and a queued chat turn (#112).</summary>
     internal const int AgentFieldsVersion = 10;
     internal const int CurrentVersion = AgentFieldsVersion;
     /// <summary>Read a project with source-generated metadata; unknown keys are refused except inside extensions and merge patches.</summary>
@@ -126,11 +126,12 @@ public static class ProjectSerialization
         : project.AgentThread is not null || project.Edits.CutEdges is { Count: > 0 } || project.ClipControls.Any(entry => entry.ColorGrade is not null) ? FrameVersion
         : project.Media.SpokenSources is not null ? SpokenSourcesVersion : project.Media.Source.RecordingHash is not null ? 4 : 1;
 
-    /// <summary>Whether the project holds a v10 field: a change row naming its clip or previous label, carrying versions
-    /// (#114) or the creator's decision stamp (#113), a turn aimed at a picture mark or any aim with a mark's shape or source time (a file
-    /// another producer wrote may leave them on a clip aim), or a marked region on footage or a motion cue.</summary>
+    /// <summary>Whether the project holds a v10 field: a queued chat turn (#112), a change row naming its clip or previous label,
+    /// carrying versions (#114) or the creator's decision stamp (#113), a turn aimed at a picture mark or any aim with a mark's
+    /// shape or source time (a file another producer wrote may leave them on a clip aim), or a marked region on footage or a
+    /// motion cue.</summary>
     internal static bool UsesAgentFields(Project project) =>
-        project.AgentThread?.Turns.Any(turn =>
+        project.AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued ||
             (turn.Request.Aim is { } aim && (aim.Kind == AgentAimKind.Mark || aim.Shape is not null || aim.SourceSeconds is not null)) ||
             turn.Changes.Any(change => change.ClipId is not null || change.PreviousLabel is not null ||
                 change.Alternates is not null || change.ChosenAlternate is not null || change.DecidedAt is not null)) == true ||

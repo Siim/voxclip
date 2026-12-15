@@ -68,10 +68,12 @@ public sealed class RelinkViewModelTests
         Assert.False(model.Apply(new EditOperation.CutFillers()));
     }
 
-    private sealed class Store(bool different) : IProjectStore
+    /// <summary>A relink's store. <paramref name="whileSaving"/> runs inside the relink's own save, as a change made while
+    /// that write is awaited (r24 D1).</summary>
+    internal sealed class Store(bool different, Action? whileSaving = null) : IProjectStore
     {
         public int Saves { get; private set; }
-        public Task SaveAsync(Project project, string path, CancellationToken ct) { Saves++; return Task.CompletedTask; }
+        public Task SaveAsync(Project project, string path, CancellationToken ct) { Saves++; whileSaving?.Invoke(); return Task.CompletedTask; }
         public Task<ProjectRelinkResult> RelinkAsync(Project project, string mediaPath, MediaInfo probe, bool confirmedDifferent, CancellationToken ct) =>
             Task.FromResult(different && !confirmedDifferent ? new ProjectRelinkResult(RelinkDecision.NeedsConfirmation, null)
                 : new(different ? RelinkDecision.Different : RelinkDecision.Match, project with { Media = new(project.Media.Source with

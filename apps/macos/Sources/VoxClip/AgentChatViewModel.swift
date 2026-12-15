@@ -20,7 +20,11 @@ import VoxClipMedia
 
     unowned let editor: EditorModel
     private(set) var status: AgentChatSession.Status = .idle
-    private(set) var activity = AgentChatActivity.idle()
+    private(set) var activity = AgentChatActivity.idle() {
+        didSet { if oldValue.approvalBanner != activity.approvalBanner { approvalHoldRevision &+= 1 } }
+    }
+    /// Bumped each time the approval banner changes (#112): a refused Allow's reason lasts until the next change.
+    @ObservationIgnored private var approvalHoldRevision = 0
     private(set) var stepAnnouncement: (text: String, priority: NSAccessibilityPriorityLevel)?
     @ObservationIgnored private var workerActivity: [AgentChatActivity.Worker] = []
     @ObservationIgnored private(set) var workerActivityTurnID: String?
@@ -60,6 +64,8 @@ import VoxClipMedia
         "The words you pointed at are gone. Aiming at " + (clip == nil ? "the full take." : "the clip.")
     }
     static let markCutNotice = "The marked frame was cut. Mark it again."
+    /// While the chat is busy its agent is pinned (#112): the picker and every action that changes the agent wait.
+    static let agentRunningReason = "Stop or finish the running requests to change the agent."
     static let pictureUnavailableNotice = "Picture not available for that message, so Claude gets the mark’s position."
     /// A message's marked frame was cut, so it went out with `fallback`: its clip, or the full take. The message may be a
     /// queued one, a steer or the turn's own on a later step or a retry (#114 H1, QM1).
@@ -104,26 +110,24 @@ import VoxClipMedia
         aimGeneration += 1
     }
 
-    /// A request the chat didn't send, keyed by the session that accepted it and its acceptance number (#114 C5).
-    private struct Unsent: Equatable {
-        let session: Int
-        let order: Int
-        let text: String
-    }
-    /// What wasn't sent, one entry per request in the order it was accepted. An entry is never matched by its words, so two
-    /// requests that say the same thing are both quoted. The quote stays until the creator dismisses it (#114 A4, C3, C5).
-    private var unsent: [Unsent] = []
-    /// Numbers each session the chat makes, so a new session's acceptance numbers never meet an older one's (#114 C5).
-    private var sessionSerial = 0
-    /// The quote of what wasn't sent: “Not sent: “…””, quoting each request in order (#114 X1).
-    var quote: String? { unsent.isEmpty ? nil : AgentChatSession.notSentNotice(unsent.map(\.text)) }
-
     /// The one passing line beside the quote: an error, a refusal, a fallback or a notice about a request that went out. A
     /// new line replaces it; a successful decision or a new send removes it, and the quote stays (#114 C3, XT1, XT2, H1).
     private func postNotice(_ text: String) {
         line = text
         lineGeneration = nil
     }
+
+    /// Undo or Redo restored the edits but couldn't fit the chat from then (r17 R4). The passing line says so, and a later
+    /// send or successful decision clears it like any other line (r18 S7). It is spoken, and while the chat is hidden the
+    /// stage shows it too (r19 W5).
+    func restoreDidNotFit(_ text: String) {
+        postNotice(text)
+        editor.announce(text)
+    }
+
+    /// The passing line while it says a restore couldn't fit (r19 W5). The stage shows it while the chat is hidden, and the
+    /// chat's next send, decision or line clears it in both places.
+    var restoreNotice: String? { notice == EditorModel.restoreRoomNotice ? notice : nil }
 
     /// A reset about the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back first,
     /// so the reset belongs to the aim as it is now, and it shows until that aim moves on (#114 ZM1, YW1).
@@ -155,23 +159,12 @@ import VoxClipMedia
         return false
     }
 
-    /// Quotes what a session didn't send, each request once under its own key, and says so (#114 X1, C5).
-    private func quoteUnsent(_ items: [AgentChatSession.UnsentRequest], session serial: Int) {
-        for item in items where !unsent.contains(where: { $0.session == serial && $0.order == item.order }) {
-            unsent.append(.init(session: serial, order: item.order, text: item.request.text))
-        }
-        unsent.sort { ($0.session, $0.order) < ($1.session, $1.order) }
-        editor.announce(AgentChatSession.notSentNotice(items.map(\.request.text)))
-    }
-
-    /// Clears the quote of what wasn't sent (#114 C3).
-    func dismissQuote() { unsent.removeAll() }
     var aim: AgentAim? { didSet { noteAim() } }
     var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
     let frameMarks = FrameMarkComposer()
 
     var markSendNote: String? {
-        guard currentAim.kind == .mark, let provider, let shared = editor.app.shared,
+        guard currentAim.kind == .mark, let provider = shownProvider, let shared = editor.app.shared,
               let id = ConnectorID(rawValue: provider.id), let catalogue = try? LLMCatalog(shared: shared) else { return nil }
         guard catalogue.supportsImages(for: id) else { return "On send: only the mark’s time and coordinates go to this connector." }
         return "On send: one small marked frame goes to this connector if it accepts images. Otherwise, only the time and coordinates go."
@@ -247,28 +240,253 @@ import VoxClipMedia
     private(set) var modeMenuRevision = 0
     @ObservationIgnored private var consumedModeMenuRevision = 0
     private(set) var selectedProviderID: String?
+    /// Whether the session is busy, and the binding it pinned for this busy period (#112). Mirrored from the session on each
+    /// change, so the picker and labels follow it.
+    private(set) var busy = false
+    private(set) var pinnedBinding: AgentChatBinding?
     private var sending = 0
     private var closed = false
     private var allowedTopUps: [String: Decimal] = [:]
     private var musicOffer: AgentTurn.Offer?
     private(set) var hasMusicKey: Bool?
+    /// The chat's one session (#112): made when the chat attaches and never replaced, only closed with the chat.
     @ObservationIgnored private var session: AgentChatSession?
+    @ObservationIgnored private var syncedSessionProjectRevision: UInt64 = 0
+    /// The project the session and the editor last agreed on (r24 D1): a session change measured against it that touches
+    /// only the waiting rows goes onto the editor's latest project as those rows.
+    @ObservationIgnored private var syncedSessionBase: Project?
+    /// Set while a refused change's waiting rows go onto the editor (r24 D1): the editor's own sync then leaves the
+    /// session's copy, so the rest of the change stays pending.
+    @ObservationIgnored private var keepsPendingSessionChange = false
     #if DEBUG
     /// Test seam: the attached session, so a test can stand in for one of its callbacks (#114 NM3).
     var sessionForTesting: AgentChatSession? { session }
+    /// Test seam: the chat as it is without a session, as an install missing its shared resources leaves it (r25 E6).
+    func detachSessionForTesting() { session?.close(); session = nil }
+    /// Test seam: requests the session handed back, as its change callback passes them to the quote (#112).
+    func quoteForTesting(_ items: [AgentChatSession.RefusedRequest]) { addToQuote(items) }
     #endif
-    @ObservationIgnored private var sessionKey: String?
 
     init(editor: EditorModel) {
         self.editor = editor
         learningProject = editor.project.id
         editor.app.registerChat(self, project: learningProject)
+        attachSession()
+        lastWriteReason = editor.chatWriteReason
+        editor.chatObservesWritability = { [weak self] in self?.writabilityChanged() }
+    }
+
+    /// Why the chat can't write its project now, or nil (r25 E1).
+    var writeReason: String? { editor.chatWriteReason }
+    /// Allow on the spending banner starts what it releases, so it waits while the project can't be written (r25 E1).
+    var allowReason: String? { writeReason }
+
+    /// What `EditorModel.chatWriteReason` said last (r25 E1).
+    @ObservationIgnored private var lastWriteReason: String?
+    static let stoppedRecordingMissing = "Stopped: the recording is missing."
+    static let stoppedReadOnly = "Stopped: this project can't be changed."
+    private static let pauseLines: Set<String> = [stoppedRecordingMissing, stoppedReadOnly]
+
+    /// A project the chat can't write pauses the chat (r25 E1). Work in flight stops at once, as Stop does, and waiting work
+    /// goes behind Run on; nothing starts again until the project can be written, when the stop line clears and Run on
+    /// works.
+    func writabilityChanged() {
+        guard !closed else { return }
+        let reason = editor.chatWriteReason
+        guard reason != lastWriteReason else { return }
+        lastWriteReason = reason
+        if reason == EditorModel.chatLeavingReason || reason == EditorModel.chatSwitchReason || reason == EditorModel.chatCheckingReason {
+            // A close, a project switch or a first check of a source holds new work but stops nothing at once: one the
+            // creator cancels or the app refuses carries on, a close that goes ahead closes the chat, which stops it then,
+            // and a check that fails becomes the missing recording's pause (r26 F5).
+        } else if let reason {
+            let stopped = reason == EditorModel.chatRecordingMissingReason ? Self.stoppedRecordingMissing : Self.stoppedReadOnly
+            if session?.pauseForUnwritable() == true { postNotice(stopped) }
+        } else if let notice, Self.pauseLines.contains(notice) {
+            clearNotice()
+        }
+        refreshActivity()
     }
 
     @ObservationIgnored private let learningProject: String
 
-    /// Whether this thread approved the connector's API key; Approve for a learning needs it, as Save as skill does.
-    func learningKeyApproved(_ connector: ConnectorID) -> Bool { session?.hasKeyApproval(for: connector) == true }
+    /// Spending approval for a learning or a skill draft (#112): whether the thread allowed the binding it really sends to.
+    func keyApproved(_ binding: AgentChatBinding?) -> Bool {
+        guard let binding else { return false }
+        return session?.isApproved(binding) == true
+    }
+
+    /// Whether the thread approved this priced request's own binding; the Core checks it again when it sends.
+    func keyApproved(_ prepared: AgentSkillDraft.Prepared) -> Bool { prepared.keyApproved(in: session) }
+
+    /// The binding a learning or a skill draft from a turn on `id` and `model` sends to (#112): the connector it goes
+    /// through (`requestConnector(for:)`) with that turn's model, never just the model the chat shows. Nil when that
+    /// connector isn't the chat's, so it asks for approval.
+    func requestBinding(for id: String, model: String) -> AgentChatBinding? {
+        guard var binding = gateBinding, binding.connectorID.rawValue == id else { return nil }
+        binding.model = model
+        binding.estimatedUSD = Self.estimate(model: model)
+        return binding
+    }
+
+    /// What a priced action can do with the binding it really sends to (#112): exactly one of these.
+    enum PricedBinding: Equatable {
+        /// Free to send, or already allowed in this thread: the price can be shown.
+        case ready(AgentChatBinding)
+        /// Key-billed and not yet allowed: the action's own row offers Allow for this exact binding first.
+        case needsApproval(AgentChatBinding)
+        /// The connector or its sign-in can't be used now; the reason names it and what to do.
+        case unavailable(String)
+    }
+
+    /// The one lookup for a learning or a skill draft from a turn on `id` and `model` (#112). The binding is that turn's own:
+    /// the chat's agent with that model when it is the same connector, or that connector's own settings otherwise.
+    func pricedBinding(for id: String, model: String) -> PricedBinding {
+        _ = pricedRevision
+        guard let connector = ConnectorID(rawValue: id), let provider = editor.app.providers.first(where: { $0.id == id }) else {
+            return .unavailable("\(Self.connectorName(id)) · \(model) isn’t available now.")
+        }
+        let shown = editor.app.effectiveModel(for: provider) == model ? editor.app.harnessModelName(provider) : model
+        let binding = requestBinding(for: id, model: model) ?? AgentChatBinding(
+            connectorID: connector, model: model, cliPath: editor.app.string("llm.cliPath.\(provider.id)"),
+            baseURL: editor.app.string("llm.baseUrl.\(provider.id)", fallback: provider.baseUrl ?? ""),
+            effort: provider.decisionEffort ?? .high, estimatedUSD: Self.estimate(model: model), billing: billing(provider), defaultMode: mode)
+        switch connector {
+        case .ollama, .lmstudio, .appleFoundation: return .ready(binding)
+        case .claudeCode, .codex:
+            guard let signIn = cliSignIn(of: binding) else {
+                return .unavailable("Select \(provider.choiceName) · \(shown) in the chat to check how it’s signed in.")
+            }
+            if signIn != .apiKey { return .ready(binding) }
+        default: break
+        }
+        return keyApproved(binding) ? .ready(binding) : .needsApproval(binding)
+    }
+
+    /// How a CLI binding is signed in (#112): the newest, on `BillingRecency`, of what the app's probe of its own connector
+    /// and CLI path found, what the chat's latest check of that connector and path found, and a priced prepare that found
+    /// this exact binding billed to a key. The agent label, a priced row's Allow and a learning's Approve all read this one
+    /// answer. Nil when the newest of them couldn't tell, or nothing has looked yet.
+    func cliSignIn(of binding: AgentChatBinding) -> CLISignIn? {
+        let path = binding.connectorID.rawValue + ":" + binding.cliPath
+        var newest = (sequence: editor.app.cliProbeRecency[path] ?? 0,
+                      signIn: editor.app.knownCLIAuthMethods[path].flatMap(CLISignIn.init(rawValue:)))
+        if let check = session?.checkedBilling(connector: binding.connectorID, cliPath: binding.cliPath),
+           check.sequence > newest.sequence {
+            newest = (check.sequence, check.signIn)
+        }
+        if let found = session?.needsApprovalRecency(binding.key), found > newest.sequence { newest = (found, .apiKey) }
+        return newest.signIn
+    }
+
+    /// A priced row's Allow as the row showed it (#112): the exact binding, and the session it was shown for.
+    struct PricedOffer: Equatable {
+        let id: String
+        let model: String
+        let binding: AgentChatBinding
+        let session: ObjectIdentifier?
+    }
+
+    /// The Allow a priced row shows now, or nil when its binding needs none.
+    func pricedOffer(for id: String, model: String) -> PricedOffer? {
+        guard case .needsApproval(let binding) = pricedBinding(for: id, model: model) else { return nil }
+        return PricedOffer(id: id, model: model, binding: binding, session: session.map(ObjectIdentifier.init))
+    }
+
+    /// A skill draft's Allow (#112): only where the draft could follow, a finished turn on a known connector with the skill
+    /// library there.
+    func skillDraftOffer(for turn: AgentTurn) -> PricedOffer? {
+        guard AgentSkillDraft.canDraft(turn), ConnectorID(rawValue: turn.connector) != nil, editor.app.shared != nil else { return nil }
+        return pricedOffer(for: turn.connector, model: turn.model)
+    }
+
+    /// Bumped whenever a priced row must look again (#112).
+    private(set) var pricedRevision = 0
+
+    /// A priced prepare found `binding` billed to a key this thread hasn't allowed (#112): its row then offers Allow for it,
+    /// whatever an older probe said.
+    func noteNeedsApproval(_ binding: AgentChatBinding?) {
+        guard let binding, let session else { return }
+        session.noteNeedsApproval(binding)
+        pricedRevision &+= 1
+    }
+
+    /// The name a binding's Allow and reasons use: its connector and model.
+    func pricedLabel(for id: String, model: String) -> String {
+        guard let provider = editor.app.providers.first(where: { $0.id == id }) else { return "\(Self.connectorName(id)) · \(model)" }
+        let shown = editor.app.effectiveModel(for: provider) == model ? editor.app.harnessModelName(provider) : model
+        return "\(provider.choiceName) · \(shown)"
+    }
+
+    private static func connectorName(_ id: String) -> String {
+        switch ConnectorID(rawValue: id) {
+        case .claudeCode: "Claude Code"
+        case .codex: "Codex"
+        case .anthropic: "Anthropic"
+        case .openai: "OpenAI"
+        case .ollama: "Ollama"
+        case .lmstudio: "LM Studio"
+        default: id
+        }
+    }
+
+    /// The inline Allow on a priced action's own row (#112): it grants exactly the binding the row showed. At the click it
+    /// looks again only to compare: when the session or the binding's key changed since, it grants nothing and the row shows
+    /// what it needs now. When the banner held the thread for the same binding and the agent changed since, the hold ends as
+    /// Not Now ends it and the reason shows on the row.
+    @discardableResult
+    func allowPriced(_ offer: PricedOffer, row: String) -> Bool {
+        defer { pricedRevision &+= 1 }
+        guard let session, ObjectIdentifier(session) == offer.session,
+              case .needsApproval(let now) = pricedBinding(for: offer.id, model: offer.model), now.key == offer.binding.key else { return false }
+        let refusal = session.allow(offer.binding)
+        // The banner as the Allow left it, so the next change of it is counted from here.
+        refreshActivity()
+        allowRefusals[row] = refusal.map { AllowRefusal(key: offer.binding.key, holdRevision: approvalHoldRevision, reason: $0) }
+        return true
+    }
+
+    /// Why a row's Allow ended the banner's hold instead of releasing it (#112): the binding it granted and the banner's
+    /// revision as the refusal left it.
+    struct AllowRefusal: Equatable {
+        let key: String
+        let holdRevision: Int
+        let reason: String
+    }
+
+    /// Each refused Allow, by the row that was clicked (#112): a turn's skill draft row by turn ID, a learning line by its ID.
+    private(set) var allowRefusals: [String: AllowRefusal] = [:]
+
+    /// The row's next priced step starts, so its refused Allow's reason has been read (#112).
+    func clearAllowRefusal(row: String) {
+        guard allowRefusals.removeValue(forKey: row) != nil else { return }
+        pricedRevision &+= 1
+    }
+
+    /// Why the Allow on `row`, for `id` and `model`, ended the banner's hold instead of releasing it, or nil (#112). Only the
+    /// clicked row shows it, and only until the banner next changes (then for good) and while that row's binding is as the
+    /// refusal left it.
+    func allowRefusalReason(row: String, for id: String, model: String) -> String? {
+        guard let refused = allowRefusals[row], refused.holdRevision == approvalHoldRevision else { return nil }
+        switch pricedBinding(for: id, model: model) {
+        case .ready(let binding), .needsApproval(let binding): return binding.key == refused.key ? refused.reason : nil
+        case .unavailable: return nil
+        }
+    }
+
+    /// The model an approval banner names: the one its binding runs (#112), whatever the picker says now.
+    func modelName(of approval: AgentChatApproval) -> String {
+        guard let provider = editor.app.providers.first(where: { $0.id == approval.connector.rawValue }),
+              editor.app.effectiveModel(for: provider) == approval.model else { return approval.model }
+        return editor.app.harnessModelName(provider)
+    }
+
+    /// The connector a learning or a skill draft on `id` sends through: the pinned one while busy, Settings' while idle, so
+    /// it is the binding its approval was checked for.
+    func requestConnector(for id: String) -> any LLMConnector {
+        if busy, pinnedBinding?.connectorID.rawValue == id, let pinned = session?.pinnedConnector { return pinned }
+        return editor.app.connector(id)
+    }
 
     func learning(for turn: AgentTurn) -> Learning? {
         guard turn.kind == .agent, let learning = editor.app.learnings.learning(project: editor.project.id, turn: turn.id) else { return nil }
@@ -281,56 +499,94 @@ import VoxClipMedia
         showSkillSettings()
     }
 
-    var turns: [AgentTurn] { _ = editor.projectRevision; return editor.project.agentThread?.turns ?? [] }
+    var turns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state != .queued } }
+    var persistedQueuedTurns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state == .queued } }
+    /// The one inline spending-approval banner, derived from the session's state (#112).
+    var approvalBanner: AgentChatApproval? { hasLiveSession ? activity.approvalBanner : nil }
+    /// The approval waiting work needs; Not Now ends the hold, so it is always the banner's (#112).
+    var neededApproval: AgentChatApproval? { hasLiveSession ? activity.neededApproval : nil }
+    var hasLiveSession: Bool { session != nil }
+    var needsResumeQueued: Bool { session?.needsResume ?? !persistedQueuedTurns.isEmpty }
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
-    var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
-    var stopAvailable: Bool { isRunning }
+    var isRunning: Bool {
+        if let session, session.isRunning { return true }
+        if case .running = status { return true }
+        return sending > 0 && !status.isApprovalRequired
+    }
+    /// The composer's Stop is there whenever the chat is busy (#112). A question ends its turn, so it keeps nothing busy.
+    var stopAvailable: Bool { isRunning || busy }
     /// A turn can still publish: it is running or being checked before it starts. Every decision on the project (Keep,
     /// Undo, choosing a version, Redo, effects, offers, settings, export) waits for it. A question ends its turn, so it
     /// blocks nothing (#114 round 8).
     var turnCanPublish: Bool { isRunning }
 
-    /// Why a decision waits for a running or checked turn (#114): “Stop the running turn to …”. Nil when no turn can publish.
-    func publishReason(to action: String) -> String? {
-        turnCanPublish ? "Stop the running turn to \(action)." : nil
+    /// The one decision guard (#114, #112): why a decision waits for a turn that can still publish, “Stop the running turn
+    /// to …”. With `over`, only a running or checked request that could publish over that change's clips holds it, so a card
+    /// acts on its own change while other clips' turns run (#110 under #112). Nil when nothing holds it.
+    func publishReason(to action: String, over change: ProposalCursor? = nil) -> String? {
+        guard turnCanPublish else { return nil }
+        if let change, let session, !session.mayPublishOver(turnID: change.turnID, changeID: change.changeID) { return nil }
+        return "Stop the running turn to \(action)."
     }
 
-    /// The aim of the request the session is checking or working on, queued or resumed, so the card's “Revising…” follows
-    /// the request actually going out, not the last saved turn (#114 Z11, R8).
-    private(set) var workingAim: AgentAim?
-    /// The question cards of this chat, by turn instance. Each sits under its turn; a session built for another connector or
-    /// model takes them over, so an answer still carries its question (#114 round 9).
-    private(set) var questions: [AgentChatSession.TurnKey: AgentChatSession.Question] = [:]
+    /// The aims of the requests the session is checking or working on, queued or resumed, on every clip, so a card's
+    /// “Revising…” follows the requests actually going out, not the last saved turn (#114 Z11, R8; #112).
+    private(set) var workingAims: [AgentAim] = []
     /// The question cards already said aloud (#114 W4).
     @ObservationIgnored private var announcedQuestions: Set<AgentChatSession.TurnKey> = []
-    /// The turn the session still runs; a restored snapshot keeps only it running (#114 round 7).
-    var liveTurnID: String? { session?.liveTurnID }
+    /// Set while a session update is handled (r18 V5). A project sync nested in it, such as the editor's replace calling
+    /// `syncProject`, still refreshes the cards but leaves the question to the update's end, after its quote.
+    @ObservationIgnored private var holdsQuestionSpeech = 0
+    /// The turns a run owns right now: a restored snapshot keeps only these running (#114 round 7, #112).
+    var runningTurnIDs: Set<String> { session?.liveTurnIDs(in: .running) ?? [] }
+    /// The saved rows of the requests the chat holds queued or held, in its order; nil without a session (#112).
+    var queuedTurnIDs: [String]? { session?.queuedTurnIDs }
 
-    /// The question a turn ended with in this chat, if any: the card under that turn shows it. The project decides: only a
-    /// copy of the turn that ended with the question has a card (#114 W5).
-    func question(for turn: AgentTurn) -> AgentChatSession.Question? {
-        guard let question = questions[.init(turn)], AgentChatSession.ended(turn, with: question) else { return nil }
-        return question
-    }
+    /// The question a turn ended with in this chat, if any: the card under that turn shows it, disabled once a later turn on
+    /// its scope came after it. The project decides: only a copy of the turn that ended with the question has a card (#114
+    /// W5, #112).
+    func questionCard(for turn: AgentTurn) -> AgentChatActivity.OpenQuestion? { session?.askedCard(for: turn) }
 
-    /// The one rule for answering a question card (#114 round 9). It answers only while its turn is the thread's latest,
-    /// nothing runs or is checked, no request waits (such as an answer behind a key approval) and the chat can send. The
-    /// transcript, the review inbox and its count all read this, so a second answer can't go out.
-    func questionReason(for turn: AgentTurn) -> String? {
-        guard let last = turns.last, AgentChatSession.TurnKey(last) == AgentChatSession.TurnKey(turn) else {
-            return "A later request came after this question."
-        }
+    /// A stopped answer waits behind Run on, holding its card (#112).
+    static let answerHeldReason = "Your answer waits behind Run on. Run on, or remove it to answer again."
+
+    /// The one rule for answering a question card (#114 round 9, #112). It answers while its question is open, nothing
+    /// running, checking, promoted, queued or held is on its scope, and the chat can send. Another clip running leaves it
+    /// open. The transcript, the review inbox and its count all read this, so a second answer can't go out, even after an
+    /// Undo restores a snapshot without the running answer's row (r17 R5). While the card's own answer runs, the card stays
+    /// closed and names where that answer works, even after a steer moved it to another clip (r21 A3).
+    func questionReason(for card: AgentChatActivity.OpenQuestion) -> String? {
+        // While the card's own answer runs, the card names where it works, even once that answer's row closed the question
+        // (r22 B5); when the answer ends, the closed reason takes over. It is read from the observed activity, so the card
+        // redraws when the answer finishes, stops or is refused (r23 C3). A closed chat names nothing.
+        if !closed, let answering = activity.answeringScopes[card.turn] { return workingReason(answering, card: card) }
+        guard openQuestions.contains(where: { $0.turn == card.turn }) else { return "A later request came after this question." }
         if let disabledReason { return disabledReason }
-        if turnCanPublish { return "Claude is working on a later request." }
-        if session?.hasWaitingRequests == true { return "A message is waiting to go out." }
+        if let session, session.isAnswerWaiting(for: card.turn), session.needsResume { return Self.answerHeldReason }
+        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5).
+        if let running = session?.runningScope(overlapping: card.scope) { return workingReason(running, card: card) }
+        if session?.hasWaitingRequests(in: card.scope) == true {
+            return card.scope.clipID == nil ? "A message is waiting to go out." : "A message for this clip is waiting to go out."
+        }
         return nil
     }
 
-    /// The question waiting for the creator: the latest turn's, while its card can answer (#114 V7).
-    var reviewQuestion: AgentChatSession.Question? {
-        guard let last = turns.last, let question = question(for: last), questionReason(for: last) == nil else { return nil }
-        return question
+    private func workingReason(_ running: AgentChatScope, card: AgentChatActivity.OpenQuestion) -> String {
+        if running.clipID == nil { return "Claude is working on the full take." }
+        return running == card.scope ? "Claude is working on this clip." : "Claude is working on \(scopeLabel(running))."
     }
+
+    /// Whether the transcript shows `turn` open rather than folded into its history line (r17 R8): the last turn, one that
+    /// still needs the creator (pending, proposed clips or effects, a failed step, an offer), and one whose question is
+    /// still open, so its card stays in sight while another clip's turn runs after it. Closed cards may fold.
+    func transcriptShowsOpen(_ turn: AgentTurn) -> Bool {
+        turn.id == turns.last?.id || turn.isPending || turn.proposedClips?.isEmpty == false || !effectCards(for: turn).isEmpty
+            || turn.steps.contains { !$0.ok } || turn.offers.contains { $0.state == .offered }
+            || openQuestions.contains { $0.turn == AgentChatSession.TurnKey(turn) }
+    }
+
+    /// The questions the creator can answer now, in clip-tab order (#114 V7, #112).
+    var answerableQuestions: [AgentChatActivity.OpenQuestion] { openQuestions.filter { questionReason(for: $0) == nil } }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
@@ -340,8 +596,9 @@ import VoxClipMedia
         guard let step = activity.activeStep else { return nil }
         let label = stepLabels[step.labelKey] ?? "Working"
         let clips = editor.project.edits.clips
-        let target = clips.firstIndex { $0.id == step.targetClipID }.map { index in
-            clips[index].title.flatMap { $0.isEmpty ? nil : $0 } ?? "Clip \(index + 1)"
+        let target = step.targetClipID.flatMap { id -> String? in
+            guard let clip = clips.first(where: { $0.id == id }) else { return nil }
+            return clip.title.flatMap { $0.isEmpty ? nil : $0 } ?? editor.clipNumber(id).map { "Clip \($0)" }
         } ?? "the edit"
         return label.replacingOccurrences(of: "{target}", with: target)
     }
@@ -352,7 +609,9 @@ import VoxClipMedia
         return Self.stepSummary(steps.count, seconds: Int(elapsedTime()))
     }
 
-    func workerLabel(_ worker: AgentChatActivity.Worker) -> String { "Clip \(worker.clipNumber)" }
+    func workerLabel(_ worker: AgentChatActivity.Worker) -> String {
+        "Clip \(editor.clipNumber(worker.id) ?? worker.clipNumber)"
+    }
 
     func updateWorkerActivity(_ workers: [AgentChatActivity.Worker]) {
         let previous = workerActivity
@@ -369,6 +628,12 @@ import VoxClipMedia
     private func refreshActivity() {
         let snapshot = session?.activity(withWorkers: workerActivity) ?? .idle(workers: workerActivity)
         if activity != snapshot { activity = snapshot }
+        let aims = session?.workingAims ?? []
+        if workingAims != aims { workingAims = aims }
+        let nowBusy = session?.isBusy ?? false
+        if busy != nowBusy { busy = nowBusy }
+        let pinned = nowBusy ? session?.binding : nil
+        if pinnedBinding != pinned { pinnedBinding = pinned }
         guard let turnID = snapshot.turnID, let step = snapshot.activeStep, let label = currentStepLabel else { return }
         let key = "\(turnID):\(step.ordinal)"
         guard announcedActivityStep != key else { return }
@@ -389,6 +654,88 @@ import VoxClipMedia
     }
 
     var providers: [ProviderChoice] { editor.app.providers.filter(Self.supports) }
+
+    /// The binding the app shows and gates on (#112), its one owner: the session's pinned binding while busy, the provider's
+    /// while idle. Labels, billing, the queue header, approval for learnings and skill drafts, and the composer's gates read it.
+    var gateBinding: AgentChatBinding? {
+        if busy { return pinnedBinding }
+        guard case .success(let (binding, _)) = currentBinding() else { return nil }
+        return binding
+    }
+
+    /// The agent the chat shows (#112): while busy, the one its session pinned; while idle, the provider's.
+    var shownProvider: ProviderChoice? {
+        guard busy, let pinned = pinnedBinding else { return provider }
+        return editor.app.providers.first { $0.id == pinned.connectorID.rawValue }
+    }
+
+    /// The agent picker's label, with the billing of the binding the chat shows: what the last check of that binding found,
+    /// or the app's probe before one (#112).
+    var agentLabel: String {
+        guard let shown = shownProvider else { return "No agent chosen" }
+        return "\(shown.choiceName) · \(shownBilling(shown))"
+    }
+
+    /// The billing the agent label shows (#112): the binding the chat shows (the pinned one while busy) as `cliSignIn(of:)`
+    /// classifies it, the same answer its priced rows and learnings read; the pinned binding's own check counts by recency
+    /// like any other. Billing never changes what the gates compare.
+    private func shownBilling(_ shown: ProviderChoice) -> String {
+        let pinned = busy ? session?.binding ?? pinnedBinding : nil
+        if let binding = pinned ?? gateBinding, binding.connectorID.rawValue == shown.id {
+            if binding.connectorID == .claudeCode || binding.connectorID == .codex {
+                return AgentChatBinding.billingLabel(binding.connectorID, signIn: cliSignIn(of: binding))
+            }
+            if let pinned {
+                return session?.checkedBilling(connector: pinned.connectorID, cliPath: pinned.cliPath)?.label ?? pinned.billing
+            }
+        } else if let pinned {
+            return pinned.billing
+        }
+        return billing(shown)
+    }
+
+    /// Why the agent can't change now (#112): the picker and the fix actions that change the agent wait while the chat is
+    /// busy. Held work (waiting for approval or for Run on) doesn't lock them.
+    var agentChangeReason: String? {
+        busy ? Self.agentRunningReason : nil
+    }
+
+    /// The binding the chat would start on now, or why it can't (#112): no agent chosen, one chat doesn't support, or a
+    /// local server on another machine. Read by the session only at its idle → busy edge.
+    func currentBinding() -> Result<(AgentChatBinding, ProviderChoice), ProvisionRefusal> {
+        guard let provider else { return .failure(.init(reason: Self.noAgentReason)) }
+        guard Self.supports(provider), let id = ConnectorID(rawValue: provider.id) else {
+            return .failure(.init(reason: unsupportedReason(provider)))
+        }
+        if let reason = localChatReason(provider) { return .failure(.init(reason: reason)) }
+        let model = editor.app.effectiveModel(for: provider)
+        let binding = AgentChatBinding(connectorID: id, model: model, cliPath: editor.app.string("llm.cliPath.\(provider.id)"),
+                                       baseURL: editor.app.string("llm.baseUrl.\(provider.id)", fallback: provider.baseUrl ?? ""),
+                                       effort: provider.decisionEffort ?? .high, estimatedUSD: Self.estimate(model: model), billing: billing(provider),
+                                       defaultMode: mode)
+        return .success((binding, provider))
+    }
+
+    struct ProvisionRefusal: Error { let reason: String }
+
+    /// The per-reply estimate a binding on `model` carries.
+    static func estimate(model: String) -> ClosedRange<Decimal>? {
+        model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
+    }
+
+    /// The session's provider (#112).
+    private func provision() -> AgentChatProvision {
+        switch currentBinding() {
+        case .failure(let refusal): return .refused(refusal.reason)
+        case .success(let (binding, provider)): return .bound(binding, editor.app.connector(provider.id))
+        }
+    }
+
+    static let noAgentReason = "Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one."
+
+    private func unsupportedReason(_ provider: ProviderChoice) -> String {
+        "Choose a chat connector in Settings › AI. Find Clips still uses \(editor.app.harnessModelName(provider))."
+    }
     var placeholder: String {
         switch currentAim.kind {
         case .moment: return "Ask about this moment…"
@@ -452,6 +799,8 @@ import VoxClipMedia
     }
 
     var skillDraftReason: String? {
+        // A priced draft writes its receipt into this project (r25 E1).
+        if let reason = writeReason { return reason }
         if isRunning { return "Wait until the running turn finishes." }
         if skillDraftBusy { return "VoxClip is drafting a skill." }
         if skillDraftQuote != nil { return "Answer the skill price first." }
@@ -460,21 +809,15 @@ import VoxClipMedia
 
     func skillDraftReason(for turn: AgentTurn) -> String? {
         guard AgentSkillDraft.canDraft(turn) else { return "Only finished turns can be saved as a skill." }
-        guard let connector = ConnectorID(rawValue: turn.connector) else { return "The connector that ran this turn is unavailable." }
-        switch connector {
-        case .claudeCode, .codex:
-            if case .approvalRequired(let approval) = status, approval.connector == connector { return AgentSkillDraft.keyApprovalReason }
-            guard let signIn = editor.app.cliSignIn(connector) else { return "Select this agent to check how it’s signed in." }
-            if signIn == .apiKey && session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
-        case .ollama, .lmstudio, .appleFoundation: break
-        default:
-            if session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
+        switch pricedBinding(for: turn.connector, model: turn.model) {
+        case .ready: return skillDraftReason
+        case .needsApproval: return AgentSkillDraft.keyApprovalReason
+        case .unavailable(let reason): return reason
         }
-        return skillDraftReason
     }
 
     var skillDraftPriceReason: String? {
-        if let prepared = skillDraftQuote, session?.hasKeyApproval(for: prepared.connectorID) != true {
+        if let prepared = skillDraftQuote, !keyApproved(prepared) {
             return AgentSkillDraft.keyApprovalReason
         }
         guard let amount = skillDraftQuote?.maximumUSD, let left = capLeft, left >= amount else {
@@ -488,6 +831,7 @@ import VoxClipMedia
     @discardableResult
     func prepareSkillDraft(_ turn: AgentTurn) -> Task<Void, Never>? {
         guard !closed, skillDraftReason(for: turn) == nil, let shared = editor.app.shared else { return nil }
+        clearAllowRefusal(row: turn.id)
         skillDraftTurn = turn.id
         skillDraftError = nil
         skillDraftBusy = true
@@ -495,10 +839,15 @@ import VoxClipMedia
             guard let self else { return }
             defer { skillDraftBusy = false; skillDraftTask = nil }
             do {
-                let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: editor.app.connector(turn.connector))
+                // Priced only for the binding it really sends to, once that is ready (#112); never without one.
+                guard case .ready(let binding) = pricedBinding(for: turn.connector, model: turn.model) else { return }
+                let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: requestConnector(for: turn.connector),
+                                                                 binding: binding)
                 try Task.checkCancellation()
                 if prepared.maximumUSD != nil {
-                    guard session?.hasKeyApproval(for: prepared.connectorID) == true else {
+                    guard keyApproved(prepared) else {
+                        // The real check found a key: the row offers Allow for that binding from now on (#112).
+                        noteNeedsApproval(prepared.binding)
                         skillDraftError = AgentSkillDraft.keyApprovalReason
                         return
                     }
@@ -539,9 +888,13 @@ import VoxClipMedia
 
     func cancelSkillDraftQuote() { skillDraftQuote = nil }
 
+    /// A priced learning's edit, sent only when this thread approved its own binding (#112).
+    func sendEdit(_ prepared: AgentSkillDraft.Prepared, dispatch: AgentSkillDraft.Dispatch) async throws -> JSONValue {
+        try await prepared.sendEdit(approved: true, approvedIn: session, dispatch: dispatch)
+    }
+
     private func openSkillDraft(_ prepared: AgentSkillDraft.Prepared, approved: Bool, dispatch: AgentSkillDraft.Dispatch? = nil) async throws {
-        let markdown = try await prepared.send(approved: approved, keyApproved: session?.hasKeyApproval(for: prepared.connectorID) == true,
-                                               dispatch: dispatch)
+        let markdown = try await prepared.send(approved: approved, approvedIn: session, dispatch: dispatch)
         try Task.checkCancellation()
         guard !closed, let shared = editor.app.shared else { return }
         let store = SkillEditorStore(shared: shared.root, data: editor.app.locations.root)
@@ -638,19 +991,15 @@ import VoxClipMedia
     }
 
     func providerReason(_ provider: ProviderChoice) -> String? {
-        optionReason ?? localChatReason(provider) ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+        // The busy period's agent is pinned until it ends (#112); held work doesn't lock the picker.
+        agentChangeReason ?? localChatReason(provider)
+            ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
     }
 
+    /// Before detection a CLI's billing is unknown, never assumed to be its plan (#112).
     func billing(_ provider: ProviderChoice) -> String {
-        let connector = ConnectorID(rawValue: provider.id)
-        if let connector, editor.app.cliSignIn(connector) == .apiKey { return "billed to your key" }
-        switch connector {
-        case .claudeCode: return "on your plan"
-        case .codex: return "on your ChatGPT plan"
-        case .anthropic, .openai: return "billed to your key"
-        case .ollama, .lmstudio: return "on this Mac"
-        default: return ""
-        }
+        guard let connector = ConnectorID(rawValue: provider.id) else { return "" }
+        return AgentChatBinding.billingLabel(connector, signIn: editor.app.cliSignIn(connector))
     }
 
     func refreshProviders(all: Bool = false) async {
@@ -660,45 +1009,54 @@ import VoxClipMedia
             if Task.isCancelled || closed { return }
             let result = await app.connectorStatus(provider)
             guard !closed else { return }
-            applyConnectorStatus(result, for: provider)
+            providerProbed(provider, result: result)
         }
     }
 
-    /// A fresh connector check: the selected connector found ready clears an unavailable status, which can make the latest
-    /// question answerable, so the observer looks again (#114 A2).
-    func applyConnectorStatus(_ result: ConnectorStatus?, for provider: ProviderChoice) {
+    /// A probe of `provider` finished: a ready answer about the chat's own agent supersedes the last check's Unavailable, so
+    /// Send and Run on come back (#112), which can make a question answerable, so the observer looks again (#114 A2).
+    func providerProbed(_ provider: ProviderChoice, result: ConnectorStatus?) {
         if result == .ready, provider.id == self.provider?.id, case .unavailable = status { status = .idle }
         announceAnswerableQuestion()
     }
 
     var disabledReason: String? {
-        if editor.projectSwitchLocked { return "Wait for the project switch to finish." }
+        if editor.projectSwitchLocked { return EditorModel.chatSwitchReason }
         if status.isApprovalRequired { return "Approve this key for the thread to send." }
-        guard editor.capabilities.writable else {
-            return "This project opened read-only, so the chat can't change it. Save a copy to edit."
-        }
-        guard provider != nil else {
-            return "Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one."
-        }
+        // The one predicate (r25 E1): read-only, closing, or a recording that is missing. A usable recording being checked
+        // again doesn't hold the chat.
+        if let reason = editor.chatWriteReason { return reason }
+        guard shownProvider != nil else { return Self.noAgentReason }
         if let connectorDisabledReason { return connectorDisabledReason }
         if let transcription { return "The chat starts when \(transcription.label) is transcribed · \(transcription.percent)%." }
-        if !editor.capabilities.edit { return "Locate the recording to chat. Your edits are all here." }
+        if !editor.capabilities.transcript { return EditorModel.chatRecordingMissingReason }
         return nil
     }
 
+    /// The composer's connector reason. While busy it reads the pinned agent, which already passed these checks; while idle it
+    /// reads the provider (#112). A check's Unavailable status counts only for the agent it checked.
     var connectorDisabledReason: String? {
-        guard let provider else { return nil }
-        guard Self.supports(provider) else {
-            return "Choose a chat connector in Settings › AI. Find Clips still uses \(editor.app.harnessModelName(provider))."
-        }
+        // The pinned agent already passed these checks; a replacement's URL, path or status applies only once idle (#112).
+        if busy { return nil }
+        guard let provider = shownProvider else { return nil }
+        guard Self.supports(provider) else { return unsupportedReason(provider) }
         if let reason = localChatReason(provider) { return reason }
         if let id = ConnectorID(rawValue: provider.id), AgentChatSession.needsModel(id, model: editor.app.effectiveModel(for: provider)) {
             // A local server with no model selected can't chat, whatever its probe says; Send stays off and the draft stays.
             return connectorReason(.noModels, provider: provider)
         }
         if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
-        if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
+        if case .unavailable(let status) = self.status, unavailableIsCurrent { return connectorReason(status, provider: provider) }
         return nil
+    }
+
+    /// Whether the last check's Unavailable status was about the agent the chat would use now.
+    private var unavailableIsCurrent: Bool {
+        // Keys only: billing isn't part of the key, so a check that changed it still gates on its own agent (#112).
+        guard let checked = session?.lastBinding else { return true }
+        if let pinnedBinding { return checked.key == pinnedBinding.key }
+        guard case .success(let (binding, _)) = currentBinding() else { return false }
+        return checked.key == binding.key
     }
 
     static func supports(_ provider: ProviderChoice) -> Bool {
@@ -818,25 +1176,17 @@ import VoxClipMedia
     var spendCap: Decimal? { editor.videoSpendBudget.cap }
     var capLeft: Decimal? { editor.videoSpendBudget.remaining }
 
-    nonisolated static func purchaseAmount(_ event: AgentTurn.Event) -> Decimal? {
-        guard event.kind == .bought, let separator = event.undoName.lastIndex(of: "$") else { return nil }
-        return Decimal(string: String(event.undoName[event.undoName.index(after: separator)...]), locale: Locale(identifier: "en_US_POSIX"))
-    }
+    nonisolated static func purchaseAmount(_ event: AgentTurn.Event) -> Decimal? { AgentTurns.receiptAmount(event) }
 
     func setUp(_ connector: ConnectorID) {
-        // A running or checked session is never detached: its turn could no longer publish or be stopped (#114 XM3).
-        guard setUpReason == nil, editor.app.selectOnboardingConnector(connector.rawValue) else { return }
+        guard agentChangeReason == nil, editor.app.selectOnboardingConnector(connector.rawValue) else { return }
         selectedProviderID = connector.rawValue
-        detachSession()
-        status = .idle
         openVoxClipSettings(pane: "ai")
     }
 
-    /// Why setting up or switching the AI waits: a turn that can still publish keeps its session (#114 XM3).
-    var setUpReason: String? { publishReason(to: "switch the AI") }
 
     func switchToClaudeCode() {
-        guard setUpReason == nil, let claude = providers.first(where: { $0.id == ConnectorID.claudeCode.rawValue }) else { return }
+        guard agentChangeReason == nil, let claude = providers.first(where: { $0.id == ConnectorID.claudeCode.rawValue }) else { return }
         if providerReason(claude) == nil { selectProvider(claude) }
         else { setUp(.claudeCode) }
     }
@@ -845,7 +1195,12 @@ import VoxClipMedia
         noteAim()
         validateWordAim()
         validateMarkAim()
-        session?.updateProject(editor.project)
+        if let session, !keepsPendingSessionChange {
+            session.updateProject(editor.project)
+            syncedSessionBase = session.project
+        }
+        // The cards follow the project the chat now has: an Undo to before a question takes its card away (#114 W5).
+        refreshActivity()
         announceAnswerableQuestion()
         if effectAdjustment != nil && adjustingEffectCard == nil { endEffectAdjustment() }
     }
@@ -869,6 +1224,19 @@ import VoxClipMedia
     }
 
     func resetOnReload() {
+        // The reloaded file's saved queue replaces the one in memory, matched by ID (#112). The file is what the session and
+        // the editor agree on now (r24 D1): the live rows the session records into it again are its own change.
+        if session != nil { syncedSessionBase = editor.project }
+        session?.reloadProject(editor.project)
+        allowRefusals.removeAll()
+        // The file wins: a saved row it brings back as held replaces the quoted refusal of that same row, matched by the
+        // row's ID and never by text, so the request is not both quoted and runnable.
+        let held = Set((editor.project.agentThread?.turns ?? []).filter { $0.state == .queued }.map(\.id))
+        let reconciled = quote.filter { $0.sourceTurnID.map(held.contains) == true }
+        quote.removeAll { $0.sourceTurnID.map(held.contains) == true }
+        // Their speech goes with them (r23 C6): a later refusal of the same request, under its same acceptance number, is
+        // said again, as Edit and Dismiss already allow.
+        for entry in reconciled { announcedQuote.remove(entry.key) }
         endEffectAdjustment()
         effectEditRedo = nil
         retargetedEffectKeys.removeAll()
@@ -878,36 +1246,198 @@ import VoxClipMedia
         effectEditRedo = nil
     }
 
+    /// Returns true once the request is accepted.
+    @discardableResult
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil,
-              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async {
+              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil, startsNewTurn: Bool = false,
+              answering: AgentChatSession.TurnKey? = nil, onAccepted: () -> Void = {}) async -> Bool {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
-        session.reviewLevel = editor.app.agentReviewLevel
-        // A send starts from a fresh passing line; the aim check below can post its own, which stays (#114 D3).
+        guard !closed, !text.isEmpty, disabledReason == nil, let session else { return false }
+        // A send starts from a fresh passing line, cleared before the project syncs: the sync's own aim check can post a
+        // line, such as a quoted mark whose frame was cut, and that one stays with this send (#114 D3, r17 R9, as main). The
+        // quote has its own rows and stays (#112).
         clearNotice()
         syncProject()
-        if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
-        let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
         sending += 1
-        if steer { await session.steer(request) }
+        defer { sending -= 1 }
+        let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
+        let refusal: AgentChatSession.Refusal?
+        if steer { refusal = await session.submitSteer(request) }
         else {
-            await session.send(request, startsNewTurn: startsNewTurn) {
+            refusal = await session.submit(request, startsNewTurn: startsNewTurn, answering: answering) {
                 onAccepted()
                 syncProject()
             }
         }
-        sending -= 1
+        // Refused before the chat accepted it: back into the composer or into the quote, so the request is never lost.
+        if let refusal {
+            showRefusal(request, reason: refusal.reason)
+            return false
+        }
         announceAnswerableQuestion()
+        return true
     }
 
-    /// A question card's answer is an ordinary request: the option's text with the composer's aim and attached context, while
-    /// the draft stays. It goes out only while the latest turn's card can answer (#114 R2, V4).
-    func answer(_ text: String) async {
-        guard let last = turns.last, question(for: last) != nil, questionReason(for: last) == nil else { return }
-        let context = attachments
-        attachments = []
+    /// True when the composer holds nothing: no text, attachments, aim chip, skill or style kit.
+    var composerIsEmpty: Bool {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && aim == nil
+            && chosenSkill == nil && chosenStyleKit == nil
+    }
+
+    /// The composer can take this request back: it holds nothing but, at most, the aim the request itself kept (#112).
+    private func composerTakes(_ request: AgentTurn.Request) -> Bool {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && (aim == nil || aim == request.aim)
+            && chosenSkill == nil && chosenStyleKit == nil
+    }
+
+    /// One request the chat didn't send, in the quote (#112): the whole request, its reason, and the order the chat accepted
+    /// it in.
+    struct QuoteEntry: Equatable, Identifiable {
+        let key: String
+        let request: AgentTurn.Request
+        let reason: String
+        let sequence: UInt64
+        /// The saved queued row this request was refused from, so a reload that brings that row back replaces it (#112).
+        var sourceTurnID: String? = nil
+        var id: String { key }
+    }
+
+    /// The quote (#112, #114's Unsent with the whole request, its reason, and its own Edit and Dismiss). Invariant: every
+    /// request the chat didn't send and the composer didn't take back has exactly one entry, in the order the chat accepted
+    /// it. An entry leaves only through its own Edit, which moves the request whole into the composer, or its own Dismiss.
+    /// Memory only: nothing here is saved, and it takes none of the thread's capacity. Keep, Discard, edit results and errors
+    /// never hide or clear it. Each entry is keyed by its acceptance and announced once.
+    private(set) var quote: [QuoteEntry] = []
+    @ObservationIgnored private var announcedQuote: Set<String> = []
+
+    static let editBlockedReason = "Send or clear the composer first."
+
+    /// Why a quote entry's Edit can't run now, or nil (#112): the composer must hold no text, attachments, skill or kit. An
+    /// aim chip alone doesn't block it; Edit replaces it with the entry's aim.
+    var quoteEditReason: String? {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && chosenSkill == nil
+            && chosenStyleKit == nil ? nil : Self.editBlockedReason
+    }
+
+    /// The quote's line for an entry: #114's notice, “Not sent: “…””, with its reason.
+    static func quoteAnnouncement(_ entry: QuoteEntry) -> String {
+        AgentChatSession.notSentNotice([entry.request.text]) + ". \(entry.reason)"
+    }
+
+    /// Adds what the session handed back to the quote, in acceptance order, and announces what is new.
+    private func addToQuote(_ items: [AgentChatSession.RefusedRequest]) {
+        guard !items.isEmpty else { return }
+        var said: [String] = []
+        for item in items {
+            let entry = QuoteEntry(key: item.key, request: item.request, reason: item.reason, sequence: item.sequence,
+                                   sourceTurnID: item.sourceTurnID)
+            place(entry)
+            if announcedQuote.insert(entry.key).inserted { said.append(Self.quoteAnnouncement(entry)) }
+        }
+        if !said.isEmpty { editor.announce(said.joined(separator: " ")) }
+    }
+
+    private func place(_ entry: QuoteEntry) {
+        if let index = quote.firstIndex(where: { $0.key == entry.key }) { quote[index] = entry } else { quote.append(entry) }
+        quote.sort { ($0.sequence, $0.key) < ($1.sequence, $1.key) }
+    }
+
+    /// Puts a request back into the composer whole: text, attachments, aim, skill or kit.
+    private func putInComposer(_ request: AgentTurn.Request) {
+        let generated = request.skill.map { "/\($0.name)" } ?? request.styleKit.map { "Apply @\($0.mentionName)." }
+        draft = request.text == generated ? "" : request.text
+        draftSelection = nil
+        attachments = request.context
         selectionAttachments = []
-        await send(text, context: context)
+        aim = request.aim
+        chosenSkill = request.skill
+        chosenStyleKit = request.styleKit
+    }
+
+    /// Moves an entry's request whole into the composer and removes the entry (#112). It does nothing while
+    /// `quoteEditReason` is set.
+    @discardableResult
+    func editQuoted(key: String) -> Bool {
+        guard quoteEditReason == nil, let index = quote.firstIndex(where: { $0.key == key }) else { return false }
+        let entry = quote.remove(at: index)
+        announcedQuote.remove(entry.key)
+        let moved = entry.request
+        putInComposer(moved)
+        // Focus goes to the composer with it, and the move is said (#112).
+        focusComposer(includeSelection: false)
+        editor.announce(Self.editedAnnouncement(moved.text))
+        return true
+    }
+
+    /// Removes one entry from the quote; the others and the composer stay as they are (#112). Focus goes to the next entry's
+    /// Edit (`quoteFocusKey`), or to the composer after the last one, and the dismissal is said.
+    @discardableResult
+    func dismissQuoted(key: String) -> Bool {
+        guard let index = quote.firstIndex(where: { $0.key == key }) else { return false }
+        let entry = quote.remove(at: index)
+        announcedQuote.remove(key)
+        if index < quote.count {
+            quoteFocusKey = quote[index].key
+            quoteFocusRevision &+= 1
+        } else {
+            quoteFocusKey = nil
+            focusComposer(includeSelection: false)
+        }
+        editor.announce(Self.dismissedAnnouncement(entry.request.text))
+        return true
+    }
+
+    /// The quote entry whose Edit takes focus after the last Dismiss, or nil for the composer, and a revision so the same
+    /// entry can take it again (#112).
+    private(set) var quoteFocusKey: String?
+    private(set) var quoteFocusRevision = 0
+
+    static func editedAnnouncement(_ text: String) -> String { "Moved to the composer: “\(text)”." }
+    static func dismissedAnnouncement(_ text: String) -> String { "Dismissed: “\(text)”." }
+
+    /// A refusal the chat returned rather than recorded (#112): the request goes back into the composer when it holds
+    /// nothing but, at most, the request's own aim, and into the quote otherwise; either way its reason shows on the line
+    /// and is announced every time.
+    private func showRefusal(_ request: AgentTurn.Request, reason: String) {
+        let sequence = request.acceptance ?? session?.nextSequence() ?? UInt64(quote.count + 1)
+        let entry = QuoteEntry(key: "refused-\(sequence)", request: request, reason: reason, sequence: sequence)
+        postNotice(reason)
+        if composerTakes(entry.request) {
+            putInComposer(entry.request)
+            editor.announce(reason)
+        } else {
+            place(entry)
+            announcedQuote.insert(entry.key)
+            editor.announce(Self.quoteAnnouncement(entry))
+        }
+    }
+
+    /// Whether the composer's own chip (its stored aim, never the active clip it falls back to) resolves inside `scope`: a
+    /// mark, range or words on that clip, or any chip for a full-take question (#114 V4, #112).
+    private func chipResolves(inside scope: AgentChatScope) -> Bool {
+        guard let aim else { return false }
+        guard let clip = scope.clipID else { return true }
+        if aim.kind == .change {
+            return AgentChatScope.resolve(request: .init(text: "", aim: aim), in: editor.project) == scope
+        }
+        return aim.clipId == clip
+    }
+
+    /// A question card's answer is an ordinary request that answers its own card (#114 R2, V4; #112): the card's turn goes
+    /// to the chat with it. It keeps the composer's chip and attached context only when the chip resolves inside the asking
+    /// turn's scope; otherwise it aims at that scope (its clip, or the full take), so it never answers another card. The
+    /// draft stays. It goes out only while that card can answer.
+    @discardableResult
+    func answer(_ text: String, to turn: AgentChatSession.TurnKey) async -> Bool {
+        guard let card = openQuestions.first(where: { $0.turn == turn }), questionReason(for: card) == nil else { return false }
+        let keepsChip = chipResolves(inside: card.scope)
+        let context = keepsChip ? attachments : []
+        if keepsChip {
+            attachments = []
+            selectionAttachments = []
+        }
+        let answerAim: AgentAim = keepsChip ? (aim ?? currentAim) : .clip(card.scope.clipID)
+        return await send(text, context: context, aim: answerAim, answering: card.turn)
     }
 
     func submitDraft(steer: Bool = false) async {
@@ -928,7 +1458,8 @@ import VoxClipMedia
         chosenStyleKit = nil
         attachments = []
         selectionAttachments = []
-        await send(message, steer: steer && skill == nil && kit == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace, styleKit: kit)
+        await send(message, steer: steer && skill == nil && kit == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace,
+                   styleKit: kit)
     }
 
     func focusComposer(includeSelection: Bool) {
@@ -1065,28 +1596,115 @@ import VoxClipMedia
 
     func close() {
         skillDraftTask?.cancel()
+        settleCharges()
         editor.app.unregisterChat(self, project: learningProject)
         closed = true
         endEffectAdjustment()
-        session?.stop()
+        if let session {
+            // Every reader of the editor goes first (r23 C4): a run the close stops can still be finishing its preparation,
+            // and it then reads the session's own defaults, never this chat or its editor.
+            session.readContext = nil
+            session.readReviewLevel = nil
+            session.markedFrame = nil
+            session.onMarkCut = nil
+            session.onPicturesCapped = nil
+            session.onPictureUnavailable = nil
+            session.admitsRunningRow = nil
+            session.writeReason = nil
+        }
+        session?.close()
         session = nil
         activity = .idle()
     }
 
     func stop() { session?.stop() }
 
-    /// What a session is built for: the provider, its model, CLI path and server address.
-    private var connectorKey: String? {
-        guard let provider else { return nil }
-        return [provider.id, editor.app.effectiveModel(for: provider), editor.app.string("llm.cliPath.\(provider.id)"),
-                editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
+    /// Requests the composer's Stop cancels: running turns and those still checking their connector.
+    var stopAllCount: Int { max(activity.stoppableRequestCount, workingRows.count) }
+
+    var composerStopLabel: String {
+        let count = stopAllCount
+        return count > 1 ? "Stop all (\(count))" : "Stop"
     }
 
+    var composerStopHelp: String {
+        let count = stopAllCount
+        return count > 1
+            ? "Stop all \(count) running requests at the next safe point"
+            : "Stop at the next safe point"
+    }
+
+    func stopFromComposer() {
+        let count = stopAllCount
+        let wasRunning = stopAvailable
+        stop()
+        if count > 1 {
+            editor.announce("Stopping all \(count) requests.")
+        } else if wasRunning {
+            editor.announce("Stopping request.")
+        }
+    }
+
+    func stop(turnID: String) { session?.stop(turnID: turnID) }
+
+    /// Why a queued row's × can't remove it now, or nil (r23 C7). The queue's rows are saved without the recording, so only a
+    /// project the chat can't change at all keeps them; the × then stays in sight, disabled, with this reason.
+    var removeQueuedReason: String? {
+        if editor.projectSwitchLocked { return "Wait for the project switch to finish." }
+        guard editor.capabilities.writable else {
+            return "This project opened read-only, so the chat can't change it. Save a copy to edit."
+        }
+        return nil
+    }
+
+    /// Why row `id`'s × can't remove it now, or nil. A waiting row that holds a receipt leaves like any other: its receipt
+    /// moves into the history, which the chat's row merge takes without the recording (r25 E1).
+    func removeQueuedReason(id: String) -> String? { removeQueuedReason }
+
+    /// A queued row's ×: the request leaves the queue and its saved row goes (#112).
+    @discardableResult
+    func removeQueued(id: String) -> Bool {
+        guard removeQueuedReason(id: id) == nil else { return false }
+        if let session {
+            // From the editor's latest project first, as Send does (r24 D1): the chat's copy can be older than a write the
+            // editor made since, such as a measured take.
+            syncProject()
+            let removed = session.removeQueued(id: id)
+            if removed { syncSessionProject(name: "Remove queued request") }
+            return removed
+        }
+        guard persistedQueuedTurns.contains(where: { $0.id == id }),
+              let updated = try? AgentTurns.removeQueued(editor.project, turnId: id, pinned: pinnedTurnIDs) else { return false }
+        // Through the same row merge as the chat's own × (r25 E6), so it works without the recording.
+        return editor.mergeChatRows(of: updated, name: "Remove queued request")
+    }
+
+    /// Run on (#112): runs the saved queue on the agent its header named. It carries that agent's binding, so a change since
+    /// is refused, said on the composer line, and the header shows the new agent.
+    func resumeQueued(binding: String? = nil) {
+        guard !closed, disabledReason == nil, needsResumeQueued, let session else { return }
+        syncProject()
+        if let refusal = session.resumeQueued(binding: binding) {
+            postNotice(refusal)
+        } else if let line, line == EditorModel.restoreRoomNotice || Self.pauseLines.contains(line) {
+            // The hold released, so the restore warning goes with it, as a send clears it (r22 B7); a newer line stays.
+            clearNotice()
+        }
+        refreshActivity()
+    }
+
+    func waitUntilIdle() async {
+        await session?.waitUntilIdle()
+    }
+
+    /// Allow or Not Now. Allow carries the binding the banner showed; when the agent changed since, it is refused, the hold
+    /// ends and the reason shows on the composer line (#112).
     func respond(_ approval: AgentChatApproval, allow: Bool) async {
-        guard let session else { return }
+        guard let session, !allow || allowReason == nil else { return }
         if allow { sending += 1 }
-        await session.respond(to: approval, allow: allow)
-        if allow { sending -= 1 }
+        defer { if allow { sending -= 1 } }
+        if let refusal = await session.respond(to: approval, allow: allow) { postNotice(refusal) }
+        refreshActivity()
         announceAnswerableQuestion()
     }
 
@@ -1098,47 +1716,39 @@ import VoxClipMedia
             var project = editor.project
             var changed = true
             if project.agentThread != nil { project.agentThread?.mode = mode; changed = update(project, name: "Change chat mode") != nil }
-            if project.agentThread == nil { sessionKey = nil }
             return changed
         }
     }
 
+    /// Chooses the chat's agent. While busy the picker waits (#112); while idle the choice applies at the next idle → busy
+    /// edge, and nothing already held is touched: Allow and Run on carry the agent they showed.
     func selectProvider(_ provider: ProviderChoice) {
         guard provider.id != self.provider?.id, providerReason(provider) == nil, Self.supports(provider) else { return }
         selectedProviderID = provider.id
-        detachSession()
-        status = .idle
+        // A card the last agent's check kept from answering can answer with this one: say it once (#114 A2).
         announceAnswerableQuestion()
     }
 
-    /// The old connector's session is detached so it can't publish later, as on Windows (#114 X12). The question stays:
-    /// the next session takes it over (#114 round 8).
-    private func detachSession() {
-        session?.onChange = nil
-        session?.saveProposal = nil
-        session?.onUnsent = nil
-        session = nil
-        sessionKey = nil
-        workingAim = nil
+    /// The editor's live context, read by the session at each admission and step (#112).
+    private var liveContext: AgentChatSession.Context {
+        .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft)
     }
 
-    private func currentSession() -> AgentChatSession? {
-        if isRunning || status.isApprovalRequired { return session }
-        guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil, let key = connectorKey else { return nil }
-        let model = editor.app.effectiveModel(for: provider)
-        if sessionKey == key { return session }
-        detachSession()
+    /// Makes the chat's one session when the chat attaches (#112). It is never replaced: the provider is read at each idle →
+    /// busy edge, and the review level and live context at each admission and step.
+    private func attachSession() {
+        guard session == nil, !closed, let shared = editor.app.shared else { return }
         do {
-            let connector = editor.app.connector(provider.id)
-            let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
             let projectURL = editor.document.fileURL
-            let session = try AgentChatSession(project: editor.project, shared: shared, connector: connector,
-                model: model, effort: provider.decisionEffort ?? .high, defaultMode: mode,
-                estimatedUSD: estimate, projectURL: projectURL,
+            let session = try AgentChatSession(project: editor.project, shared: shared,
+                provider: { [weak self] in self?.provision() ?? .refused(Self.noAgentReason) }, projectURL: projectURL,
                 check: { project, clipID, names in
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
                 }, agentWorkers: editor.makeIt.agentWorkers)
-            session.adopt(questions)
+            session.readReviewLevel = { [weak self] in self?.editor.app.agentReviewLevel ?? .balanced }
+            session.readContext = { [weak self] in self?.liveContext ?? .init() }
+            self.syncedSessionProjectRevision = session.projectRevision
+            self.syncedSessionBase = session.project
             session.learnings = editor.app.learnings.store
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
             session.onMarkCut = { [weak self] fallback in self?.postNotice(Self.markCutRequestNotice(fallback)) }
@@ -1146,25 +1756,37 @@ import VoxClipMedia
                 self?.postNotice(Self.picturesCappedNotice(pictures: pictures, positions: positions))
             }
             session.onPictureUnavailable = { [weak self] mark in self?.pictureUnavailable(mark) }
-            sessionSerial += 1
-            let serial = sessionSerial
-            session.onUnsent = { [weak self] items in self?.quoteUnsent(items, session: serial) }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
+                self.syncedSessionProjectRevision = session.projectRevision
                 return self.update(project, name: "Chat proposal")
             }
+            session.admitsRunningRow = { [weak self, weak session] turnID in
+                guard let self, let session, self.session === session else { return false }
+                return self.editorTakesRunningRow(turnID, from: session)
+            }
+            // The one predicate (r25 E1): nothing starts, and nothing goes out, while the chat can't write the project.
+            session.writeReason = { [weak self] in self?.editor.chatWriteReason }
             session.onChange = { [weak self, weak session] in
                 guard let self, let session, self.session === session else { return }
                 let previousStatus = self.status
                 let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
                 self.status = session.status
-                self.workingAim = session.workingAim
-                self.questions = session.questions
-                self.refreshActivity()
                 self.next = session.next
-                self.update(session.project, name: "Chat proposal")
-                if case .running = session.status {} else { self.refreshLearnings() }
-                defer { self.announceAnswerableQuestion() }
+                // The one observer of the answerable questions looks again after everything below (#114 A2), and only then:
+                // a sync nested in the project update below doesn't say a question before the quote (r18 V5).
+                self.holdsQuestionSpeech += 1
+                defer {
+                    self.holdsQuestionSpeech -= 1
+                    self.announceAnswerableQuestion()
+                }
+                let projectChanged = session.projectRevision != self.syncedSessionProjectRevision
+                if projectChanged { self.syncSessionProject(name: "Chat proposal") }
+                // Everything said here comes after the project update (#114 decision 4, r17 R11): the activity, then the
+                // progress and stop lines, then the quote, and last the question.
+                self.refreshActivity()
+                // A turn that finishes while another clip's turn still runs saves the project: its learning shows then.
+                if case .running = session.status, !projectChanged {} else { self.refreshLearnings() }
                 if let turn = self.turns.last {
                     self.announceProgress(turn, from: previousStatus)
                     for offer in turn.offers where offer.state == .offered && !knownOffers.contains(offer.id) {
@@ -1172,14 +1794,64 @@ import VoxClipMedia
                         self.editor.announce("\(turn.displayAgent) offered \(presentation.title.replacingOccurrences(of: " · ", with: ", ")).")
                     }
                 }
+                self.addToQuote(session.takeRefusedRequests())
             }
             self.session = session
-            announcedActivityStep = nil
-            stepAnnouncement = nil
             refreshActivity()
-            sessionKey = key
-            return session
-        } catch { postNotice(error.localizedDescription); return nil }
+        } catch { postNotice(error.localizedDescription) }
+    }
+
+    /// Puts the session's project into the editor. Its revision counts as synced only once the editor takes it (r23 C7): a
+    /// rejected update stays pending and is tried again at the session's next change. It is marked first so an update that
+    /// reenters through the editor's own sync isn't applied twice.
+    ///
+    /// A change to the waiting rows alone is never the session's whole project (r24 D1): only those rows go onto the
+    /// editor's latest project, with or without the recording, as do a refused change's waiting rows while the rest of it
+    /// stays pending.
+    private func syncSessionProject(name: String) {
+        guard let session, session.projectRevision != syncedSessionProjectRevision else { return }
+        let previous = syncedSessionProjectRevision
+        syncedSessionProjectRevision = session.projectRevision
+        let candidate = session.project
+        if changesOnlyQueuedRows(candidate) {
+            if !editor.mergeChatRows(of: candidate, name: name) { syncedSessionProjectRevision = previous }
+            return
+        }
+        guard update(candidate, name: name) == nil else { return }
+        syncedSessionProjectRevision = previous
+        keepsPendingSessionChange = true
+        defer { keepsPendingSessionChange = false }
+        editor.mergeChatRows(of: candidate, name: name)
+    }
+
+    /// Whether `candidate`, the session's project, differs from the one the session and the editor last agreed on only in
+    /// the chat's waiting rows (r24 D1). Compared as written when the values differ, so the write pass the chat's own saves
+    /// go through (schema, defaults) isn't a change.
+    private func changesOnlyQueuedRows(_ candidate: Project) -> Bool {
+        guard let base = syncedSessionBase, base.id == candidate.id else { return false }
+        func settled(_ project: Project) -> Project {
+            var copy = project
+            copy.modifiedAt = base.modifiedAt
+            copy.title = base.title
+            copy.agentThread?.turns.removeAll { $0.state == .queued }
+            if copy.agentThread?.turns.isEmpty == true { copy.agentThread = nil }
+            return copy
+        }
+        let next = settled(candidate), agreed = settled(base)
+        if next == agreed { return true }
+        guard let written = try? ProjectJSON.encode(next), let agreedWritten = try? ProjectJSON.encode(agreed) else { return false }
+        return written == agreedWritten
+    }
+
+    /// A request's running row goes into the editor before the request goes out (r24 D8). When the editor can't take it, its
+    /// recording missing, the line says why and the request waits behind Run on.
+    private func editorTakesRunningRow(_ turnID: String, from session: AgentChatSession) -> Bool {
+        if session.projectRevision != syncedSessionProjectRevision {
+            let previous = syncedSessionProjectRevision
+            syncedSessionProjectRevision = session.projectRevision
+            if update(session.project, name: "Chat proposal") == nil { syncedSessionProjectRevision = previous }
+        }
+        return editor.project.agentThread?.turns.contains(where: { $0.id == turnID && $0.state == .running }) == true
     }
 
     @discardableResult private func update(_ project: Project, name: String) -> Project? {
@@ -1204,46 +1876,57 @@ import VoxClipMedia
         }
     }
 
-    /// The one observer of the answerable question. It runs after everything that can change whether the latest card
-    /// answers: a send or approval settling, a project sync, a session update, a connector check and a provider choice. It
-    /// says the question once, the first time its card can answer; one a later request superseded at once is never said, and
-    /// a session taking the cards over says nothing new (#114 V8, W4, A2).
+    /// The one observer of the answerable questions. It runs after everything that can change whether a card answers: a
+    /// send or approval settling, a project sync, a session update, a connector check and a provider choice. It says each
+    /// question once, the first time its card can answer, with its clip; one a later request closed at once is never said
+    /// (#114 V8, W4, A2; #112).
+    /// #114's words, naming the clip as the card's header does, so two clips' questions are told apart (r17 R11): "Claude
+    /// asks about Clip 1: …". A question on the full take keeps "Claude asks: …".
+    static func questionAnnouncement(agent: String, scopeLabel: String, question: String) -> String {
+        scopeLabel == "All" ? "\(agent) asks: \(question)" : "\(agent) asks about \(scopeLabel): \(question)"
+    }
+
     private func announceAnswerableQuestion() {
-        guard let last = turns.last, let question = reviewQuestion, announcedQuestions.insert(.init(last)).inserted else { return }
-        editor.announce("\(last.displayAgent) asks: \(question.text)")
+        guard holdsQuestionSpeech == 0 else { return }
+        for card in answerableQuestions where announcedQuestions.insert(card.turn).inserted {
+            let agent = turns.first { AgentChatSession.TurnKey($0) == card.turn }?.displayAgent ?? "Claude"
+            editor.announce(Self.questionAnnouncement(agent: agent, scopeLabel: scopeLabel(card.scope), question: card.question.text))
+        }
     }
 
     func keep(_ id: String) {
-        if change("Keep turn", resolvesProposal: true, { try AgentTurns.keep($0, turnId: id) }) {
+        if change("Keep turn", resolvesProposal: true, { try AgentTurns.keep($0, turnId: id, pinned: pinnedTurnIDs) }) {
             editor.announce("You kept 1 turn.")
         }
     }
     func keepAll() {
         let count = pendingCount
-        if change("Keep all turns", resolvesProposal: true, { try AgentTurns.keepAll($0) }) {
+        if change("Keep all turns", resolvesProposal: true, { try AgentTurns.keepAll($0, pinned: pinnedTurnIDs) }) {
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
 
     func keepSafeReviewRows() {
         let count = safeReviewRows.count
-        if change("Keep safe changes", { try AgentTurns.keepSafe($0) }) { editor.announce("You kept \(count) changes.") }
+        if change("Keep safe changes", { try AgentTurns.keepSafe($0, pinned: pinnedTurnIDs) }) { editor.announce("You kept \(count) changes.") }
     }
 
     func keepReviewRow(_ row: ReviewRow) {
-        if change("Keep chat change", { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
+        if change("Keep chat change", only: row.cursor, { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id, pinned: pinnedTurnIDs) }) {
             editor.announce("You kept \(row.change.label).")
         }
     }
 
     func keepAlternateRow(_ row: ReviewRow, alternateID: String) {
-        if change("Keep version \(alternateID)", { try AgentTurns.chooseAlternate($0, turnId: row.turnID, changeId: row.change.id, alternateId: alternateID) }) {
+        if change("Keep version \(alternateID)", only: row.cursor, {
+            try AgentTurns.chooseAlternate($0, turnId: row.turnID, changeId: row.change.id, alternateId: alternateID, pinned: pinnedTurnIDs)
+        }) {
             editor.announce("You kept version \(alternateID) of \(row.change.label).")
         }
     }
 
     func redo(_ id: String, change changeID: String) {
-        change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
+        change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID, pinned: pinnedTurnIDs) }
     }
 
     func redoReason(_ id: String, change changeID: String) -> String? {
@@ -1255,9 +1938,17 @@ import VoxClipMedia
         catch { return "This change can't be redone from the chat." }
     }
 
+    /// A card action on one change waits only for a request that could still publish over that change's clips; another clip's
+    /// running turn doesn't block it (#110 under #112). Anything else waits for every running turn.
+    func runningTurnBlocks(_ turnID: String, change changeID: String?) -> Bool {
+        guard isRunning else { return false }
+        guard let changeID, let session else { return true }
+        return session.mayPublishOver(turnID: turnID, changeID: changeID)
+    }
+
     func undoReason(_ id: String, change: String? = nil) -> String? {
-        if let reason = publishReason(to: "undo a change") { return reason }
-        if let reason = reviewEditReason { return reason }
+        if let reason = publishReason(to: "undo a change", over: change.map { ProposalCursor(turnID: id, changeID: $0) }) { return reason }
+        guard editor.capabilities.edit else { return "This project can't be edited." }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }
         catch { return reason(for: error) }
     }
@@ -1270,7 +1961,7 @@ import VoxClipMedia
     }
 
     func undo(_ id: String, change changeID: String? = nil) {
-        guard reviewEditReason == nil else { return }
+        guard !runningTurnBlocks(id, change: changeID), editor.capabilities.edit else { return }
         do {
             let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
             if plan.requiresConfirmation { undoConfirmation = plan }
@@ -1286,7 +1977,7 @@ import VoxClipMedia
     }
 
     func undoHandEdit(_ id: String, at index: Int, event: AgentTurn.Event) {
-        if change("Undo \(event.undoName)", { try AgentTurns.undoHandEdit($0, turnId: id, at: index, event: event) }) {
+        if change("Undo \(event.undoName)", { try AgentTurns.undoHandEdit($0, turnId: id, at: index, event: event, pinned: pinnedTurnIDs) }) {
             editor.announce("You undid \(event.undoName).")
         }
     }
@@ -1302,15 +1993,17 @@ import VoxClipMedia
         undoConfirmation = nil
         let turn = turns.first { $0.id == plan.turnId }
         let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"
-        if change("Undo chat change", resolvesProposal: plan.changeId == nil, { try AgentTurns.undo($0, plan: plan, confirmed: true) }) {
+        let only = plan.changeId.map { ProposalCursor(turnID: plan.turnId, changeID: $0) }
+        if change("Undo chat change", resolvesProposal: plan.changeId == nil, only: only, { try AgentTurns.undo($0, plan: plan, confirmed: true, pinned: pinnedTurnIDs) }) {
             editor.announce("You undid \(label).")
         }
     }
 
-    /// Every proposal edit, Keep, Undo and choosing a version included, waits while a turn can still publish (#114).
-    @discardableResult private func change(_ name: String, resolvesProposal: Bool = false,
+    /// Every proposal edit, Keep, Undo and choosing a version included, waits while a turn can still publish over it (#114,
+    /// #112). `only`: the one change this edit touches, which may change while other clips' turns run.
+    @discardableResult private func change(_ name: String, resolvesProposal: Bool = false, only: ProposalCursor? = nil,
                                            _ apply: (Project) throws -> Project) -> Bool {
-        guard !turnCanPublish, editor.capabilities.edit else { return false }
+        guard publishReason(to: name, over: only) == nil, editor.capabilities.edit else { return false }
         do {
             let project = try apply(editor.project)
             if resolvesProposal { editor.resetAgentPreviewMode() }
@@ -1322,7 +2015,12 @@ import VoxClipMedia
         catch { postNotice(reason(for: error)); return false }
     }
 
+    /// Rows the live session is running or resuming. Every edit this chat saves passes them to history retention,
+    /// which never trims them (#112).
+    var pinnedTurnIDs: Set<String> { session?.pinnedTurnIDs ?? [] }
+
     private func reason(for error: Error) -> String {
+        if case AgentTurns.Refusal.threadFull = error { return AgentChatSession.chatFullReason }
         if case AgentTurns.Refusal.unavailable(let reason) = error { return reason }
         if case AgentTurns.Refusal.conflict(let reason) = error { return reason }
         return "This change can't be undone from the chat."
@@ -1387,7 +2085,7 @@ import VoxClipMedia
     }
 
     func keepEffect(_ card: AgentEffectCard) {
-        change("Keep \(card.title)") { try AgentTurns.keepEffect(card, in: $0) }
+        change("Keep \(card.title)") { try AgentTurns.keepEffect(card, in: $0, pinned: pinnedTurnIDs) }
     }
 
     func undoEffect(_ card: AgentEffectCard) {
@@ -1428,7 +2126,7 @@ import VoxClipMedia
             endEffectAdjustment()
         }
         let before = editor.project
-        if change(name, { try AgentTurns.undoEffects(cards, in: $0) }) {
+        if change(name, { try AgentTurns.undoEffects(cards, in: $0, pinned: pinnedTurnIDs) }) {
             effectEditRedo = (turnID: first.turnID, from: editor.project, to: before)
         }
     }
@@ -1658,29 +2356,68 @@ import VoxClipMedia
         recordPurchase(offerID: offer.id, assetID: assetID, title: title, usd: price, usedExtra: usedExtra)
     }
 
+    /// A paid request sent for this chat from outside it, such as a learning's Approve, until it is captured or ends (r24 D3).
+    struct PendingCharge {
+        let dispatch: AgentSkillDraft.Dispatch
+        /// Captures the charge and records its receipt on this chat's project.
+        let capture: @MainActor () -> Void
+        /// The request was withdrawn before it went out: nothing was charged.
+        let withdrawn: @MainActor () -> Void
+    }
+    @ObservationIgnored private var pendingCharges: [UUID: PendingCharge] = [:]
+
+    /// Holds `charge` until it settles; the close settles it if the chat closes first. Nil once the chat closed: nothing may
+    /// be sent for it.
+    func holdCharge(_ charge: PendingCharge) -> UUID? {
+        guard !closed, !editor.isLeaving else { return nil }
+        let id = UUID()
+        pendingCharges[id] = charge
+        return id
+    }
+
+    func releaseCharge(_ id: UUID) { pendingCharges[id] = nil }
+
+    /// Settles every paid request sent for this chat from outside it (r24 D3), at the leave boundary before the last save
+    /// (r25 E2) and at the latest when the chat closes. One that hasn't started going out is withdrawn and never goes out,
+    /// so nothing is charged; one already going out may be charged, so its receipt is written into this project now.
+    func settleCharges() {
+        let charges = pendingCharges.values
+        pendingCharges.removeAll()
+        for charge in charges {
+            if charge.dispatch.withdraw() { charge.withdrawn() } else { charge.capture() }
+        }
+    }
+
     func recordPurchase(offerID: String, assetID: String?, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false) {
+        // A closed chat's editor may be gone; its receipts were settled when it closed (r24 D3).
+        guard !closed else { return }
         // Matched by the offer's stable ID, also after its version was withdrawn (#114 S8).
         guard let project = AgentOffers.recordPurchase(editor.project, offerID: offerID, assetID: assetID, title: title, usd: usd,
                                                        at: Date(), continuing: continuing) else { return }
         let extra = allowedTopUps[offerID] ?? 0
         allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
-        update(project, name: "Record chat purchase")
+        // A receipt needs no recording (r25 E1): when the whole change can't be written, the receipt still is.
+        if update(project, name: "Record chat purchase") == nil { editor.mergeChatRows(of: project, name: "Record chat purchase") }
     }
 
-    /// A paid learning request, recorded when it is sent as a purchase on the turn that offered the rule (or the last turn),
-    /// so a reopened editor still counts it against this video's cap.
-    func recordLearningCharge(turnID: String, skill: String, usd: Decimal) {
-        guard var thread = editor.project.agentThread,
-              let index = thread.turns.lastIndex(where: { $0.id == turnID }) ?? thread.turns.indices.last else { return }
-        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue,
-                                                target: "Learning for \(skill)", at: Date()))
-        var project = editor.project
-        project.agentThread = thread
-        update(project, name: "Record chat purchase")
+    /// A paid learning request, recorded when it is sent as a purchase on the turn that offered the rule, else on the latest
+    /// history row, never on a queued request (#112), so a reopened editor still counts it against this video's cap.
+    /// Why a priced action can't run: the chat has nowhere durable for its receipt (#112). Nil when it has.
+    var receiptRoomReason: String? { AgentTurns.hasReceiptRoom(editor.project) ? nil : AgentChatSession.chatFullReason }
+
+    /// Writes a learning's receipt into `project`, this chat's own (r25 E2). Once the project is leaving or closed, or for
+    /// any other project, nothing is written: the leave boundary already settled every charge this chat held.
+    func recordLearningCharge(project: String, turnID: String, skill: String, usd: Decimal) {
+        guard !closed, !editor.isLeaving, project == learningProject else { return }
+        let receipt = AgentTurn.Event(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue,
+                                      target: "Learning for \(skill)", at: Date())
+        let charged = AgentTurns.recordCharge(receipt, sourceTurnId: turnID, in: editor.project, mode: mode)
+        // A receipt needs no recording (r25 E1): when the whole change can't be written, the receipt still is.
+        if update(charged, name: "Record chat purchase") == nil { editor.mergeChatRows(of: charged, name: "Record chat purchase") }
     }
 
     private func attachPurchase(offerID: String, assetID: String) {
-        guard let project = AgentOffers.attachPurchase(editor.project, offerID: offerID, assetID: assetID) else { return }
+        guard !closed, let project = AgentOffers.attachPurchase(editor.project, offerID: offerID, assetID: assetID) else { return }
         update(project, name: "Attach chat purchase")
     }
 }

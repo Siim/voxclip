@@ -8,6 +8,8 @@ Store one `agentThread` in the `.voxclip` file. Write schema v8 only when a thre
 
 Store the effects of accepted reducer calls as per-change field patches, with the prior values as the checkpoint. Use stable IDs for array members. Keeping a turn commits no new media edits; its changes are already live. Undo restores just that turn when later edits are disjoint and requires confirmation before rolling back overlapping changes. Paid media stays in its existing asset store when a placement is undone.
 
+Requests on different clips run in parallel (issue 112), so their turns are disjoint by construction. Set-valued fields undo per member: undoing Clip 1's cut keeps Clip 2's cut of a different word (issue 110). A change's Keep, Revise and Undo act on it while other clips' turns run, and wait only for a request whose scope overlaps that change's clips.
+
 ## Alternatives
 
 A sidecar would let an older build open the project, but the thread could be lost when a project is moved or saved separately. Two writes could also disagree on whether changes are applied. A session-only thread would lose the checkpoint on restart. Whole-project snapshots would let Undo overwrite unrelated edits and grow with project size rather than change size.

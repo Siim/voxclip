@@ -27,7 +27,7 @@ jobs:
   macos:
     name: macOS (${{ matrix.suite }})
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 105
     strategy:
       fail-fast: false
       matrix:
@@ -70,6 +70,13 @@ jobs:
           SDK=$(xcrun --sdk macosx --show-sdk-version)
           echo "macOS SDK $SDK"
           [ "${SDK%%.*}" -ge 26 ] || { echo "::error::macOS SDK $SDK is older than the macOS 26 minimum"; exit 1; }
+          # Information only: whether this Xcode's swift-testing reads the width the test steps set.
+          TESTING="$(xcode-select -p)/Platforms/MacOSX.platform/Developer/Library/Frameworks/Testing.framework/Testing"
+          if [ -f "$TESTING" ]; then
+            echo "Testing.framework mentions SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: $(strings "$TESTING" | grep -c SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH || true)"
+          else
+            echo "Testing.framework not found at $TESTING"
+          fi
 
       - name: Probe the video encoder (diagnostic only)
         if: matrix.suite == 'media' && steps.detect.outputs.swift == 'true'
@@ -138,9 +145,11 @@ jobs:
       # whole suite.
       - name: Swift test (VoxClipCoreTests)
         if: ${{ !cancelled() && matrix.suite == 'core' && steps.swift_build.outcome == 'success' }}
-        timeout-minutes: 35
+        timeout-minutes: 45
         working-directory: apps/macos
         env:
+          # The 3-core runner otherwise starts hundreds of tests at once, and their time limits expire.
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "4"
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
           VOXCLIP_CAPTION_PYTHON: ${{ steps.py.outputs.python-path }}
           VOXCLIP_SCHEMA_PYTHON: ${{ steps.py.outputs.python-path }}
@@ -153,9 +162,10 @@ jobs:
         # (slower runners add ~25% per test). On 2026-11-25, 98cc8ae8b was still running at 30 min. The 354–355 s
         # suites waited for the shared fixture lane, not individual test deadlines. On parallel runners after the split
         # it ran 41-45 min (2026-12-01). Keep headroom.
-        timeout-minutes: 60
+        timeout-minutes: 75
         working-directory: apps/macos
         env:
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "4"
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
           VOXCLIP_DATA_DIR: ${{ runner.temp }}/voxclip-voice-lab-app-tests
         run: python3 scripts/test-watchdog.py --label app -- swift test --jobs 2 --filter VoxClipAppTests

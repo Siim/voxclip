@@ -37,7 +37,7 @@ extension AgentChatViewModel {
         turns.flatMap { turn in
             turn.changes.map { change in
                 ReviewRow(turnID: turn.id, change: change, state: turn.reviewState(for: change),
-                          revising: revisingChange == ProposalCursor(turnID: turn.id, changeID: change.id))
+                          revising: revisingChanges.contains(ProposalCursor(turnID: turn.id, changeID: change.id)))
             }
         }
     }
@@ -46,7 +46,12 @@ extension AgentChatViewModel {
     var waitingReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .needsYou } }
     var doneReviewRows: [ReviewRow] { reviewRows.filter { $0.state != .needsYou && ($0.state != .applied || $0.change.check != nil) } }
     var visibleReviewRows: [ReviewRow] { waitingReviewRows + safeReviewRows + (reviewDoneOpen ? doneReviewRows : []) }
-    var needsYouCount: Int { waitingReviewRows.count + (reviewQuestion == nil ? 0 : 1) }
+    /// The question cards the review inbox renders, one per question the creator can answer now (#114 V7, r17 R7). One the
+    /// chat can't answer now, such as an answer waiting for Allow or held by Stop, stays in the transcript, disabled with its
+    /// reason, and isn't listed here.
+    var inboxQuestions: [AgentChatActivity.OpenQuestion] { answerableQuestions }
+    /// The inbox counts the cards it renders, beside the rows waiting for review (#114 V7, #112).
+    var needsYouCount: Int { waitingReviewRows.count + inboxQuestions.count }
     /// Why the creator can't keep, undo or choose now: a turn that can still publish, or a project that can't be edited.
     var reviewEditReason: String? {
         publishReason(to: "change this proposal") ?? (editor.capabilities.edit ? nil : "This project can't be edited.")
@@ -135,7 +140,9 @@ extension AgentChatViewModel {
                     Text("Nothing waits on you.").font(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(chat.waitingReviewRows) { row($0) }
-                if let last = chat.turns.last, let question = chat.reviewQuestion { AgentChatQuestion(chat: chat, turn: last, question: question, inbox: true) }
+                ForEach(chat.inboxQuestions) { card in
+                    AgentChatQuestion(chat: chat, card: card, inbox: true, scopeLabel: chat.scopeLabel(card.scope))
+                }
                 Divider()
                 HStack {
                     heading("Safe · Applied", chat.safeReviewRows.count)
@@ -146,38 +153,10 @@ extension AgentChatViewModel {
                     }
                 }
                 ForEach(chat.safeReviewRows) { row($0) }
-                if case .running(let label, _) = chat.status {
-                    heading("Working", 1)
-                    HStack {
-                        Text("All").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        Text(label).font(.callout)
-                            .foregroundStyle(reduceMotion ? Color.primary : Color.secondary)
-                            .overlay {
-                                if !reduceMotion {
-                                    GeometryReader { geometry in
-                                        LinearGradient(colors: [.clear, .primary, .clear],
-                                                       startPoint: .leading, endPoint: .trailing)
-                                            .frame(width: geometry.size.width / 2)
-                                            .phaseAnimator([false, true]) { stripe, arrived in
-                                                stripe.offset(x: geometry.size.width * (arrived ? 1 : -0.5))
-                                            } animation: { arrived in
-                                                arrived ? .linear(duration: 1.7) : .linear(duration: 0)
-                                            }
-                                    }
-                                    .mask { Text(label).font(.callout) }
-                                    .accessibilityHidden(true)
-                                    .allowsHitTesting(false)
-                                }
-                            }
-                        Spacer()
-                        ProgressView().controlSize(.small)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
+                workingSection
                 DisclosureGroup(isExpanded: $chat.reviewDoneOpen) {
                     ForEach(chat.doneReviewRows) { row($0) }
                 } label: { heading("Done", chat.doneReviewRows.count) }
-                AgentUnsentQuote(chat: chat)
                 if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
             }
             .padding(12)
@@ -185,6 +164,32 @@ extension AgentChatViewModel {
         .accessibilityLabel("Changes")
         .onKeyPress(.upArrow) { step(-1) }
         .onKeyPress(.downArrow) { step(1) }
+    }
+
+    @ViewBuilder private var workingSection: some View {
+        let running = chat.workingRows
+        let queued = chat.queuedBubbles
+        if !running.isEmpty || !queued.isEmpty {
+            heading("Working", running.count)
+            ForEach(running) { item in
+                AgentWorkingTurnRowView(chat: chat, row: item, reduceMotion: reduceMotion)
+            }
+            if !queued.isEmpty, let runOn = chat.queueRunOn {
+                AgentQueueRunOnHeader(chat: chat, runOn: runOn)
+            }
+            ForEach(queued) { item in
+                AgentQueuedWorkingRowView(chat: chat, item: item)
+            }
+        } else if case .running(let label, _) = chat.status {
+            heading("Working", 1)
+            HStack {
+                Text("All").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                AgentShimmerText(text: label.isEmpty ? "Working…" : label, reduceMotion: reduceMotion)
+                Spacer()
+                ProgressView().controlSize(.small)
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 
     private func heading(_ title: String, _ count: Int) -> some View {
@@ -229,23 +234,122 @@ extension AgentChatViewModel {
     }
 }
 
+@MainActor struct AgentShimmerText: View {
+    let text: String
+    let reduceMotion: Bool
+
+    var body: some View {
+        Text(text).font(.callout)
+            .foregroundStyle(reduceMotion ? Color.primary : Color.secondary)
+            .overlay {
+                if !reduceMotion {
+                    GeometryReader { geometry in
+                        LinearGradient(colors: [.clear, .primary, .clear],
+                                       startPoint: .leading, endPoint: .trailing)
+                            .frame(width: geometry.size.width / 2)
+                            .phaseAnimator([false, true]) { stripe, arrived in
+                                stripe.offset(x: geometry.size.width * (arrived ? 1 : -0.5))
+                            } animation: { arrived in
+                                arrived ? .linear(duration: 1.7) : .linear(duration: 0)
+                            }
+                    }
+                    .mask { Text(text).font(.callout) }
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+@MainActor struct AgentWorkingTurnRowView: View {
+    let chat: AgentChatViewModel
+    let row: AgentChatViewModel.WorkingTurnRow
+    let reduceMotion: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(row.scopeLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            AgentShimmerText(text: row.label, reduceMotion: reduceMotion)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            ProgressView().controlSize(.small)
+            Button(row.stopping ? "Stopping…" : "Stop") {
+                chat.stop(turnID: row.id)
+            }
+            .controlSize(.small)
+            .disabled(row.stopping)
+            .accessibilityLabel("Stop \(row.scopeLabel)")
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// The saved queue waits for the creator (#112): one line above the queued rows names the agent it would run on, with one
+/// action that runs it there. The action carries the binding this line showed, so an agent changed since is refused.
+@MainActor struct AgentQueueRunOnHeader: View {
+    let chat: AgentChatViewModel
+    let runOn: AgentChatViewModel.QueueRunOn
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let header = runOn.header {
+                Text(header).font(.caption.weight(.medium))
+                Text("·").font(.caption).foregroundStyle(.secondary)
+            }
+            ChatAction(title: runOn.action, reason: chat.disabledReason) { chat.resumeQueued(binding: runOn.binding) }
+                .accessibilityIdentifier("voxclip.chat.queue.runOn")
+            Spacer(minLength: 4)
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+@MainActor struct AgentQueuedWorkingRowView: View {
+    let chat: AgentChatViewModel
+    let item: AgentChatViewModel.QueuedBubble
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(item.workingRowLabel).font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text(item.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    _ = chat.removeQueued(id: item.id)
+                } label: {
+                    Image(systemName: "xmark").font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .disabled(chat.removeQueuedReason(id: item.id) != nil)
+                .help(chat.removeQueuedReason(id: item.id) ?? "Remove \(item.workingRowLabel)")
+                .accessibilityLabel("Remove \(item.workingRowLabel)")
+                .accessibilityHint(chat.removeQueuedReason(id: item.id) ?? "")
+            }
+        }
+    }
+}
+
 @MainActor struct AgentChatQuestion: View {
     let chat: AgentChatViewModel
-    let turn: AgentTurn
-    let question: AgentChatSession.Question
+    /// The open question this card answers: each card answers its own question, on its own clip (#114, #112).
+    let card: AgentChatActivity.OpenQuestion
     var inbox = false
+    var scopeLabel: String = "All"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                if inbox { Text("All").font(.caption.monospacedDigit()).foregroundStyle(.orange) }
-                Text(question.text).font(.callout.weight(.medium))
+                // The clip label always shows, so two clips' questions are told apart (#112).
+                Text(scopeLabel).font(.caption.monospacedDigit()).foregroundStyle(.orange)
+                Text(card.question.text).font(.callout.weight(.medium))
                 if inbox { Spacer(); Text("Needs your answer").font(.caption).foregroundStyle(.orange) }
             }
-            ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
-                // An answer is an ordinary request; the card answers only while its turn is the latest (#114 R2, round 8).
-                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.questionReason(for: turn)) {
-                    Task { await chat.answer(answer) }
+            ForEach(Array(card.question.answers.enumerated()), id: \.offset) { index, answer in
+                // An answer is an ordinary request that carries its question; the card answers only while its question is open
+                // and nothing waits on its scope (#114 R2, round 8; #112).
+                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.questionReason(for: card)) {
+                    Task { await chat.answer(answer, to: card.turn) }
                 }
             }
         }

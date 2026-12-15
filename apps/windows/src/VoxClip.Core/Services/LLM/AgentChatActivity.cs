@@ -1,4 +1,5 @@
 #pragma warning disable CS1591
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.Project;
 
 namespace VoxClip.Core.Services.LLM;
@@ -9,6 +10,17 @@ public sealed record AgentChatActivity(
     IReadOnlyList<AgentChatActivity.Worker> Workers)
 {
     public string ThoughtSummary { get; init; } = string.Empty;
+    public IReadOnlyList<RunningTurn> RunningTurns { get; init; } = [];
+    public IReadOnlyList<QueuedTurn> QueuedTurns { get; init; } = [];
+    public IReadOnlyList<OpenQuestion> OpenQuestions { get; init; } = [];
+    // Requests Stop all cancels: the running turns and those still checking their connector (spec/agent-chat-activity.md).
+    public int StoppableRequestCount { get; init; }
+    /// <summary>The inline spending-approval banner (#112): a check found metered billing on this unapproved thread, work
+    /// waits for it, and the creator hasn't chosen Not Now.</summary>
+    public AgentChatApproval? ApprovalBanner { get; init; }
+    /// <summary>The approval the thread needs while work waits for it. Not Now ends the hold, so this is always the
+    /// banner's; the saved queue then waits for Run on (#112).</summary>
+    public AgentChatApproval? NeededApproval { get; init; }
 
     public sealed record Step(int Ordinal, HarnessTool? Kind, string LabelKey, string? TargetClipId, DateTimeOffset StartedAt);
     public sealed record FinishedStep(Step Step, DateTimeOffset EndedAt);
@@ -16,6 +28,21 @@ public sealed record AgentChatActivity(
     public enum WorkerState { Planning, WaitingForRateLimit, Checking, Applying, Done, Failed }
     public sealed record Worker(string Id, int ClipNumber, WorkerState State, DateTimeOffset StartedAt,
         DateTimeOffset? EndedAt = null, DateTimeOffset? RetryAt = null);
+
+    public sealed record RunningTurn(
+        string Id, string RequestId, AgentChatScope Scope, string RequestText, string Progress, int Step,
+        DateTimeOffset StartedAt, Step? ActiveStep, IReadOnlyList<FinishedStep> FinishedSteps,
+        string ThoughtSummary, bool Stopping);
+
+    public sealed record QueuedTurn(
+        string Id, AgentRequest Request, AgentChatScope Scope, AgentChatScheduler.QueuePlacement Placement);
+
+    /// <summary>A question a finished turn ended with that is still open (#114, #112): no later turn other than a queued one
+    /// overlaps its scope (its clip, or the full take). Derived from the project.</summary>
+    public sealed record OpenQuestion(AgentChatSession.TurnKey Turn, AgentChatScope Scope, AgentChatSession.Question Question)
+    {
+        public string TurnId => Turn.Id;
+    }
 }
 
 public sealed class AgentChatWorkers

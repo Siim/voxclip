@@ -20,14 +20,14 @@ public sealed partial class EditorPage
     private AgentChatViewModel? agentChat;
     private AgentChatView? chatView;
     private bool chatWasPlaying;
-    private string? agentChatProvider;
     private IReadOnlyList<ProviderEntry> chatProviders = [];
     private ConnectorId? chatProviderOverride;
     private ConnectorStatus? chatAvailability;
     private string? chatProbeKey;
     private int chatProbeRevision;
+    // Each agent pick, so one a later pick took over opens nothing, even a pick of the same agent (r24 HH6).
+    private int chatPickRevision;
     private bool probingChat;
-    private bool sendingChat;
 
     private void InitializeAgentChat()
     {
@@ -47,6 +47,7 @@ public sealed partial class EditorPage
             OpenSkill = OpenSkillDraft
         };
         ViewModel.Chat = chat;
+        ViewModel.ChatShown = ChatOn;
         chat.ReviewLearning = id =>
         {
             App.OpenSettings();
@@ -59,15 +60,27 @@ public sealed partial class EditorPage
             ? level : AgentReviewLevel.Balanced;
         chat.WriteReviewLevel = level => _ = RunAsync(() => App.Services.SetAsync("llm.reviewLevel", level.ToString().ToLowerInvariant(), lifetime.Token), "Save settings");
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
+        chat.IsRelinking = () => ViewModel.IsRelinking;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
+        chat.CurrentBinding = () => ResolveChatBinding().Bound is { } bound ? (bound.Binding, bound.Provider.ShortName) : null;
+        chat.ConnectorBinding = ChatConnectorBinding;
+        chat.CliPathOf = id => chatProviders.FirstOrDefault(entry => entry.Id == id) is { } entry
+            ? App.Services.Get("llm.cliPath." + entry.WireId, "") : "";
+        chat.ReadLiveContext = () => new(ViewModel.Project.Edits.ActiveClipId, ViewModel.SourceTime, CapLeft: ViewModel.VideoSpendBudget.Remaining);
+        // The chat's one session (#112): made here, never replaced, closed only when the page goes. The provider is read at
+        // each idle → busy edge.
+        if (App.Services.SharedRoot is { } sharedRoot)
+            chat.AttachSession(chat.NewSession(ViewModel.Project, sharedRoot, ChatProvision, owner.ProjectPath, ViewModel.MakeIt.AgentWorkers,
+                markComposer, RecaptureMark), sharedRoot);
         chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity,
             announcement.Queue ? AutomationNotificationProcessing.All : AutomationNotificationProcessing.MostRecent);
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
         ViewModel.MakeItWorkerActivityChanged += (_, snapshot) => DispatcherQueue.TryEnqueue(() => chat.UpdateWorkerActivity(snapshot));
         ViewModel.OpenAskClaudeInChat = AskInChat;
         chat.UndoPictureMark = () => chat.UndoMark(markComposer);
-        chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, (request, steer) => SendChatAsync(request, steer), ChatActionAsync, RespondToChatAsync,
-            ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
+        chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, (request, steer) => SendChatAsync(request, steer), AnswerChatQuestionAsync,
+            ChatActionAsync, RespondToChatAsync,
+            ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id), RunQueueAsync);
         ChatHost.Content = chatView;
         UpdateViewerChat(preview?.Position.IsPlaying);
         Timeline.ChatTimeRequested += (_, seconds) => { if (RevealChat()) chatView?.InsertTime(seconds); };
@@ -122,11 +135,53 @@ public sealed partial class EditorPage
     private string ChatModel(ProviderEntry provider) => App.Services.Get("llm.model." + provider.WireId, provider.DefaultModel);
     private string ChatProviderKey(ProviderEntry provider) => string.Join('\n', provider.WireId, ChatModel(provider),
         App.Services.Get("llm.cliPath." + provider.WireId, ""), App.Services.Get("llm.baseUrl." + provider.WireId, ""));
+    private string NoChatAgentReason => $"Choose an AI in {SettingsSections.ProviderSettingsPath} to chat. Start from a recording, the panels and Export work without one.";
+    private string UnsupportedChatReason(ProviderEntry provider) =>
+        $"Choose a chat connector in {SettingsSections.ProviderSettingsPath}. Find Clips still uses {ChatModel(provider)}.";
+
+    /// <summary>A local server on another machine never gets the chat: its project and frames would leave this PC (W9).</summary>
+    private string? RemoteChatServerReason(ProviderEntry provider) =>
+        provider.Id is ConnectorId.Ollama or ConnectorId.LmStudio &&
+        Uri.TryCreate(App.Services.Get("llm.baseUrl." + provider.WireId, ""), UriKind.Absolute, out var server) && !server.IsLoopback
+            ? "For chat, use a server on this PC or choose another connector." : null;
+
+    /// <summary>The binding the chat would start on now, or why it can't (#112): no agent chosen, the agents still loading, one
+    /// chat doesn't support, or a local server on another machine.</summary>
+    private ((AgentChatBinding Binding, ProviderEntry Provider)? Bound, string? Refusal) ResolveChatBinding()
+    {
+        if (ChatSelection.Length == 0) return (null, NoChatAgentReason);
+        if (ChatProvider is not { } provider) return (null, "Checking the chat agent…");
+        if (!SupportsChat(provider)) return (null, UnsupportedChatReason(provider));
+        if (RemoteChatServerReason(provider) is { } remote) return (null, remote);
+        var model = ChatModel(provider);
+        var estimate = AgentChatViewModel.Estimate(model);
+        var billing = agentChat?.Provider is { } shown && shown.Id == provider.Id ? shown.Billing : PresentChatAgent(provider).Billing;
+        var binding = new AgentChatBinding(provider.Id, model, App.Services.Get("llm.cliPath." + provider.WireId, ""),
+            App.Services.Get("llm.baseUrl." + provider.WireId, ""), Effort.High, estimate, billing, agentChat?.Mode ?? AgentMode.Propose);
+        return ((binding, provider), null);
+    }
+
+    /// <summary>The binding a learning or a skill draft on another connector than the chat's sends to (#112): that connector's
+    /// own settings with the turn's model, or null when the app no longer offers it for chat.</summary>
+    private AgentChatBinding? ChatConnectorBinding(ConnectorId id, string model) =>
+        chatProviders.FirstOrDefault(entry => entry.Id == id) is { } provider && SupportsChat(provider) && RemoteChatServerReason(provider) is null
+            ? new AgentChatBinding(provider.Id, model, App.Services.Get("llm.cliPath." + provider.WireId, ""),
+                App.Services.Get("llm.baseUrl." + provider.WireId, ""), Effort.High, AgentChatViewModel.Estimate(model),
+                PresentChatAgent(provider).Billing, agentChat?.Mode ?? AgentMode.Propose)
+            : null;
+
+    /// <summary>The session's provider (#112), read only at its idle → busy edge.</summary>
+    private AgentChatProvision ChatProvision() => ResolveChatBinding() switch
+    {
+        { Bound: { } bound } => new AgentChatProvision.Bound(bound.Binding, App.Services.Connector(bound.Provider.Id)),
+        { Refusal: { } refusal } => new AgentChatProvision.Refused(refusal),
+        _ => new AgentChatProvision.Refused(NoChatAgentReason),
+    };
 
     private string? ChatConnectorReason()
     {
-        if (ChatProvider is { } provider && !SupportsChat(provider))
-            return $"Choose a chat connector in {SettingsSections.ProviderSettingsPath}. Find Clips still uses {ChatModel(provider)}.";
+        if (ChatProvider is { } provider && !SupportsChat(provider)) return UnsupportedChatReason(provider);
+        if (ChatProvider is { } local && RemoteChatServerReason(local) is { } remote) return remote;
         return chatAvailability is { } availability ? AgentChatViewModel.ConnectorReason(availability, agentChat?.Provider) : null;
     }
 
@@ -149,10 +204,14 @@ public sealed partial class EditorPage
 
     private string? ChatSendReason()
     {
-        if (ViewModel.IsReadOnly) return "This project opened read-only, so the chat can't change it. Save a copy to edit.";
-        if (agentChat?.IsRunning == true) return null;
+        // The one predicate (r25 E1): a close, a missing recording or a relink still choosing its file.
+        if (ViewModel.ChatWriteReason is { } unwritable) return unwritable;
+        // A busy chat holds the project's lease; when another AI job holds it, the draft is never taken (#112).
+        if (agentChat?.HoldsChatLease != true && ViewModel.LlmRuns.IsBusy) return AgentChatViewModel.LeaseBusyReason;
+        // While busy the pinned agent already passed these checks; they read the provider again once idle (#112).
+        if (agentChat?.Busy == true) return null;
         if (App.Services.SharedRoot is null) return "VoxClip is missing some of its files. Reinstall VoxClip. Your edits are safe.";
-        if (ChatSelection.Length == 0) return $"Choose an AI in {SettingsSections.ProviderSettingsPath} to chat. Start from a recording, the panels and Export work without one.";
+        if (ChatSelection.Length == 0) return NoChatAgentReason;
         if (ChatConnectorReason() is { } unavailable) return unavailable;
         if (probingChat || ChatProvider is null) return "Checking the chat agent…";
         if (TranscribingRecordingLabel is { } recording)
@@ -162,13 +221,12 @@ public sealed partial class EditorPage
         }
         if (!ViewModel.HasTranscript) return $"The chat starts when {ProjectClock.Label(ViewModel.Project.Media.Source)} is transcribed · 0%.";
         if (!demo && MediaPath is null) return "Locate the recording to chat. Your edits are all here.";
-        if (!sendingChat && ViewModel.LlmRuns.IsBusy) return "Another AI request on this project is still running. Try again when it finishes.";
         return null;
     }
 
     private async Task RefreshChatAgentsAsync(bool force = false)
     {
-        if (disposed || agentChat is not { } chat || sendingChat || chat.Approval is not null) return;
+        if (disposed || agentChat is not { } chat) return;
         try
         {
             if (chatProviders.Count == 0) chatProviders = await ProviderCatalog.ReadAsync(lifetime.Token);
@@ -176,17 +234,13 @@ public sealed partial class EditorPage
             var provider = ChatProvider;
             var key = provider is null ? ChatSelection : ChatProviderKey(provider);
             if (!force && chatProbeKey == key) return;
-            if (agentChatProvider is not null && agentChatProvider != key)
-            {
-                chat.DetachSession();
-                agentChatProvider = null;
-            }
             chatProbeKey = key;
             var revision = ++chatProbeRevision;
             chatAvailability = null;
             probingChat = provider is not null && SupportsChat(provider);
             chat.Provider = provider is null ? null : PresentChatAgent(provider);
-            chatView?.SetAgents(chatProviders.Where(SupportsChat).Select(entry => PresentChatAgent(entry)).ToArray());
+            chat.Agents = chatProviders.Where(SupportsChat).Select(entry => PresentChatAgent(entry)).ToArray();
+            chatView?.SetAgents(chat.Agents);
             chat.Refresh();
             if (probingChat && provider is not null)
             {
@@ -198,9 +252,12 @@ public sealed partial class EditorPage
                 status = AgentChatSession.ChatAvailability(status, provider.Id, ChatModel(provider));
                 chatAvailability = status;
                 probingChat = false;
+                if (status is ConnectorStatus.Ready) chat.ConnectorReady();
                 chat.Provider = PresentChatAgent(provider, connector);
-                chat.ClearUnavailableSessionIfReady(status);
-                chatView?.SetAgents(chatProviders.Where(SupportsChat).Select(entry => PresentChatAgent(entry, entry.Id == provider.Id ? connector : null)).ToArray());
+                // The probe completed: what it found is the newest word on this connector and CLI path (#112).
+                chat.ProbeCompleted();
+                chat.Agents = chatProviders.Where(SupportsChat).Select(entry => PresentChatAgent(entry, entry.Id == provider.Id ? connector : null)).ToArray();
+                chatView?.SetAgents(chat.Agents);
             }
             else if (provider is null && ChatSelection.Length > 0) chatAvailability = new ConnectorStatus.Unavailable($"Choose an AI in {SettingsSections.ProviderSettingsPath} to chat.");
             chat.Refresh();
@@ -222,12 +279,10 @@ public sealed partial class EditorPage
 
     private static AgentChatAgent PresentChatAgent(ProviderEntry provider, LlmConnector? connector = null)
     {
-        var billing = connector?.CliDetection?.UsesApiKey == true || provider.Cloud ? "billed to your key" : provider.Id switch
-        {
-            ConnectorId.ClaudeCode => "on your plan",
-            ConnectorId.Codex => "on your ChatGPT plan",
-            _ => "on this PC",
-        };
+        // Before detection a CLI's billing is unknown, never assumed to be its plan (#112).
+        // One classification with the chat's own check: a ready CLI whose sign-in can't be told is "billing unknown" (#112).
+        var billing = provider.Cloud ? "billed to your key"
+            : AgentChatBinding.BillingLabel(provider.Id, AgentChatApproval.UsesKey(connector?.KnownCliAuthMethod, provider.Id));
         string? Hint(string key) => provider.Metadata.TryGetProperty("cli", out var cli) && cli.TryGetProperty(key, out var hint) ? hint.GetString() : null;
         var name = provider.Id switch { ConnectorId.Anthropic => "Anthropic key", ConnectorId.OpenAI => "OpenAI key", _ => provider.ShortName };
         return new(provider.Id, name, billing, Hint("installHint"), Hint("signInHint"), AgentChatApproval.UsesKey(connector?.KnownCliAuthMethod, provider.Id));
@@ -236,30 +291,40 @@ public sealed partial class EditorPage
     private Task SendChatAsync(AgentRequest request, bool steer, bool startsNewTurn = false, Action? onAccepted = null)
     {
         if (disposed || agentChat is not { } chat || chat.SendReason is not null) return Task.CompletedTask;
-        if (sendingChat) return chat.IsRunning ? chat.SendAsync(request, steer, lifetime.Token, startsNewTurn, onAccepted) : Task.CompletedTask;
-        return RunChatAsync((current, ct) =>
-        {
-            // An answer is an ordinary send: it goes to the connector and model selected now (#114 round 8).
-            if (App.Services.SharedRoot is not { } root || ChatProvider is not { } provider || !SupportsChat(provider)) return Task.CompletedTask;
-            var model = ChatModel(provider);
-            var key = ChatProviderKey(provider);
-            if (current.Session is null || agentChatProvider != key)
-            {
-                (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
-                current.AttachSession(current.NewSession(ViewModel.Project, root, id => App.Services.Connector(id), provider.Id, model,
-                    estimate, owner.ProjectPath, ViewModel.MakeIt.AgentWorkers, markComposer, RecaptureMark), root);
-                agentChatProvider = key;
-            }
-            UpdateChatContext(current);
-            return current.SendAsync(request, steer, ct, startsNewTurn, onAccepted);
-        });
+        return GuardChatStepAsync(chat, chat.SendStepAsync(request, steer, lifetime.Token, startsNewTurn, onAccepted, ChatStepSettled));
     }
 
-    private static Task<AgentSkillDraft.Prepared> PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)
+    private async Task AnswerChatQuestionAsync(AgentChatSession.TurnKey turn, string answer)
+    {
+        if (disposed || agentChat is not { } chat) return;
+        if (chat.StepRunning)
+        {
+            await chat.AnswerQuestionAsync(turn, answer, lifetime.Token);
+            return;
+        }
+        try
+        {
+            await chat.AnswerQuestionWithLeaseAsync(turn, answer,
+                onLeaseAcquired: () => chat.StepRunning = true,
+                onLeaseReleased: () =>
+                {
+                    chat.StepRunning = false;
+                    if (!disposed) { chat.Refresh(); _ = RefreshChatAgentsAsync(); }
+                },
+                lifetime.Token);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception) { if (!disposed) chat.SetNotice("Couldn't finish the chat step. Your project and paid output are intact."); }
+    }
+
+    private Task<AgentSkillDraft.Prepared> PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)
     {
         if (App.Services.SharedRoot is not { } shared || !Enum.TryParse<ConnectorId>(turn.Connector.Replace("-", ""), true, out var connector))
             throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The connector that ran this turn is unavailable.");
-        return AgentSkillDraft.PrepareAsync(turn, shared, App.Services.Connector(connector), cancellationToken);
+        // It sends on the agent its approval is checked for (#112).
+        var through = agentChat?.RequestConnector(turn.Connector) ?? App.Services.Connector(connector);
+        // Priced only for the binding it really sends to, once that is ready (#112).
+        return AgentSkillDraft.PrepareAsync(turn, shared, through, cancellationToken, agentChat?.ReadyBinding(turn.Connector, turn.Model));
     }
 
     private static void OpenSkillDraft(string markdown)
@@ -272,11 +337,16 @@ public sealed partial class EditorPage
         App.Settings?.ShowSkillDraft(markdown);
     }
 
-    private Task RespondToChatAsync(AgentChatApproval approval, bool allow) => RunChatAsync((chat, ct) =>
+    // Allow and Decline go straight to the session, not through RunChatAsync: a click while another clip's request is
+    // sending or checking must apply at once, as on Mac (#112).
+    private async Task RespondToChatAsync(AgentChatApproval approval, bool allow)
     {
-        UpdateChatContext(chat);
-        return chat.RespondAsync(approval, allow, ct);
-    });
+        if (disposed || agentChat is not { } chat) return;
+        try { await chat.RespondAsync(approval, allow, lifetime.Token); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception) { if (!disposed) chat.SetNotice("Couldn't finish the chat step. Your project and paid output are intact."); }
+        finally { if (!disposed) { chat.Refresh(); _ = RefreshChatAgentsAsync(); } }
+    }
 
     private Task ChatActionAsync(string action)
     {
@@ -285,50 +355,49 @@ public sealed partial class EditorPage
         if (action == "Set Up Claude Code…") return SelectChatAgentAsync(ConnectorId.ClaudeCode, setup: true);
         if (action == "Set Up Codex…") return SelectChatAgentAsync(ConnectorId.Codex, setup: true);
         if (action == "Switch to Claude Code") return SelectChatAgentAsync(ConnectorId.ClaudeCode);
-        return RunChatAsync((chat, ct) =>
-        {
-            UpdateChatContext(chat);
-            return action == "Continue" ? chat.ContinueAsync(ct) : chat.RetryAsync(ct);
-        });
+        return RunChatAsync((chat, ct) => action == "Continue" ? chat.ContinueAsync(ct) : chat.RetryAsync(ct));
     }
 
-    private void UpdateChatContext(AgentChatViewModel chat)
+    /// <summary>Run on (#112): the saved queue's one action, carrying the binding its header showed. While stopped work still
+    /// unwinds, the release joins the step that holds the lease.</summary>
+    private Task RunQueueAsync(string? binding) =>
+        disposed || agentChat is not { } chat ? Task.CompletedTask : GuardChatStepAsync(chat, chat.RunQueueStepAsync(binding, lifetime.Token, ChatStepSettled));
+
+    private Task RunChatAsync(Func<AgentChatViewModel, CancellationToken, Task> action) =>
+        disposed || agentChat is not { } chat ? Task.CompletedTask : GuardChatStepAsync(chat, chat.RunStepAsync(action, lifetime.Token, ChatStepSettled));
+
+    // A chat step gave the lease back.
+    private void ChatStepSettled()
     {
-        if (chat.Session is { } session)
-            session.LiveContext = new(ViewModel.Project.Edits.ActiveClipId, ViewModel.SourceTime, CapLeft: ViewModel.VideoSpendBudget.Remaining);
+        if (disposed || agentChat is not { } chat) return;
+        chat.Refresh();
+        _ = RefreshChatAgentsAsync();
     }
 
-    private async Task RunChatAsync(Func<AgentChatViewModel, CancellationToken, Task> action)
+    private async Task GuardChatStepAsync(AgentChatViewModel chat, Task step)
     {
-        if (disposed || sendingChat || agentChat is not { } chat) return;
-        sendingChat = true;
         try
         {
-            using var lease = ViewModel.LlmRuns.TryAcquire();
-            if (lease is null) { chat.SetNotice("Another AI request on this project is still running. Try again when it finishes."); return; }
-            await action(chat, lifetime.Token);
+            await step;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception) { if (!disposed) chat.SetNotice("Couldn't finish the chat step. Your project and paid output are intact."); }
-        finally
-        {
-            sendingChat = false;
-            if (!disposed) { chat.Refresh(); _ = RefreshChatAgentsAsync(); }
-        }
     }
 
     private async Task SelectChatAgentAsync(ConnectorId id, bool setup = false)
     {
-        if (agentChat is not { OptionReason: null } || sendingChat) return;
+        // While busy the agent is pinned: the picker and the fixes that change it wait (#112).
+        if (agentChat is not { AgentChangeReason: null } chat) return;
+        var pick = ++chatPickRevision;
         chatProviderOverride = id;
         await RefreshChatAgentsAsync(force: true);
+        // A pick that finishes after the page closed, its chat was replaced or a later pick took over opens nothing (r23 FF6),
+        // even when the later pick chose the same agent and its probe is still out (r24 HH6).
+        if (disposed || !ReferenceEquals(agentChat, chat) || pick != chatPickRevision || chatProviderOverride != id) return;
         if (setup || chatAvailability is not ConnectorStatus.Ready) App.OpenSettings(SettingsSections.ProvidersAndKeys);
     }
 
-    private void SelectChatMode(AgentMode mode)
-    {
-        if (agentChat?.SetMode(mode) == true && ViewModel.Project.AgentThread is null) agentChatProvider = null;
-    }
+    private void SelectChatMode(AgentMode mode) => agentChat?.SetMode(mode);
 
     private IReadOnlyList<(string Label, Func<Task> Action)> ChatFixes()
     {

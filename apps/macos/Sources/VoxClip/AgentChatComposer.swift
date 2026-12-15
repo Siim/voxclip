@@ -20,9 +20,10 @@ import VoxClipCore
                     Text("⇧-click the timeline to drop a time into the message")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
-                if chat.isRunning {
-                    Button("Stop") { chat.stop() }.controlSize(.small)
-                        .help("Stop at the next safe point")
+                if chat.stopAvailable {
+                    Button(chat.composerStopLabel) { chat.stopFromComposer() }.controlSize(.small)
+                        .help(chat.composerStopHelp)
+                        .accessibilityLabel(chat.composerStopLabel)
                 }
                 Button {
                     send()
@@ -34,7 +35,7 @@ import VoxClipCore
                 .accessibilityLabel(chat.isRunning ? "Queue message" : "Send message")
             }
             if let reason = chat.disabledReason { unavailable(reason) }
-            if case .approvalRequired(let approval) = chat.status { keyApproval(approval) }
+            if let approval = chat.approvalBanner { keyApproval(approval) }
             if case .failed(let reason) = chat.status {
                 Text(reason).font(.caption).foregroundStyle(.orange)
             } else if case .modelUnavailable(let reason) = chat.status {
@@ -133,8 +134,8 @@ import VoxClipCore
             .onKeyPress(.escape) {
                 if chat.skillPickerOpen { chat.dismissSkills(); return .handled }
                 if chat.dismissMentions() { return .handled }
-                guard chat.isRunning, chat.draft.isEmpty else { return .ignored }
-                chat.stop()
+                guard chat.stopAvailable, chat.draft.isEmpty else { return .ignored }
+                chat.stopFromComposer()
                 return .handled
             }
     }
@@ -229,17 +230,18 @@ import VoxClipCore
             Text(reason).font(.caption).foregroundStyle(.secondary)
             if !chat.editor.capabilities.writable {
                 Button("Save a Copy…") { chat.editor.document.saveAs(nil) }
-            } else if chat.provider == nil {
+            } else if chat.shownProvider == nil {
                 HStack {
                     Button("Set Up Claude Code…") { chat.setUp(.claudeCode) }
                     Button("Set Up Codex…") { chat.setUp(.codex) }
-                }.disabled(chat.setUpReason != nil).help(chat.setUpReason ?? "")
+                }
+                .disabled(chat.agentChangeReason != nil)
+                if let busy = chat.agentChangeReason { Text(busy).font(.caption).foregroundStyle(.secondary) }
             } else if chat.connectorDisabledReason != nil {
                 Button("Switch to Claude Code") { chat.switchToClaudeCode() }
-                    .disabled(chat.setUpReason != nil).help(chat.setUpReason ?? "")
+                    .disabled(chat.agentChangeReason != nil)
+                if let busy = chat.agentChangeReason { Text(busy).font(.caption).foregroundStyle(.secondary) }
             }
-            // A running or checked turn keeps its session, so these wait and say why (#114 XM3).
-            if let wait = chat.setUpReason { Text(wait).font(.caption).foregroundStyle(.secondary) }
         }.controlSize(.small)
     }
 
@@ -247,7 +249,7 @@ import VoxClipCore
         VStack(alignment: .leading, spacing: 5) {
             Text("Use your API key for this thread?").font(.callout.weight(.semibold))
             if let estimate = approval.estimatedUSD {
-                let model = chat.provider.map { chat.editor.app.harnessModelName($0) } ?? approval.model
+                let model = chat.modelName(of: approval)
                 Text("\(approval.billing) · about \(EditorModel.makeItDollars(estimate.lowerBound))–\(EditorModel.makeItDollars(estimate.upperBound).dropFirst()) a turn on \(model).")
                     .font(.caption)
             } else {
@@ -256,8 +258,10 @@ import VoxClipCore
             }
             HStack {
                 Button("Allow for This Thread") { Task { await chat.respond(approval, allow: true) } }
+                    .disabled(chat.allowReason != nil)
                 Button("Not Now") { Task { await chat.respond(approval, allow: false) } }
             }.controlSize(.small)
+            if let reason = chat.allowReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(8)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
@@ -269,7 +273,7 @@ import VoxClipCore
                 HStack { modeButton; agentButton; Spacer(minLength: 0); capLine }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 4) { HStack { modeButton; agentButton }; capLine }
             }
-            if let reason = chat.optionReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if let reason = chat.agentChangeReason ?? chat.optionReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
         .controlSize(.small)
     }
@@ -281,11 +285,9 @@ import VoxClipCore
     }
 
     private var agentButton: some View {
-        Button { toggle(.agent) } label: {
-            optionLabel(chat.provider.map { "\($0.choiceName) · \(chat.billing($0))" } ?? "No agent chosen")
-        }
-        .disabled(chat.optionReason != nil)
-        .accessibilityLabel("Agent: \(chat.provider?.choiceName ?? "No agent chosen")")
+        Button { toggle(.agent) } label: { optionLabel(chat.agentLabel) }
+            .disabled(chat.agentChangeReason != nil)
+            .accessibilityLabel("Agent: \(chat.shownProvider?.choiceName ?? "No agent chosen")")
     }
 
     private func optionLabel(_ text: String) -> some View {

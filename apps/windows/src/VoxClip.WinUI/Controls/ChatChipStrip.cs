@@ -44,4 +44,33 @@ internal static class ChatChipStrip
             if (chips[index].Enabled) return rows[index];
         return null;
     }
+
+    /// <summary>What an in-place button label update replaces: its visible text when that changed, and its UI Automation
+    /// name whenever that changed, even when the text stays (a renumbered clip's Stop still reads "Stop").</summary>
+    internal static (bool Text, bool Name) ButtonLabelChanges(string? currentText, string? currentName, string text, string name) =>
+        (currentText != text, currentName != name);
+
+    /// <summary>Updates keyed rows in place so unchanged controls and their buttons keep keyboard and Narrator focus.</summary>
+    internal static void ReconcileByKey<TControl, TItem>(IList<TControl> rows, IReadOnlyList<TItem> items,
+        Func<TControl, string> controlKey, Func<TItem, string> itemKey,
+        Func<TItem, TControl> create, Action<TControl, TItem> update) where TControl : class
+    {
+        var current = rows.ToDictionary(controlKey, StringComparer.Ordinal);
+        var kept = items.Select(itemKey).ToHashSet(StringComparer.Ordinal);
+        for (var index = rows.Count - 1; index >= 0; index--)
+            if (!kept.Contains(controlKey(rows[index]))) rows.RemoveAt(index);
+
+        for (var index = 0; index < items.Count; index++)
+        {
+            var item = items[index];
+            var key = itemKey(item);
+            var row = current.TryGetValue(key, out var existing) ? existing : create(item);
+            if (index >= rows.Count || !ReferenceEquals(rows[index], row))
+            {
+                rows.Remove(row);
+                rows.Insert(index, row);
+            }
+            update(row, item);
+        }
+    }
 }

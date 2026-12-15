@@ -30,7 +30,10 @@ public sealed class AgentChatConsentTests
         Assert.Equal(id, approval.Connector);
         Assert.Equal((0.02m, 0.06m), approval.EstimatedUSD);
         Assert.Empty(connector.Requests);
-        Assert.Null(session.Project.AgentThread);
+        // The waiting request is saved as queued (nothing sent) so closing the chat keeps it for Resume.
+        var waiting = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal(AgentTurnState.Queued, waiting.State);
+        Assert.Equal("Look at this clip", waiting.Request.Text);
 
         await session.RespondAsync(approval, allow: true, Cancellation);
         await session.SendAsync(new("Look again", []), Cancellation);
@@ -98,7 +101,8 @@ public sealed class AgentChatConsentTests
         var turn = session.Project.AgentThread!.Turns[^1];
         Assert.Equal(AgentTurnState.Kept, turn.State);
         Assert.Contains(say, turn.Summary);
-        Assert.False(session.HasKeyApproval(id));
+        Assert.False(session.IsApproved(new AgentChatBinding(id, "local-chat", BaseUrl: baseUrl)));
+        Assert.Null(session.NeededApproval);
         var chat = new Uri(handler.Requests[^1].Url);
         Assert.Equal(new Uri(baseUrl).Host, chat.Host);
         Assert.EndsWith(id == ConnectorId.Ollama ? "/api/chat" : "/chat/completions", chat.AbsolutePath);

@@ -16,12 +16,12 @@ namespace VoxClip.App.ViewModels;
 internal enum AgentChatSteps { Show, HideSuccessful, Hide }
 
 internal sealed record AgentChatNotice(string Text, string? Action = null);
-/// <summary>What the chat didn't send: “Not sent: “…””, with an inline Dismiss. It is its own transcript item, so it never
-/// hides another notice's action (#114 C2, C3).</summary>
-internal sealed record AgentChatQuote(string Text);
+/// <summary>The restore warning's own row in the chat (r23 C1), apart from the passing line.</summary>
+internal sealed record AgentChatRestoreWarning(string Text);
 /// <summary>A question card under the turn that asked it. Why it can't answer now is part of the card, so its transcript row
 /// renders again, with its accessible state, when that changes (#114 V2).</summary>
-internal sealed record AgentChatQuestionCard(AgentChatSession.TurnKey Turn, AgentChatSession.Question Question, string? Reason);
+internal sealed record AgentChatQuestionCard(AgentChatSession.TurnKey Turn, AgentChatSession.Question Question, string? Reason,
+    AgentChatScope? Scope = null);
 internal sealed record AgentChatOfferRow(AgentOffer Offer, string Label, string? Reason, decimal? TopUpUSD = null)
 {
     internal string? TopUpLabel => TopUpUSD is { } amount ? $"Continue · ${amount.ToString("0.00", CultureInfo.InvariantCulture)}" : null;
@@ -95,18 +95,12 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private readonly Func<MakeItBudget?> cap;
     private readonly Func<decimal, bool>? approveTopUp;
     private AgentChatSession? session;
+    private long syncedSessionProjectRevision;
     private Project? presentedProject;
-    private AgentRequest? lastRequest;
     /// <summary>The one passing line: an error, a refusal, a fallback, a reset of the composer's aim or a notice about a request
     /// that went out. A new line replaces it; a successful decision or a new send removes it, and the quote stays (#114 C3,
     /// XT1, H1).</summary>
     private AgentChatNotice? localNotice;
-    /// <summary>What wasn't sent, one entry per request in the order it was accepted, keyed by the session that accepted it and
-    /// its acceptance number, never by its words. It stays across sessions until the creator dismisses it (#114 X1, R14,
-    /// C3, C5).</summary>
-    private readonly List<(int Session, int Order, string Text)> unsent = [];
-    /// <summary>Numbers each session the chat attaches, so a new session's acceptance numbers never meet an older one's.</summary>
-    private int sessionSerial;
     /// <summary>The aim generation a reset of the composer's aim was posted at; null for any other line. A reset shows only
     /// while the generation is still this one, so it never comes back once the aim moves on (#114 D3, ZM1).</summary>
     private int? noticeGeneration;
@@ -162,7 +156,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             if (field is not null) field.AskClaudeChanged -= WorkspaceAskClaudeChanged;
             field = value;
-            if (field is not null) field.AskClaudeChanged += WorkspaceAskClaudeChanged;
+            if (field is not null)
+            {
+                field.AskClaudeChanged += WorkspaceAskClaudeChanged;
+                field.AgentChatPinnedTurnIds = () => PinnedTurnIds;
+            }
             lastTrackingProgress = field?.EffectTrackingProgress;
             Refresh();
         }
@@ -243,55 +241,128 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         else if (RunWorkspaceJob is { } run) await run(workspace);
     }
     internal AgentChatNotice? Notice { get; private set; }
-
-    /// <summary>The quote of what wasn't sent, if anything wasn't (#114 C3).</summary>
-    internal AgentChatQuote? Quote { get; private set; }
-    /// <summary>The questions turns ended with, by turn instance. Each card sits under its turn, and a session built for
-    /// another connector or model takes them over, so an answer still carries its question (#114 round 8, V6).</summary>
-    internal IReadOnlyDictionary<AgentChatSession.TurnKey, AgentChatSession.Question> Questions { get; private set; } =
-        new Dictionary<AgentChatSession.TurnKey, AgentChatSession.Question>();
-    /// <summary>The card the creator can answer now: the latest turn's, by the same rule as in the transcript. The inbox shows
-    /// and counts only it (#114 V7).</summary>
-    internal AgentChatQuestionCard? ReviewQuestion =>
-        project().AgentThread?.Turns.LastOrDefault() is { } last && QuestionCard(last) is { Reason: null } card ? card : null;
-    internal AgentChatSession.Question? Question => ReviewQuestion?.Question;
-    internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
+    /// <summary>The one inline spending-approval banner, derived from the session's state (#112).</summary>
+    internal AgentChatApproval? Approval => session is null ? null : Activity.ApprovalBanner;
+    /// <summary>The approval waiting work needs (#112).</summary>
+    internal AgentChatApproval? NeededApproval => session is null ? null : Activity.NeededApproval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
-    internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null;
+    internal bool IsRunning => session?.IsRunning == true || (dispatching && Approval is null);
     /// <summary>A turn can still publish: it is running or being checked before it starts. Every decision on the project
     /// (Keep, Undo, choosing a version, effects, offers, settings, clips) waits for it. A question ends its turn, so it
     /// blocks nothing (#114 round 8).</summary>
-    internal bool TurnCanPublish => IsRunning || dispatching && Approval is null;
+    internal bool TurnCanPublish => IsRunning;
 
-    /// <summary>Why a decision waits for a running or checked turn (#114): “Stop the running turn to …”. Null when no turn can
-    /// publish.</summary>
-    internal string? PublishReason(string action) => TurnCanPublish ? $"Stop the running turn to {action}." : null;
-
-    /// <summary>Why a question card can't answer now. It answers only while its turn is the thread's latest, nothing runs or
-    /// is checked, no message waits to go out and the connector can send, so its answer is always the request that answers
-    /// it. The transcript, the inbox and the announcements all follow this rule (#114 R2, V7).</summary>
-    internal string? QuestionReason(AgentChatSession.TurnKey turn) =>
-        project().AgentThread?.Turns.LastOrDefault() is not { } last || AgentChatSession.TurnKey.Of(last) != turn
-            ? "A later request came after this question."
-            : SendReason ?? (TurnCanPublish ? "Claude is working on a later request."
-                : session?.HasWaitingRequests == true ? "A message is waiting to go out." : null);
-
-    /// <summary>The card under a turn that ended with a question, with why it can't answer now. The reason is part of the
-    /// card, so its row renders again when the reason changes (#114 V2).</summary>
-    internal AgentChatQuestionCard? QuestionCard(AgentTurn turn) =>
-        Questions.TryGetValue(AgentChatSession.TurnKey.Of(turn), out var question) && AgentChatSession.Ended(turn, question)
-            ? new(AgentChatSession.TurnKey.Of(turn), question, QuestionReason(AgentChatSession.TurnKey.Of(turn))) : null;
-
-    /// <summary>The turn the session still runs; a restored snapshot keeps only it running (#114 round 7).</summary>
-    internal string? LiveTurnId => session?.LiveTurnId;
+    /// <summary>The one decision guard (#114, #112): why a decision waits for a turn that can still publish, “Stop the running
+    /// turn to …”. With a change, only a running or checked request that could publish over that change's clips holds it, so
+    /// a card acts on its own change while other clips' turns run (#110 under #112). Null when nothing holds it.</summary>
+    internal string? PublishReason(string action, string? turnId = null, string? changeId = null) =>
+        !TurnCanPublish ? null
+        : turnId is not null && changeId is not null && session is { } current && !current.MayPublishOver(turnId, changeId) ? null
+        : $"Stop the running turn to {action}.";
+    internal const string RunningEditReason = "Stop the running turn to change this proposal.";
     internal string? EditReason => editReason() ?? PublishReason("change this proposal");
-    internal string? SendReason => sendReason() ?? (session?.Status switch
+
+    /// <summary>A card action on one change waits only for a request that could still publish over that change's clips; another
+    /// clip's running turn doesn't block it (#110 under #112). Anything else waits for every running turn.</summary>
+    internal string? CardEditReason(string turnId, string changeId) => editReason() ?? PublishReason("change this proposal", turnId, changeId);
+
+    /// <summary>A stopped answer waits behind Run on, holding its card (#112).</summary>
+    internal const string AnswerHeldReason = "Your answer waits behind Run on. Run on, or remove it to answer again.";
+    /// <summary>An answer that failed before it went out waits for Try Again, holding its card (r19 W2).</summary>
+    internal const string AnswerAwaitsTryAgainReason = "Your answer is below. Use Try Again to send it.";
+
+    /// <summary>Why a question card can't answer now (#114 R2, V7; #112). It answers while its question is open, nothing
+    /// running, checking, promoted, queued or held is on its scope, and the chat can send. Another clip running leaves it
+    /// open. The transcript, the inbox and the announcements all follow this rule, so a second answer can't go out, even
+    /// after an Undo restores a snapshot without the running answer's row (r17 R5). While the card's own answer runs, the card
+    /// stays closed and names where that answer works, even after a steer moved it to another clip (r21 A3).</summary>
+    internal string? QuestionReason(AgentChatSession.TurnKey turn)
+    {
+        // While the card's own answer runs, the card names where it works, even once that answer's row closed the question
+        // (r22 B5); when the answer ends, the closed reason takes over.
+        if (session?.AnsweringScope(turn) is { } answering && CardScope(turn) is { } cardScope) return WorkingReason(answering, cardScope);
+        if (OpenQuestions.FirstOrDefault(card => card.Turn == turn) is not { } open) return "A later request came after this question.";
+        if (SendReason is { } reason) return reason;
+        if (session is { } waiting && waiting.IsAnswerWaiting(turn) && waiting.NeedsResume) return AnswerHeldReason;
+        if (session?.AnswerAwaitsTryAgain(turn) == true) return AnswerAwaitsTryAgainReason;
+        // The reason names the request running, which can be the full take's or another clip's (r18 RULEHOLES5).
+        if (session?.RunningScope(open.Scope) is { } running) return WorkingReason(running, open.Scope);
+        if (session?.HasWaitingRequests(open.Scope) == true)
+            return open.Scope is AgentChatScope.Clip ? "A message for this clip is waiting to go out." : "A message is waiting to go out.";
+        return null;
+    }
+
+    /// <summary>The scope of the card under <paramref name="turn"/>, open or closed: the scope its question was asked on.</summary>
+    private AgentChatScope? CardScope(AgentChatSession.TurnKey turn) =>
+        session is { } active && active.Project.AgentThread?.Turns.FirstOrDefault(row => AgentChatSession.TurnKey.Of(row) == turn) is { } asked
+            ? active.AskedCard(asked)?.Scope : null;
+
+    private string WorkingReason(AgentChatScope running, AgentChatScope card) =>
+        running is not AgentChatScope.Clip ? "Claude is working on the full take."
+            : running == card ? "Claude is working on this clip." : $"Claude is working on {ScopeLabel(running)}.";
+
+    /// <summary>The card under a turn that ended with a question in this chat, with why it can't answer now; disabled once a
+    /// later turn on its scope came after it (#114 W5). The reason is part of the card, so its row renders again when the
+    /// reason changes (#114 V2).</summary>
+    internal AgentChatQuestionCard? QuestionCard(AgentTurn turn) =>
+        session?.AskedCard(turn) is { } asked ? new(asked.Turn, asked.Question, QuestionReason(asked.Turn), asked.Scope) : null;
+
+    /// <summary>The questions the creator can answer now, in clip-tab order (#114 V7, #112).</summary>
+    internal IReadOnlyList<AgentChatActivity.OpenQuestion> AnswerableQuestions => [.. OpenQuestions.Where(card => QuestionReason(card.Turn) is null)];
+    internal AgentChatSession.Question? Question => AnswerableQuestions.FirstOrDefault()?.Question;
+
+    /// <summary>The turns a run owns right now: a restored snapshot keeps only these running (#114 round 7, #112).</summary>
+    internal IReadOnlySet<string> RunningTurnIds => session?.RunningTurnIds ?? new HashSet<string>();
+    /// <summary>The saved rows of the requests the chat holds queued or held, in its order; null without a session (#112).</summary>
+    internal IReadOnlyList<string>? QueuedTurnIds => session?.QueuedTurnIds;
+    /// <summary>Why the chat can't write its project now, or null (r25 E1): the editor's one predicate.</summary>
+    internal string? WriteReason => WorkspaceEditor?.ChatWriteReason;
+    /// <summary>Allow on the spending banner starts what it releases, so it waits while the project can't be written (r25
+    /// E1).</summary>
+    internal string? AllowReason => WriteReason;
+
+    internal const string StoppedRecordingMissing = "Stopped: the recording is missing.";
+    private string? lastWriteReason;
+
+    /// <summary>A project the chat can't write pauses the chat (r25 E1). With the recording missing, work in flight stops at
+    /// once, as Stop does, and waiting work goes behind Run on; a close or a relink holds new work and stops nothing at once.
+    /// Nothing starts again until the project can be written, when the stop line clears and Run on works. The × reasons
+    /// and controls refresh either way (E5).</summary>
+    internal void WritabilityChanged()
+    {
+        var reason = WriteReason;
+        if (reason != lastWriteReason && !sessionClosed)
+        {
+            lastWriteReason = reason;
+            if (reason == EditorViewModel.ChatRecordingMissingReason)
+            {
+                if (session?.PauseForUnwritable() == true) PostNotice(StoppedRecordingMissing);
+            }
+            else if (reason is null && Notice?.Text == StoppedRecordingMissing) ClearNotice();
+        }
+        Refresh();
+    }
+
+    internal string? SendReason => WriteReason ?? sendReason() ?? (session?.Status switch
     {
         Status.ApprovalRequired => "Approve this key for the thread to send.",
-        Status.Unavailable unavailable => ConnectorReason(unavailable.Availability, Provider),
+        // A check's Unavailable status counts only for the agent it checked, until a newer probe finds it ready (#112).
+        Status.Unavailable unavailable when UnavailableIsCurrent && !ReferenceEquals(unavailable, supersededUnavailable) =>
+            ConnectorReason(unavailable.Availability, ShownAgent),
         _ => null,
     });
     internal event EventHandler? Changed;
+
+    // A newer successful probe of the agent supersedes the session's last Unavailable check (#112), so the composer lets the
+    // next send through; its admission clears the status in the session.
+    private Status? supersededUnavailable;
+
+    internal void ConnectorReady()
+    {
+        if (session?.Status is not Status.Unavailable stale || ReferenceEquals(stale, supersededUnavailable)) return;
+        supersededUnavailable = stale;
+        Refresh();
+    }
 
     internal void AttachSession(AgentChatSession next, string? activitySharedRoot = null)
     {
@@ -299,25 +370,33 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             session.OnChange = null;
             session.SaveProposal = null;
+            session.BeforeStartAsync = null;
+            if (!ReferenceEquals(session, next)) session.Close();
             session.MarkCut = null;
+            session.WriteReason = null;
+            session.AdmitsRunningRow = null;
             session.PicturesCapped = null;
             session.PictureUnavailable = null;
-            session.Unsent = null;
         }
         session = next;
-        // A session built for another connector or model takes the cards over and keeps its own (#114 round 8, V6).
-        next.Adopt(Questions);
-        Questions = next.Questions;
+        // The session reads these at each admission and step, never what the last send set (#112).
+        session.ReadReviewLevel = () => ReadReviewLevel();
+        session.ReadLiveContext = () => ReadLiveContext();
         session.UpdateProject(project());
+        syncedSessionProjectRevision = session.ProjectRevision;
         session.SaveProposal = saveProposal;
         session.Learnings = Learnings?.Store;
         session.OnChange = SessionChanged;
+        session.BeforeStartAsync = WaitToStartAsync;
         session.MarkCut = QueuedMarkCut;
+        // The one predicate (r25 E1): nothing starts, and nothing goes out, while the chat can't write the project; and a
+        // request's first send goes out only once the editor holds its running row (r24 D8, II7).
+        session.WriteReason = () => WriteReason;
+        session.AdmitsRunningRow = id =>
+            project().AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Running) == true;
         session.PicturesCapped = PicturesCapped;
         session.PictureUnavailable = PictureUnavailable;
         session.Log ??= UiError.FailureLog;
-        var serial = ++sessionSerial;
-        session.Unsent = items => QuoteUnsent(items, serial);
         stepLabels = LoadStepLabels(activitySharedRoot);
         announcedActivityStep = null;
         announcedStatus = null;
@@ -330,13 +409,23 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal void UpdateProject()
     {
         var current = project();
-        if (ReferenceEquals(current, presentedProject)) return;
+        // Rendered isn't synchronized (r26 F2): a refresh, such as a writability change during Locate, can render the
+        // editor's project before the session has it, so the session is brought up to date whatever was rendered.
+        if (ReferenceEquals(current, presentedProject) && (session is null || ReferenceEquals(current, sessionSyncedProject))) return;
         NoteAim();
         ValidateAim();
         if (effectRedo is { } redo && !SameProjectIgnoringScope(current, redo.From)) effectRedo = null;
-        session?.UpdateProject(current);
+        if (session is { } active)
+        {
+            active.UpdateProject(current);
+            sessionSyncedProject = current;
+            syncedSessionProjectRevision = active.ProjectRevision;
+        }
         Refresh();
     }
+
+    /// <summary>The editor project this chat last put into its session through <see cref="UpdateProject"/> (r26 F2).</summary>
+    private Project? sessionSyncedProject;
 
     /// <summary>A message went out with <paramref name="fallback"/>, not its mark, because the marked frame was cut
     /// (ADR-R48). The line is about that message, not the composer's aim (#114 H1, QW1).</summary>
@@ -354,6 +443,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
+    // The newest check this chat has looked at (#112).
+    private long seenCheckSequence;
+
     /// <summary>A request went out with a mark whose picture couldn't be taken, so Claude gets its position (ADR-R48, #114 I4).</summary>
     internal void PictureUnavailable(AgentAim _)
     {
@@ -370,30 +462,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         ClearNotice();
         if (decision())
         {
+            // A decision that succeeds clears the restore warning; one that fails leaves it (r20 Z5, r23 C1).
+            ClearRestoreWarning();
             Refresh();
             return true;
         }
         if (localNotice is null) (localNotice, noticeGeneration) = (line, generation);
+        Refresh();
         return false;
-    }
-
-    /// <summary>Steers and messages that never went out were dropped; the quote holds each request once under its own key, in
-    /// the order it was accepted, and says so (#114 X1, A4, C5).</summary>
-    private void QuoteUnsent(IReadOnlyList<AgentChatSession.UnsentRequest> items, int serial)
-    {
-        foreach (var item in items)
-            if (!unsent.Any(entry => entry.Session == serial && entry.Order == item.Order)) unsent.Add((serial, item.Order, item.Request.Text));
-        unsent.Sort((left, right) => (left.Session, left.Order).CompareTo((right.Session, right.Order)));
-        // Each batch is spoken in full and in order, never replaced by the next one or by "Message queued." (#114 D5).
-        Announced?.Invoke(this, new(AgentChatSession.NotSentNotice(items.Select(item => item.Request.Text)), "chat.unsent", Queue: true));
-        Refresh();
-    }
-
-    /// <summary>Clears the quote of what wasn't sent (#114 C3).</summary>
-    internal void DismissQuote()
-    {
-        unsent.Clear();
-        Refresh();
     }
 
     /// <summary>Shows the one passing line; a new line replaces the old one and the quote stays (#114 C3).</summary>
@@ -401,6 +477,47 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         localNotice = new(text, action);
         noticeGeneration = null;
+    }
+
+    /// <summary>The restore warning (r17 R4, r23 C1): Undo or Redo changed nothing because the chat from then can't fit. It has
+    /// elements of its own, a row in the chat while the transcript shows and an InfoBar on the editor while it is hidden, and
+    /// never shares the chat's passing line or the editor's notice. Each refusal sets it, opens it even after a dismiss and
+    /// says it once. A dismiss hides it until the next refusal. A send, a decision that succeeds or a Run on that goes ahead
+    /// clears it; nothing else does.</summary>
+    private string? restoreWarning;
+    private bool restoreWarningDismissed;
+    internal string? RestoreWarning => restoreWarning;
+
+    /// <summary>Whether the warning is up and not dismissed. Where it shows goes by the transcript: the chat's row while it
+    /// shows, the editor's InfoBar while it is hidden.</summary>
+    internal bool RestoreWarningOpen => restoreWarning is not null && !restoreWarningDismissed;
+
+    /// <summary>The chat's own row for the warning, after the passing line; null while it is cleared or dismissed.</summary>
+    internal AgentChatRestoreWarning? RestoreWarningLine => RestoreWarningOpen ? new(restoreWarning!) : null;
+
+    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4): the restore warning opens, even
+    /// after a dismiss, and is announced once for this refusal (r20 Z5, Z7, r23 C1).</summary>
+    internal void RestoreDidNotFit(string text)
+    {
+        restoreWarning = text;
+        restoreWarningDismissed = false;
+        Announced?.Invoke(this, new(text, "chat.restore"));
+        Refresh();
+    }
+
+    /// <summary>The creator closed the warning, on the chat's row or the editor's InfoBar: it stays hidden, whatever the
+    /// layout does, until the next refusal (r23 C1).</summary>
+    internal void DismissRestoreWarning()
+    {
+        if (!RestoreWarningOpen) return;
+        restoreWarningDismissed = true;
+        Refresh();
+    }
+
+    private void ClearRestoreWarning()
+    {
+        restoreWarning = null;
+        restoreWarningDismissed = false;
     }
 
     /// <summary>A reset of the composer's own aim: its words are gone or its marked frame was cut. The aim has fallen back
@@ -412,7 +529,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         noticeGeneration = aimGeneration;
     }
 
-    /// <summary>Clears the passing line after a decision or at a new send; the quote stays (#114 C3, XT1, D3).</summary>
+    /// <summary>Clears the passing line after a decision or at a new send; the quote and the restore warning stay (#114 C3,
+    /// XT1, D3; r23 C1).</summary>
     private void ClearNotice()
     {
         localNotice = null;
@@ -456,25 +574,176 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void SessionChanged()
     {
         if (session is not { } current) return;
-        Questions = current.Questions;
+        // Everything said for one update comes in the Mac's order (r17 R11, r18 V5): the progress or stop line, then the
+        // quote, and the question last, even when a refresh nested in the project update finds its card can answer.
+        holdsQuestionSpeech++;
+        try { SessionChanged(current); }
+        finally
+        {
+            holdsQuestionSpeech--;
+            AnnounceAnswerableQuestion();
+        }
+    }
+
+    private void SessionChanged(AgentChatSession current)
+    {
         var next = current.Project;
         if (next.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && turn.Id != lastObservedTurn)
         {
             lastObservedTurn = turn.Id;
-            lastRequest = turn.Request;
             stopRequested = false;
         }
         if (current.Status is Status.Stopped) stopRequested = false;
-        if (!ReferenceEquals(next, project()))
+        var projectChanged = current.ProjectRevision != syncedSessionProjectRevision;
+        if (projectChanged)
         {
-            replaceProject(next, "Chat update");
-            current.UpdateProject(project());
+            syncedSessionProjectRevision = current.ProjectRevision;
+            if (!ReferenceEquals(next, project()))
+            {
+                replaceProject(next, "Chat update");
+                current.UpdateProject(project());
+                syncedSessionProjectRevision = current.ProjectRevision;
+            }
         }
-        if (current.Status is not Status.Running) RefreshLearnings();
+        var handedBack = current.TakeRefusedRequests();
+        var refusalNotice = handedBack.Count > 0
+            ? AddToQuote(handedBack.Select(item => new QuoteEntry(item.Key, item.Request, item.Reason, item.Sequence)))
+            : null;
+        // A turn that finishes while another clip's turn still runs saves the project: its learning shows then. A new check
+        // may have changed what a learning's Allow and Approve read (#112).
+        var checkedSince = current.LatestCheckSequence != seenCheckSequence;
+        seenCheckSequence = current.LatestCheckSequence;
+        if (current.Status is not Status.Running || projectChanged || checkedSince) RefreshLearnings();
         Refresh();
+        ReleaseChatLeaseIfIdle();
         AnnounceActivityStep();
         AnnounceSessionChange(current);
+        // #114 D5: the quote speaks on its own activity, queued, so Narrator says every batch in order and "Message queued."
+        // can't replace one.
+        if (refusalNotice is not null) Announced?.Invoke(this, new(refusalNotice, UnsentActivity, Queue: true));
     }
+
+    /// <summary>The Narrator activity the quote's "Not sent" lines speak on (#114 D5).</summary>
+    internal const string UnsentActivity = "chat.unsent";
+
+    internal const string LeaseBusyReason = "Another AI request on this project is still running. Try again when it finishes.";
+
+    /// <summary>Takes the chat's lease for a page send, or refuses the request with the reason when another AI job holds it
+    /// (#112), so a lease refusal never consumes the draft.</summary>
+    internal bool TryBeginSend(AgentRequest request)
+    {
+        if (BeginChatLeaseUse()) return true;
+        ShowRefusal(request, LeaseBusyReason);
+        return false;
+    }
+
+    // The quote (#112, with #114's notice text: the whole request, its reason, and its own Edit and Dismiss). Invariant: every
+    // request the chat didn't send and the composer didn't take back has exactly one entry, in the order the chat accepted
+    // it. An entry leaves only through its own Edit, which moves the request whole into the composer, or its own Dismiss.
+    // Memory only: nothing here is saved, and it takes none of the thread's capacity.
+    //
+    // Each entry is keyed by its acceptance and announced once.
+    internal sealed record QuoteEntry(string Key, AgentRequest Request, string Reason, long Sequence);
+
+    /// <summary>One quote row as shown: the entry and why its Edit is unavailable now, or null.</summary>
+    internal sealed record AgentQuoteRow(QuoteEntry Entry, string? EditReason);
+
+    internal const string EditBlockedReason = "Send or clear the composer first.";
+    private int refusalsRestored;
+    private readonly List<QuoteEntry> quote = [];
+    private readonly HashSet<string> announcedQuote = new(StringComparer.Ordinal);
+    private string? shownEditReason;
+
+    /// <summary>What wasn't sent, one row per request, apart from the transient notice: Keep, Discard, edit results and
+    /// errors never hide or clear it (#112).</summary>
+    internal IReadOnlyList<AgentQuoteRow> QuoteRows { get; private set; } = [];
+
+    // True when the composer holds nothing: no text, attachments, aim chip, skill or style kit.
+    internal bool ComposerIsEmpty => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 && Aim is null &&
+        ChosenSkill is null && ChosenStyleKit is null;
+
+    // The composer can take this request back: it holds nothing but, at most, the aim the request itself kept (#112).
+    private bool ComposerTakes(AgentRequest request) => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 &&
+        (Aim is null || Aim == request.Aim) && ChosenSkill is null && ChosenStyleKit is null;
+
+    /// <summary>Why a quote entry's Edit can't run now, or null (#112): the composer must hold no text, attachments, skill or
+    /// kit. An aim chip alone doesn't block it; Edit replaces it with the entry's aim.</summary>
+    internal string? QuoteEditReason => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 && ChosenSkill is null &&
+        ChosenStyleKit is null ? null : EditBlockedReason;
+
+    // A composer change that enables or disables Edit refreshes the quote rows.
+    private void RefreshEditIfChanged()
+    {
+        if (quote.Count > 0 && QuoteEditReason != shownEditReason) Refresh();
+    }
+
+    /// <summary>The quote's line for an entry: #114's notice, “Not sent: “…””, with its reason.</summary>
+    internal static string QuoteAnnouncement(QuoteEntry entry) => $"{AgentChatSession.NotSentNotice([entry.Request.Text])}. {entry.Reason}";
+
+    // Adds entries to the quote in acceptance order and returns what to announce, or null when nothing new arrived.
+    private string? AddToQuote(IEnumerable<QuoteEntry> entries)
+    {
+        List<string> said = [];
+        foreach (var entry in entries)
+        {
+            refusalsRestored++;
+            var index = quote.FindIndex(existing => existing.Key == entry.Key);
+            if (index >= 0) quote[index] = entry;
+            else quote.Add(entry);
+            if (announcedQuote.Add(entry.Key)) said.Add(QuoteAnnouncement(entry));
+        }
+        quote.Sort((left, right) => left.Sequence != right.Sequence ? left.Sequence.CompareTo(right.Sequence) : string.CompareOrdinal(left.Key, right.Key));
+        return said.Count == 0 ? null : string.Join(" ", said);
+    }
+
+    // Puts a request back into the composer whole: text, attachments, aim, skill or kit.
+    private void PutInComposer(AgentRequest request)
+    {
+        var generated = request.Skill is { } skill ? $"/{skill.Name}"
+            : request.StyleKit is { } kit ? $"Apply @{kit.MentionName()}." : null;
+        Draft = request.Text == generated ? "" : request.Text;
+        attachments.Clear();
+        attachments.AddRange(request.Context);
+        Aim = request.Aim;
+        ChosenSkill = request.Skill;
+        ChosenStyleKit = request.StyleKit;
+    }
+
+    /// <summary>Moves an entry's request whole into the composer and removes the entry (#112). It does nothing while
+    /// <see cref="QuoteEditReason"/> is set.</summary>
+    internal bool EditQuoted(string key)
+    {
+        if (QuoteEditReason is not null || quote.FindIndex(item => item.Key == key) is var index && index < 0) return false;
+        var entry = quote[index];
+        quote.RemoveAt(index);
+        announcedQuote.Remove(entry.Key);
+        var moved = entry.Request;
+        PutInComposer(moved);
+        Refresh();
+        // Focus goes to the composer with it, and the move is said (#112).
+        Announced?.Invoke(this, new(EditedAnnouncement(moved.Text), "chat.message"));
+        return true;
+    }
+
+    /// <summary>Removes one entry from the quote; the others and the composer stay as they are (#112). Focus goes to the next
+    /// entry's Edit (<see cref="QuoteFocusKey"/>), or to the composer after the last one, and the dismissal is said.</summary>
+    internal bool DismissQuoted(string key)
+    {
+        if (quote.FindIndex(item => item.Key == key) is var index && index < 0) return false;
+        var entry = quote[index];
+        quote.RemoveAt(index);
+        announcedQuote.Remove(key);
+        QuoteFocusKey = index < quote.Count ? quote[index].Key : null;
+        Refresh();
+        Announced?.Invoke(this, new(DismissedAnnouncement(entry.Request.Text), "chat.message"));
+        return true;
+    }
+
+    /// <summary>The quote entry whose Edit takes focus after the last Dismiss, or null for the composer (#112).</summary>
+    internal string? QuoteFocusKey { get; private set; }
+
+    internal static string EditedAnnouncement(string text) => $"Moved to the composer: “{text}”.";
+    internal static string DismissedAnnouncement(string text) => $"Dismissed: “{text}”.";
 
     internal void Refresh()
     {
@@ -485,13 +754,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var sameProject = ReferenceEquals(presentedProject, current);
         RefreshReview(current);
         presentedProject = current;
-        var turns = current.AgentThread?.Turns ?? [];
+        var turns = (current.AgentThread?.Turns ?? []).Where(turn => turn.State != AgentTurnState.Queued).ToArray();
         var previousRows = Turns.ToDictionary(row => row.Turn.Id);
         var bulkTurnId = turns.Count(turn => turn.IsPending) > 1 ? turns.Last(turn => turn.IsPending).Id : null;
         Turns = turns.Select((turn, index) =>
         {
             var previous = previousRows.GetValueOrDefault(turn.Id);
-            var next = Present(turn, index, turns.Count, turn.Id == bulkTurnId, sameProject ? previous : null);
+            var next = Present(turn, index, turns.Length, turn.Id == bulkTurnId, sameProject ? previous : null);
             return previous is not null && next.SameCard(previous) ? previous : next;
         }).ToArray();
         var chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next), SkillBindings.Value).ToList();
@@ -517,20 +786,25 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         AgentChatNotice? sessionNotice = session?.Status switch
         {
             Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
+            // A Continue held because the chat couldn't write its project keeps its action (r25 E1, JJ6).
+            Status.Stopped when session?.ResumeHeldForWrite == true => new("Stopped. What's done is pending.", "Continue"),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
+            // Try Again shows only while there is a request to resend; one the quote took back is resent from there (r21 A2).
             Status.Failed failure => new(failure.Message.Replace("claude-code", "Claude Code", StringComparison.Ordinal)
-                .Replace("codex", "Codex", StringComparison.Ordinal), "Try Again"),
+                .Replace("codex", "Codex", StringComparison.Ordinal), session?.FailedRequest is null ? null : "Try Again"),
             Status.ModelUnavailable failure => new($"{failure.Model} isn't available. Pick another in the agent menu. Your project and paid output are intact.", "AI Settings…"),
             null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
             _ => null,
         };
-        Quote = unsent.Count > 0 ? new(AgentChatSession.NotSentNotice(unsent.Select(entry => entry.Text))) : null;
         // A passing line never hides the session's action, such as Continue: both show, with that action (#114 C2).
         // A reset of the composer's aim shows only while that aim hasn't moved since (#114 F3, YM1, ZM1).
-        var shown = localNotice is { } posted && (noticeGeneration is not { } generation || generation == aimGeneration) ? posted : null;
+        var posted = localNotice is { } local && (noticeGeneration is not { } generation || generation == aimGeneration) ? local : null;
+        var shown = posted;
         Notice = shown is { } line && sessionNotice is { Action: not null } acting
             ? acting with { Text = $"{line.Text}\n{acting.Text}" }
             : shown ?? sessionNotice;
+        shownEditReason = QuoteEditReason;
+        QuoteRows = quote.Select(entry => new AgentQuoteRow(entry, shownEditReason)).ToArray();
         Changed?.Invoke(this, EventArgs.Empty);
         AnnounceAnswerableQuestion();
     }
@@ -546,7 +820,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var spoken = folded.Length == 0 ? null : $"{StepCount(folded.Length)}, {SpokenTime(elapsed)}";
         var clipCards = ClipCardsFor(turn);
         var effectCards = AgentEffectCard.ForTurn(turn, project());
-        var collapsed = index < count - 1 && !turn.IsPending && clipCards.Length == 0 && effectCards.Length == 0 && turn.Steps.All(step => step.Ok) && turn.Offers.All(offer => offer.State != AgentOfferState.Offered);
+        // A turn whose question is still open stays open too, so its card stays in sight while another clip's turn runs after
+        // it (r17 R8); closed cards may fold.
+        var collapsed = index < count - 1 && !turn.IsPending && clipCards.Length == 0 && effectCards.Length == 0 && turn.Steps.All(step => step.Ok) && turn.Offers.All(offer => offer.State != AgentOfferState.Offered)
+            && !OpenQuestions.Any(open => open.Turn == AgentChatSession.TurnKey.Of(turn));
         var edit = EditReason;
         var undo = sameProjectRow is not null && sameProjectRow.EditReason == edit ? sameProjectRow.UndoActions :
             [UndoAction(turn.Id), .. turn.Changes.Select(change => change.State == AgentChangeState.Undone ? new ReviewUndo("Redo", edit) : UndoAction(turn.Id, change.Id))];
@@ -696,49 +973,347 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return SendAsync(new AgentRequest(text, [], CurrentAim), ct: ct);
     }
 
-    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null)
+    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null,
+        AgentChatSession.TurnKey? answering = null)
     {
-        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text) ||
-            (dispatching && !IsRunning)) return Task.CompletedTask;
-        current.ReviewLevel = ReadReviewLevel();
+        if (SendReason is not null || string.IsNullOrWhiteSpace(request.Text) || session is not { } current) return Task.CompletedTask;
         request = request with { Text = request.Text.Trim() };
-        Task SendRequest() => current.SendAsync(request, ct, startsNewTurn, () =>
+        // A card's answer carries its card's turn, so it answers that card (#114, #112).
+        Task<AgentChatSession.Refusal?> SendRequest() => current.SubmitAsync(request, ct, startsNewTurn, onAccepted is null ? null : () =>
         {
-            if (onAccepted is null) return;
             onAccepted();
             current.UpdateProject(project());
-        });
+        }, answering);
+        // A send starts from a fresh passing line; the line its own aim check posted stays with it (#114 D3).
         if (!ReferenceEquals(localNotice, sendNotice)) ClearNotice();
+        ClearRestoreWarning();
         sendNotice = null;
-        if (dispatching)
+        if (dispatching || current.IsRunning)
         {
             Refresh();
-            Announced?.Invoke(this, new("Message queued.", "chat.message"));
-            return steer ? current.SteerAsync(request, ct) : SendRequest();
+            var refusalsBefore = refusalsRestored;
+            var queued = steer ? current.SubmitSteerAsync(request, ct) : SendRequest();
+            // A refused send or steer returns at once with its reason, so it never reads as queued.
+            if (queued.IsCompletedSuccessfully && queued.Result is { } refusal)
+            {
+                ShowRefusal(request, refusal.Reason);
+                return Task.CompletedTask;
+            }
+            // Its preflight may already have refused it into the quote while the send ran.
+            if (refusalsRestored == refusalsBefore) Announced?.Invoke(this, new("Message queued.", "chat.message"));
+            return ShowRefusalAsync(request, queued);
         }
-        lastRequest = request;
-        return DispatchAsync(SendRequest);
+        return DispatchAsync(() => ShowRefusalAsync(request, SendRequest()));
     }
 
+    private async Task ShowRefusalAsync(AgentRequest request, Task<AgentChatSession.Refusal?> sending)
+    {
+        var refusal = await sending;
+        // A send that ends after the page closed the chat touches nothing of the page (r23 C4).
+        if (sessionClosed) return;
+        if (refusal is not null) ShowRefusal(request, refusal.Reason);
+        AnnounceAnswerableQuestion();
+    }
+
+    // A refusal the chat returned rather than recorded (#112): the request goes back into the composer when it holds nothing
+    // but, at most, the request's own aim, and into the quote otherwise; either way its reason shows on the line and is
+    // announced every time.
+    private void ShowRefusal(AgentRequest request, string refusal)
+    {
+        var sequence = request.Acceptance ?? session?.NextSequence() ?? quote.Count + 1;
+        var entry = new QuoteEntry("refused-" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), request, refusal, sequence);
+        AgentChatAnnouncement said;
+        if (ComposerTakes(entry.Request))
+        {
+            refusalsRestored++;
+            PutInComposer(entry.Request);
+            said = new(refusal, "chat.message");
+        }
+        else
+        {
+            AddToQuote([entry]);
+            said = new(QuoteAnnouncement(entry), UnsentActivity, Queue: true);
+        }
+        PostNotice(refusal);
+        Refresh();
+        Announced?.Invoke(this, said);
+    }
+
+    internal bool NeedsResumeQueued => session?.NeedsResume ??
+        (project().AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) == true);
+
+    internal const string RelinkingQueueReason = "Finish locating the recording first.";
+
+    /// <summary>Whether a relink waits for its confirmation (r24 D1): the page's answer. A queued row's × waits for it.</summary>
+    internal Func<bool>? IsRelinking { get; set; }
+
+    /// <summary>Why row <paramref name="id"/>'s × can't remove it now, or null; the × stays in sight, disabled, with it. A
+    /// relink waiting for its confirmation holds the queue (r24 D1). Otherwise × works without the recording, a row that
+    /// holds a receipt too: its receipt moves into the history through the chat's row merge (r25 E1).</summary>
+    internal string? RemoveQueuedReason(string id) => IsRelinking?.Invoke() == true ? RelinkingQueueReason : null;
+
+    internal bool RemoveQueued(string id)
+    {
+        if (RemoveQueuedReason(id) is not null) return false;
+        if (session is { } active)
+        {
+            // From the editor's latest project first, as Send does (r24 D1).
+            active.UpdateProject(project());
+            syncedSessionProjectRevision = active.ProjectRevision;
+            return active.RemoveQueued(id);
+        }
+        var current = project();
+        if (current.AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Queued) != true)
+            return false;
+        var updated = AgentTurns.RemoveQueued(current, id, PinnedTurnIds);
+        if (!(WorkspaceEditor?.MergeChatRows(updated) ?? replaceProject(updated, "Remove queued request"))) return false;
+        Refresh();
+        return true;
+    }
+
+    /// <summary>Run on (#112): runs the saved queue on the agent its header named. It carries that agent's binding, so a
+    /// change since is refused, said on the composer line, and the header shows the new agent.</summary>
+    internal Task ResumeQueuedAsync(string? binding = null, CancellationToken ct = default)
+    {
+        if (SendReason is not null || session is not { } active || !active.NeedsResume) return Task.CompletedTask;
+        // The old passing line goes; the restore warning stays unless the queue goes ahead (r21 A5).
+        localNotice = null;
+        noticeGeneration = null;
+        // Stopped work may still be unwinding in the current dispatch: the release reaches the session now, as a parallel send
+        // does, and that dispatch waits for what it starts.
+        if (dispatching)
+        {
+            if (active.ResumeQueued(binding) is { } refused) localNotice = new(refused);
+            // It released newly authorized work: the composer's Stop and Escape reach it again. A refused click changes nothing.
+            else
+            {
+                stopRequested = false;
+                ClearRestoreWarning();
+            }
+            Refresh();
+            return Task.CompletedTask;
+        }
+        return DispatchAsync(async () =>
+        {
+            if (active.ResumeQueued(binding) is { } refusal)
+            {
+                localNotice = new(refusal);
+                Refresh();
+                return;
+            }
+            ClearRestoreWarning();
+            Refresh();
+            await active.WaitUntilIdleAsync(ct);
+        });
+    }
+
+    internal void Stop(string turnId) => session?.Stop(turnId);
+
+    /// <summary>Stops a turn paused on its question: it ends, keeps its transcript and frees its slot for the next request.</summary>
+    internal const string WaitingForLeaseReason = "Waiting for the current AI job to finish before answering.";
+    internal const string WaitingToStartReason = "Waiting for the current AI job to finish before starting.";
+    private readonly HashSet<string> waitingLeaseAnswers = new(StringComparer.Ordinal);
+    private CancellationTokenSource? leaseWaitCts;
+
+    // The chat's hold on the project's one AI lease (ai.md §16.12). Every chat start takes it or waits for it inline,
+    // however it started (send, queue, budget, answer, resume). The chat keeps it while a request starts or runs, or a
+    // page action uses it, and gives it back when the chat goes idle.
+    private readonly object chatLeaseGate = new();
+    private IDisposable? chatLease;
+    private int chatLeaseUsers;
+    private int startsWaitingForLease;
+
+    internal bool HoldsChatLease { get { lock (chatLeaseGate) return chatLease is not null; } }
+
+    // Takes the project's AI lease for this chat, or confirms the chat already holds it. True when no lease applies.
+    private bool TryHoldChatLease()
+    {
+        if (WorkspaceEditor?.LlmRuns is not { } runs) return true;
+        lock (chatLeaseGate) if (chatLease is not null) return true;
+        var lease = runs.TryAcquire();
+        lock (chatLeaseGate)
+        {
+            if (lease is null) return chatLease is not null;
+            if (chatLease is null) { chatLease = lease; return true; }
+        }
+        lease.Dispose();
+        return true;
+    }
+
+    // A page action (send, approval, resume) uses the chat's lease while it runs. False when another AI job holds it.
+    internal bool BeginChatLeaseUse()
+    {
+        lock (chatLeaseGate) chatLeaseUsers++;
+        if (TryHoldChatLease()) return true;
+        EndChatLeaseUse();
+        return false;
+    }
+
+    internal void EndChatLeaseUse()
+    {
+        lock (chatLeaseGate) chatLeaseUsers = Math.Max(0, chatLeaseUsers - 1);
+        ReleaseChatLeaseIfIdle();
+    }
+
+    // Gives the lease back once the chat is idle and no page action or dispatch uses it (#112). A question ends its turn, so
+    // an open question keeps nothing; its answer takes the lease again like any request.
+    private void ReleaseChatLeaseIfIdle(bool force = false)
+    {
+        IDisposable? release;
+        lock (chatLeaseGate)
+        {
+            if (chatLease is null || !force && (chatLeaseUsers > 0 || dispatching || session?.IsRunning == true || Busy)) return;
+            release = chatLease;
+            chatLease = null;
+        }
+        release.Dispose();
+    }
+
+    // Core runs this before each request's preflight: the start takes the chat's lease or waits for it inline.
+    private async Task WaitToStartAsync(CancellationToken ct)
+    {
+        if (TryHoldChatLease() || WorkspaceEditor?.LlmRuns is not { } runs) return;
+        Interlocked.Increment(ref startsWaitingForLease);
+        PostNotice(WaitingToStartReason);
+        Refresh();
+        try { await WaitForChatLeaseAsync(runs, ct); }
+        finally
+        {
+            if (Interlocked.Decrement(ref startsWaitingForLease) == 0 && localNotice?.Text == WaitingToStartReason) localNotice = null;
+            Refresh();
+        }
+    }
+
+    internal string? QuestionWaitReason(string? turnId) =>
+        turnId is not null && waitingLeaseAnswers.Contains(turnId) ? WaitingForLeaseReason : null;
+
+    internal Task AnswerQuestionAsync(AgentChatSession.TurnKey turn, string answer, CancellationToken ct = default) =>
+        AnswerQuestionWithLeaseAsync(turn, answer, null, null, ct);
+
+    /// <summary>A question card's answer (#114 R2, V4; #112): an ordinary request that answers its own card, built by
+    /// <see cref="TakeAnswer"/> and sent with the card's turn, after this chat holds the project's AI lease.</summary>
+    internal async Task AnswerQuestionWithLeaseAsync(AgentChatSession.TurnKey turn, string answer,
+        Action? onLeaseAcquired, Action? onLeaseReleased, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(answer) || session is not { } current || TakeAnswer(turn, answer) is not { } request) return;
+        var turnId = turn.Id;
+        // An answer is a send: it clears the restore warning as it goes (r23 C1).
+        Task Submit()
+        {
+            ClearRestoreWarning();
+            return ShowRefusalAsync(request, current.SubmitAsync(request, ct, answering: turn));
+        }
+        // An answer skips the lease only while this chat holds it, not because another request is starting or running.
+        if (HoldsChatLease)
+        {
+            ClearNotice();
+            if (dispatching || current.IsRunning) await Submit();
+            else await DispatchAsync(() => Submit());
+            return;
+        }
+        if (WorkspaceEditor?.LlmRuns is not { } runs)
+        {
+            ClearNotice();
+            await DispatchAsync(() => Submit());
+            return;
+        }
+        if (!waitingLeaseAnswers.Add(turnId)) return;
+        CancellationTokenSource? linked = null;
+        var used = false;
+        try
+        {
+            lock (chatLeaseGate) chatLeaseUsers++;
+            used = true;
+            if (!TryHoldChatLease())
+            {
+                PostNotice(WaitingForLeaseReason);
+                Refresh();
+                leaseWaitCts ??= new();
+                linked = CancellationTokenSource.CreateLinkedTokenSource(ct, leaseWaitCts.Token);
+                await WaitForChatLeaseAsync(runs, linked.Token);
+            }
+            if (!ReferenceEquals(session, current) || SendReason is not null) return;
+            waitingLeaseAnswers.Remove(turnId);
+            if (localNotice?.Text == WaitingForLeaseReason) localNotice = null;
+            onLeaseAcquired?.Invoke();
+            try
+            {
+                await DispatchAsync(() => Submit());
+            }
+            finally
+            {
+                used = false;
+                EndChatLeaseUse();
+                onLeaseReleased?.Invoke();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || leaseWaitCts?.IsCancellationRequested == true) { }
+        finally
+        {
+            if (used) EndChatLeaseUse();
+            linked?.Dispose();
+            var removed = waitingLeaseAnswers.Remove(turnId);
+            if (removed && waitingLeaseAnswers.Count == 0 && localNotice?.Text == WaitingForLeaseReason) localNotice = null;
+            if (removed) Refresh();
+        }
+    }
+
+    // Waits until this chat holds the project's AI lease. A cancellation throws, like any preflight wait.
+    private async Task WaitForChatLeaseAsync(ProjectLlmRuns runs, CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (TryHoldChatLease()) return;
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnChanged(object? sender, EventArgs args) => changed.TrySetResult();
+            runs.Changed += OnChanged;
+            try
+            {
+                if (TryHoldChatLease()) return;
+                using var registration = ct.Register(() => changed.TrySetCanceled(ct));
+                await changed.Task;
+            }
+            finally { runs.Changed -= OnChanged; }
+        }
+    }
+
+    internal Task WaitUntilIdleAsync(CancellationToken ct = default) => session?.WaitUntilIdleAsync(ct) ?? Task.CompletedTask;
+
+    // Try Again resends the request whose run failed (#112), not the last one seen running. It is a new send, so it drops the
+    // failed attempt's acceptance and takes a fresh place in the quote.
     internal Task RetryAsync(CancellationToken ct)
     {
-        if (SendReason is not null || session is not { } active || lastRequest is not { } request) return Task.CompletedTask;
-        // A retry starts from a fresh passing line, as a send does, so a busy error doesn't outlive it (#114 D4).
+        if (SendReason is not null || session is not { } active || active.FailedRequest is not { } failed) return Task.CompletedTask;
+        // Try Again starts from a fresh passing line, as a send and Continue do, so a busy message from an earlier attempt
+        // doesn't outlive it (r17 R10, as main). It is a send, so it clears the restore warning too (r23 C1).
         ClearNotice();
-        return DispatchAsync(() => active.SendAsync(request, ct));
+        ClearRestoreWarning();
+        var request = failed with { Acceptance = null };
+        return DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct)));
     }
-
     internal Task ContinueAsync(CancellationToken ct)
     {
         if (SendReason is not null || session is not { } active) return Task.CompletedTask;
         // Continue starts from a fresh passing line, as a send does, so a busy error doesn't outlive it (#114 D4).
         ClearNotice();
-        return DispatchAsync(() => active.ResumeAsync(ct));
+        return DispatchAsync(() => active.ResumeAsync(ct: ct));
     }
-    internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
-        session is { } active ? DispatchAsync(() => active.RespondAsync(approval, allow, ct)) : Task.CompletedTask;
+    // An approval click goes straight to the session, as on Mac: it applies to the thread, so another clip's check or a
+    // dispatch waiting for idle never drops it. Each start the answer launches takes the chat's lease itself.
+    internal async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct)
+    {
+        // Allow carries the binding the banner showed: when the agent changed since, it is refused, the hold ends and the
+        // reason shows on the composer line (#112).
+        if (session is not { } active || allow && AllowReason is not null) return;
+        try
+        {
+            if (await active.RespondAsync(approval, allow, ct) is { } refusal) PostNotice(refusal);
+        }
+        finally { Refresh(); ReleaseChatLeaseIfIdle(); AnnounceAnswerableQuestion(); }
+    }
 
-    internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
+    internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId, pinned: PinnedTurnIds));
 
     private static bool SameProjectIgnoringScope(Project a, Project b) =>
         ReferenceEquals(a, b) || (a with { Edits = a.Edits with { ActiveClipId = b.Edits.ActiveClipId } }) == b;
@@ -766,7 +1341,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         catch (AgentTurnException error) { return UndoReason(error); }
     }
 
-    internal void KeepEffect(AgentEffectCard card) => Edit($"Keep {card.Title}", current => AgentTurns.KeepEffect(current, card));
+    internal void KeepEffect(AgentEffectCard card) => Edit($"Keep {card.Title}", current => AgentTurns.KeepEffect(current, card, pinned: PinnedTurnIds));
     internal void UndoEffect(AgentEffectCard card) => UndoEffects(card.TurnId, [card], $"Undo {card.Title}");
 
     internal void UndoAllEffects(string turnId)
@@ -783,7 +1358,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (cards.Count == 0) return;
         if (effectAdjustment is { } adjusting && cards.Any(card => card.TurnId == adjusting.TurnId && card.Path == adjusting.Path))
             ClearEffectAdjustmentState();
-        Edit(name, current => AgentTurns.UndoEffects(current, cards),
+        Edit(name, current => AgentTurns.UndoEffects(current, cards, pinned: PinnedTurnIds),
             afterEdit: (before, after) => effectRedo = (turnId, after, before));
     }
 
@@ -798,14 +1373,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Edit("Redo effects", _ => restored);
     }
 
-    internal void KeepAll() => Edit("Keep all turns", current => AgentTurns.KeepAll(current));
-
-    internal void Undo(string turnId, string? changeId = null, bool confirmed = false) =>
-        Edit("Undo turn change", current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed));
-    internal void Redo(string turnId, string changeId) => Edit("Redo turn change", current => AgentTurns.Redo(current, turnId, changeId));
+    internal void KeepAll() => Edit("Keep all turns", current => AgentTurns.KeepAll(current, pinned: PinnedTurnIds));
+    internal void Undo(string turnId, string? changeId = null, bool confirmed = false) => Edit("Undo turn change",
+        current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed, pinned: PinnedTurnIds));
+    internal void Redo(string turnId, string changeId) => Edit("Redo turn change", current => AgentTurns.Redo(current, turnId, changeId, pinned: PinnedTurnIds));
 
     internal void UndoHandEdit(string turnId, int eventIndex, AgentEvent item) => Edit($"Undo {item.UndoName}",
-        current => AgentTurns.UndoHandEdit(current, turnId, eventIndex, item));
+        current => AgentTurns.UndoHandEdit(current, turnId, eventIndex, item, PinnedTurnIds));
 
     internal string? HandUndoReason(string turnId, int eventIndex, AgentEvent item)
     {
@@ -820,7 +1394,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             if (!turn.IsPending) continue;
             var live = current.AgentThread!.Turns.First(item => item.Id == turn.Id);
-            if (live.IsPending) current = AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turn.Id));
+            if (live.IsPending) current = AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turn.Id), pinned: PinnedTurnIds);
         }
         return current;
     });
@@ -839,7 +1413,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal ReviewUndo UndoAction(string turnId, string? changeId = null)
     {
         var label = changeId is null ? "Undo" : "✕";
-        if (EditReason is { } reason) return new(label, reason);
+        if ((changeId is null ? EditReason : CardEditReason(turnId, changeId)) is { } idleReason) return new(label, idleReason);
         try
         {
             var plan = AgentTurns.PlanUndo(project(), turnId, changeId);
@@ -848,10 +1422,12 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         catch (AgentTurnException error) { return new(label, UndoReason(error)); }
     }
 
-    /// <summary>Every proposal edit, Keep, Undo and choosing a version included, waits while a turn can still publish (#114).</summary>
-    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null)
+    /// <summary>Every proposal edit, Keep, Undo and choosing a version included, waits while a turn can still publish over it
+    /// (#114, #112).</summary>
+    /// <param name="only">The one change this edit touches, which may change while other clips' turns run.</param>
+    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null, (string Turn, string Change)? only = null)
     {
-        if (EditReason is not null) return;
+        if ((only is { } key ? CardEditReason(key.Turn, key.Change) : EditReason) is not null) return;
         try
         {
             var current = project();
@@ -860,8 +1436,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             ClearNotice();
             if (!ReferenceEquals(next, current) && replaceProject(next, name))
             {
+                // A decision that lands clears the restore warning (r23 C1).
+                ClearRestoreWarning();
                 var applied = project();
-                session?.UpdateProject(applied);
+                if (session is { } active)
+                {
+                    active.UpdateProject(applied);
+                    syncedSessionProjectRevision = active.ProjectRevision;
+                }
                 afterEdit?.Invoke(current, applied);
             }
         }
@@ -869,8 +1451,15 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
+    private static readonly IReadOnlySet<string> NoPinnedTurns = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Rows the live session is running or resuming. Every edit this chat saves passes them to history retention,
+    /// which never trims them (#112).</summary>
+    internal IReadOnlySet<string> PinnedTurnIds => session?.PinnedTurnIds ?? NoPinnedTurns;
+
     private static string UndoReason(AgentTurnException error) => error.Error switch
     {
+        AgentTurnError.ThreadFull => AgentChatSession.ChatFullReason,
         AgentTurnError.Unavailable => error.Message == error.Error.ToString() ? AgentTurns.PrunedReason : error.Message,
         AgentTurnError.ConfirmationRequired or AgentTurnError.Conflict =>
             string.IsNullOrEmpty(error.Message) || error.Message == error.Error.ToString()

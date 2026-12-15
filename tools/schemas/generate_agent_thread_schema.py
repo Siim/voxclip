@@ -57,7 +57,7 @@ def populate(schema):
                        {'aim': ref('agentAim'), 'skill': obj({'name': text, 'text': text}), 'styleKit': ref('styleKit')}),
         'connector': text, 'model': text, 'summary': {**text, 'maxLength': 600},
         'steps': arr(obj({'tool': text, 'ok': boolean, 'digest': text, 'ms': integer}), maxItems=24),
-        'state': choice('running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),
+        'state': choice('queued', 'running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),
         'changes': arr(ref('agentChange')), 'offers': arr(ref('agentOffer')), 'events': arr(ref('agentEvent')),
     }, {'completedAt': ref('timestamp'), 'revisionOf': nullable(text),
         'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
@@ -121,7 +121,7 @@ def populate(schema):
     })
     defs['agentEvent'] = obj({'kind': choice('hand', 'keep', 'undo', 'redo', 'bought'), 'undoName': text,
                               'target': text, 'at': ref('timestamp')}, {'patch': nullable(patch)})
-    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Optional in schema v8 and later. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
+    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Optional in schema v8 and later. Queued turns require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
     seconds = {'type': 'number', 'minimum': 0}
     defs['recordingNote'] = obj({'id': identifier, 'recordingKey': identifier, 'seconds': seconds,
                                  'text': identifier, 'spoken': boolean, 'createdAt': ref('timestamp')},
@@ -147,10 +147,11 @@ def populate(schema):
         {'required': ['alternates']}, {'required': ['chosenAlternate']}, {'required': ['decidedAt']},
     ]}}
     agent_fields_rule = {
-        '$comment': 'Change-row clips and alternates (ADR-R60), change-row decision stamps (#113) and picture marks (ADR-R61) need v10.',
+        '$comment': 'Change-row clips and alternates (ADR-R60), change-row decision stamps (#113), picture marks (ADR-R61) and queued turns (#112) need v10.',
         'if': {'properties': {'schemaVersion': {'maximum': 9}}},
         'then': {'properties': {
             'agentThread': {'properties': {'turns': {'items': {'properties': {
+                'state': {'not': {'const': 'queued'}},
                 'request': {'properties': {
                     'aim': {'not': {'required': ['kind'], 'properties': {'kind': {'const': 'mark'}}}}}},
                 'changes': {'items': change_fields}}}}}},

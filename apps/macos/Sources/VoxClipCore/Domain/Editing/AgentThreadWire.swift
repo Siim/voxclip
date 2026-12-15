@@ -12,7 +12,8 @@ enum AgentThreadWire {
     }
 
     /// `agentFields`: a v10 project (ADR-R60, ADR-R61), whose change rows may name their clip and previous label, carry
-    /// versions (#114) and the creator's `decidedAt` stamp (#113), and whose aims may name a picture mark.
+    /// versions (#114) and the creator's `decidedAt` stamp (#113), whose aims may name a picture mark, and whose turns may be
+    /// queued (#112).
     static func validate(_ raw: JSONValue?, agentFields: Bool) throws {
         func fields(_ value: JSONValue?, _ required: String, _ optional: String = "") throws -> [String: JSONValue] {
             try ProjectValidation.object(value, required: required, optional: optional, at: "agentThread")
@@ -25,6 +26,7 @@ enum AgentThreadWire {
         let thread = try fields(raw, "id mode turns")
         for item in try ProjectValidation.array(thread["turns"], at: "agentThread/turns") {
             let turn = try fields(item, "id kind createdAt request connector model summary steps state changes offers events", "revisionOf check wasKept links proposedClips completedAt")
+            if !agentFields, turn["state"] == .string(AgentTurn.State.queued.rawValue) { try ProjectValidation.fail("queued chat turns need schema version 10", at: "agentThread") }
             if let clips = turn["proposedClips"], clips != .null {
                 for clip in try ProjectValidation.array(clips) { _ = try fields(clip, "id number title", "wasKept") }
             }

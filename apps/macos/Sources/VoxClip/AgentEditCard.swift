@@ -6,12 +6,14 @@ extension AgentChatViewModel {
 
     var openChange: ReviewRow? { reviewRows.first { $0.cursor == changeCard?.cursor } }
 
-    /// The row a Revise is working on: the aim of the request the session is checking or running, queued, resumed or on a
-    /// CLI, never a previous turn's (#114 Z11, R8).
-    var revisingChange: ProposalCursor? {
-        guard isRunning, let aim = workingAim else { return nil }
-        guard aim.kind == .change, let turnID = aim.turnId, let changeID = aim.changeId else { return nil }
-        return ProposalCursor(turnID: turnID, changeID: changeID)
+    /// The changes a Revise is working on: the aims of the requests the session is checking or running, on any clip, never a
+    /// previous turn's (#114 Z11, R8; #112).
+    var revisingChanges: Set<ProposalCursor> {
+        guard isRunning else { return [] }
+        return Set(workingAims.compactMap { aim in
+            guard aim.kind == .change, let turnID = aim.turnId, let changeID = aim.changeId else { return nil }
+            return ProposalCursor(turnID: turnID, changeID: changeID)
+        })
     }
 
     func activeAlternate(for row: ReviewRow) -> AgentChange.Alternate? {
@@ -138,7 +140,10 @@ extension AgentChatViewModel {
     }
 
     func keepCardReason(_ row: ReviewRow) -> String? {
-        if let reason = reviewEditReason { return reason }
+        if let reason = publishReason(to: "change this proposal", over: ProposalCursor(turnID: row.turnID, changeID: row.change.id)) {
+            return reason
+        }
+        guard editor.capabilities.edit else { return "This project can't be edited." }
         if row.state == .undone { return "This change is undone." }
         if row.change.hasAlternates {
             if let altID = activeAlternateID(for: row), altID != row.change.chosenAlternate,

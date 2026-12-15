@@ -24,7 +24,9 @@ public sealed partial class AgentChatView : UserControl
     private readonly CancellationToken lifetime;
     private readonly Action<AgentLink> follow;
     private readonly Func<AgentRequest, bool, Task> send;
+    private readonly Func<AgentChatSession.TurnKey, string, Task> answerQuestion;
     private readonly Func<string, Task> act;
+    private readonly Func<string?, Task> runQueue;
     private readonly Func<AgentChatApproval, bool, Task> respond;
     private readonly HashSet<string> expanded = [];
     private readonly HashSet<string> expandedSteps = [];
@@ -34,20 +36,23 @@ public sealed partial class AgentChatView : UserControl
     internal ObservableCollection<object> ThreadItems { get; } = [];
 
     internal AgentChatView(AgentChatViewModel model, CancellationToken lifetime, Action<AgentLink> follow,
-        Func<AgentRequest, bool, Task> send, Func<string, Task> act, Func<AgentChatApproval, bool, Task> respond,
-        Func<IReadOnlyList<(string Label, Func<Task> Action)>> fixes, Action<AgentMode> chooseMode, Func<ConnectorId, Task> chooseAgent)
+        Func<AgentRequest, bool, Task> send, Func<AgentChatSession.TurnKey, string, Task> answerQuestion, Func<string, Task> act, Func<AgentChatApproval, bool, Task> respond,
+        Func<IReadOnlyList<(string Label, Func<Task> Action)>> fixes, Action<AgentMode> chooseMode, Func<ConnectorId, Task> chooseAgent,
+        Func<string?, Task> runQueue)
     {
         this.model = model;
         this.lifetime = lifetime;
         this.follow = follow;
         this.send = send;
+        this.answerQuestion = answerQuestion;
         this.act = act;
+        this.runQueue = runQueue;
         this.respond = respond;
         InitializeComponent();
         InitializeComposer(fixes, chooseMode, chooseAgent);
         workingClock = DispatcherQueue.CreateTimer();
         workingClock.Interval = TimeSpan.FromSeconds(1);
-        workingClock.Tick += (_, _) => RefreshWorkingActivity();
+        workingClock.Tick += (_, _) => RefreshWorkingActivity(timerTickOnly: true);
         Loaded += (_, _) => { model.Changed += ModelChanged; Ui.EffectsChanged += WorkingEffectsChanged; App.SkillLibraryChanged += SkillLibraryChanged; ModelChanged(this, EventArgs.Empty); };
         Unloaded += (_, _) => { model.Changed -= ModelChanged; Ui.EffectsChanged -= WorkingEffectsChanged; App.SkillLibraryChanged -= SkillLibraryChanged; workingClock.Stop(); SetWorkingPulse(false); model.EndEffectAdjustment(); };
     }
@@ -65,14 +70,18 @@ public sealed partial class AgentChatView : UserControl
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
         HideStepsItem.IsChecked = model.Steps == AgentChatSteps.Hide;
         List<object> next = [.. model.Turns];
-        if (next.Count == 0 && model.Notice is null && model.Quote is null)
+        if (next.Count == 0 && model.Notice is null && model.RestoreWarningLine is null && model.QuoteRows.Count == 0 && model.QueuedBubbles.Count == 0)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
-        // Each question sits under the turn that asked it. Only the latest turn's answers, by the rule the inbox follows; the
-        // card carries its reason, so its row renders again when that changes (#114 round 8, V2, V6).
+        // Each open question sits under the turn that asked it, one card per question; the card carries its reason, so its row
+        // renders again when that changes (#114 round 8, V2, V6; #112).
         for (var at = next.Count - 1; at >= 0; at--)
             if (next[at] is AgentChatTurnRow turnRow && model.QuestionCard(turnRow.Turn) is { } card) next.Insert(at + 1, card);
-        if (model.Quote is { } quote) next.Add(quote);
+        foreach (var queued in model.QueuedBubbles) next.Add(queued);
+        // What wasn't sent has a row per request, apart from the transient notice, so neither hides the other (#112).
+        foreach (var quoted in model.QuoteRows) next.Add(quoted);
         if (model.Notice is { } notice) next.Add(notice);
+        // The restore warning has its own row, never the passing line (r23 C1).
+        if (model.RestoreWarningLine is { } warning) next.Add(warning);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
         // A focused question card button keeps focus when its card renders again, and focus goes to the composer when the
@@ -102,7 +111,7 @@ public sealed partial class AgentChatView : UserControl
 
     private void WorkingEffectsChanged(object? sender, EventArgs args) => RefreshWorkingActivity();
 
-    private void RefreshWorkingActivity()
+    private void RefreshWorkingActivity(bool timerTickOnly = false)
     {
         var header = model.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: !Ui.AnimationsEnabled);
         WorkingActivity.Visibility = header is null ? Visibility.Collapsed : Visibility.Visible;
@@ -113,9 +122,27 @@ public sealed partial class AgentChatView : UserControl
 
         SetLine(WorkingTitle, header.Title);
         AutomationProperties.SetName(WorkingTitle, header.SpokenLabel ?? "");
-        SetLine(WorkingStep, header.Step);
-        SetLine(WorkingThought, header.Thought);
-        SetLine(WorkingCount, header.AgentCount);
+        if (!timerTickOnly)
+        {
+            var runningRows = model.WorkingRows;
+            var queuedRows = model.QueuedBubbles;
+            List<WorkingRowItem> items = new(runningRows.Count + queuedRows.Count + 1);
+            foreach (var row in runningRows) items.Add(new($"turn:{row.Id}", Turn: row));
+            if (queuedRows.Count > 0 && model.QueueRunOn is { } runOn)
+                items.Add(new($"runOn:{runOn.Action}:{runOn.Binding}", RunOn: runOn, ActionReason: model.SendReason));
+            foreach (var queued in queuedRows) items.Add(new($"queued:{queued.Id}", Queued: queued));
+            ChatChipStrip.ReconcileByKey<UIElement, WorkingRowItem>(
+                WorkingTurns.Children,
+                items,
+                control => ((WorkingRowHolder)((FrameworkElement)control).Tag).Key,
+                item => item.Key,
+                CreateWorkingListItem,
+                UpdateWorkingListItem);
+            WorkingTurns.Visibility = WorkingTurns.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            SetLine(WorkingStep, runningRows.Count == 0 ? header.Step : null);
+            SetLine(WorkingThought, header.Thought);
+            SetLine(WorkingCount, header.AgentCount);
+        }
         while (WorkingWorkers.Children.Count > header.Workers.Count) WorkingWorkers.Children.RemoveAt(WorkingWorkers.Children.Count - 1);
         foreach (var (index, worker) in header.Workers.Index())
         {
@@ -209,15 +236,29 @@ public sealed partial class AgentChatView : UserControl
             case AgentChatTurnRow row:
                 RenderTurn(panel, row);
                 break;
+            case AgentQueuedBubble queued:
+                RenderQueuedBubble(panel, queued);
+                break;
             case AgentChatQuestionCard card:
                 RenderReviewQuestion(panel, card, false);
                 break;
-            case AgentChatQuote quote:
-                panel.Children.Add(Line(quote.Text));
-                panel.Children.Add(ActionRow("Dismiss", null, model.DismissQuote, actionId: "Chat.Quote.Dismiss"));
+            case AgentChatViewModel.AgentQuoteRow quoted:
+                RenderQuoteRow(panel, quoted);
+                break;
+            case AgentChatRestoreWarning warning:
+                var restoreBar = new InfoBar
+                {
+                    Message = warning.Text, Severity = InfoBarSeverity.Warning, IsOpen = true, IsClosable = true,
+                };
+                AutomationProperties.SetAutomationId(restoreBar, "Chat.RestoreWarning");
+                restoreBar.CloseButtonClick += (_, _) => model.DismissRestoreWarning();
+                panel.Children.Add(restoreBar);
                 break;
             case AgentChatNotice notice:
-                panel.Children.Add(Line(notice.Text));
+                var noticeLine = Line(notice.Text);
+                // A refused request's notice can quote its text; the creator can select and copy it.
+                noticeLine.IsTextSelectionEnabled = true;
+                panel.Children.Add(noticeLine);
                 if (notice.Action is { } action) panel.Children.Add(ActionRow(action, null, () => _ = act(action)));
                 break;
         }
@@ -266,6 +307,31 @@ public sealed partial class AgentChatView : UserControl
         return false;
     }
 
+    // After a quote row leaves (#112): the next row's Edit takes focus, its Dismiss while Edit waits for the composer, or the
+    // composer when no row is left.
+    private void FocusQuoteRow(string? key)
+    {
+        if (key is null)
+        {
+            FocusComposer();
+            return;
+        }
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if ((FindAction(ThreadRows, $"Chat.Quote.{key}.edit") ?? FindAction(ThreadRows, $"Chat.Quote.{key}.dismiss")) is { } button)
+                button.Focus(FocusState.Programmatic);
+            else FocusComposer();
+        });
+
+        static Button? FindAction(DependencyObject element, string actionId)
+        {
+            if (element is Button { IsEnabled: true } button && AutomationProperties.GetAutomationId(button) == actionId) return button;
+            for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+                if (FindAction(VisualTreeHelper.GetChild(element, index), actionId) is { } child) return child;
+            return null;
+        }
+    }
+
     private void RestoreActionFocus(int index, AgentChatTurnRow row, string actionId, FocusState state)
     {
         if (ThreadRows.XamlRoot is not { } root) return;
@@ -285,6 +351,48 @@ public sealed partial class AgentChatView : UserControl
                 if (Find(VisualTreeHelper.GetChild(element, index)) is { } child) return child;
             return null;
         }
+    }
+
+    // One request the chat didn't send (#112): its text, which the creator can select and copy, its reason, and its own Edit
+    // and Dismiss. Edit stays visible, disabled with its reason, while the composer holds a draft.
+    private void RenderQuoteRow(StackPanel panel, AgentChatViewModel.AgentQuoteRow row)
+    {
+        var entry = row.Entry;
+        var text = Line($"Not sent: “{entry.Request.Text}”");
+        text.IsTextSelectionEnabled = true;
+        panel.Children.Add(text);
+        panel.Children.Add(DetailLine(entry.Reason));
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        buttons.Children.Add(ActionButton("Edit", row.EditReason, () => { if (model.EditQuoted(entry.Key)) FocusComposer(); },
+            $"Edit: {entry.Request.Text}", $"Chat.Quote.{entry.Key}.edit"));
+        buttons.Children.Add(ActionButton("Dismiss", null, () => { if (model.DismissQuoted(entry.Key)) FocusQuoteRow(model.QuoteFocusKey); },
+            $"Dismiss: {entry.Request.Text}", $"Chat.Quote.{entry.Key}.dismiss"));
+        panel.Children.Add(buttons);
+        if (row.EditReason is { } reason) panel.Children.Add(Line(reason, small: true));
+    }
+
+    private void RenderQueuedBubble(StackPanel panel, AgentQueuedBubble item)
+    {
+        var box = Ui.Stack(4);
+        var top = new Grid { ColumnSpacing = 6 };
+        top.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var label = item.SkillName is { } skill ? $"/{skill} {item.Text}".Trim()
+            : item.StyleKitName is { } kit ? $"@{kit} {item.Text}".Trim()
+            : item.Text;
+        top.Children.Add(Line(label));
+        var remove = ActionButton("×", item.RemoveReason, () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.Queued.{item.Id}.remove");
+        Grid.SetColumn(remove, 1);
+        top.Children.Add(remove);
+        box.Children.Add(top);
+        box.Children.Add(DetailLine($"{item.StatusLabel} · {item.ScopeLabel}"));
+        panel.Children.Add(new Border
+        {
+            Child = box,
+            Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush"),
+            CornerRadius = new(8),
+            Padding = new(10, 6, 10, 6),
+        });
     }
 
     private void RenderTurn(StackPanel panel, AgentChatTurnRow row)
@@ -821,6 +929,10 @@ public sealed partial class AgentChatView : UserControl
     {
         var panel = new StackPanel { Spacing = 5 };
         var prefix = $"Chat.{turn.Id}.skill";
+        if (skill is { Allow: { } allow, Offer: { } offer })
+            panel.Children.Add(ActionButton($"Allow {allow} for This Thread", null, () => model.AllowPriced(offer, turn.Id),
+                actionId: $"{prefix}-allow"));
+        if (skill.AllowReason is { } refusedWhy) panel.Children.Add(Line(refusedWhy, small: true));
         panel.Children.Add(ActionRow("Save as skill", skill.Reason, () => _ = model.PrepareSkillAsync(turn, lifetime), actionId: prefix));
         if (skill.Busy) panel.Children.Add(Line("Drafting skill…", small: true));
         if (skill.Price is { } price)
@@ -836,10 +948,10 @@ public sealed partial class AgentChatView : UserControl
         return panel;
     }
 
-    private static StackPanel ActionRow(string label, string? reason, Action action, string? explanation = null, string? actionId = null)
+    private static StackPanel ActionRow(string label, string? reason, Action action, string? explanation = null, string? actionId = null, string? accessibleName = null)
     {
         var row = Ui.Stack(2);
-        row.Children.Add(ActionButton(label, reason, action, actionId: actionId));
+        row.Children.Add(ActionButton(label, reason, action, accessibleName: accessibleName, actionId: actionId));
         if ((reason ?? explanation) is { } line) row.Children.Add(Line(line, small: true));
         return row;
     }

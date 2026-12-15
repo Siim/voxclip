@@ -32,8 +32,9 @@ public sealed partial class EditorViewModel
         if (PendingExportLine is not null)
         {
             if (VideoExportBlockers(targets, aspects, styles, primaryMissing).Count != 0) return false;
-            // Keeping the turns is a chat decision: the chat's passing line from before it goes (#114 I5).
-            var kept = AgentTurns.KeepAll(project);
+            // Keeping the turns is a chat decision: the chat's passing line from before it goes (#114 I5). Running rows stay
+            // whole (#112).
+            var kept = AgentTurns.KeepAll(project, pinned: AgentChatPinnedTurns);
             bool Keep() => ReplaceProject(kept, KeepAllForExportUndoName, allowsUntranscribed: true);
             if (!(Chat is { } chat ? chat.Decide(Keep) : Keep())) return false;
         }

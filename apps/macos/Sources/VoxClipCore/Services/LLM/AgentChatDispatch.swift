@@ -1,7 +1,48 @@
 import Foundation
 
 extension AgentChatSession {
+    public nonisolated static func clipInputsMatch(_ snapshot: Project, _ current: Project, clipID: String?) -> Bool {
+        let snapshot = snapshot.schemaVersion < 4 && current.schemaVersion >= 4 ? ((try? ContextDemoProject.upgradeToV4(snapshot)) ?? snapshot) : snapshot
+        let current = current.schemaVersion < 4 && snapshot.schemaVersion >= 4 ? ((try? ContextDemoProject.upgradeToV4(current)) ?? current) : current
+        guard let clipID else { return proposalInputsMatch(snapshot, current) }
+        guard snapshot.id == current.id && snapshot.transcript == current.transcript
+            && snapshot.media == current.media && snapshot.captions == current.captions
+            && snapshot.styleKit == current.styleKit && snapshot.share.captions == current.share.captions
+            && snapshot.voiceLab == current.voiceLab
+            && snapshot.edits.pauseThresholdSeconds == current.edits.pauseThresholdSeconds else {
+            return false
+        }
+        func scopedClipStyle(_ style: ClipStyle?) -> ClipStyle? {
+            guard var style else { return nil }
+            style.captionPicks = style.captionPicks.filter { $0.key == clipID }
+            return style
+        }
+        guard scopedClipStyle(snapshot.clipStyle) == scopedClipStyle(current.clipStyle) else { return false }
+        guard snapshot.clipControls.filter({ $0.clipId == clipID }) == current.clipControls.filter({ $0.clipId == clipID }) else { return false }
+        guard snapshot.motionCues.filter({ $0.clipID == clipID }) == current.motionCues.filter({ $0.clipID == clipID }) else { return false }
+        guard snapshot.clipEffects.filter({ $0.clipId == clipID || $0.clipId == nil || $0.kind.isCensor })
+            == current.clipEffects.filter({ $0.clipId == clipID || $0.clipId == nil || $0.kind.isCensor }) else { return false }
+        guard snapshot.music.filter({ $0.clipId == clipID || $0.clipId == nil })
+            == current.music.filter({ $0.clipId == clipID || $0.clipId == nil }) else { return false }
+        let snapshotClip = snapshot.edits.clips.first { $0.id == clipID }
+        let currentClip = current.edits.clips.first { $0.id == clipID }
+        guard snapshotClip == currentClip else { return false }
+        guard let clip = snapshotClip else { return true }
+        let words = ProjectClock.build(snapshot).words
+        let clipWordIDs = Self.clipWordIDs(of: clip, words: words)
+        if Set(snapshot.edits.cutWordIds).intersection(clipWordIDs) != Set(current.edits.cutWordIds).intersection(clipWordIDs) { return false }
+        if snapshot.edits.corrections.filter({ clipWordIDs.contains($0.key) }) != current.edits.corrections.filter({ clipWordIDs.contains($0.key) }) { return false }
+        let snapshotEdges = (snapshot.edits.cutEdges ?? [:]).filter { clipWordIDs.contains($0.key) }
+        let currentEdges = (current.edits.cutEdges ?? [:]).filter { clipWordIDs.contains($0.key) }
+        if snapshotEdges != currentEdges { return false }
+        let clipPauseIDs = Self.clipPauseIDs(of: clip, in: snapshot, words: words)
+        if Set(snapshot.edits.cutPauseIds).intersection(clipPauseIDs) != Set(current.edits.cutPauseIds).intersection(clipPauseIDs) { return false }
+        return true
+    }
+
     nonisolated static func proposalInputsMatch(_ snapshot: Project, _ current: Project) -> Bool {
+        let snapshot = snapshot.schemaVersion < 4 && current.schemaVersion >= 4 ? ((try? ContextDemoProject.upgradeToV4(snapshot)) ?? snapshot) : snapshot
+        let current = current.schemaVersion < 4 && snapshot.schemaVersion >= 4 ? ((try? ContextDemoProject.upgradeToV4(current)) ?? current) : current
         var snapshotEdits = snapshot.edits, currentEdits = current.edits
         snapshotEdits.activeClipId = current.edits.activeClipId
         // The editor rebuilds cuts from sets, so their order carries no meaning.
@@ -15,9 +56,180 @@ extension AgentChatSession {
             && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
     }
 
+    private nonisolated static func clipWordIDs(of clip: ClipRange, words: [TimedWord]) -> Set<String> {
+        var result: Set<String> = []
+        for range in clip.playPartIndices(in: words) ?? [] {
+            for word in words[range] { result.insert(word.id) }
+        }
+        return result
+    }
+
+    private nonisolated static func clipPauseIDs(of clip: ClipRange, in project: Project, words: [TimedWord]) -> Set<String> {
+        let wordIDs = clipWordIDs(of: clip, words: words)
+        let pauses = (try? ProjectClock.build(project).pauses(thresholdSeconds: project.edits.pauseThresholdSeconds)) ?? []
+        var result: Set<String> = []
+        for pause in pauses {
+            guard words.indices.contains(pause.afterIndex), words.indices.contains(pause.afterIndex + 1) else { continue }
+            if wordIDs.contains(words[pause.afterIndex].id) || wordIDs.contains(words[pause.afterIndex + 1].id) {
+                result.insert(pause.id)
+            }
+        }
+        return result
+    }
+
+    private static func singleTargetClipID(in arguments: JSONValue) -> String? {
+        let proposals = arguments[ai: "timelines"].aiArray.isEmpty ? [arguments] : arguments[ai: "timelines"].aiArray
+        var targets: Set<String> = []
+        for proposal in proposals {
+            if proposal[ai: "newClip"].aiObject != nil { return nil }
+            guard let clipID = proposal[ai: "clipId"].aiString, !clipID.isEmpty else { return nil }
+            targets.insert(clipID)
+        }
+        return targets.count == 1 ? targets.first : nil
+    }
+
+    private func clipLabel(_ clipID: String?, in project: Project) -> String {
+        if let clipID, let index = project.edits.clips.firstIndex(where: { $0.id == clipID }) {
+            return "Clip \(index + 1)"
+        }
+        return "another clip"
+    }
+
+    private func isolationRefusal(targetClipID: String?, excluding requestID: String, in project: Project) -> String {
+        if let targetClipID, scheduler.activeOwner(for: targetClipID, excluding: requestID) != nil {
+            return "Another request is working on \(clipLabel(targetClipID, in: project)). Ask again after it finishes."
+        }
+        if let otherClip = scheduler.activeClips(excluding: requestID).first {
+            return "Another request is working on \(clipLabel(otherClip, in: project)). Ask again after it finishes."
+        }
+        return "Another request is working on another clip. Ask again after it finishes."
+    }
+
+    private func requireClipIsolation(run: Run, arguments: JSONValue, revision: String?, in project: Project) throws {
+        guard !run.requestID.isEmpty, scheduler.hasOtherActive(excluding: run.requestID) else { return }
+        guard case .clip(let ownedClipID) = run.scope else {
+            throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: project))
+        }
+        let proposals = arguments[ai: "timelines"].aiArray.isEmpty ? [arguments] : arguments[ai: "timelines"].aiArray
+        for proposal in proposals {
+            if proposal[ai: "newClip"].aiObject != nil {
+                throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: project))
+            }
+            let target = proposal[ai: "clipId"].aiString
+            if target != ownedClipID {
+                throw HarnessError.invalid(isolationRefusal(targetClipID: target, excluding: run.requestID, in: project))
+            }
+        }
+        if let revision, let revisedTurn = project.agentThread?.turns.first(where: { $0.id == revision }) {
+            let revisedScope = AgentChatScope.resolve(request: revisedTurn.request, in: project)
+            if revisedScope != .clip(ownedClipID) {
+                throw HarnessError.invalid(isolationRefusal(targetClipID: revisedScope.clipID, excluding: run.requestID, in: project))
+            }
+        }
+    }
+
+    private func requireClipIsolation(run: Run, changes: [AgentChange], in live: Project, candidate: Project) throws {
+        guard !run.requestID.isEmpty, scheduler.hasOtherActive(excluding: run.requestID) else { return }
+        guard case .clip(let ownedClipID) = run.scope else {
+            throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
+        }
+        let otherClips = scheduler.activeClips(excluding: run.requestID)
+        let words = ProjectClock.build(live).words
+        var protectedWords: [(clipID: String, words: Set<String>, pauses: Set<String>)] = []
+        for otherID in otherClips {
+            if let clip = live.edits.clips.first(where: { $0.id == otherID }) {
+                protectedWords.append((otherID, Self.clipWordIDs(of: clip, words: words), Self.clipPauseIDs(of: clip, in: live, words: words)))
+            }
+        }
+        for change in changes {
+            // A change's other versions are held to the run's clip as its applied patch is (#114 versions).
+            for patch in change.patch + (change.alternates?.flatMap(\.patch) ?? []) {
+                guard let tokens = AgentPatchPath.tokens(patch.path), let first = tokens.first else { continue }
+                switch first {
+                case .key("clipStyle"):
+                    if tokens.count >= 3, tokens[1] == .key("captionPicks"), case .key(let clip) = tokens[2] {
+                        if clip != ownedClipID {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                        }
+                    } else if live.clipStyle == nil, let afterStyle = candidate.clipStyle,
+                              Set(afterStyle.captionPicks.keys).isSubset(of: [ownedClipID]) {
+                        break
+                    } else {
+                        throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
+                    }
+                case .key("edits"):
+                    if tokens.count >= 3, tokens[1] == .key("clips"), case .member(let clip) = tokens[2], clip != ownedClipID {
+                        throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                    }
+                    if tokens == [.key("edits"), .key("cutWordIds")] {
+                        let before = Set(patch.before.aiArray.compactMap(\.aiString))
+                        let after = Set(patch.after.aiArray.compactMap(\.aiString))
+                        let touched = before.symmetricDifference(after)
+                        for protected in protectedWords where !touched.isDisjoint(with: protected.words) {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: protected.clipID, excluding: run.requestID, in: live))
+                        }
+                    }
+                    if tokens == [.key("edits"), .key("cutPauseIds")] {
+                        let before = Set(patch.before.aiArray.compactMap(\.aiString))
+                        let after = Set(patch.after.aiArray.compactMap(\.aiString))
+                        let touched = before.symmetricDifference(after)
+                        for protected in protectedWords where !touched.isDisjoint(with: protected.pauses) {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: protected.clipID, excluding: run.requestID, in: live))
+                        }
+                    }
+                    if tokens.count == 3, tokens[1] == .key("corrections") || tokens[1] == .key("cutEdges"), case .key(let wordID) = tokens[2] {
+                        for protected in protectedWords where protected.words.contains(wordID) {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: protected.clipID, excluding: run.requestID, in: live))
+                        }
+                    }
+                case .key("clipControls"):
+                    if tokens.count >= 2, case .member(let clip) = tokens[1], clip != ownedClipID {
+                        throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                    }
+                case .key("clipEffects"):
+                    if tokens.count >= 2, case .member(let id) = tokens[1] {
+                        let clip = candidate.clipEffects.first(where: { $0.id == id })?.clipId
+                            ?? live.clipEffects.first(where: { $0.id == id })?.clipId
+                            ?? patch.after[ai: "clipId"].aiString ?? patch.before[ai: "clipId"].aiString
+                        if clip != ownedClipID {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                        }
+                    }
+                case .key("motionCues"):
+                    if tokens.count >= 2, case .member(let id) = tokens[1] {
+                        let clip = candidate.motionCues.first(where: { $0.id == id })?.clipID
+                            ?? live.motionCues.first(where: { $0.id == id })?.clipID
+                            ?? patch.after[ai: "clipID"].aiString ?? patch.before[ai: "clipID"].aiString
+                        if clip != ownedClipID {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                        }
+                    }
+                case .key("music"):
+                    if tokens.count >= 2, case .member(let id) = tokens[1] {
+                        let clip = candidate.music.first(where: { $0.id == id })?.clipId
+                            ?? live.music.first(where: { $0.id == id })?.clipId
+                            ?? patch.after[ai: "clipId"].aiString ?? patch.before[ai: "clipId"].aiString
+                        if clip != ownedClipID {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                        }
+                    }
+                case .key("voiceLab"):
+                    if tokens == [.key("voiceLab"), .key("cleanAudio")], patch.before == .null, patch.after[ai: "mode"].aiString == "off" {
+                        break
+                    }
+                    throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
+                default:
+                    throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
+                }
+            }
+        }
+    }
+
+    static let proposalNotSaved = "This change couldn't be saved, so it wasn't made."
+
     func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
                  advanceOnRead: Bool = false) async throws -> Project? {
-        try retarget(&run, publish: false)
+        var bounded = toolBounds(run)
         let start = ContinuousClock.now
         let snapshot = project
         var candidate = snapshot
@@ -25,34 +237,44 @@ extension AgentChatSession {
         let output: JSONValue
         var appliedProposal = false
         var ok = false
+        var scopedClipForStale: String? = nil
         do {
             guard let tool = HarnessTool(rawValue: call.tool) else { throw HarnessError.invalid("Unknown tool: \(call.tool)") }
-            if tool == .proposeTimeline, !Self.proposalInputsMatch(expectedProposalInputs, snapshot) {
-                throw HarnessError.invalid("stale: the words changed")
-            }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
             let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
             if let timeline {
-                try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0,
+                if case .clip(let ownedClipID) = run.scope, Self.singleTargetClipID(in: timeline.0) == ownedClipID {
+                    scopedClipForStale = ownedClipID
+                }
+            }
+            if tool == .proposeTimeline, !Self.clipInputsMatch(expectedProposalInputs, snapshot, clipID: scopedClipForStale) {
+                throw HarnessError.invalid("stale: the words changed")
+            }
+            if let timeline {
+                try requireClipIsolation(run: run, arguments: timeline.0, revision: timeline.1, in: snapshot)
+                try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: snapshot, arguments: timeline.0,
                                            revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
                 for list in timeline.4 {
                     for alt in list {
-                        try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: alt.timeline,
+                        // A version is held to the run's clip as the main timeline is (#112 isolation, #114 versions).
+                        try requireClipIsolation(run: run, arguments: alt.timeline, revision: timeline.1, in: snapshot)
+                        try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: snapshot, arguments: alt.timeline,
                                                    revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
                     }
                 }
                 let hasAlternates = timeline.4.contains { !$0.isEmpty }
-                if hasAlternates, turn.request.aim?.kind != .change, turn.changes.contains(where: \.hasAlternates) {
+                if hasAlternates, bounded.turn.request.aim?.kind != .change, turn.changes.contains(where: \.hasAlternates) {
                     throw HarnessError.invalid("Offer alternates on at most one change per turn.")
                 }
             }
-            let aim = turn.request.aim.flatMap { $0.kind == .change && timeline != nil ? $0 : nil }
+            let aim = bounded.turn.request.aim.flatMap { $0.kind == .change && timeline != nil ? $0 : nil }
             let revision = aim?.turnId ?? timeline?.1
             /// The project without the aimed change, where its revision is proposed. The tool runs on the snapshot's basis; the
             /// proposal is then applied again on the live project's, so a note or hand edit saved during the await survives.
             func revisionBasis(_ source: Project) throws -> Project {
                 guard let revision, let changeID = aim?.changeId else { return source }
-                var basis = try AgentTurns.undo(source, plan: AgentTurns.planUndo(source, turnId: revision, changeId: changeID))
+                var basis = try AgentTurns.undo(source, plan: AgentTurns.planUndo(source, turnId: revision, changeId: changeID),
+                                                pinned: pinnedTurnIDs)
                 // As on Windows, a clip the inverse removes stays in the tool basis, in its place, when the revision names it.
                 if let timeline {
                     let existing = Set(basis.edits.clips.map(\.id))
@@ -75,7 +297,7 @@ extension AgentChatSession {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
                 }
             }
-            try Self.requireAimedChange(run.aimedChange, aim: aim, in: snapshot)
+            try Self.requireAimedChange(bounded.aimedChange, aim: aim, in: snapshot)
             /// The revision's new effects and cues take the aimed change's ids; others get ids outside it.
             func revisionIDs(_ applied: Project, basis: Project) -> (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? {
                 guard let revision, let changeID = aim?.changeId,
@@ -88,24 +310,26 @@ extension AgentChatSession {
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
                                                      music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit,
                                                      revisionIDs: revisionIDs(snapshot, basis: toolBasis))
-            guard !stopping, !Task.isCancelled else { return nil }
+            guard !isStopped(run), !Task.isCancelled else { return nil }
             if timeline != nil {
-                try retarget(&run, publish: false)
+                bounded = toolBounds(run)
                 turn = run.turn
-                let currentAim = turn.request.aim.flatMap { $0.kind == .change ? $0 : nil }
+                let currentAim = bounded.turn.request.aim.flatMap { $0.kind == .change ? $0 : nil }
                 guard aim == currentAim else { throw HarnessError.invalid("The aimed change moved. Try the proposal again.") }
             }
             let live = project
-            guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
+            guard tool != .proposeTimeline || Self.clipInputsMatch(snapshot, live, clipID: scopedClipForStale) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
-            try Self.requireAimedChange(run.aimedChange, aim: aim, in: live)
+            try Self.requireAimedChange(bounded.aimedChange, aim: aim, in: live)
             if let timeline {
-                try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0,
+                try requireClipIsolation(run: run, arguments: timeline.0, revision: revision, in: live)
+                try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: live, arguments: timeline.0,
                                            revision: revision, appliesStyleKit: turn.request.styleKit != nil)
                 for list in timeline.4 {
                     for alt in list {
-                        try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: alt.timeline,
+                        try requireClipIsolation(run: run, arguments: alt.timeline, revision: revision, in: live)
+                        try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: live, arguments: alt.timeline,
                                                    revision: revision, appliesStyleKit: turn.request.styleKit != nil)
                     }
                 }
@@ -117,6 +341,12 @@ extension AgentChatSession {
                 let basis = try revisionBasis(candidate)
                 let change = try apply(proposal, result: result, to: candidate, turn: &turn, revision: revision,
                                        replacingChangeID: aim?.changeId, basis: basis, ids: revisionIDs(candidate, basis: basis))
+                var isolationChanges = change.changes
+                if revision != nil,
+                   let delta = try AgentTurns.change(from: live, to: change.project, id: "isolation", label: "isolation", undoName: "isolation") {
+                    isolationChanges.append(delta)
+                }
+                try requireClipIsolation(run: run, changes: isolationChanges, in: live, candidate: change.project)
                 candidate = change.project
                 fields["clipIds"] = .array(change.clipIDs.map(JSONValue.string))
                 fields["changes"] = .array(change.changes.map { change in
@@ -159,7 +389,7 @@ extension AgentChatSession {
             ok = refusal == nil
             appliedProposal = result.proposal != nil && candidate != live
         } catch {
-            guard !stopping, !Task.isCancelled else { return nil }
+            guard !isStopped(run), !Task.isCancelled else { return nil }
             candidate = project
             turn = run.turn
             let refusal = (error as? AgentTurns.Refusal) == .outsideAim ? AgentAimBounds.changeRefusal
@@ -174,9 +404,24 @@ extension AgentChatSession {
         turn.steps.append(.init(tool: call.tool, ok: ok, digest: linkLabel ?? String(AgentChatPrompt.text(output).prefix(240)), ms: duration))
         run.results.append(.object(["tool": .string(call.tool), "args": call.args, "result": output, "ok": .bool(ok)]))
         let saved = try save(turn, in: candidate, appliedProposal: appliedProposal)
+        if appliedProposal, saved == nil {
+            // The project refused the save, so the edit never happened: tell the model so.
+            run.refusal = Self.proposalNotSaved
+            run.refusedTool = call.tool
+            var refused = run.turn
+            refused.steps = turn.steps
+            refused.steps[refused.steps.count - 1].ok = false
+            refused.steps[refused.steps.count - 1].digest = Self.proposalNotSaved
+            turn = refused
+            run.results[run.results.count - 1] = .object([
+                "tool": .string(call.tool), "args": call.args,
+                "result": .object(["refusal": .string(Self.proposalNotSaved)]), "ok": .bool(false)
+            ])
+            appliedProposal = false
+        }
         run.turn = turn
         if advanceOnRead, ok, call.tool.hasPrefix("read_") {
-            return Self.proposalInputsMatch(snapshot, candidate) ? saved : snapshot
+            return Self.clipInputsMatch(snapshot, candidate, clipID: run.scope.clipID) ? saved : snapshot
         }
         return appliedProposal ? saved : nil
     }
@@ -190,7 +435,7 @@ extension AgentChatSession {
 
     private func appendReviewChange(from before: Project, to after: Project, label: String, check: String?, turn: inout AgentTurn) throws {
         guard var change = try AgentTurns.change(from: before, to: after, id: "\(turn.id)-c\(turn.changes.count + 1)",
-                                                 label: label, undoName: "Agent edit") else { return }
+                                                 label: label, undoName: "Agent edit", turnId: turn.id) else { return }
         change.check = check
         change.review = check != nil && mode != .claude ? .needsYou : .applied
         change.version = 1
@@ -428,26 +673,29 @@ extension AgentChatSession {
             }
             return revisionCheck
         }, reviewIfChecked: mode == .claude ? .applied : .needsYou, replacingChangeID: replacingChangeID,
-           alternates: revisionAlternates, chosenAlternate: revisionChosenAlternate)
+           alternates: revisionAlternates, chosenAlternate: revisionChosenAlternate, pinned: pinnedTurnIDs)
         let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
         if let replacingChangeID {
             let keptProject: Project
             if mode == .claude {
                 keptProject = (revisionAlternates?.count ?? 0) > 1
-                    ? try AgentTurns.keepVersions(revised, turnId: revision, changeId: replacingChangeID)
-                    : try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID, at: nil)
+                    ? try AgentTurns.keepVersions(revised, turnId: revision, changeId: replacingChangeID, pinned: pinnedTurnIDs)
+                    : try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID, at: nil, pinned: pinnedTurnIDs)
             } else {
                 keptProject = revised
             }
             return (keptProject, clipIDs, changes.filter { $0.id == replacingChangeID })
         }
-        return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision, at: nil) : revised, clipIDs, changes)
+        return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision, at: nil, pinned: pinnedTurnIDs) : revised, clipIDs, changes)
     }
 
-    func digest() async -> JSONValue {
+    func digest(for run: Run) async -> JSONValue {
         let snapshot = project
-        let clip = openClipID
+        let clip = run.scope.clipID ?? openClipID
         let listing = try? await HarnessTools.call(.readClips, arguments: .object([:]), project: snapshot, shared: shared)
+        // Cancelled while the listing was read: nothing more is read from the chat, whose editor may be gone (r23 C4). The
+        // request that would carry this digest is never built.
+        if Task.isCancelled { return .object(["mode": .string(mode.rawValue)]) }
         var digest: [String: JSONValue] = ["mode": .string(mode.rawValue), "openClip": clip.map(JSONValue.string) ?? .null,
                                           "playhead": context.playhead.map(JSONValue.number) ?? .null,
                                           "capLeft": context.capLeft.map { .string(NSDecimalNumber(decimal: $0).stringValue) } ?? .null]
@@ -471,7 +719,7 @@ extension AgentChatSession {
         let clips = listing?.fields["clips"]?.aiArray ?? []
         addRows("recordings", listing?.fields["recordings"]?.aiArray ?? [])
         addRows("clips", clips.filter { $0[ai: "id"].aiString == clip } + clips.filter { $0[ai: "id"].aiString != clip })
-        let turns = snapshot.agentThread?.turns ?? []
+        let turns = (snapshot.agentThread?.turns ?? []).filter { $0.state != .queued }
         addRows("pending", turns.filter(\.isPending).map { turn in
             .object(["id": .string(turn.id), "changes": .array(turn.changes.map { .string($0.label) })])
         })
@@ -481,18 +729,38 @@ extension AgentChatSession {
         return .object(digest)
     }
 
+    /// The one rule for whether a turn's request text never went out (r17 R1, r18 V1). A turn this session admitted counts
+    /// until its request crosses the connector gate, whatever its state; one that crossed it never counts. A turn from before
+    /// this session (a reopened file) counts when it was stopped or failed with no reply, no steps and no changes, even if it
+    /// went out before a quit (r19 W3).
+    func neverSent(_ turn: AgentTurn) -> Bool {
+        if unsentTurnIDs.contains(turn.id) { return true }
+        if reachedConnectorTurnIDs.contains(turn.id) { return false }
+        return (turn.state == .stopped || turn.state == .failed) && turn.summary.isEmpty && turn.steps.isEmpty && turn.changes.isEmpty
+    }
+
+    /// The thread the agent sees: every turn but the current one and queued rows. A turn whose request never went out
+    /// (`neverSent`) gives no text: with no events it is left out, and with events it is only `{id, events}`, so a hand edit
+    /// logged on it still reaches the agent (r17 R1, r18 V1). Its events never decide that its text goes out.
     func history(excluding currentID: String) -> [JSONValue] {
-        let turns = (project.agentThread?.turns ?? []).filter { $0.id != currentID }
+        let turns = (project.agentThread?.turns ?? []).filter {
+            $0.id != currentID && $0.state != .queued && (!neverSent($0) || !$0.events.isEmpty)
+        }
         return turns.suffix(30).enumerated().map { index, turn in
+            if neverSent(turn) { return .object(["id": .string(turn.id), "events": Self.historyEvents(turn)]) }
             var fields: [String: JSONValue] = ["id": .string(turn.id), "user": .string(turn.request.text), "summary": .string(turn.summary)]
             if index >= max(0, min(30, turns.count) - 6) {
                 fields["state"] = .string(turn.state.rawValue)
                 fields["changes"] = .array(turn.changes.map { .object(["label": .string($0.label), "state": .string($0.state.rawValue)]) })
                 fields["offers"] = AgentChatPrompt.json(turn.offers)
-                fields["events"] = .array(turn.events.map { .object(["kind": .string($0.kind.rawValue), "name": .string($0.undoName), "target": .string($0.target)]) })
+                fields["events"] = Self.historyEvents(turn)
             }
             return .object(fields)
         }
+    }
+
+    private static func historyEvents(_ turn: AgentTurn) -> JSONValue {
+        .array(turn.events.map { .object(["kind": .string($0.kind.rawValue), "name": .string($0.undoName), "target": .string($0.target)]) })
     }
 }
 

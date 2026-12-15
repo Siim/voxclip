@@ -162,6 +162,7 @@ public sealed partial class EditorPage
         if (!show) agentChat?.EndEffectAdjustment();
         ChatToggle.IsChecked = show;
         ChatHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        ViewModel.ChatShown = show;
         FitViewer(ActualWidth);
         RefreshProposalBar();
     }

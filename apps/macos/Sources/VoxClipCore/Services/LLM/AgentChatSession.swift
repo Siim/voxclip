@@ -1,9 +1,41 @@
 import Foundation
+import Synchronization
+
+/// One process-wide recency counter for billing (#112): every completed sign-in probe the app records and every chat check
+/// takes the next number, so the app can tell which of the two is newer for a connector and CLI path.
+public enum BillingRecency {
+    private static let counter = Mutex<UInt64>(0)
+    public static func next() -> UInt64 { counter.withLock { $0 &+= 1; return $0 } }
+}
 
 @MainActor public final class AgentChatSession {
     public struct Question: Sendable, Equatable {
         public let text: String
         public let answers: [String]
+    }
+
+    /// A turn instance: its ID and when it was made, in whole milliseconds as a save writes it. A snapshot restore or a
+    /// saved and reloaded copy keeps it; an ordinal ID reused after Undo doesn't match it (#114 V3).
+    public struct TurnKey: Hashable, Sendable {
+        public let id: String
+        public let createdAtMS: Int64
+        public init(_ turn: AgentTurn) {
+            id = turn.id
+            // The writer's exact rounding, so a saved and reverted copy of the turn has the same key (#114 W1).
+            createdAtMS = UTCTimestamp.milliseconds(from: turn.createdAt) ?? Int64((turn.createdAt.timeIntervalSince1970 * 1000).rounded())
+        }
+    }
+
+    /// A question a turn ended with. The turn is finished: the answer is the next request, built from the project as it is
+    /// then and sent to the agent selected then (#114 round 8).
+    public struct AskedQuestion: Sendable, Equatable {
+        public let turn: TurnKey
+        public let question: Question
+    }
+
+    /// A refusal returned before the chat accepted the request (#112).
+    public struct Refusal: Equatable, Sendable {
+        public let reason: String
     }
 
     public enum Status: Sendable, Equatable {
@@ -23,30 +55,204 @@ import Foundation
     }
 
     public private(set) var project: Project
+    public private(set) var projectRevision: UInt64 = 0
     public private(set) var status: Status = .idle
+    public var isRunning: Bool { !activeRuns.isEmpty || preflightingCount > 0 }
+    /// Requests `stop()` cancels: running turns and those still in preflight.
+    public var stoppableRequestCount: Int { Set(activeRuns.keys).union(preflightingIDs).count }
+
+    public var runningTurns: [AgentChatActivity.RunningTurn] {
+        scheduler.running.compactMap { entry in
+            guard let live = activeRuns[entry.id] else { return nil }
+            return AgentChatActivity.RunningTurn(
+                id: live.run.turn.id,
+                requestID: live.run.requestID,
+                scope: live.committed.scope,
+                requestText: live.run.turn.request.text,
+                progress: live.progress,
+                step: live.step,
+                startedAt: live.startedAt,
+                activeStep: live.activeStep,
+                finishedSteps: live.finishedSteps,
+                thoughtSummary: live.thoughtSummary,
+                stopping: live.stopping
+            )
+        }
+    }
+
+    public var queuedRequests: [AgentChatActivity.QueuedTurn] {
+        scheduler.queuedItems().compactMap { item in
+            if let pending = pendingRequests[item.entry.id] {
+                return AgentChatActivity.QueuedTurn(
+                    id: item.entry.id,
+                    request: pending.request,
+                    scope: item.entry.scope,
+                    placement: item.placement
+                )
+            }
+            if let resuming = resumingRuns[item.entry.id] {
+                return AgentChatActivity.QueuedTurn(
+                    id: item.entry.id,
+                    request: resuming.run.turn.request,
+                    scope: item.entry.scope,
+                    placement: item.placement
+                )
+            }
+            return nil
+        }
+    }
+
+    /// The questions still open (#114, #112), derived from the project: a turn this session recorded a question for ended
+    /// with it, and no later turn other than a queued one overlaps its scope (its clip, or the full take). Another clip's
+    /// later turn leaves it open; a full-take turn closes every one. Queued and held rows never close one.
+    public var openQuestions: [AgentChatActivity.OpenQuestion] { openQuestions(ignoring: nil) }
+
+    /// The card under a turn this session recorded a question for, open or not, while the project's copy of the turn is
+    /// the one that ended with it (#114 W5). A closed card stays in the transcript, disabled.
+    public func askedCard(for turn: AgentTurn) -> AgentChatActivity.OpenQuestion? {
+        let key = TurnKey(turn)
+        guard let question = questions[key], Self.ended(turn, with: question) else { return nil }
+        return .init(turn: key, scope: questionScope(of: turn), question: question)
+    }
+
+    /// `openQuestions`, leaving out one turn: an answer's own row, so it never closes the question it answers.
+    private func openQuestions(ignoring ignoredTurnID: String?) -> [AgentChatActivity.OpenQuestion] {
+        guard !questions.isEmpty, let turns = project.agentThread?.turns else { return [] }
+        var open: [AgentChatActivity.OpenQuestion] = []
+        for (index, turn) in turns.enumerated() {
+            let key = TurnKey(turn)
+            guard let question = questions[key], Self.ended(turn, with: question) else { continue }
+            let scope = questionScope(of: turn)
+            // A later row closes it only once its request went out: one stopped or failed before its connector changes
+            // nothing (r18 V4, the same rule as history). An answer that went out keeps it closed while its row survives,
+            // whichever clip a steer moved it to (r20 Z4).
+            let closed = turns[(index + 1)...].contains { later in
+                later.state != .queued && later.id != ignoredTurnID && !neverSent(later)
+                    && (questionScope(of: later).overlaps(scope) || answeredQuestions[TurnKey(later)] == key)
+            }
+            if !closed { open.append(.init(turn: key, scope: scope, question: question)) }
+        }
+        return open
+    }
+
+    private func questionScope(of turn: AgentTurn) -> AgentChatScope {
+        AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
+    }
+
+    /// Whether the project's copy of a turn is the one that ended with `question`: finished (it has a completion time and
+    /// isn't running), with the question in its saved summary. Any review state counts, so a turn with one row undone keeps
+    /// its question. A restored snapshot from before the question, such as a stopped running copy, has no completion time
+    /// (#114 W5, A1). The cards only supply the answer options for a turn this confirms.
+    public nonisolated static func ended(_ turn: AgentTurn, with question: Question) -> Bool {
+        guard turn.completedAt != nil, turn.state != .running else { return false }
+        let asked = question.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return turn.summary.contains(String(String.UnicodeScalarView(asked.unicodeScalars.prefix(600))))
+    }
+
+    /// Whether a request that hasn't gone out yet overlaps `scope` (#112, #114): one checking its agent, promoted and not
+    /// yet started, queued, or held for approval or behind Run on. The full take overlaps every clip.
+    public func hasWaitingRequests(in scope: AgentChatScope) -> Bool {
+        let waiting = scheduler.running.filter { activeRuns[$0.id] == nil } + scheduler.queued
+        return waiting.contains { $0.scope.overlaps(scope) } || approvalStoppedRuns.contains { $0.run.scope.overlaps(scope) }
+    }
+
+    /// Whether a request admitted and running overlaps `scope` (r17 R5). A question on that scope waits for it as for a waiting
+    /// request: an Undo can restore a snapshot without the running answer's row, and the card must not answer twice.
+    public func hasRunningRequests(in scope: AgentChatScope) -> Bool {
+        runningScope(overlapping: scope) != nil
+    }
+
+    /// The scope of a request admitted and running that overlaps `scope`: `scope` itself first, then the full take, then
+    /// another clip (r18 RULEHOLES5). A question card it blocks names it. A run a delivered steer moved works on the scope
+    /// its committed aim says (r20 Z1); the scheduler keeps the slot it was admitted to.
+    public func runningScope(overlapping scope: AgentChatScope) -> AgentChatScope? {
+        let running = scheduler.running.compactMap { activeRuns[$0.id]?.committed.scope }.filter { $0.overlaps(scope) }
+        return running.first { $0 == scope } ?? running.first { $0 == .wholeProject } ?? running.first
+    }
+
+    /// The aims of the requests being checked or worked on (#114 R8, #112): each running turn's as its steers retarget it,
+    /// and each request still checking its agent.
+    public var workingAims: [AgentAim] {
+        scheduler.running.compactMap { entry in
+            if let live = activeRuns[entry.id] { return live.run.turn.request.aim }
+            guard preflightingIDs.contains(entry.id) else { return nil }
+            return pendingRequests[entry.id]?.request.aim ?? resumingRuns[entry.id]?.run.turn.request.aim
+        }
+    }
+
+    /// The scope an admitted run answering `key`'s question works on, or nil when no run answers it (r21 A3). Session state,
+    /// not rows: while that run is active its card stays closed and a typed message never answers the question again, even
+    /// after a steer moved the run to another clip and an Undo restored a snapshot without its row. After the run ends, the
+    /// row link (r20 Z4) and the Undo and Redo rules decide.
+    public func answeringScope(for key: TurnKey) -> AgentChatScope? {
+        activeRuns.values.first { $0.run.answers == key }?.committed.scope
+    }
+
+    /// Whether an answer to `key`'s question waits to go out: queued, checking or held (#112). A held one keeps its card
+    /// closed until Run on sends it or its row is removed.
+    public func isAnswerWaiting(for key: TurnKey) -> Bool {
+        pendingRequests.contains { id, pending in
+            pending.answers?.turn == key && (scheduler.queued.contains { $0.id == id } || preflightingIDs.contains(id))
+        }
+    }
+
+    /// The saved rows of the requests not admitted yet (#112, r17 R3): promoted or checking (still saved as queued until
+    /// admission), queued or held, in the order they were accepted, so a check promoted past a blocked request keeps its
+    /// saved place (r18 S8). A restored snapshot's queued rows are replaced by these, so Undo never brings back a request
+    /// that ran or was removed, and never drops one that still waits.
+    public var queuedTurnIDs: [String] {
+        // Only saved requests not admitted yet are ordered: an admitted run never takes a waiting row's place (r19 W4).
+        let waiting = (scheduler.running + scheduler.queued).filter { pendingRequests[$0.id]?.turnID != nil }
+        return scheduler.inAcceptanceOrder(waiting).compactMap { pendingRequests[$0.id]?.turnID }
+    }
+
+    /// The answer as it goes out: it carries the question it answers (#114 round 8).
+    nonisolated static func answerMessage(question: String, answer: String) -> String {
+        "You asked: “\(question)” My answer: \(answer)"
+    }
+
+    /// The header of the quote of requests that weren't sent: “Not sent: “…””, quoting each in order (#114 X1).
+    public nonisolated static func notSentNotice(_ texts: [String]) -> String {
+        "Not sent: " + texts.map { "“\($0)”" }.joined(separator: ", ")
+    }
+
     public var activity: AgentChatActivity { activity(withWorkers: agentWorkers.snapshot) }
     public func activity(withWorkers workers: [AgentChatActivity.Worker]) -> AgentChatActivity {
         var visible = workers
-        if activeHarness != nil, let step = activeStep, let target = step.targetClipID,
-           let index = project.edits.clips.firstIndex(where: { $0.id == target }),
-           !visible.contains(where: { $0.clipNumber == index + 1 }) {
+        for entry in scheduler.running {
+            guard let live = activeRuns[entry.id], live.activeHarness != nil,
+                  let step = live.activeStep, let target = step.targetClipID,
+                  let index = project.edits.clips.firstIndex(where: { $0.id == target }),
+                  !visible.contains(where: { $0.clipNumber == index + 1 }) else { continue }
             let state: AgentChatActivity.Worker.State = step.kind == .proposeTimeline ? .applying : .checking
-            visible.append(.init(id: "harness-\(step.ordinal)", clipNumber: index + 1, state: state,
+            visible.append(.init(id: "harness-\(live.run.turn.id)-\(step.ordinal)", clipNumber: index + 1, state: state,
                                  startedAt: step.startedAt, endedAt: nil))
         }
-        return .init(state: status, turnID: activityTurnID, startedAt: activityStartedAt, endedAt: activityEndedAt,
-                     activeStep: activeStep, finishedSteps: finishedSteps, workers: visible, thoughtSummary: thoughtSummary)
+        let running = runningTurns
+        let queued = queuedRequests
+        let questions = openQuestions
+        var answering: [TurnKey: AgentChatScope] = [:]
+        for live in activeRuns.values { if let key = live.run.answers { answering[key] = live.committed.scope } }
+        if let primary = primaryLiveRun {
+            return .init(state: status, turnID: primary.run.turn.id, startedAt: primary.startedAt, endedAt: nil,
+                         activeStep: primary.activeStep, finishedSteps: primary.finishedSteps, workers: visible,
+                         thoughtSummary: primary.thoughtSummary, runningTurns: running, queuedTurns: queued, openQuestions: questions,
+                         stoppableRequestCount: stoppableRequestCount, approvalBanner: approvalBanner, neededApproval: neededApproval,
+                         answeringScopes: answering)
+        }
+        return .init(state: status, turnID: lastActivityTurnID, startedAt: lastActivityStartedAt, endedAt: lastActivityEndedAt,
+                     activeStep: nil, finishedSteps: lastFinishedSteps, workers: visible, thoughtSummary: "",
+                     runningTurns: running, queuedTurns: queued, openQuestions: questions,
+                     stoppableRequestCount: stoppableRequestCount, approvalBanner: approvalBanner, neededApproval: neededApproval,
+                     answeringScopes: answering)
     }
+
     private let agentWorkers: AgentChatWorkers
-    private var activityTurnID: String?
-    private var activityStartedAt: Date?
-    private var activityEndedAt: Date?
-    private var activeStep: AgentChatActivity.Step?
-    private var finishedSteps: [AgentChatActivity.FinishedStep] = []
-    private var thoughtSummary = ""
-    private var thoughtAttempt: UUID?
-    private var activeHarness: HarnessHTTP?
-    private var harnessTask: Task<RawCompletion, Error>?
+    private var lastActivityTurnID: String?
+    private var lastActivityStartedAt: Date?
+    private var lastActivityEndedAt: Date?
+    private var lastFinishedSteps: [AgentChatActivity.FinishedStep] = []
+
     struct RequestMetrics {
         let loop: String
         let elapsedMS: Int
@@ -65,19 +271,38 @@ import Foundation
     }
     private(set) var lastRequestMetrics: RequestMetrics?
     public private(set) var next: [String] = []
-    public var context: Context
+    private var storedContext: Context
+    /// The editor's live context (open clip, playhead, cap left), read at each admission and step, never cached from the last
+    /// send (#112). Without a reader the session uses the context it was given.
+    public var readContext: (@MainActor () -> Context)?
+    public var context: Context {
+        get { readContext?() ?? storedContext }
+        set { storedContext = newValue }
+    }
     public var onChange: (() -> Void)?
     public var saveProposal: ((Project) -> Project?)?
+    /// Whether the editor holds a run's running row, asked at the connector gate right before each send (r24 D8, r25 E1).
+    /// The chat puts the row into the editor then; false means the editor couldn't take it, so the run stops there and a
+    /// request that never went out waits behind Run on with its row instead of going out unrecorded.
+    public var admitsRunningRow: ((String) -> Bool)?
+    /// Why the chat can't write its project now, or nil (r25 E1): the app's one predicate. Nothing starts and nothing goes out
+    /// while it gives a reason.
+    public var writeReason: (() -> String?)?
     /// The creator's learnings (#113). When set, each request carries the skills and recent decisions, and a valid
     /// `learn` offer on a finished turn is added here. Nil sends neither and drops every offer.
     public var learnings: LearningsStore?
 
     let shared: SharedResources
-    let connector: any LLMConnector
+    /// The connector of the pinned binding, or of the latest busy period while idle.
+    private(set) var connector: any LLMConnector
     public var markedFrame: (@MainActor (AgentAim) async -> LLMImage?)?
     #if DEBUG
-    /// Test seam: awaited with the rest of a request's preparation, before its marks are checked (#114 K2).
-    var preparingRequest: (@MainActor () async -> Void)?
+    /// Test seam: awaited with the rest of a request's preparation, before its marks are checked (#114 K2). It can throw,
+    /// as a tool host that can't start does, to fail a request before it reaches the connector (r18 V1).
+    var preparingRequest: (@MainActor () async throws -> Void)?
+    /// Test seam: awaited just before a Claude Code or Codex session's tool host starts listening. It can throw, as a
+    /// listener that can't start does (r19 U5).
+    var startingToolHost: (@MainActor () async throws -> Void)?
     #endif
     /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile, with the
     /// aim it went out with instead: the mark's clip, or the full take. It is about that message, never the composer's aim
@@ -90,24 +315,76 @@ import Foundation
     /// Called when a mark's picture couldn't be taken for a request that goes out, with that mark: Claude gets its position
     /// (#114 I4).
     public var onPictureUnavailable: (@MainActor (AgentAim) -> Void)?
-    /// A request the session accepted and never sent, with the number it was accepted under. The app quotes it under that
-    /// number, never by its text, so two requests with the same words are both quoted (#114 C5).
-    public struct UnsentRequest: Sendable, Equatable {
-        public let order: Int
-        public let request: AgentTurn.Request
-    }
-    /// Called with the accepted requests that never went out, in the order they were accepted: steers whose turn's preflight
-    /// failed or was stopped, and whatever was still queued when the session settled. They are dropped, never sent with a
-    /// later turn (#114 X1, C1).
-    public var onUnsent: (@MainActor ([UnsentRequest]) -> Void)?
     /// The most marked pictures one request carries (ADR-R48).
     public static let maxMarkPictures = 3
-    private let model: String
-    private let effort: Effort
+    private var model: String
+    private var effort: Effort
     private let stepBudget: Int
-    private let defaultMode: AgentThread.Mode
-    private let estimatedUSD: ClosedRange<Decimal>?
-    private var keyApprovedThreads: Set<String> = []
+    private var defaultMode: AgentThread.Mode
+    private var estimatedUSD: ClosedRange<Decimal>?
+    /// Spending approval, kept per thread and binding (#112): allowing one connector never allows another.
+    private var keyApprovedBindings: Set<String> = []
+    /// The app's provider, read only at the idle → busy edge (#112).
+    private let provider: @MainActor () -> AgentChatProvision
+    /// The binding pinned for the current busy period; nil while idle (#112). While busy the app shows it.
+    public private(set) var binding: AgentChatBinding?
+    /// The binding of the latest busy period, nil until the first one: what the last check's status was about.
+    public private(set) var lastBinding: AgentChatBinding?
+    /// What the latest check found a binding's billing to be (#112): its connector, key and CLI path, the sign-in it found
+    /// (nil when it couldn't tell) and its label, and its number on `BillingRecency`, so the app can weigh it against its own
+    /// probe of that connector and CLI path and a priced prepare's finding. Billing isn't part of the key.
+    public struct CheckedBilling: Equatable, Sendable {
+        public let connector: ConnectorID
+        public let key: String
+        public let signIn: CLISignIn?
+        public let label: String
+        public let sequence: UInt64
+        public let cliPath: String
+    }
+    /// The newest check of each connector and CLI path (#112): a check of one agent never replaces or hides another's.
+    private var checkedBillings: [String: CheckedBilling] = [:]
+
+    /// What the newest check of `connector` at `cliPath` found, or nil before one classified it (#112).
+    public func checkedBilling(connector: ConnectorID, cliPath: String) -> CheckedBilling? {
+        checkedBillings[connector.rawValue + ":" + cliPath]
+    }
+
+    /// When a priced prepare last found a binding, by key, billed to a key this thread hasn't allowed (#112).
+    private var neededApprovals: [String: UInt64] = [:]
+
+    /// A priced prepare found `binding` billed to a key that this thread hasn't allowed (#112). The app's lookup offers Allow
+    /// for that exact binding until a newer probe or check says otherwise.
+    public func noteNeedsApproval(_ binding: AgentChatBinding) { neededApprovals[binding.key] = BillingRecency.next() }
+
+    /// When a priced prepare last found the binding with `key` needs approval, or nil.
+    public func needsApprovalRecency(_ key: String) -> UInt64? { neededApprovals[key] }
+
+    /// Spending approval (#112), its one owner: whether this thread allowed metered billing for this binding. The chat's
+    /// checks pass the pinned binding; the app passes the binding it shows for a learning or a skill draft.
+    public func isApproved(_ binding: AgentChatBinding) -> Bool { keyApprovedBindings.contains(approvalKey(binding.key)) }
+
+    /// Allow for this thread, for one exact binding (#112): a priced action's own inline Allow. When the banner holds the
+    /// thread for this same binding, the one release (`releaseApproval`) runs first, and its refusal, when the agent changed,
+    /// comes back for the row to show. Either way the action's own binding is then approved, so its price can follow. An
+    /// Allow for any other binding only approves that binding: it never releases held work.
+    @discardableResult
+    public func allow(_ binding: AgentChatBinding) -> String? {
+        var refusal: String?
+        if let held = approvalNeeded, held.bindingKey == binding.key {
+            refusal = releaseApproval(held).refusal
+        }
+        keyApprovedBindings.insert(approvalKey(binding.key))
+        refreshStatusAndNotify()
+        return refusal
+    }
+
+    /// The busy period's own binding is what its requests run on.
+    private var keyApproved: Bool { binding.map(isApproved) ?? false }
+
+    /// The pinned connector while busy (#112), for a request the app sends on the busy period's agent.
+    public var pinnedConnector: (any LLMConnector)? { isBusy && binding != nil ? connector : nil }
+
+    private func approvalKey(_ bindingKey: String) -> String { threadID + "\n" + bindingKey }
     let projectURL: URL?
     let decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])?
     let music: HarnessMusicLibrary?
@@ -115,72 +392,110 @@ import Foundation
     private let delay: @Sendable (Duration) async throws -> Void
     private let now: @Sendable () -> Date
     private let prompt: AgentChatPrompt
-    var active = false
-    var stopping = false
-    /// Requests waiting for a turn. A steer that didn't go out before its run finished waits here with its aimed row. A
-    /// request accepted while a question was open, with nothing else running or waiting, answers it (#114 round 9).
-    private var queue: [Queued] = []
-    private var steering: [Steer] = []
-    /// The steers taken for the request being prepared. They count as sent only when that request goes out (#114 Y5).
-    private var preparing: [Steer] = []
-    /// The notices about the request being prepared: a cut mark, a picture that couldn't be taken, pictures past the limit.
-    /// They are told only when that request goes out, and dropped when it doesn't (#114 I4).
-    private var provisional: [@MainActor () -> Void] = []
-    /// The retry snapshot of a turn that ran out of steps, was blocked or failed. A question ends its turn, so nothing is
-    /// kept for one (#114 round 8). Each write is numbered, and so is each resume that takes it, so a run suspended again
-    /// after a resume, or a Continue that was blocked, is a new suspension (#114 H4, I2).
-    private var suspended: Run? { didSet { suspensions += 1 } }
-    private var suspensions = 0
-    /// A steer that waited in the queue and now opens its own turn. Like any steer, it counts as sent only when that turn's
-    /// request goes out (#114 Z7).
-    private var promoted: Steer?
-    /// How many requests and steers this session accepted: each takes the next number, so what is quoted back keeps the
-    /// order the creator gave it (#114 W2, W3).
-    private var accepted = 0
-    /// The questions turns ended with in this session, by turn instance. The answer options live only here; each card stays
-    /// with its turn, and only the thread's latest turn can be answered (#114 round 9).
-    public private(set) var questions: [TurnKey: Question] = [:]
 
-    /// A turn instance: its ID and when it was made, in whole milliseconds as a save writes it. A snapshot restore or a
-    /// saved and reloaded copy keeps it; an ordinal ID reused after Undo doesn't match it (#114 V3).
-    public struct TurnKey: Hashable, Sendable {
-        public let id: String
-        public let createdAtMS: Int64
-        public init(_ turn: AgentTurn) {
-            id = turn.id
-            // The writer's exact rounding, so a saved and reverted copy of the turn has the same key (#114 W1).
-            createdAtMS = UTCTimestamp.milliseconds(from: turn.createdAt) ?? Int64((turn.createdAt.timeIntervalSince1970 * 1000).rounded())
-        }
-    }
-
-    /// A question a turn ended with. The turn is finished: the answer is the next request, built from the project as it is
-    /// then and sent to the connector selected then (#114 round 8).
-    public struct AskedQuestion: Sendable, Equatable {
-        public let turn: TurnKey
-        public let question: Question
-    }
-
-    private struct Queued {
+    var scheduler: AgentChatScheduler
+    private var nextRequestOrdinal = 0
+    private var nextTurnOrdinal = 0
+    /// How new turn IDs are made (r25 E7). The app's are unique across a document's versions; tests keep sequential ones.
+    public var turnIDs: AgentTurnIDs = .standard
+    /// A waiting request's earlier row IDs, from before a reload saved it again under a fresh one (r25 E7): a later reload to
+    /// a version with one of those rows finds the same request, matched by its text, as legacy IDs repeat.
+    private var turnAliases: [String: Set<String>] = [:]
+    /// A request waiting to go out (#112): the request and its saved queued row. Session only: the question it answers,
+    /// bound when it was accepted (#114 XM4), and for a steer turned into a request, its aimed row as it was when the steer
+    /// was accepted (#114 V3). A reload reopens a saved row as an ordinary request.
+    private struct PendingRequest {
         var request: AgentTurn.Request
-        var startsNewTurn: Bool
-        var steer: Steer?
-        /// The question this request answers, bound when it was accepted (#114 XM4).
-        var answers: AskedQuestion?
-        /// When it was accepted: a steer keeps its own number (#114 W2, W3).
-        var order: Int
+        var turnID: String?
+        var answers: AskedQuestion? = nil
+        var steer: Steer? = nil
     }
 
-    /// An accepted steer and its aimed row as it was then. The steered revision is checked against it: a row kept, chosen
-    /// or undone meanwhile makes the revision stale (#114 V3).
+    /// An accepted steer, with its aimed row as it was then (#114 V3). The steered revision is checked against it: a row
+    /// kept, chosen or undone meanwhile makes the revision stale. Its acceptance number is the request's.
     struct Steer {
         var request: AgentTurn.Request
         var row: AgentChange?
-        /// When it was accepted (#114 W3).
-        var order: Int
     }
 
-    /// A request or steer that never went out, with when it was accepted.
-    private typealias Unsent = (order: Int, request: AgentTurn.Request)
+    private var pendingRequests: [String: PendingRequest] = [:]
+    /// The acceptance number each saved queued row was given in this session (r21 A1), kept after the request leaves the
+    /// queue, so a Revert that brings the row back returns it to its place instead of numbering it again.
+    private var rowAcceptance: [String: UInt64] = [:]
+    /// The questions turns ended with in this session, by turn instance. The answer options live only here; each card stays
+    /// with its turn while it is open (#114 round 9, #112).
+    public private(set) var questions: [TurnKey: Question] = [:]
+    private var awaitingResume = false { didSet { syncPromotionHold() } }
+    public var needsResume: Bool { awaitingResume && !scheduler.queued.isEmpty }
+    private var activeRuns: [String: LiveRun] = [:]
+    private var resumingRuns: [String: LiveRun] = [:]
+    private var resumableRun: LiveRun?
+    /// Turns a check stopped at a step boundary because the thread needed spending approval, in the order they stopped.
+    /// Allow resumes them before the queue runs (#112).
+    private var approvalStoppedRuns: [LiveRun] = []
+    private var preflightingIDs: Set<String> = []
+    private var preflightStoppingIDs: Set<String> = []
+    /// Checks the composer's Stop caught (#112). Stop holds the queue and never loses input, so a request it caught before
+    /// it started goes back to the held queue; a caller's own cancellation isn't Stop and drops its request as before. The
+    /// stop epoch can't tell these apart: both cancel the check's task, and Run on may have re-stamped the entry since.
+    private var stopHeldIDs: Set<String> = []
+    /// Moved on by the composer's Stop (Stop all) and by close(), and by nothing else (#112). Every chat work unit carries
+    /// the epoch of the creator action that authorized it (`entryEpochs` while it is queued, promoted, checking or resuming;
+    /// `LiveRun.epoch` once it runs), and the one gate, `passesGate`, lets it go on only while that epoch is current.
+    private var stopEpoch: UInt64 = 0
+    private var entryEpochs: [String: UInt64] = [:]
+    private var preflightTasks: [String: Task<Void, Never>] = [:]
+    private var preflightingCount: Int { preflightingIDs.count }
+    /// The thread's spending approval (#112): a check found metered billing on this unapproved thread. While it is set
+    /// nothing new starts: queued requests stay ordinary saved rows and run in order after Allow.
+    private var approvalNeeded: AgentChatApproval? { didSet { syncPromotionHold() } }
+
+    /// Whether any work waits for the thread's approval: a queued request or a turn its check stopped.
+    private var hasApprovalWaiters: Bool {
+        !scheduler.queued.isEmpty || !approvalStoppedRuns.isEmpty
+    }
+
+    /// The approval the thread needs while work waits for it (#112).
+    public var neededApproval: AgentChatApproval? {
+        guard let approvalNeeded, !keyApprovedBindings.contains(approvalKey(approvalNeeded.bindingKey)), hasApprovalWaiters else { return nil }
+        return approvalNeeded
+    }
+
+    /// The one inline approval banner, derived from state: the thread needs approval while work waits for it. Not Now ends
+    /// the hold, so the banner goes with it (#112).
+    public var approvalBanner: AgentChatApproval? { neededApproval }
+    private var lastTerminalStatus: Status = .idle
+    private final class EntryWaiter {
+        let requestID: String
+        let scope: AgentChatScope
+        var cancelled = false
+        let continuation: CheckedContinuation<Void, Never>
+        init(requestID: String, scope: AgentChatScope, continuation: CheckedContinuation<Void, Never>) {
+            self.requestID = requestID
+            self.scope = scope
+            self.continuation = continuation
+        }
+    }
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The turns whose request crossed its connector gate in this session (r17 R1, r18 V1). With `unsentTurnIDs` they decide
+    /// which turns' text outbound history may carry; a turn in neither, from before this session, falls back to its saved
+    /// shape. Session-only: the schema stays at v10.
+    private(set) var reachedConnectorTurnIDs: Set<String> = []
+    /// The question each answer whose request crossed its gate answered (r20 Z4), by the answer row's turn instance. While
+    /// that row survives, its question stays closed, wherever a delivered steer moved the row; an Undo that removes the row
+    /// opens it again. Session-only, like the questions themselves.
+    private var answeredQuestions: [TurnKey: TurnKey] = [:]
+    /// The turns this session admitted whose request hasn't crossed its connector gate (r18 V1): inserted at admission,
+    /// removed at the gate. Whatever their state (running, checking, stopped, failed before the connector), their text never
+    /// went out, so no other request's history carries it.
+    private(set) var unsentTurnIDs: Set<String> = []
+    /// The aim each running row is saved with (r19 W1). It has exactly two writers: admission writes the request's own aim
+    /// (a resume, the aim its row already has), and the connector gate writes the aim of what went out. Every save of the
+    /// row reads it through `savedAim(of:)`, so a step-start, tool-call, question, Stop or error save never writes the
+    /// run's working aim. A run's entry goes when the run does.
+    private var savedAims: [String: SavedAim] = [:]
+    private struct SavedAim { var aim: AgentAim? }
+    private var entryWaiters: [EntryWaiter] = []
 
     struct CheckInput: Equatable {
         private let project: Project
@@ -197,16 +512,18 @@ import Foundation
     }
 
     struct Run {
+        var requestID: String = ""
+        var scope: AgentChatScope = .wholeProject
         var turn: AgentTurn
-        var range: AgentAimBounds.Range?
-        var checkedInput: CheckInput?
+        var range: AgentAimBounds.Range? = nil
+        var checkedInput: CheckInput? = nil
         var results: [JSONValue] = []
         var images: [LLMImage] = []
         /// The steers that went out in this run, rendered into each request after their marks are checked again.
         var steering: [AgentTurn.Request] = []
-        var feedback: String?
-        var refusal: String?
-        var refusedTool: String?
+        var feedback: String? = nil
+        var refusal: String? = nil
+        var refusedTool: String? = nil
         var didMatchRetry = false
         var claims: [String] = []
         /// The marks whose pictures already went out in this run; a steer with a new mark sends its own (ADR-R48).
@@ -215,6 +532,8 @@ import Foundation
         var outgoingMarks: [AgentAim] = []
         /// The question this turn's request answers: it goes out with the answer (#114 round 8).
         var question: String?
+        /// The card whose question `question` is (r20 Z4).
+        var answers: TurnKey?
         /// The message's own aim when it was a mark: the mark, or its clip once its frame is cut. It goes out with the message
         /// whatever aim a steer moves the run to, so "this" still has its place (#114 J3).
         var ownAim: AgentAim?
@@ -228,77 +547,662 @@ import Foundation
         return project.agentThread?.turns.first { $0.id == turnID }?.changes.first { $0.id == changeID }
     }
 
-    public init(project: Project, shared: SharedResources, connector: any LLMConnector, model: String,
-                effort: Effort = .high, stepBudget: Int = 8, defaultMode: AgentThread.Mode = .propose,
-                estimatedUSD: ClosedRange<Decimal>? = nil,
-                context: Context = .init(), projectURL: URL? = nil,
+    private final class LiveRun {
+        var run: Run
+        /// Steers accepted for this run that the next step hasn't taken yet, each with its aimed row (#112, #114 V3).
+        var pendingSteering: [Steer] = []
+        var stopping = false
+        var progress = ""
+        var step = 1
+        var startedAt: Date
+        var endedAt: Date?
+        var activeStep: AgentChatActivity.Step?
+        var finishedSteps: [AgentChatActivity.FinishedStep] = []
+        var thoughtSummary = ""
+        var thoughtAttempt: UUID?
+        var activeHarness: HarnessHTTP?
+        var harnessTask: Task<RawCompletion, Error>?
+        var task: Task<Void, Never>?
+        /// The steers taken for the next request that haven't reached the connector yet. A stop hands them back to the
+        /// composer with the pending ones (#112); they count as sent only when that request goes out (#114 Y5).
+        var undispatched: [Steer] = []
+        /// The notices about this run's request being prepared: a cut mark, a picture that couldn't be taken, pictures past
+        /// the limit. They are told only when that request goes out, and dropped when it doesn't (#114 I4). Each run keeps
+        /// its own, so one run's Stop drops only its notices.
+        var provisional: [@MainActor () -> Void] = []
+        /// The stop epoch the creator action that started this run was taken under (#112): the gate compares it.
+        var epoch: UInt64 = 0
+        /// A fresh request's own text until its first connector send (#112). A run stopped before that send ends stopped,
+        /// and this comes back in the quote, so its input is never lost.
+        var unsentRequest: AgentTurn.Request?
+        /// The saved queued row the request was admitted from, if any (#112): its refusal names it, so a reload that brings
+        /// that row back replaces the quoted copy.
+        var unsentSourceTurnID: String?
+        /// Stopped because the chat couldn't write its project (r25 E1): an unsent request waits again behind Run on, and a
+        /// Continue keeps its checkpoint.
+        var heldForWrite = false
+        /// Started by Continue or an approval's resume.
+        var resumed = false
+        /// Something went out since this admission (r25 E1): only the first send of an admission asks whether the project can
+        /// be written and holds the run's row. Later steps rely on the pause, which stops a run at once when the project can't
+        /// be written, so a short hold such as a project switch never cuts a turn in half.
+        var sentSinceAdmission = false
+
+        /// The request parts that last went out, or that admission gave the run (r20 Z1, Z2): its aim, the aim's range and the
+        /// aimed change. A step retargeted for steers that never crossed the gate gives them back when the run ends, so
+        /// Continue, a hand-back, a converted steer and Try Again read what the row says.
+        var committed: Committed
+
+        init(run: Run, startedAt: Date) {
+            self.run = run
+            self.startedAt = startedAt
+            committed = Committed(run)
+        }
+    }
+
+    /// See `LiveRun.committed`.
+    private struct Committed {
+        var aim: AgentAim?
+        var range: AgentAimBounds.Range?
+        var aimedChange: AgentChange?
+        /// The scope that aim works on: the admitted scope until the gate commits another aim.
+        var scope: AgentChatScope
+
+        init(_ run: Run, scope: AgentChatScope? = nil) {
+            aim = run.turn.request.aim
+            range = run.range
+            aimedChange = run.aimedChange
+            self.scope = scope ?? run.scope
+        }
+
+        func restore(_ run: inout Run) {
+            run.turn.request.aim = aim
+            run.range = range
+            run.aimedChange = aimedChange
+        }
+    }
+
+    /// The gate couldn't commit a changed aim to the row: the chat can't hold it, so the request doesn't go out (r20 Z1).
+    private struct ChatFullAtGate: Error {}
+
+    /// One session per chat (#112): the app makes it when the chat attaches and never replaces it. `provider` is read only
+    /// at each idle → busy edge, and its binding is pinned until the session is idle again.
+    public init(project: Project, shared: SharedResources, provider: @escaping @MainActor () -> AgentChatProvision,
+                stepBudget: Int = 8, context: Context = .init(), projectURL: URL? = nil,
                 decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
                 music: HarnessMusicLibrary? = nil,
                 check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                 now: @Sendable @escaping () -> Date = { Date() },
                 delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 agentWorkers: AgentChatWorkers = .init()) throws {
-        self.project = project; self.shared = shared; self.connector = connector; self.model = model
+        self.project = project; self.shared = shared; self.provider = provider
+        // It starts unbound: only an idle → busy edge reads the provider (#112).
+        connector = UnboundConnector(reason: ""); model = ""; effort = .high; defaultMode = .propose; estimatedUSD = nil
         self.agentWorkers = agentWorkers
-        self.estimatedUSD = estimatedUSD
-        self.effort = effort; self.stepBudget = max(1, stepBudget); self.defaultMode = defaultMode; self.context = context
+        self.scheduler = AgentChatScheduler(maxConcurrent: AgentChatScheduler.defaultMaxConcurrent)
+        self.stepBudget = max(1, stepBudget); self.storedContext = context
         self.projectURL = projectURL; self.decodeFrames = decodeFrames
         self.music = music; self.check = check; self.delay = delay; self.now = now
         prompt = try AgentChatPrompt(shared: shared)
+        restorePersistedQueuedTurns()
+    }
+
+    /// A session whose every busy period runs on one connector: the provider always gives this binding.
+    public convenience init(project: Project, shared: SharedResources, connector: any LLMConnector, model: String,
+                            effort: Effort = .high, stepBudget: Int = 8, defaultMode: AgentThread.Mode = .propose,
+                            estimatedUSD: ClosedRange<Decimal>? = nil,
+                            context: Context = .init(), projectURL: URL? = nil,
+                            decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
+                            music: HarnessMusicLibrary? = nil,
+                            check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
+                            now: @Sendable @escaping () -> Date = { Date() },
+                            delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                            agentWorkers: AgentChatWorkers = .init()) throws {
+        let fixed = AgentChatBinding(connectorID: connector.id, model: model, effort: effort, estimatedUSD: estimatedUSD,
+                                     defaultMode: defaultMode)
+        try self.init(project: project, shared: shared, provider: { .bound(fixed, connector) }, stepBudget: stepBudget,
+                      context: context, projectURL: projectURL, decodeFrames: decodeFrames, music: music, check: check,
+                      now: now, delay: delay, agentWorkers: agentWorkers)
+    }
+
+    /// Busy (#112), the one derivation: work runs, checks its connector, was promoted and not yet launched, resumes, or
+    /// waits unheld in the queue. A question ends its turn, so it keeps nothing busy (#114). Held work (waiting for approval
+    /// or for Run on, a held resume included) isn't busy and pins nothing.
+    public var isBusy: Bool {
+        !scheduler.running.isEmpty || !activeRuns.isEmpty || !preflightingIDs.isEmpty
+            || (!scheduler.queued.isEmpty && !scheduler.holdsPromotion)
+    }
+
+    /// Refused when the agent changed between what the banner or queue header showed and what it would run on.
+    public static let agentChangedReason = "The agent changed. Check where these will run, then try again."
+
+    /// The idle → busy edge (#112): reads the app's provider and pins its binding until the session is idle again. While
+    /// busy the pinned binding stands, whatever the provider says. An action that showed a binding (Allow, Run on) carries
+    /// its key and is refused on any mismatch. A stale Unavailable status clears here.
+    private func admitBinding(expecting expected: String? = nil) -> String? {
+        if isBusy {
+            // A busy period always began at an edge that pinned its binding; the provider is never read while busy.
+            guard let binding else {
+                assertionFailure("A busy chat session has no pinned binding")
+                return Self.agentChangedReason
+            }
+            if let expected, expected != binding.key { return Self.agentChangedReason }
+            return nil
+        }
+        switch provider() {
+        case .refused(let reason):
+            return reason
+        case .bound(let next, let nextConnector):
+            if let expected, expected != next.key { return Self.agentChangedReason }
+            // A local server with no model selected can't chat: the request comes back unaccepted and the status stays.
+            if Self.needsModel(nextConnector.id, model: next.model) { return Self.needsModelReason }
+            binding = next; lastBinding = next; connector = nextConnector
+            model = next.model; effort = next.effort; defaultMode = next.defaultMode; estimatedUSD = next.estimatedUSD
+            if case .unavailable = lastTerminalStatus { lastTerminalStatus = .idle }
+            return nil
+        }
+    }
+
+    /// Not Now, or an Allow for an agent that changed (#112): the hold ends. Turns their check stopped stay ordinary stopped
+    /// rows, queued requests stay saved and wait for Run on, and the approval clears so the next check asks again.
+    private func endApprovalHold() {
+        for live in approvalStoppedRuns where resumableRun === live { resumableRun = nil }
+        approvalStoppedRuns.removeAll()
+        if !scheduler.queued.isEmpty { awaitingResume = true }
+        approvalNeeded = nil
+    }
+
+    /// The approval hold's one release (#112), for the banner's Allow and for a row's Allow of the held binding. It checks the
+    /// agent again: when it changed, Allow is refused and the hold ends as Not Now ends it. Otherwise, in one step, the key
+    /// is approved, the hold clears, the turns its check stopped resume in order, and the queue runs, unless Stop's hold
+    /// stands: then everything waits for Run on. Invariant: `approvalNeeded` is never left set with its key approved.
+    private func releaseApproval(_ approval: AgentChatApproval) -> (refusal: String?, started: [AgentChatScheduler.Entry]) {
+        if let refusal = admitBinding(expecting: approval.bindingKey) {
+            endApprovalHold()
+            refreshStatusAndNotify()
+            return (refusal, [])
+        }
+        lastTerminalStatus = .idle
+        keyApprovedBindings.insert(approvalKey(approval.bindingKey))
+        approvalNeeded = nil
+        resumeApprovalStoppedRuns()
+        var started: [AgentChatScheduler.Entry] = []
+        if !awaitingResume {
+            // Allow is a creator action: what it releases carries its epoch.
+            for item in scheduler.queued { entryEpochs[item.id] = stopEpoch }
+            started = scheduler.schedule()
+        }
+        launch(started)
+        refreshStatusAndNotify()
+        return (nil, started)
+    }
+
+    private func restorePersistedQueuedTurns() {
+        let queuedTurns = (project.agentThread?.turns ?? []).filter { $0.state == .queued }
+        guard !queuedTurns.isEmpty else { return }
+        for turn in queuedTurns {
+            let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
+            // Saved requests take fresh acceptance numbers in file order before any new send (#112); none are written back,
+            // and a number an earlier session left on an in-memory row means nothing to this one.
+            var request = turn.request
+            request.acceptance = nextSequence()
+            rowAcceptance[turn.id] = request.acceptance
+            pendingRequests[turn.id] = .init(request: request, turnID: turn.id)
+            entryEpochs[turn.id] = stopEpoch
+            scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope), order: request.acceptance)
+        }
+        awaitingResume = true
+    }
+
+    private func syncPromotionHold() {
+        scheduler.holdsPromotion = approvalNeeded != nil || awaitingResume
+    }
+
+    /// A check found metered billing on this unapproved thread: nothing new starts until Allow (#112).
+    private func awaitApproval(_ approval: AgentChatApproval) {
+        guard approvalNeeded == nil else { return }
+        approvalNeeded = approval
+    }
+
+    /// Once nothing waits for approval, the banner and the hold go; the next request checks again.
+    private func clearApprovalIfIdle() {
+        guard approvalNeeded != nil, !hasApprovalWaiters else { return }
+        approvalNeeded = nil
+    }
+
+    /// Whether a check's approval blocker is already answered: Allow can land while the check runs.
+    private func isAnswered(_ blocker: Status) -> Bool {
+        if case .approvalRequired = blocker { return keyApproved }
+        return false
+    }
+
+    /// A check's result read together with the thread's approval hold, on the actor, as admission, promotion and each step
+    /// boundary see it (#112). While the thread needs approval nothing new starts, even when this request's own check found
+    /// plan billing; an approval Allow already answered starts it.
+    private func heldBlocker(_ blocker: Status?) -> Status? {
+        if let blocker, isAnswered(blocker) { return nil }
+        if blocker == nil, let held = approvalNeeded, !keyApproved { return .approvalRequired(held) }
+        return blocker
+    }
+
+    /// Frees an entry's slot. Its followers start only while nothing holds the queue.
+    private func releaseSlot(_ id: String) -> [AgentChatScheduler.Entry] {
+        if approvalNeeded == nil && !awaitingResume { return scheduler.stop(id: id) }
+        scheduler.stopWithoutScheduling(id: id)
+        return []
+    }
+
+    /// The aim a steer handed back from `live` keeps (#112): its own, otherwise the steered turn's, so Edit sends it to the
+    /// same clip whatever is open then.
+    private static func handBackAim(_ live: LiveRun, own: AgentAim?) -> AgentAim? {
+        own ?? live.run.turn.request.aim ?? live.run.scope.clipID.map { AgentAim.clip($0) }
+    }
+
+    private func refuseSteer(_ item: AgentTurn.Request, from live: LiveRun, reason: String) {
+        var item = item
+        item.aim = Self.handBackAim(live, own: item.aim)
+        refuse(item, reason: reason)
+    }
+
+    /// A local server with no model selected (#139); the composer never offers Send then, and this is its backstop.
+    public static let needsModelReason = "Choose a model for this local server in Settings › AI."
+    public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
+    /// A request or steer a stop (or its caller's cancellation) caught before it went out comes back with this (#112).
+    public static let stoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again."
+    /// A request whose connector check failed comes back with this in the quote (#112).
+    public static let checkFailedReason = "The agent couldn't take this, so nothing was sent. Send it again."
+    /// A steer its turn left when it ended with a question (#114 I6): the question comes first.
+    public static let askedFirstReason = "The agent asked a question first. Answer it, or send this again."
+    public static let staleResumeReason = "This request is no longer in the chat history, so it can't resume. Send it again to start over."
+
+    /// Rows history retention must keep whole: a resume's row from the moment Resume is accepted until its run ends,
+    /// and every running turn's row. Every save of this thread passes them, the app's edits included.
+    public var pinnedTurnIDs: Set<String> {
+        Set(resumingRuns.values.map(\.run.turn.id)).union(activeRuns.values.map(\.run.turn.id))
+    }
+
+    /// A request refused after `send` returned, as when its preflight can't save it while it waits. The app quotes it
+    /// with its reason and its own Edit and Dismiss; it never shares a status with other turns, and no request is both
+    /// refused here and kept as a saved row. `key` names the request for as long as the app shows it, and `sequence` is
+    /// the order the chat accepted it in (#112).
+    public struct RefusedRequest: Equatable, Sendable {
+        public let request: AgentTurn.Request
+        public let reason: String
+        public let key: String
+        public let sequence: UInt64
+        /// The saved queued row this request came from, if any, so a reload that brings that row back can keep one copy.
+        public let sourceTurnID: String?
+
+        public init(request: AgentTurn.Request, reason: String, key: String, sequence: UInt64, sourceTurnID: String? = nil) {
+            self.request = request
+            self.reason = reason
+            self.key = key
+            self.sequence = sequence
+            self.sourceTurnID = sourceTurnID
+        }
+    }
+
+    private var refusedRequests: [RefusedRequest] = []
+    private var acceptanceClock: UInt64 = 0
+
+    /// The next number in the order the chat accepts requests in (#112). The app takes one for a request refused before
+    /// it was accepted, so everything handed back shares one order.
+    public func nextSequence() -> UInt64 {
+        acceptanceClock &+= 1
+        return acceptanceClock
+    }
+
+    private func accepted(_ request: AgentTurn.Request) -> AgentTurn.Request {
+        var request = request
+        if request.acceptance == nil { request.acceptance = nextSequence() }
+        return request
+    }
+
+    /// The requests refused since the last call, in the order the chat accepted them.
+    public func takeRefusedRequests() -> [RefusedRequest] {
+        defer { refusedRequests.removeAll() }
+        return refusedRequests.enumerated().sorted { ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset) }.map(\.element)
+    }
+
+    private func refuse(_ request: AgentTurn.Request, reason: String, sourceTurnID: String? = nil) {
+        let sequence = request.acceptance ?? nextSequence()
+        refusedRequests.append(.init(request: request, reason: reason, key: "request-\(sequence)", sequence: sequence,
+                                     sourceTurnID: sourceTurnID))
+    }
+
+    /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
+    private func persistQueuedRequest(_ requestID: String) -> Bool {
+        guard let pending = pendingRequests[requestID] else { return false }
+        // A row an Undo or a sync removed while the request was promoted or checking is saved again under its own ID (r17 R3),
+        // so a held request never lives only in memory. Only a queued row counts as saved (r23 C2): any other row under that
+        // ID is saved again as queued, since the request waits.
+        if let saved = pending.turnID,
+           project.agentThread?.turns.contains(where: { $0.id == saved && $0.state == .queued }) == true { return true }
+        let turnID = pending.turnID ?? allocateTurnID()
+        let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: pending.request,
+                                   connector: connector.id.rawValue, model: model, state: .queued)
+        // The file keeps the one waiting order (#112, r20 Z3): the row goes before the saved row of the next waiting request
+        // accepted after it, queued, promoted or in its check.
+        let mine = pending.request.acceptance ?? .max
+        let before = (scheduler.running + scheduler.queued).compactMap { entry -> (UInt64, String)? in
+            guard entry.id != requestID, let other = pendingRequests[entry.id], let row = other.turnID,
+                  let number = other.request.acceptance, number > mine else { return nil }
+            return (number, row)
+        }.min { $0.0 < $1.0 }?.1
+        guard (try? save(queuedTurn, queuedBefore: before)) != nil else { return false }
+        pendingRequests[requestID]?.turnID = turnID
+        rowAcceptance[turnID] = pending.request.acceptance
+        return true
+    }
+
+    /// The gate's one settle (#112), for an entry the gate refused before it was admitted. A resume (Continue or an approval
+    /// resume) leaves its turn stopped. A request Stop caught goes back to the held queue at its arrival place, saved behind
+    /// Run on (an answer keeps its question), or into the quote with the stopped-before-sent reason when the chat can't hold
+    /// it; one Run on released after that Stop starts again at once instead. A request its caller cancelled touches nothing
+    /// else and sets no hold: it leaves with its saved row and comes back in the quote (#114 A6). Returns what starts in its
+    /// place.
+    private func settleGated(_ id: String, byStop: Bool) -> [AgentChatScheduler.Entry] {
+        if resumingRuns.removeValue(forKey: id) != nil { return releaseSlot(id) }
+        guard pendingRequests[id] != nil else { return releaseSlot(id) }
+        guard byStop else {
+            let next = releaseSlot(id)
+            if let pending = pendingRequests.removeValue(forKey: id) {
+                if let turnID = pending.turnID { removePersistedQueuedTurn(turnID) }
+                refuse(pending.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: pending.turnID)
+            }
+            return next
+        }
+        let released = entryEpochs[id] == stopEpoch
+        scheduler.requeueFront(id: id)
+        if !released { awaitingResume = true }
+        let started = released ? scheduler.schedule() : []
+        if !started.contains(where: { $0.id == id }) && !persistQueuedRequest(id) {
+            _ = scheduler.removeQueuedWithoutScheduling(id: id)
+            if let pending = pendingRequests.removeValue(forKey: id) { refuse(pending.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: pending.turnID) }
+            endHoldIfNoVisibleRows()
+        }
+        return started
+    }
+
+    /// The Run-on hold stands only over a visible row (#112): once the last one goes, the hold ends, and a resume held
+    /// behind it (a Continue) is dropped, its turn an ordinary stopped row, as Stop drops one.
+    private func endHoldIfNoVisibleRows() {
+        guard awaitingResume, !scheduler.queued.contains(where: { !$0.isResume }) else { return }
+        dropHeldResumes()
+        awaitingResume = false
+    }
+
+    private func dropHeldResumes() {
+        for entry in scheduler.queued where entry.isResume {
+            guard scheduler.removeQueuedResume(id: entry.id) else { continue }
+            resumingRuns.removeValue(forKey: entry.id)
+        }
+    }
+
+    private func removePersistedQueuedTurn(_ turnID: String) {
+        guard let nextProject = try? AgentTurns.removeQueued(project, turnId: turnID, pinned: pinnedTurnIDs),
+              nextProject != project else { return }
+        project = nextProject
+        projectRevision &+= 1
     }
 
     public func updateProject(_ live: Project) {
         guard live.id == project.id else { return }
-        project = live
+        if live != project {
+            project = live
+            projectRevision &+= 1
+        }
     }
 
-    /// The question the thread's latest turn ended with, derived from the project: none once any later turn exists, the
-    /// turn is gone or the project holds a version of it that didn't end with the question (#114 round 9, W5).
-    public var openQuestion: AskedQuestion? {
-        guard let last = project.agentThread?.turns.last, let question = questions[TurnKey(last)],
-              Self.ended(last, with: question) else { return nil }
-        return .init(turn: TurnKey(last), question: question)
+    /// Every state a request the session owns can be in once it has started (#112): the one list the reload owner and its
+    /// table test walk. A state added here needs its own case in `liveTurnIDs(in:)`, so it can't be missed there.
+    public enum StartedState: CaseIterable, Sendable {
+        case checking, promoted, running, resuming, approvalStopped, resumable
     }
 
-    /// Whether the project's copy of a turn is the one that ended with `question`: finished (it has a completion time and
-    /// isn't running), with the question in its saved summary. Any review state counts, so a turn with one row undone keeps
-    /// its question. A restored snapshot from before the question, such as a stopped running copy, has no completion time
-    /// (#114 W5, A1). The cards only supply the answer options for a turn this confirms.
-    public nonisolated static func ended(_ turn: AgentTurn, with question: Question) -> Bool {
-        guard turn.completedAt != nil, turn.state != .running else { return false }
-        let asked = question.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return turn.summary.contains(String(String.UnicodeScalarView(asked.unicodeScalars.prefix(600))))
+    /// The turn IDs of the requests the session owns in `state`, read from the session's own state.
+    public func liveTurnIDs(in state: StartedState) -> Set<String> {
+        func turnID(_ requestID: String) -> String? { pendingRequests[requestID]?.turnID ?? resumingRuns[requestID]?.run.turn.id }
+        switch state {
+        case .checking: return Set(preflightingIDs.compactMap(turnID))
+        case .promoted:
+            return Set(scheduler.running.filter { !isEntryRunning($0.id) }.compactMap { turnID($0.id) })
+        case .running: return Set(activeRuns.values.map(\.run.turn.id))
+        case .resuming: return Set(resumingRuns.values.map(\.run.turn.id))
+        case .approvalStopped: return Set(approvalStoppedRuns.map(\.run.turn.id))
+        case .resumable: return Set([resumableRun?.run.turn.id].compactMap { $0 })
+        }
     }
 
-    /// Whether a request waits to go out. An idle session holds a queue only behind a key approval: every drain and resume
-    /// ends in `settle()` (#114 round 9, A3, A6).
-    public var hasWaitingRequests: Bool { !queue.isEmpty }
+    /// The reload owner's single live set (#112): every turn the session still owns in a started state.
+    public var liveTurnIDs: Set<String> {
+        StartedState.allCases.reduce(into: Set<String>()) { $0.formUnion(liveTurnIDs(in: $1)) }
+    }
 
-    /// A session built for another connector or model takes over the question cards, so an answer still carries its
-    /// question (#114 round 8).
-    public func adopt(_ cards: [TurnKey: Question]) { questions.merge(cards) { own, _ in own } }
+    /// An explicit document reload (File › Revert, #112), its one owner.
+    ///
+    /// Invariant: after a reload, every request the session still owns (`liveTurnIDs`, every started state) keeps its live
+    /// row exactly once; the not-started queue is in acceptance order; and no request is sent twice.
+    ///
+    /// The live rows are recorded again into the reloaded file, which gets the chat thread back if it had none; a live row
+    /// the file can't take ends its owner instead of leaving it without a row. Queued
+    /// requests haven't started, so they aren't live: the queue is rebuilt from the file's queued rows in file order,
+    /// reusing a waiting request's own payload when its row matches, then any request that was waiting unheld and that the
+    /// file doesn't have, in its current order (a held set is replaced by the file's). A request the session already knew
+    /// keeps its acceptance number, and a row it numbered before and removed gets that number back; a row new to it takes a
+    /// fresh one after every known number, in file order, and the saved waiting rows follow that order (r21 A1). The rebuilt queue waits behind Run on.
+    public func reloadProject(_ live: Project) {
+        guard live.id == project.id else { return }
+        let liveIDs = liveTurnIDs
+        let held = scheduler.holdsPromotion
+        let liveThread = project.agentThread
+        let liveRows = (liveThread?.turns ?? []).filter { liveIDs.contains($0.id) }
+        // What the file says already ran, read as opened (r24 D6): recording the live rows into it can evict an old finished
+        // row under the 200-row cap, and that row is the evidence.
+        let ranInFile = Dictionary((live.agentThread?.turns ?? []).filter { $0.state != .queued }.map { ($0.id, $0.request) },
+                                   uniquingKeysWith: { first, _ in first })
+        updateProject(live)
+        if project.agentThread == nil, !liveRows.isEmpty {
+            project.agentThread = AgentThread(id: liveThread?.id ?? threadID, mode: liveThread?.mode ?? mode)
+        }
+        for row in liveRows {
+            if let thread = project.agentThread, let fileRow = thread.turns.first(where: { $0.id == row.id }), fileRow != row {
+                // The file's row is older than the live one. A queued or running row takes the live checkpoint as usual;
+                // a pending or ended one (saved before an answer or a Continue) is put back in place, as a resume is.
+                let next = fileRow.state == .queued || fileRow.state == .running
+                    ? try? AgentTurns.record(row, in: project, threadId: thread.id, pinned: pinnedTurnIDs)
+                    : try? AgentTurns.resume(row, in: project, pinned: pinnedTurnIDs)
+                if let next {
+                    project = next
+                    projectRevision &+= 1
+                }
+            } else if let thread = project.agentThread, !thread.turns.contains(where: { $0.id == row.id }),
+                      let next = try? AgentTurns.record(row, in: project, threadId: thread.id, pinned: pinnedTurnIDs) {
+                project = next
+                projectRevision &+= 1
+            }
+            // An owner never runs on without a row: one the file can't take at all ends.
+            if project.agentThread?.turns.contains(where: { $0.id == row.id }) != true { endOwner(ofTurn: row.id) }
+        }
+        // Waiting requests: the file's queued rows in file order, then the rest in their current order.
+        var waiting: [String: String] = [:]
+        var aliased: [String: String] = [:]
+        var current: [String] = []
+        for entry in scheduler.queued where !entry.isResume {
+            guard scheduler.removeQueuedWithoutScheduling(id: entry.id), let pending = pendingRequests[entry.id] else { continue }
+            if let turnID = pending.turnID { waiting[turnID] = entry.id }
+            for alias in turnAliases[entry.id] ?? [] { aliased[alias] = entry.id }
+            current.append(entry.id)
+        }
+        // Acceptance numbers are given once per request and never renumbered (r21 A1): a request the session already holds
+        // keeps its own, as do a promoted check and the steers still on a run; a row it numbered before and removed gets its
+        // number back; a row new to the session takes a fresh number after every known one, in file order.
+        var order: [String] = []
+        var fresh: Set<String> = []
+        var fileRows: Set<String> = []
+        for turn in (project.agentThread?.turns ?? []) where turn.state == .queued && !liveIDs.contains(turn.id) {
+            // A row ID names one request (r25 E7). A legacy `t<N>` ID can repeat across versions, so there it is the same
+            // request only with the same text: another request's row leaves the waiter to be saved again under a fresh ID.
+            var matched = waiting.removeValue(forKey: turn.id)
+            if let id = matched, AgentTurnIDs.isLegacy(turn.id), pendingRequests[id]?.request.text != turn.request.text {
+                pendingRequests[id]?.turnID = nil
+                turnAliases[id, default: []].insert(turn.id)
+                matched = nil
+            }
+            // A waiter saved again under a fresh ID finds its earlier row (r25 E7, II1): it takes that row back.
+            if matched == nil, let id = aliased[turn.id], !order.contains(id), pendingRequests[id]?.request.text == turn.request.text {
+                aliased.removeValue(forKey: turn.id)
+                if let fresh = pendingRequests[id]?.turnID { waiting.removeValue(forKey: fresh) }
+                matched = id
+            }
+            // A new entry never takes an ID another request holds (r25 E7).
+            let requestID = matched ?? (pendingRequests[turn.id] == nil && !scheduler.holds(turn.id) ? turn.id : allocateRequestID())
+            let known = pendingRequests[requestID]?.request
+            // A reopened row is an ordinary request: what only the session knew about it (an answer, a steer's row) goes.
+            var request = known ?? turn.request
+            if known?.acceptance == nil { request.acceptance = rowAcceptance[turn.id] }
+            pendingRequests[requestID] = .init(request: request, turnID: turn.id)
+            if request.acceptance == nil { fresh.insert(requestID) }
+            order.append(requestID)
+            fileRows.insert(turn.id)
+        }
+        // The file wins (#112): a row it brings back as held replaces a refusal of that same saved row not yet handed back,
+        // so the request is never both quoted and runnable. Matched by the row's ID, never by text.
+        refusedRequests.removeAll { $0.sourceTurnID.map(fileRows.contains) == true }
+        // A request that was waiting unheld and that the file doesn't have keeps its place after the file's rows, saved
+        // again; a held one the file dropped leaves with it, since the file's held set replaces the old one.
+        // It keeps its row's ID (r22 B6): a later reload to a file that has that row finds the same request, so one request
+        // never gets two rows. Whether it is saved again goes by its row missing from the file.
+        var missing: Set<String> = []
+        for requestID in current where !order.contains(requestID) {
+            guard let pending = pendingRequests[requestID] else { continue }
+            if held { pendingRequests.removeValue(forKey: requestID); continue }
+            // The file wins (r23 C2): a row it has under the request's ID that isn't queued means the request ran in that
+            // version, so it leaves the queue without going out again or coming back in the quote. Only when that row is this
+            // request (r24 D4): IDs repeat across a document's versions, so another request's row under the same ID leaves
+            // this one waiting, saved again under a fresh ID.
+            // r25 E7: a row ID names one request; only a legacy `t<N>` ID, which can repeat, also needs the same text. An
+            // earlier row ID of a request saved again under a fresh one counts too.
+            if let row = pending.turnID, let ran = ranInFile[row] {
+                if Self.ran(pending.request, as: ran, rowID: row) {
+                    pendingRequests.removeValue(forKey: requestID)
+                    turnAliases.removeValue(forKey: requestID)
+                    continue
+                }
+                pendingRequests[requestID]?.turnID = nil
+                turnAliases[requestID, default: []].insert(row)
+            }
+            if let aliases = turnAliases[requestID], aliases.contains(where: { alias in
+                ranInFile[alias].map { Self.ran(pending.request, as: $0, rowID: alias) } == true
+            }) {
+                pendingRequests.removeValue(forKey: requestID)
+                turnAliases.removeValue(forKey: requestID)
+                continue
+            }
+            missing.insert(requestID)
+            order.append(requestID)
+        }
+        for requestID in order {
+            guard var pending = pendingRequests[requestID] else { continue }
+            if fresh.contains(requestID) || pending.request.acceptance == nil {
+                pending.request.acceptance = nextSequence()
+                pendingRequests[requestID] = pending
+                if let turnID = pending.turnID { rowAcceptance[turnID] = pending.request.acceptance }
+            }
+            entryEpochs[requestID] = stopEpoch
+            let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
+            scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope), order: pending.request.acceptance)
+            if pending.turnID == nil || missing.contains(requestID), !persistQueuedRequest(requestID) {
+                _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
+                pendingRequests.removeValue(forKey: requestID)
+                refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
+            }
+        }
+        // The saved order is acceptance order (r21 A1): waiting rows the file has in another order take this one. Only a
+        // reorder of the same rows, so none is dropped.
+        let ordered = queuedTurnIDs
+        if let thread = project.agentThread {
+            let saved = thread.turns.filter { $0.state == .queued }.map(\.id)
+            if saved != ordered && Set(saved) == Set(ordered) {
+                project = AgentTurns.replacingQueuedRows(project, with: ordered.compactMap { id in thread.turns.first { $0.id == id } },
+                                                         thread: thread)
+                projectRevision &+= 1
+            }
+        }
+        awaitingResume = !scheduler.queued.isEmpty
+        finishIdleIfNeeded()
+        refreshStatusAndNotify()
+    }
 
-    /// The turn this session still runs: a restored snapshot keeps only it running (#114 round 7).
-    public var liveTurnID: String? { active ? activityTurnID : nil }
+    /// Whether the saved row `rowID`, whose request is `row`, is `request` having run (r25 E7). A row ID names one request;
+    /// a legacy `t<N>` ID can repeat across a document's versions, so there the text must match too. The aim isn't
+    /// compared: a steer can move a run's aim, even to another clip.
+    static func ran(_ request: AgentTurn.Request, as row: AgentTurn.Request, rowID: String) -> Bool {
+        !AgentTurnIDs.isLegacy(rowID) || request.text == row.text
+    }
 
-    /// The aim of the request being checked or worked on: the queued request a preflight checks or the running turn as its
-    /// steers retarget it. Nil when nothing is in flight (#114 R8).
-    public private(set) var workingAim: AgentAim?
+    /// A live row the reloaded file can't take: its owner ends rather than run on without a row (#112).
+    private func endOwner(ofTurn turnID: String) {
+        approvalStoppedRuns.removeAll { $0.run.turn.id == turnID }
+        if resumableRun?.run.turn.id == turnID { resumableRun = nil }
+        stop(turnID: turnID)
+    }
 
-    /// Sends `request`, or refuses it and hands it back unaccepted: a local server with no model selected can't chat.
-    /// That refusal is about this one request, so it leaves the session's status alone; the composer never offers Send in
-    /// that state, and this is only its backstop.
+    /// Returns the reason when the request is refused inline and nothing was queued or sent. `onAccepted` runs once the
+    /// request is admitted, queued or started.
+    ///
+    /// An answer is an ordinary request that carries its question (#114 round 8): `answering` is a question card's own turn,
+    /// and the card's answer answers it while it is open. Without a card, a request answers only when its scope overlaps
+    /// exactly one open question and nothing waits on that question's scope. A skill, a style kit or a new turn
+    /// (`startsNewTurn`, an edit sent from Notes) never answers: it is its own request.
     @discardableResult
-    public func send(_ request: AgentTurn.Request, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async -> AgentTurn.Request? {
+    public func send(_ request: AgentTurn.Request, startsNewTurn: Bool = false, answering card: TurnKey? = nil,
+                     onAccepted: () -> Void = {}) async -> String? {
+        // A cancelled caller never enqueues. Cancellation can arrive from another thread at any moment, even without
+        // a suspension, so this is checked again right before admitting the request and once more after launch.
         guard !Task.isCancelled else { return nil }
-        if Self.needsModel(connector.id, model: model) { return request }
-        // Accepted after the question with nothing else running or waiting, an ordinary request answers it. A skill, a style
-        // kit or a new turn starts something else (#114 XM4).
-        let answering = !active && queue.isEmpty && !startsNewTurn && request.skill == nil && request.styleKit == nil
-        accepted += 1
-        queue.append(.init(request: request, startsNewTurn: startsNewTurn, answers: answering ? openQuestion : nil, order: accepted))
+        let shouldWait = !isRunning
+        var stamped = accepted(request)
+        stamped.aim = stamped.aim ?? .clip(openClipID)
+        let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
+        // Bound now, while the creator sees the question (#114 XM4); whether it still carries it is decided as it goes out.
+        let answers = startsNewTurn || stamped.skill != nil || stamped.styleKit != nil ? nil : question(answeredBy: scope, card: card)
+
+        // Cancellation can arrive from another thread while the scope resolves: check again before admitting it.
+        guard !Task.isCancelled else { return nil }
+        // The idle → busy edge reads the provider; a send while the queue is held is saved without it (#112).
+        if approvalNeeded == nil && !awaitingResume, let refusal = admitBinding() { return refusal }
+        let requestID = allocateRequestID()
+        pendingRequests[requestID] = .init(request: stamped, turnID: nil, answers: answers)
+        entryEpochs[requestID] = stopEpoch
+        let entry = AgentChatScheduler.Entry(id: requestID, scope: scope)
+        let started: [AgentChatScheduler.Entry]
+        if approvalNeeded != nil || awaitingResume {
+            // Nothing new starts while the thread needs spending approval or the saved queue waits for Run on.
+            scheduler.enqueueWithoutScheduling(entry, order: stamped.acceptance)
+            started = []
+        } else {
+            started = scheduler.enqueue(entry, order: stamped.acceptance)
+        }
+        if !started.contains(where: { $0.id == requestID }) && !persistQueuedRequest(requestID) {
+            // Never keep a queued request that would vanish on close: refuse it before anything is sent.
+            _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
+            pendingRequests.removeValue(forKey: requestID)
+            launch(started)
+            refreshStatusAndNotify()
+            return Self.chatFullReason
+        }
+        launch(started)
+        refreshStatusAndNotify()
         onAccepted()
-        await drain()
+        if shouldWait && started.contains(where: { $0.id == requestID }) {
+            await waitForEntry(requestID: requestID, scope: scope)
+        } else if Task.isCancelled {
+            // A parallel or queued submission gets the first one's cancellation handling. Its launched task can't
+            // run before this main-actor code returns, so it stops before anything is sent. The caller's cancellation
+            // touches only its own request: one still queued leaves with its saved row and comes back in the quote (#114 A6).
+            cancelForCaller(id: requestID)
+        }
         return nil
     }
 
@@ -307,235 +1211,745 @@ import Foundation
         id.isLocalServer && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// The steers waiting in the queue to open their own turns, taken out of it in order; requests the creator queued stay
-    /// (#114 Z3, V5).
-    private func takeWaitingSteers() -> [Unsent] {
-        let waiting: [Unsent] = queue.filter { $0.steer != nil }.map { ($0.order, $0.request) }
-        queue.removeAll { $0.steer != nil }
-        return waiting
+    /// The open question a request accepted now answers (#114 XM4, #112): the card's own while it is open; without a card,
+    /// the one open question the request's scope overlaps, when it is the only one, nothing waits on its scope and no run
+    /// answers it (r21 A3).
+    private func question(answeredBy scope: AgentChatScope, card: TurnKey?) -> AskedQuestion? {
+        let open = openQuestions
+        if let card { return open.first { $0.turn == card }.map { AskedQuestion(turn: $0.turn, question: $0.question) } }
+        let overlapping = open.filter { $0.scope.overlaps(scope) }
+        guard overlapping.count == 1, let only = overlapping.first, !hasWaitingRequests(in: only.scope),
+              !hasRunningRequests(in: only.scope), answeringScope(for: only.turn) == nil else { return nil }
+        return AskedQuestion(turn: only.turn, question: only.question)
     }
 
-    /// Everything still queued, steers and the creator's requests, taken out of it (#114 W2).
-    private func takeQueue() -> [Unsent] {
-        let waiting: [Unsent] = queue.map { ($0.order, $0.request) }
-        queue.removeAll()
-        return waiting
+    /// `send` with the whole refusal (#112).
+    public func submit(_ request: AgentTurn.Request, startsNewTurn: Bool = false, answering card: TurnKey? = nil,
+                       onAccepted: () -> Void = {}) async -> Refusal? {
+        await send(request, startsNewTurn: startsNewTurn, answering: card, onAccepted: onAccepted).map { Refusal(reason: $0) }
     }
 
-    public func steer(_ request: AgentTurn.Request) async {
-        if active && !stopping { accept(steer: request) }
-        else { await send(request) }
+    /// `steer` with the whole refusal (#112); a steer with no running turn to steer is sent, possibly as an answer.
+    public func submitSteer(_ request: AgentTurn.Request, onAccepted: () -> Void = {}) async -> Refusal? {
+        await steer(request, onAccepted: onAccepted).map { Refusal(reason: $0) }
     }
 
-    /// Records the steer's aimed row now, while the creator can still act on it, not when the steer goes out (#114 V3).
-    private func accept(steer request: AgentTurn.Request) {
-        accepted += 1
-        steering.append(.init(request: request, row: Self.aimedChange(request.aim, in: project), order: accepted))
+    /// Returns the reason when the request is refused inline and nothing was queued or sent.
+    @discardableResult
+    public func steer(_ request: AgentTurn.Request, onAccepted: () -> Void = {}) async -> String? {
+        // A cancelled caller never adds work, to a running turn or to the queue.
+        guard !Task.isCancelled else { return nil }
+        var stamped = request
+        if stamped.aim == nil, let open = openClipID { stamped.aim = .clip(open) }
+        let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
+        if let target = steeringTarget(for: scope) {
+            // The steer's aimed row is recorded now, while the creator can still act on it (#114 V3).
+            target.pendingSteering.append(.init(request: accepted(request), row: Self.aimedChange(request.aim, in: project)))
+            onAccepted()
+            return nil
+        }
+        return await send(request, onAccepted: onAccepted)
     }
 
-    /// Drops the accepted steers that never went out, because their turn's preflight failed or the turn was stopped, with
-    /// whatever else `waiting` returns, and quotes them once in the order they were accepted. They never go out with a later
-    /// turn (#114 X1, W2, W3).
-    private func dropUnsent(_ waiting: [Unsent] = []) {
-        quote(waiting + takeSteering())
+    /// Whether a request that is running or checking could still publish over this change's clips: the change card acts on
+    /// any other change while other clips' turns run (#110 under #112).
+    public func mayPublishOver(turnID: String, changeID: String) -> Bool {
+        let scope = AgentChatScope.resolve(request: .init(text: "", aim: .change(turnID, change: changeID)), in: project)
+        return scheduler.running.contains { $0.scope.overlaps(scope) }
     }
 
-    /// The steers being prepared or steering, taken out in the order they were accepted.
-    private func takeSteering() -> [Unsent] {
-        let taken: [Unsent] = (preparing + steering).map { ($0.order, $0.request) }
-        preparing.removeAll()
-        steering.removeAll()
-        return taken
+    @discardableResult
+    public func removeQueued(id: String) -> Bool {
+        let removed: Bool
+        let started: [AgentChatScheduler.Entry]
+        if awaitingResume {
+            removed = scheduler.removeQueuedWithoutScheduling(id: id)
+            started = []
+        } else {
+            let result = scheduler.removeQueued(id: id)
+            removed = result.removed
+            started = result.started
+        }
+        guard removed else { return false }
+        if let pending = pendingRequests.removeValue(forKey: id), let turnID = pending.turnID {
+            removePersistedQueuedTurn(turnID)
+        }
+        // A removed resume leaves its turn an ordinary stopped row (#112).
+        resumingRuns.removeValue(forKey: id)
+        entryEpochs.removeValue(forKey: id)
+        endHoldIfNoVisibleRows()
+        clearApprovalIfIdle()
+        launch(started + scheduler.schedule())
+        refreshStatusAndNotify()
+        return true
     }
 
-    /// Hands back one batch of unsent requests, sorted by when they were accepted; nothing when it is empty.
-    private func quote(_ batch: [Unsent]) {
-        let sorted = batch.sorted { $0.order < $1.order }.map { UnsentRequest(order: $0.order, request: $0.request) }
-        guard !sorted.isEmpty else { return }
-        onUnsent?(sorted)
+    /// Run on (#112): the saved queue's one action. It carries the key of the binding its header named, and is refused when
+    /// the agent changed since, so the header shows the new one.
+    @discardableResult
+    public func resumeQueued(binding expected: String? = nil) -> String? {
+        guard awaitingResume else { return nil }
+        if approvalNeeded == nil, let refusal = admitBinding(expecting: expected) {
+            refreshStatusAndNotify()
+            return refusal
+        }
+        awaitingResume = false
+        // Run on is a creator action (#112): everything it releases carries its epoch, a Stop-caught check that is still
+        // unwinding included, so that check's settle starts it again instead of holding it.
+        for id in stopHeldIDs { entryEpochs[id] = stopEpoch }
+        for item in scheduler.queued {
+            entryEpochs[item.id] = stopEpoch
+            if let pending = pendingRequests[item.id] {
+                let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
+                scheduler.updateQueuedEntry(id: item.id, scope: scope)
+            }
+        }
+        guard approvalNeeded == nil else {
+            refreshStatusAndNotify()
+            return nil
+        }
+        let started = scheduler.schedule()
+        launch(started)
+        refreshStatusAndNotify()
+        return nil
     }
 
-    /// The notice for dropped steers: “Not sent: “…””, quoting each in order (#114 X1).
-    public nonisolated static func notSentNotice(_ texts: [String]) -> String {
-        "Not sent: " + texts.map { "“\($0)”" }.joined(separator: ", ")
-    }
-
-    /// The answer as it goes out: it carries the question it answers (#114 round 8).
-    nonisolated static func answerMessage(question: String, answer: String) -> String {
-        "You asked: “\(question)” My answer: \(answer)"
-    }
-
+    /// The composer's Stop (#112): one press reaches idle. Running and checking requests stop, and queued requests stay
+    /// saved behind the queue header's Run on, so nothing more goes to the agent. A question ended its turn, so Stop leaves
+    /// it open (#114). A Stop with nothing busy does nothing.
+    ///
+    /// Every owner transition happens in one step before anything notifies: the stop epoch moves on (so the gate refuses
+    /// everything authorized before it, wherever it is between owners), the queue's hold is set, every run is marked
+    /// stopping and every check is caught. Then the chat notifies once.
     public func stop() {
-        guard active else { return }
-        stopping = true
-        activeHarness?.stop()
-        harnessTask?.cancel()
+        guard isBusy else { return }
+        stopEpoch &+= 1
+        // A held resume is dropped: its turn stays an ordinary stopped row.
+        dropHeldResumes()
+        // Turns a check stopped for approval become ordinary stopped rows, so a later Allow never revives a turn from before
+        // this Stop. Continue keeps them: it is the creator's own later action.
+        approvalStoppedRuns.removeAll()
+        if !scheduler.queued.isEmpty { awaitingResume = true }
+        for id in preflightingIDs {
+            preflightStoppingIDs.insert(id)
+            stopHeldIDs.insert(id)
+            preflightTasks[id]?.cancel()
+        }
+        for live in activeRuns.values {
+            live.stopping = true
+            live.activeHarness?.stop()
+            live.harnessTask?.cancel()
+            live.task?.cancel()
+        }
+        clearApprovalIfIdle()
+        refreshStatusAndNotify()
+        finishIdleIfNeeded()
     }
 
-    public func respond(to approval: AgentChatApproval, allow: Bool) async {
-        guard !active, status == .approvalRequired(approval), approval.threadID == threadID else { return }
+    /// The chat can't write its project now (r25 E1): work in flight stops at once, as Stop does, before any further step,
+    /// send or charge, and waiting work goes behind Run on. A request admitted but not yet sent waits again at its place
+    /// behind Run on, with its row, rather than in the quote, and a Continue keeps its checkpoint. True when it stopped
+    /// anything.
+    @discardableResult
+    public func pauseForUnwritable() -> Bool {
+        // A resume waiting or in its check keeps its checkpoint and its Continue (JJ6), though Stop drops it.
+        let waitingResumes = Array(resumingRuns.values)
+        for live in activeRuns.values { live.heldForWrite = true }
+        let busy = isBusy
+        if busy {
+            stop()
+        } else if !scheduler.queued.isEmpty, !awaitingResume {
+            awaitingResume = true
+            refreshStatusAndNotify()
+        }
+        if resumableRun == nil, let kept = waitingResumes.last {
+            resumableRun = kept
+            refreshStatusAndNotify()
+        }
+        return busy
+    }
+
+    public func close() {
+        // Closing is the strongest stop: nothing authorized before it goes on (#112).
+        stopEpoch &+= 1
+        for id in preflightingIDs {
+            preflightStoppingIDs.insert(id)
+            preflightTasks[id]?.cancel()
+        }
+        for live in activeRuns.values {
+            live.stopping = true
+            live.activeHarness?.stop()
+            live.harnessTask?.cancel()
+            live.task?.cancel()
+        }
+        resumingRuns.removeAll()
+        resumableRun = nil
+        approvalStoppedRuns.removeAll()
+        pendingRequests.removeAll()
+        stopHeldIDs.removeAll()
+        entryEpochs.removeAll()
+        // A question's card lives only in the session that asked it (#114); the schema keeps no question.
+        questions.removeAll()
+        answeredQuestions.removeAll()
+        approvalNeeded = nil
+        awaitingResume = false
+        scheduler.close()
+        lastTerminalStatus = .idle
+        refreshStatusAndNotify()
+        finishIdleIfNeeded()
+    }
+
+    public func stop(turnID: String) {
+        if let live = activeRuns.values.first(where: { $0.run.turn.id == turnID }) {
+            live.stopping = true
+            live.activeHarness?.stop()
+            live.harnessTask?.cancel()
+            live.task?.cancel()
+            refreshStatusAndNotify()
+        }
+    }
+
+    /// Answers the thread's spending approval (#112). Allow approves the thread for the agent the banner showed, resumes in
+    /// the order they stopped the turns its check stopped, then runs the queue in order; a turn the creator stopped stays
+    /// stopped. Not Now ends the hold and drops nothing. Returns the reason when Allow is refused because the agent changed.
+    @discardableResult
+    public func respond(to approval: AgentChatApproval, allow: Bool) async -> String? {
+        // Another clip can still be checking its connector when the creator answers; the answer
+        // applies to the thread, so it must not wait for that check or be dropped by it.
+        guard approvalNeeded == approval, approval.threadID == threadID else { return nil }
         guard allow else {
-            // The declined batch is taken and everything it held cleared before anything hears of the decline, and only that
-            // batch is quoted after: a notification that starts or steers a new request can't have that work taken by this
-            // decline (#114 D2, F2, H3).
-            let declined = takeWaitingSteers() + takeSteering()
-            queue.removeAll()
-            suspended = nil
-            setStatus(.idle)
-            quote(declined)
-            return
+            endApprovalHold()
+            refreshStatusAndNotify()
+            return nil
         }
-        keyApprovedThreads.insert(approval.threadID)
-        // Allow goes on only with what it allowed: the queue as it was and the suspension it was asked about. A notification
-        // that sends, steers or continues owns them after it, and a newer suspension, or one a resume took, is left alone
-        // (#114 F2, H4, I2).
-        let owned = (accepted: accepted, suspension: suspensions)
-        setStatus(.idle)
-        guard !active, accepted == owned.accepted, suspensions == owned.suspension else { return }
-        if suspended != nil { await resume() } else { await drain() }
+        // Allow is the edge that releases held work: it carries the binding the banner showed (#112).
+        let released = releaseApproval(approval)
+        if let refusal = released.refusal { return refusal }
+        for entry in released.started {
+            await waitForEntry(requestID: entry.id, scope: entry.scope)
+        }
+        return nil
     }
 
-    /// Continues a turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the thread (#114 Z13).
-    /// Unless it goes on into the queue, it ends in `settle()`: nothing is sent, and the steers accepted meanwhile and
-    /// everything still queued are quoted back once (#114 X1, V5, W2, A3).
+    /// Puts each turn a check stopped for approval at the front of the queue, in the order they stopped, ahead of every
+    /// queued request. One whose row left the history is refused as a stale Resume, as `resume` refuses it.
+    private func resumeApprovalStoppedRuns() {
+        let stopped = approvalStoppedRuns
+        approvalStoppedRuns.removeAll()
+        var resumes: [LiveRun] = []
+        for live in stopped {
+            if resumableRun === live { resumableRun = nil }
+            guard let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else {
+                refuse(live.run.turn.request, reason: Self.staleResumeReason)
+                continue
+            }
+            live.run.turn = current
+            resumes.append(live)
+        }
+        for live in resumes.reversed() {
+            resumingRuns[live.run.requestID] = live
+            entryEpochs[live.run.requestID] = stopEpoch
+            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
+        }
+    }
+
+    /// Continue (#112): resumes the turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the
+    /// thread (#114 Z13). A question ended its turn, so there is nothing to continue after one.
     public func resume() async {
-        guard !active else { return }
-        guard let paused = suspended, project.agentThread?.turns.contains(where: { $0.id == paused.turn.id }) == true else {
-            // The turn is gone, for example after Allow on a turn Undo removed: there is nothing to continue.
-            suspended = nil
-            settle()
+        guard !isRunning, let live = resumableRun else { return }
+        if approvalNeeded != nil {
+            // Nothing starts while the thread needs spending approval: the banner stays and the turn stays resumable.
+            refreshStatusAndNotify()
             return
         }
-        active = true; stopping = false
-        // Taking the pause counts as a new one, even when the check then blocks and leaves it in place (#114 I2).
-        suspensions += 1
-        workingAim = paused.turn.request.aim
-        onChange?()
-        let blocker = await preflight()
-        if stopping || Task.isCancelled {
-            suspended = nil
-            end(.stopped)
+        if let refusal = admitBinding() {
+            // The agent the creator now has can't start: the turn stays resumable and the reason shows.
+            lastTerminalStatus = .unavailable(.unavailable(reason: refusal))
+            refreshStatusAndNotify()
             return
         }
-        if let blocker {
-            end(blocker)
+        guard let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else {
+            // Its row left the history: the Resume is stale, and nothing is saved or put back.
+            resumableRun = nil
+            approvalStoppedRuns.removeAll { $0 === live }
+            refuse(live.run.turn.request, reason: Self.staleResumeReason)
+            refreshStatusAndNotify()
+            // A Continue that admitted a binding and then found nothing to start leaves no pin behind (#112).
+            finishIdleIfNeeded()
             return
         }
-        // The live thread after the preflight: nothing read before it is written back (#114 X2).
-        guard var thread = project.agentThread, let index = thread.turns.firstIndex(where: { $0.id == paused.turn.id }) else {
-            suspended = nil
-            end(.idle)
-            return
-        }
-        var run = paused
-        suspended = nil
-        run.turn = thread.turns[index]
-        run.turn.state = .running
-        thread.turns[index].state = .running
-        project.agentThread = thread
-        await execute(run)
-        active = false; workingAim = nil
-        await drain()
+        resumableRun = nil
+        approvalStoppedRuns.removeAll { $0 === live }
+        live.run.turn = current
+        await resume(live: live)
     }
 
-    /// A new turn for a request. A steer that waited keeps the row it took when it was accepted (#114 V3).
-    private func newRun(_ next: AgentTurn.Request, steer: Steer?) -> Run {
-        let checked = outgoing(next)
-        var request = checked.request
-        if request.aim == nil { request.aim = .clip(openClipID) }
+    public func waitUntilIdle() async {
+        guard isRunning else { return }
+        await withCheckedContinuation { continuation in
+            if !isRunning { continuation.resume() }
+            else { idleWaiters.append(continuation) }
+        }
+    }
+
+    private func isEntryRunning(_ requestID: String) -> Bool {
+        preflightingIDs.contains(requestID) || activeRuns[requestID] != nil
+    }
+
+    private func isScopeRunning(_ scope: AgentChatScope, requestID: String) -> Bool {
+        if isEntryRunning(requestID) { return true }
+        return scheduler.running.contains { $0.scope == scope }
+    }
+
+    private func stopEntry(id: String) {
+        if preflightingIDs.contains(id) {
+            preflightStoppingIDs.insert(id)
+            preflightTasks[id]?.cancel()
+            refreshStatusAndNotify()
+            return
+        }
+        if let live = activeRuns[id] {
+            live.stopping = true
+            live.activeHarness?.stop()
+            live.harnessTask?.cancel()
+            live.task?.cancel()
+            refreshStatusAndNotify()
+        }
+    }
+
+    /// The caller's own cancellation (#114 A6, r22 B4): a request still waiting in the queue, one that passed its check and
+    /// yielded included, leaves with its saved row and comes back in the quote once; one checking or running stops.
+    private func cancelForCaller(id requestID: String) {
+        if pendingRequests[requestID] != nil, scheduler.queued.contains(where: { $0.id == requestID }) {
+            let cancelled = pendingRequests[requestID]
+            if removeQueued(id: requestID), let cancelled {
+                refuse(cancelled.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: cancelled.turnID)
+                refreshStatusAndNotify()
+            }
+            return
+        }
+        stopEntry(id: requestID)
+    }
+
+    private func waitForEntry(requestID: String, scope: AgentChatScope) async {
+        if Task.isCancelled {
+            cancelForCaller(id: requestID)
+        }
+        let shouldWait = Task.isCancelled ? isEntryRunning(requestID) : isScopeRunning(scope, requestID: requestID)
+        guard shouldWait else { return }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let waiter = EntryWaiter(requestID: requestID, scope: scope, continuation: continuation)
+                if Task.isCancelled { waiter.cancelled = true }
+                let stillWaiting = waiter.cancelled ? isEntryRunning(requestID) : isScopeRunning(scope, requestID: requestID)
+                if !stillWaiting { continuation.resume() }
+                else { entryWaiters.append(waiter) }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                for waiter in self.entryWaiters where waiter.requestID == requestID {
+                    waiter.cancelled = true
+                }
+                self.cancelForCaller(id: requestID)
+                self.finishIdleIfNeeded()
+            }
+        }
+    }
+
+    private func resume(live: LiveRun) async {
+        let entry = AgentChatScheduler.Entry(id: live.run.requestID, scope: live.run.scope, isResume: true)
+        resumingRuns[entry.id] = live
+        entryEpochs[entry.id] = stopEpoch
+        let started = scheduler.enqueueFront(entry)
+        launch(started)
+        refreshStatusAndNotify()
+        if started.contains(where: { $0.id == entry.id }) {
+            await waitForEntry(requestID: entry.id, scope: entry.scope)
+        }
+    }
+
+    private func steeringTarget(for scope: AgentChatScope) -> LiveRun? {
+        // The run working on that clip now, as its Working row says (its committed scope, r21 A7), then the run admitted
+        // there, then the latest run.
+        for entry in scheduler.running {
+            if let live = activeRuns[entry.id], !live.stopping, live.committed.scope == scope { return live }
+        }
+        for entry in scheduler.running {
+            if let live = activeRuns[entry.id], !live.stopping, live.run.scope == scope { return live }
+        }
+        for entry in scheduler.running.reversed() {
+            if let live = activeRuns[entry.id], !live.stopping { return live }
+        }
+        return nil
+    }
+
+    private var primaryLiveRun: LiveRun? {
+        for entry in scheduler.running {
+            if let live = activeRuns[entry.id] { return live }
+        }
+        return nil
+    }
+
+    /// The one gate (#112). Invariant: once the composer's Stop or close() has moved `stopEpoch` on, nothing authorized
+    /// before it starts, is admitted, reaches the connector, opens a question, is recorded for approval or becomes a new
+    /// request; and a run stopped on its own row (or by its caller's cancellation) does none of these either. It is asked
+    /// at exactly these points, each after any save or notification there has returned:
+    /// - `launch`, for every promotion (a follower's own epoch, never the finishing run's flag);
+    /// - `runEntry`, after the check and before admission;
+    /// - `sendWithThoughts`, right before the connector;
+    /// - the finalizer, before it opens the turn's question, records an approval stop, or turns each steer into a request.
+    /// Continue's resumable record isn't gated: Continue is the creator's own later action. Every notifying save happens
+    /// after its owner's transition (notify last), so a Stop from inside one finds the work where the gate sees it.
+    private func passesGate(_ epoch: UInt64?, live: LiveRun? = nil) -> Bool {
+        epoch == stopEpoch && live?.stopping != true
+    }
+
+    func isStopped(_ run: Run) -> Bool {
+        if let live = activeRuns[run.requestID] { return live.stopping }
+        return false
+    }
+
+    private func allocateRequestID() -> String {
+        nextRequestOrdinal += 1
+        return "q\(nextRequestOrdinal)"
+    }
+
+    private func allocateTurnID() -> String {
         let turns = project.agentThread?.turns ?? []
-        let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
-        let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
-        var run = Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project))
-        run.aimedChange = steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
-        run.ownAim = next.aim?.kind == .mark ? request.aim : nil
-        // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
-        if let cut = checked.cut { provisional.append { [weak self] in self?.onMarkCut?(cut) } }
-        return run
+        let existingMax = turns.compactMap { AgentTurnIDs.ordinal(of: $0.id) }.max() ?? 0
+        nextTurnOrdinal = max(nextTurnOrdinal, existingMax) + 1
+        let taken = Set(turns.map(\.id))
+        var id = turnIDs.make(nextTurnOrdinal)
+        while taken.contains(id) {
+            nextTurnOrdinal += 1
+            id = turnIDs.make(nextTurnOrdinal)
+        }
+        return id
     }
 
-    private func drain() async {
-        guard !active else { return }
-        active = true
-        // Every way out, a Stop, a blocker, cancellation (also before the first check) or the end of the queue, ends here
-        // (#114 A3, A6).
-        var outcome: Status?
-        defer { end(outcome, preflight: true) }
-        while !queue.isEmpty, !Task.isCancelled {
-            if case .approvalRequired = status { break }
-            suspended = nil; stopping = false
-            workingAim = queue.first?.request.aim
-            onChange?()
-            let blocker = await preflight()
-            if stopping || Task.isCancelled {
-                dropCheckedRequest()
-                outcome = .stopped
-                break
+    private func launch(_ entries: [AgentChatScheduler.Entry]) {
+        var settled: [AgentChatScheduler.Entry] = []
+        for entry in entries where scheduler.running.contains(where: { $0.id == entry.id }) {
+            // The gate's first point (#112): a promotion authorized before the last Stop never starts. It settles instead.
+            guard passesGate(entryEpochs[entry.id]) else {
+                settled += settleGated(entry.id, byStop: true)
+                continue
             }
-            if let blocker {
-                // A turn that can't start sends none of the steers accepted for it (#114 X1); an approval keeps the queue.
-                if case .approvalRequired = blocker {} else { dropCheckedRequest() }
-                outcome = blocker
-                break
+            // Nothing starts while the chat can't write its project (r25 E1): the request waits behind Run on with its row,
+            // and a Continue keeps its checkpoint.
+            if writeReason?() != nil {
+                holdUnwritable(entry)
+                continue
             }
-            // Nothing else takes from the queue while this drain holds the session; an empty one has nothing to send.
-            guard !queue.isEmpty else { break }
-            let next = queue.removeFirst()
-            // A steer that waited here opens its own turn; it counts as sent only when that turn's request goes out (#114 Z7).
-            promoted = next.steer
-            var run = newRun(next.request, steer: next.steer)
-            // An answer carries its question, built from the project as it is now, while the question's turn is still the
-            // latest (#114 round 8, XM4).
-            if let answers = next.answers, openQuestion == answers { run.question = answers.question.text }
-            await execute(run)
+            preflightingIDs.insert(entry.id)
+            let task: Task<Void, Never> = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.runEntry(entry)
+            }
+            preflightTasks[entry.id] = task
+            if let existing = resumingRuns[entry.id] { existing.task = task }
+        }
+        if !settled.isEmpty { launch(settled) }
+    }
+
+    /// A promotion the chat can't start because it can't write its project (r25 E1): back at its place behind Run on, saved
+    /// as a waiting row; a Continue goes back to the run's Continue.
+    private func holdUnwritable(_ entry: AgentChatScheduler.Entry) {
+        if let resuming = resumingRuns.removeValue(forKey: entry.id) {
+            if !scheduler.queued.isEmpty { awaitingResume = true }
+            launch(releaseSlot(entry.id))
+            if resumableRun == nil { resumableRun = resuming }
+            return
+        }
+        scheduler.requeueFront(id: entry.id)
+        awaitingResume = true
+        guard let pending = pendingRequests[entry.id], !persistQueuedRequest(entry.id) else { return }
+        _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
+        pendingRequests.removeValue(forKey: entry.id)
+        refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
+        endHoldIfNoVisibleRows()
+    }
+
+    /// A request admitted, then stopped before it went out because the chat couldn't write its project (r25 E1): it waits
+    /// again at its place behind Run on, with its row, rather than in the quote.
+    private func holdUnsent(_ request: AgentTurn.Request, from live: LiveRun) {
+        let id = live.run.requestID
+        // Its row never ended: it never went out, so it waits again, under its own ID (r25 E7), instead of a running row.
+        let turnID = live.run.turn.id
+        unsentTurnIDs.remove(turnID)
+        savedAims[turnID] = nil
+        if var thread = project.agentThread, thread.turns.contains(where: { $0.id == turnID && $0.state != .queued }) {
+            thread.turns.removeAll { $0.id == turnID }
+            project.agentThread = thread
+        }
+        pendingRequests[id] = .init(request: request, turnID: live.run.turn.id)
+        let scope = AgentChatScope.resolve(request: request, in: project, defaultClipID: openClipID)
+        scheduler.enqueueWithoutScheduling(.init(id: id, scope: scope), order: request.acceptance)
+        awaitingResume = true
+        guard !persistQueuedRequest(id) else { return }
+        _ = scheduler.removeQueuedWithoutScheduling(id: id)
+        pendingRequests.removeValue(forKey: id)
+        refuse(request, reason: Self.chatFullReason, sourceTurnID: live.run.turn.id)
+        endHoldIfNoVisibleRows()
+    }
+
+    /// Whether a request that passed its check must wait for an earlier-accepted request now waiting on an overlapping scope
+    /// (r21 A1).
+    private func yieldsToEarlier(_ entry: AgentChatScheduler.Entry) -> Bool {
+        guard let mine = pendingRequests[entry.id]?.request.acceptance else { return false }
+        return scheduler.queued.contains { other in
+            !other.isResume && other.scope.overlaps(entry.scope)
+                && (pendingRequests[other.id]?.request.acceptance).map { $0 < mine } == true
         }
     }
 
-    /// The creator's request whose check was stopped, or failed, isn't sent and leaves the queue unquoted; a steer stays to
-    /// be quoted with the rest when the drain settles (#114 Y4, W2).
-    private func dropCheckedRequest() {
-        if queue.first?.steer == nil, !queue.isEmpty { queue.removeFirst() }
-    }
+    private func runEntry(_ entry: AgentChatScheduler.Entry) async {
+        let blocker = heldBlocker(await preflight())
+        let wasStopping = preflightStoppingIDs.remove(entry.id) != nil
+        let heldByStop = stopHeldIDs.remove(entry.id) != nil
+        preflightingIDs.remove(entry.id)
+        let runningTask = preflightTasks.removeValue(forKey: entry.id)
 
-    /// The only way out of a drain or a resume, so an idle session never holds a queue. Everything still queued, steers and
-    /// the creator's requests, is quoted back once in the order it was accepted, with the steers being prepared or steering.
-    /// A key approval keeps its queue for after Allow (#114 X1, W2, A3, A6).
-    private func settle() {
-        quote(settlement(keepsQueue: isAwaitingApproval(status)))
-    }
-
-    /// Ends a drain or a resume with `outcome`, or with the status it has. The session is freed and everything that won't
-    /// go out is taken before anything hears of the ending, and only that batch is quoted after: a notification that sends,
-    /// steers or continues starts work this ending can't take (#114 H3, H4).
-    private func end(_ outcome: Status? = nil, preflight: Bool = false) {
-        active = false; workingAim = nil
-        provisional.removeAll()
-        // A promoted steer no run claimed is quoted with the rest, never lost (#114 I3).
-        let unclaimed: [Unsent] = [promoted].compactMap { $0 }.map { ($0.order, $0.request) }
-        promoted = nil
-        let batch = unclaimed + settlement(keepsQueue: isAwaitingApproval(outcome ?? status))
-        if let outcome {
-            if preflight { setPreflightStatus(outcome) } else { setStatus(outcome) }
+        // The gate's second point (#112): after the check and before admission. Stop, the caller's cancellation, or a Stop
+        // that came after the action that authorized it settle the entry in the one settle.
+        if wasStopping || Task.isCancelled || !passesGate(entryEpochs[entry.id]) {
+            let byStop = heldByStop || entryEpochs[entry.id] != stopEpoch
+            let nextEntries = settleGated(entry.id, byStop: byStop)
+            clearApprovalIfIdle()
+            setPreflightStatus(.stopped)
+            if !nextEntries.isEmpty {
+                launch(nextEntries)
+                refreshStatusAndNotify()
+            }
+            finishIdleIfNeeded()
+            return
         }
-        quote(batch)
+
+        if let blocker {
+            var nextEntries: [AgentChatScheduler.Entry] = []
+            var shown: Status? = blocker
+            if case .approvalRequired(let approval) = blocker {
+                // The thread needs spending approval: nothing new starts until Allow (#112).
+                awaitApproval(approval)
+                shown = nil
+                if let resuming = resumingRuns.removeValue(forKey: entry.id) {
+                    // A Resume stays stopped and resumable, as main does, and Allow resumes it.
+                    scheduler.stopWithoutScheduling(id: entry.id)
+                    approvalStoppedRuns.append(resuming)
+                    resumableRun = resuming
+                } else {
+                    scheduler.requeueFront(id: entry.id)
+                    if !persistQueuedRequest(entry.id) {
+                        // The chat can't hold it while it waits; drop it rather than keep it only in memory, and refuse it
+                        // on its own line so another turn's status can't hide the reason.
+                        _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
+                        if let dropped = pendingRequests.removeValue(forKey: entry.id) { refuse(dropped.request, reason: Self.chatFullReason, sourceTurnID: dropped.turnID) }
+                    }
+                }
+                clearApprovalIfIdle()
+                nextEntries = scheduler.schedule()
+            } else {
+                if approvalNeeded == nil && !awaitingResume {
+                    nextEntries = scheduler.stop(id: entry.id)
+                } else {
+                    scheduler.stopWithoutScheduling(id: entry.id)
+                }
+                if let pending = pendingRequests.removeValue(forKey: entry.id) {
+                    // A request whose check failed comes back in the quote, never consumed (#112).
+                    refuse(pending.request, reason: Self.checkFailedReason, sourceTurnID: pending.turnID)
+                    if let turnID = pending.turnID { removePersistedQueuedTurn(turnID) }
+                }
+                if let resuming = resumingRuns.removeValue(forKey: entry.id) {
+                    // A Resume whose check failed stays stopped where it was; Resume tries it again.
+                    resumableRun = resuming
+                }
+                clearApprovalIfIdle()
+            }
+            if let shown { setPreflightStatus(shown) } else { refreshStatusAndNotify() }
+            if !nextEntries.isEmpty {
+                launch(nextEntries)
+                refreshStatusAndNotify()
+            }
+            finishIdleIfNeeded()
+            return
+        }
+
+        // On each scope, requests start in the order they were accepted (r21 A1): a checked request yields to an
+        // earlier-accepted one now waiting on an overlapping scope, such as a steer converted while this check was out. It
+        // goes back to its own place with its ID, number and authorization, and the earlier one starts first. Nothing
+        // admitted is ever moved.
+        if resumingRuns[entry.id] == nil, yieldsToEarlier(entry) {
+            scheduler.requeueFront(id: entry.id)
+            // It is saved as it goes back (r22 B1): a request that started its check at once had no saved row, and one the
+            // chat can't hold comes back with the chat-full reason rather than waiting in memory only.
+            if !persistQueuedRequest(entry.id) {
+                _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
+                if let dropped = pendingRequests.removeValue(forKey: entry.id) {
+                    refuse(dropped.request, reason: Self.chatFullReason, sourceTurnID: dropped.turnID)
+                }
+            }
+            let nextEntries = scheduler.schedule()
+            refreshStatusAndNotify()
+            if !nextEntries.isEmpty {
+                launch(nextEntries)
+                refreshStatusAndNotify()
+            }
+            finishIdleIfNeeded()
+            return
+        }
+
+        let live: LiveRun
+        if let resuming = resumingRuns.removeValue(forKey: entry.id) {
+            guard let thread = project.agentThread,
+                  let index = thread.turns.firstIndex(where: { $0.id == resuming.run.turn.id }) else {
+                // Its row left the history before the Resume could start: refuse the stale Resume. Nothing is saved, so no
+                // old row or bought event comes back.
+                let nextEntries: [AgentChatScheduler.Entry]
+                if approvalNeeded == nil && !awaitingResume {
+                    nextEntries = scheduler.stop(id: entry.id)
+                } else {
+                    scheduler.stopWithoutScheduling(id: entry.id)
+                    nextEntries = []
+                }
+                refuse(resuming.run.turn.request, reason: Self.staleResumeReason)
+                refreshStatusAndNotify()
+                if !nextEntries.isEmpty {
+                    launch(nextEntries)
+                    refreshStatusAndNotify()
+                }
+                finishIdleIfNeeded()
+                return
+            }
+            var stamped = thread.turns[index]
+            stamped.state = .running
+            // A resume on another agent names it on its row as it goes out (#112).
+            stamped.connector = connector.id.rawValue
+            stamped.model = model
+            // The stamp goes through the same bounded save as a fresh turn, with the row pinned: a row the chat can't hold
+            // is refused and handed back before anything is sent, and its last valid checkpoint stays.
+            resumingRuns[entry.id] = resuming
+            let fits = admitResume(stamped)
+            resumingRuns.removeValue(forKey: entry.id)
+            guard fits, let saved = project.agentThread?.turns.first(where: { $0.id == stamped.id }) else {
+                let nextEntries: [AgentChatScheduler.Entry]
+                if approvalNeeded == nil && !awaitingResume {
+                    nextEntries = scheduler.stop(id: entry.id)
+                } else {
+                    scheduler.stopWithoutScheduling(id: entry.id)
+                    nextEntries = []
+                }
+                // A Continue hands back the request it resumed, and the steers it caught.
+                refuse(resuming.run.turn.request, reason: Self.chatFullReason)
+                for steer in resuming.pendingSteering { refuseSteer(steer.request, from: resuming, reason: Self.chatFullReason) }
+                resuming.pendingSteering.removeAll()
+                refreshStatusAndNotify()
+                if !nextEntries.isEmpty {
+                    launch(nextEntries)
+                    refreshStatusAndNotify()
+                }
+                finishIdleIfNeeded()
+                return
+            }
+            resuming.stopping = false
+            resuming.run.turn = saved
+            savedAims[saved.id] = SavedAim(aim: saved.request.aim)
+            // The resumed request is what its row says: a row whose aim changed since the run ended (an Undo) takes its range
+            // and aimed change from that aim, as a fresh admission does (r20 Z2).
+            if saved.request.aim != resuming.committed.aim {
+                resuming.run.range = AgentAimBounds.resolveRange(saved.request.aim, project: project)
+                resuming.run.aimedChange = Self.aimedChange(saved.request.aim, in: project)
+            }
+            resuming.committed = Committed(resuming.run, scope: saved.request.aim == nil ? nil
+                : AgentChatScope.resolve(request: saved.request, in: project, defaultClipID: openClipID))
+            resuming.resumed = true
+            resuming.sentSinceAdmission = false
+            live = resuming
+        } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
+            let turnID = pending.turnID ?? allocateTurnID()
+            let createdAt = pending.turnID.flatMap { id in project.agentThread?.turns.first(where: { $0.id == id })?.createdAt } ?? now()
+            // A queued request re-checks its mark when it goes out, not when it was queued (ADR-R48).
+            let checked = outgoing(pending.request)
+            let request = checked.request
+            let turn = AgentTurn(id: turnID, createdAt: createdAt, request: request,
+                                 connector: connector.id.rawValue, model: model)
+            // An answer carries its question only while the question is open, read from the project before the running row
+            // is saved, and never closed by the answer's own row (#114 round 8, XM4).
+            let question = pending.answers.flatMap { asked in
+                openQuestions(ignoring: turnID).contains { $0.turn == asked.turn } ? asked.question.text : nil
+            }
+            // The running row is recorded without notifying; the chat hears of it once the run is its owner (#112). Admission
+            // is the first of the row aim's two writers: the request's own aim (r19 W1).
+            savedAims[turn.id] = SavedAim(aim: turn.request.aim)
+            if !admit(turn) {
+                savedAims[turn.id] = nil
+                // The chat can't save the running row: refuse the request into the quote before anything is sent, even
+                // with a free slot. A saved queued row goes with it, so nothing on disk waits for an entry the scheduler no
+                // longer has, and no request is both quoted and saved.
+                refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
+                if let queuedID = pending.turnID { removePersistedQueuedTurn(queuedID) }
+                let nextEntries = releaseSlot(entry.id)
+                launch(nextEntries)
+                refreshStatusAndNotify()
+                finishIdleIfNeeded()
+                return
+            }
+            var run = Run(requestID: entry.id, scope: entry.scope, turn: turn,
+                          range: AgentAimBounds.resolveRange(request.aim, project: project))
+            run.question = question
+            run.answers = question == nil ? nil : pending.answers?.turn
+            // A steer that waited keeps the row it took when it was accepted (#114 V3).
+            run.aimedChange = pending.steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
+            run.ownAim = pending.request.aim?.kind == .mark ? request.aim : nil
+            live = LiveRun(run: run, startedAt: now())
+            // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
+            if let cut = checked.cut { live.provisional.append { [weak self] in self?.onMarkCut?(cut) } }
+            live.task = runningTask
+            live.unsentRequest = pending.request
+            live.unsentSourceTurnID = pending.turnID
+            unsentTurnIDs.insert(turn.id)
+        } else {
+            let nextEntries: [AgentChatScheduler.Entry]
+            if approvalNeeded == nil && !awaitingResume {
+                nextEntries = scheduler.stop(id: entry.id)
+            } else {
+                scheduler.stopWithoutScheduling(id: entry.id)
+                nextEntries = []
+            }
+            if !nextEntries.isEmpty {
+                launch(nextEntries)
+                refreshStatusAndNotify()
+            }
+            finishIdleIfNeeded()
+            return
+        }
+
+        // A run carries its entry's epoch; an entry with none never passes the gate.
+        live.epoch = entryEpochs.removeValue(forKey: entry.id) ?? .max
+        activeRuns[entry.id] = live
+        // Notify last (#112): the admission is announced only now that the run owns it, so a Stop from this notification
+        // marks it stopping and the send gate keeps it from the connector.
+        onChange?()
+        await execute(live)
     }
 
-    /// What a settling session takes back: the steers, and everything still queued unless a key approval keeps it for Allow.
-    private func settlement(keepsQueue: Bool) -> [Unsent] {
-        (keepsQueue ? [] : takeQueue()) + takeSteering()
-    }
-
-    private func isAwaitingApproval(_ status: Status) -> Bool {
-        if case .approvalRequired = status { true } else { false }
-    }
-
-    private func execute(_ initial: Run) async {
+    private func execute(_ live: LiveRun) async {
         let harness = (connector.id == .claudeCode || connector.id == .codex) && connector is CLIConnector
         let harnessName = connector.id == .codex ? "Codex" : "Claude Code"
         let started = ContinuousClock.now
         var usage: [LLMUsage?] = []
         lastRequestMetrics = nil
-        var dropsUnsent = false
+        var outcome: Status = .stopped
+        // The question the turn ended with (#114): its steers are quoted, never sent on.
+        var asked: Question? = nil
+        var resumable = false
+        var waitsForApproval = false
+        // A check between steps that failed (r17 R2): the turn ended before it took its steers.
+        var checkFailed = false
+        var toolDiscoveryFailed = false
+        var chatFullAtGate = false
+        var saveFailed = false
+
         defer {
             func total(_ key: KeyPath<LLMUsage, Int?>, missingAsZero: Bool = false) -> Int? {
                 // A plain loop: hosted Xcode 26 rejects a closure capturing the key path as a data race.
@@ -552,299 +1966,425 @@ import Foundation
                                        cacheReadTokens: total(\.cacheRead, missingAsZero: true),
                                        cacheWriteTokens: total(\.cacheWrite, missingAsZero: true),
                                        inputIncludesCache: connector.id == .codex)
-            // A stopped turn, one whose check between steps failed, or one that ends with a question sends none of its steers
-            // on: the promoted steer that never went out, the steers accepted while it ran and those still waiting in the
-            // queue are quoted once, in the order they were accepted (#114 X1, Z3, Z7, V5, V9). Stopped is read from the
-            // outcome too: a connector can report its own cancellation without Stop or a cancelled task (#114 Y4). Requests
-            // the creator queued stay and go out in order; one queued before a question doesn't answer it (#114 XM2).
-            let stopped = stopping || Task.isCancelled || status == .stopped
-            // Notices about a request that never went out are dropped with it (#114 I4).
-            provisional.removeAll()
-            let unsentPromoted = promoted
-            promoted = nil
-            let promotedUnsent: [Unsent] = [unsentPromoted].compactMap { $0 }.map { ($0.order, $0.request) }
-            if Task.isCancelled {
-                // The caller's cancellation ends the drain too: nothing queued goes out, so the steers and the creator's
-                // queued requests are quoted together, in the order they were accepted (#114 C1).
-                dropUnsent(promotedUnsent + takeQueue())
-            } else if dropsUnsent || stopped {
-                dropUnsent(promotedUnsent + takeWaitingSteers())
-            } else {
-                // Steers left over wait behind the steers already waiting, which were accepted before them, and ahead of the
-                // creator's queued requests (#114 Z7, W3). The queue is set before the promoted steer is quoted (#114 H4).
-                if !(preparing + steering).isEmpty {
-                    let front = queue.prefix { $0.steer != nil }.count
-                    queue.insert(contentsOf: (preparing + steering).map { Queued(request: $0.request, startsNewTurn: false, steer: $0, order: $0.order) },
-                                 at: front)
+
+            activeRuns.removeValue(forKey: live.run.requestID)
+            savedAims[live.run.turn.id] = nil
+            live.endedAt = now()
+            live.activeStep = nil
+            live.thoughtSummary = ""
+            if activeRuns.isEmpty {
+                if toolDiscoveryFailed {
+                    lastActivityTurnID = nil; lastActivityStartedAt = nil; lastActivityEndedAt = nil; lastFinishedSteps = []
+                } else {
+                    lastActivityTurnID = live.run.turn.id
+                    lastActivityStartedAt = live.startedAt
+                    lastActivityEndedAt = live.endedAt
+                    lastFinishedSteps = live.finishedSteps
                 }
-                preparing.removeAll()
-                steering.removeAll()
-                quote(promotedUnsent)
             }
+
+            // The gate's fourth point (#112), asked after every save and notification above has returned, never from the
+            // outcome chosen before them.
+            let mayGoOn = passesGate(live.epoch, live: live)
+            // Notices about a request that never went out are dropped with it (#114 I4).
+            live.provisional.removeAll()
+            if asked != nil && !mayGoOn {
+                // Stop landed while the question was being saved: it never opens (#112), and its steers come back as stopped.
+                questions.removeValue(forKey: TurnKey(live.run.turn))
+                asked = nil
+                outcome = .stopped
+            }
+            do {
+                // What the run sends next, if it is continued, is what its row says (r20 Z2).
+                live.committed.restore(&live.run)
+                if resumable && !saveFailed {
+                    // Allow never revives a turn stopped after the authorizing action; Continue stays the creator's.
+                    if waitsForApproval && mayGoOn { approvalStoppedRuns.append(live) }
+                    resumableRun = live
+                }
+                let undelivered = live.undispatched + live.pendingSteering
+                live.pendingSteering.removeAll()
+                live.undispatched.removeAll()
+                // The finishing run leaves the scheduler before any steer's save can notify (#112).
+                scheduler.stopWithoutScheduling(id: live.run.requestID)
+                var droppedSteering: [AgentTurn.Request] = []
+                if asked != nil {
+                    // A turn that ends with a question sends none of its steers on: the question comes first (#114 I6).
+                    // Requests the creator queued stay and go out in order.
+                    for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.askedFirstReason) }
+                } else if outcome == .stopped || !mayGoOn {
+                    // A stop hands back every steer and answer it caught before they went out, in the quote (#112), even
+                    // when it landed after the turn finished: nothing goes to the agent after Stop. A fresh request stopped
+                    // before it ever reached the connector comes back too: its row ends stopped and empty.
+                    if let unsent = live.unsentRequest {
+                        if live.heldForWrite { holdUnsent(unsent, from: live) }
+                        else { refuse(unsent, reason: Self.stoppedBeforeSentReason, sourceTurnID: live.unsentSourceTurnID) }
+                    }
+                    live.unsentRequest = nil
+                    live.unsentSourceTurnID = nil
+                    for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.stoppedBeforeSentReason) }
+                } else if chatFullAtGate {
+                    // Refused at its first gate, the request itself never went out: it comes back in the quote too, with
+                    // its saved row and its steers (r21 A2).
+                    if let unsent = live.unsentRequest {
+                        // It names the row it came from, the one kept with its admitted aim, even when it started at once
+                        // and had no queued row (r22 DD6).
+                        refuse(unsent, reason: Self.chatFullReason, sourceTurnID: live.unsentSourceTurnID ?? live.run.turn.id)
+                    }
+                    live.unsentRequest = nil
+                    live.unsentSourceTurnID = nil
+                    for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.chatFullReason) }
+                } else if checkFailed {
+                    // A failed check between steps ends the turn before it took its steers: they were meant for this turn,
+                    // so they come back in the quote with the check's reason, never as requests of their own (r17 R2, as
+                    // main's dropsUnsent). Queued work and a key hold's steers, which wait for Allow, are untouched.
+                    for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.checkFailedReason) }
+                } else {
+                    // A converted steer keeps its steer's acceptance number and waits at that place among every waiting
+                    // request, whichever run finished first (r20 Z3).
+                    for (index, steer) in undelivered.enumerated() {
+                        // The gate before each steer: a Stop from the previous steer's save sends the rest to the quote, and
+                        // the steers already saved stay held rows behind Run on.
+                        guard passesGate(live.epoch, live: live) else {
+                            for rest in undelivered[index...] { refuseSteer(rest.request, from: live, reason: Self.stoppedBeforeSentReason) }
+                            break
+                        }
+                        var stamped = steer.request
+                        stamped.aim = stamped.aim ?? live.run.turn.request.aim ?? .clip(openClipID)
+                        let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
+                        let reqID = allocateRequestID()
+                        // It keeps the row it aimed at when it was accepted (#114 V3), for as long as the session holds it.
+                        pendingRequests[reqID] = .init(request: stamped, turnID: nil, steer: steer)
+                        // A steer turned into a request inherits its run's epoch.
+                        entryEpochs[reqID] = live.epoch
+                        scheduler.enqueueWithoutScheduling(.init(id: reqID, scope: scope), order: stamped.acceptance)
+                        if !persistQueuedRequest(reqID) {
+                            _ = scheduler.removeQueuedWithoutScheduling(id: reqID)
+                            pendingRequests.removeValue(forKey: reqID)
+                            entryEpochs.removeValue(forKey: reqID)
+                            droppedSteering.append(steer.request)
+                        }
+                    }
+                }
+                // Steering the chat can't hold is refused on its own line, not in this turn's status.
+                for req in droppedSteering { refuseSteer(req, from: live, reason: Self.chatFullReason) }
+                // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
+                lastTerminalStatus = waitsForApproval ? .stopped : outcome
+                let nextEntries = scheduler.schedule()
+                // Notify terminal state before starting the next turn so sequential announcements fire cleanly. Each
+                // follower passes the gate at launch.
+                refreshStatusAndNotify()
+                if !nextEntries.isEmpty && approvalNeeded == nil {
+                    launch(nextEntries)
+                    refreshStatusAndNotify()
+                }
+            }
+            finishIdleIfNeeded()
         }
-        var run = initial
-        if run.sentMarks.isEmpty, run.outgoingMarks.isEmpty, let aim = run.turn.request.aim, aim.kind == .mark { run.outgoingMarks = [aim] }
+
+        if live.run.sentMarks.isEmpty, live.run.outgoingMarks.isEmpty, let aim = live.run.turn.request.aim, aim.kind == .mark {
+            live.run.outgoingMarks = [aim]
+        }
         next = []
-        if activityTurnID != run.turn.id {
-            activityTurnID = run.turn.id
-            activityStartedAt = now()
-            activityEndedAt = nil
-            finishedSteps.removeAll()
-        }
-        workingAim = run.turn.request.aim
         do {
-            // A promoted steer's turn is published only when its request goes out, so no snapshot or save holds an unsent
-            // steer (#114 R11).
-            if !harness, promoted == nil { try save(run.turn) }
+            if !harness { try save(live.run.turn) }
             var index = 0
             var badReply = false
-            while index < stepBudget || run.feedback != nil && run.didMatchRetry {
-                if stopping || Task.isCancelled { break }
-                let blocker = index > 0 ? await preflight() : nil
-                // Stopped while that check waited: nothing more goes out, even when it said ready or asked for a key, and the
-                // stopped turn can't be continued (#114 Y5, I8).
-                if stopping || Task.isCancelled { break }
-                if let blocker {
-                    dropsUnsent = true
-                    try finish(&run, status: blocker, resumable: true)
+            while index < stepBudget || live.run.feedback != nil && live.run.didMatchRetry {
+                if live.stopping || Task.isCancelled { break }
+                let checked: Status? = index > 0 ? heldBlocker(await preflight()) : nil
+                // Stop is checked again after the check's await, through the gate: a turn the creator stopped meanwhile ends
+                // stopped, nothing more goes out even when the check said ready or asked for a key, and it never waits for
+                // approval (#112, #114 Y5, I8).
+                if !passesGate(live.epoch, live: live) || Task.isCancelled { break }
+                if let blocker = checked {
+                    if case .approvalRequired(let approval) = blocker {
+                        // The thread needs spending approval: the turn stops at this step boundary, as main stops it, and
+                        // Allow resumes it (#112).
+                        awaitApproval(approval)
+                        waitsForApproval = true
+                    } else {
+                        checkFailed = true
+                    }
+                    outcome = blocker
+                    resumable = true
+                    try finish(live, status: blocker)
                     return
                 }
-                try retarget(&run, from: steering, publish: promoted == nil)
-                // The steers are taken before any of them is said to have lost its mark, so one accepted meanwhile waits for the
-                // next request (#114 H4). One accepted while the retarget was saved is in this batch, so the run takes its aim
-                // too, without saving again (#114 I7).
-                let taken = steering
-                steering.removeAll()
-                preparing += taken
-                try retarget(&run, from: taken, publish: false)
-                workingAim = run.turn.request.aim
+                // The steers are taken before any of them is said to have lost its mark, so one accepted meanwhile waits for
+                // the next request (#114 H4). Only the steers taken here move the run: they aim the request being built, and
+                // reach the saved row only when it crosses the connector gate (r19 W1). A pending steer changes nothing.
+                let taken = live.pendingSteering
+                live.pendingSteering.removeAll()
+                live.undispatched += taken
+                retarget(&live.run, from: taken)
                 let steers = taken.map { outgoing($0.request) }
-                run.steering += steers.map(\.request)
-                run.outgoingMarks += steers.compactMap(\.request.aim).filter { $0.kind == .mark }
-                if let cut = steers.lazy.compactMap(\.cut).first { provisional.append { [weak self] in self?.onMarkCut?(cut) } }
-                let activeStep = index + 1
-                setStatus(.running(run.turn.summary, step: activeStep))
+                live.run.steering += steers.map(\.request)
+                live.run.outgoingMarks += steers.compactMap(\.request.aim).filter { $0.kind == .mark }
+                if let cut = steers.lazy.compactMap(\.cut).first { live.provisional.append { [weak self] in self?.onMarkCut?(cut) } }
+                let activeStepNum = index + 1
+                live.progress = live.run.turn.summary
+                live.step = activeStepNum
+                refreshStatusAndNotify()
                 var expectedProposalInputs = project
-                guard !stopping, !Task.isCancelled else { break }
+                guard !live.stopping, !Task.isCancelled else { break }
                 let reply: AgentChatReply
                 do {
                     let raw: RawCompletion
-                    if harness { raw = try await completeHarness(&run) }
+                    if harness { raw = try await completeHarness(live) }
                     else {
-                        var pictures = await newMarkPictures(&run)
-                        guard !stopping, !Task.isCancelled else { break }
+                        var pictures = await newMarkPictures(live)
+                        guard !live.stopping, !Task.isCancelled else { break }
                         // The picture notices are told with the step's first request, and by a retry only when what it
                         // carries changed (#114 PM1, PW2).
                         var told: PictureCounts?
-                        raw = try await complete {
+                        raw = try await complete(in: live) {
                             // Everything awaited comes first: the project digest, then the pictures. The marks are checked
                             // against the live project after that, and the request is built from that check with nothing
                             // awaited in between; a picture whose mark was cut leaves its slot to the next mark (#114 K2, K3).
-                            let projectDigest = await self.digest()
+                            let projectDigest = await self.digest(for: live.run)
                             #if DEBUG
-                            await self.preparingRequest?()
+                            try await self.preparingRequest?()
                             #endif
-                            repeat { await self.fillPictures(&pictures) }
-                            while self.recheckMarks(&run, pictures: &pictures) && pictures.hasMore && !self.stopping && !Task.isCancelled
-                            let counts = self.notePictures(run, pictures, told: told)
-                            var request = self.makeRequest(run, digest: projectDigest)
+                            repeat { await self.fillPictures(&pictures, in: live) }
+                            while self.recheckMarks(live, pictures: &pictures) && pictures.hasMore && !live.stopping && !Task.isCancelled
+                            // A run stopped or cancelled while its preparation was awaited builds nothing: the chat that
+                            // supplies its context may be gone (r23 C4).
+                            if live.stopping || Task.isCancelled { throw CancellationError() }
+                            let counts = self.notePictures(live, pictures, told: told)
+                            var request = self.makeRequest(live.run, digest: projectDigest)
                             if !pictures.images.isEmpty { request.images = pictures.images.map(\.image) }
-                            // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
-                            guard !self.stopping, !Task.isCancelled else { throw CancellationError() }
-                            // A promoted steer's turn is saved first: until that save passes, the steer, those taken with it
-                            // and their notices stay unsent, so a refused save quotes the steer and says nothing went (#114 J1).
-                            if self.promoted != nil {
-                                // A refused save sends nothing: the steers taken with the promoted steer are quoted with it,
-                                // once, and none is queued again (#114 OM2, OW3).
-                                do { try self.save(run.turn) } catch {
-                                    dropsUnsent = true
-                                    throw error
-                                }
-                                self.promoted = nil
-                            }
-                            self.markSent(&run, pictures)
-                            self.preparing.removeAll()
-                            self.tellProvisional()
+                            // Only a picture that goes out counts as sent; the gate right before the connector decides that.
+                            self.markSent(live, pictures)
                             told = counts
                             return request
                         }
                     }
                     usage.append(raw.usage)
-                    guard !stopping, !Task.isCancelled else { break }
+                    guard !live.stopping, !Task.isCancelled else { break }
                     reply = try AgentChatReply(raw, harness: harness)
                     badReply = false
                 } catch LLMError.invalidOutput(let reason) {
-                    guard !stopping, !Task.isCancelled else { break }
+                    guard !live.stopping, !Task.isCancelled else { break }
                     if harness || badReply { throw LLMError.invalidOutput(reason: reason) }
                     badReply = true
-                    run.feedback = "Your reply did not match agent_step: \(reason) Reply again using the required schema."
+                    live.run.feedback = "Your reply did not match agent_step: \(reason) Reply again using the required schema."
                     continue
                 }
                 index += 1
-                run.feedback = nil
-                run.turn.summary = reply.say
-                if !reply.done { setStatus(.running(reply.say, step: activeStep)) }
+                live.run.feedback = nil
+                live.run.turn.summary = reply.say
+                if !reply.done {
+                    live.progress = reply.say
+                    live.step = activeStepNum
+                    refreshStatusAndNotify()
+                }
                 for call in reply.calls {
-                    if stopping || Task.isCancelled { break }
-                    beginActivityStep(call)
-                    defer { finishActivityStep() }
-                    if let applied = try await perform(call, run: &run, expectedProposalInputs: expectedProposalInputs) {
+                    if live.stopping || Task.isCancelled { break }
+                    beginActivityStep(call, in: live)
+                    defer { finishActivityStep(in: live) }
+                    var runCopy = live.run
+                    let applied: Project?
+                    do {
+                        applied = try await perform(call, run: &runCopy, expectedProposalInputs: expectedProposalInputs)
+                        live.run = runCopy
+                    } catch {
+                        live.run = runCopy
+                        throw error
+                    }
+                    if let applied {
                         expectedProposalInputs = applied
                     }
                 }
-                if stopping || Task.isCancelled { break }
-                try retarget(&run)
+                if live.stopping || Task.isCancelled { break }
                 // A question ends its turn, finalized like a finished one: its check refreshed if stale and its refusal said.
                 // The saved summary holds the question, so the transcript and the next request's history have it (#114 V1,
-                // V10).
+                // V10). The turn's slot frees, so the clip's next queued request starts. It stays on the clip of the request
+                // that asked it: `finish` saves the aim that went out (r17 R6, r18 V2).
                 if let question = reply.question, mode != .claude {
-                    guard await finalizeChecks(&run, refreshOnly: true) else { break }
-                    run.turn.summary = AgentChatPrompt.questionSummary(say: reply.say, question: question.text)
-                    // The steers it leaves are dropped, decided before anything hears of the question (#114 I6).
-                    dropsUnsent = true
-                    try finish(&run, status: .question(question))
+                    guard await finalizeChecks(live, refreshOnly: true) else { break }
+                    live.run.turn.summary = AgentChatPrompt.questionSummary(say: reply.say, question: question.text)
+                    asked = question
+                    outcome = .question(question)
+                    try finish(live, status: outcome)
                     return
                 }
+                // Steers accepted while the reply was on its way keep their aim until the next step takes them, after its
+                // check: a check that fails quotes them and leaves the row on the aim that went out (r18 V6).
                 guard reply.done else {
                     if harness { throw LLMError.invalidOutput(reason: "The \(harnessName) session did not finish its turn.") }
                     continue
                 }
-                if !harness, !steering.isEmpty, index < stepBudget { continue }
-                let mismatch = AgentChatMatch.missing(in: reply.say, changes: run.turn.changes, revised: run.claims)
-                if let mismatch, !harness, !run.didMatchRetry {
-                    run.didMatchRetry = true
-                    run.feedback = "Your summary mentions \(mismatch), but no \(mismatch) change was made. Fix it or correct the summary."
+                if !harness, !live.pendingSteering.isEmpty, index < stepBudget { continue }
+                let mismatch = AgentChatMatch.missing(in: reply.say, changes: live.run.turn.changes, revised: live.run.claims)
+                if let mismatch, !harness, !live.run.didMatchRetry {
+                    live.run.didMatchRetry = true
+                    live.run.feedback = "Your summary mentions \(mismatch), but no \(mismatch) change was made. Fix it or correct the summary."
                     continue
                 }
                 next = reply.next
-                guard await finalizeChecks(&run, mismatch: mismatch) else { break }
-                if let learn = reply.learn { recordLearning(learn, turn: run.turn) }
-                try finish(&run, status: .finished)
+                guard await finalizeChecks(live, mismatch: mismatch) else { break }
+                if let learn = reply.learn { recordLearning(learn, turn: live.run.turn) }
+                outcome = .finished
+                try finish(live, status: .finished)
                 return
             }
-            if stopping || Task.isCancelled {
-                try finish(&run, status: .stopped, resumable: false)
+            if live.stopping || Task.isCancelled {
+                outcome = .stopped
+                try finish(live, status: .stopped)
             } else {
-                try finish(&run, status: .budget(stepBudget), resumable: true)
+                outcome = .budget(stepBudget)
+                resumable = true
+                try finish(live, status: outcome)
             }
-        } catch HarnessFailure.toolDiscovery where !stopping && !Task.isCancelled {
-            setStatus(.failed("\(harnessName) couldn't connect to VoxClip's tools. Try again."))
+        } catch is ChatFullAtGate where !live.stopping && !Task.isCancelled {
+            // The chat couldn't hold the aim this step would go out with: the step never went, its steers come back with
+            // the chat-full reason, and the row keeps the aim it had (r20 Z1).
+            chatFullAtGate = true
+            outcome = .failed(Self.chatFullReason)
+            do { try finish(live, status: outcome) } catch {
+                saveFailed = true
+                settleUnsaved(live, stopped: false)
+            }
+        } catch HarnessFailure.toolDiscovery where !live.stopping && !Task.isCancelled {
+            toolDiscoveryFailed = true
+            outcome = .failed("\(harnessName) couldn't connect to VoxClip's tools. Try again.")
+            // Its reservation did nothing, so it goes; a row that holds anything keeps it and fails.
+            settleUnsaved(live, stopped: false)
         } catch {
-            let outcome: Status = stopping || Task.isCancelled ? .stopped : failure(error, turn: run.turn)
-            do { try finish(&run, status: outcome, resumable: outcome != .stopped) }
-            catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")) }
+            outcome = live.stopping || Task.isCancelled ? .stopped : failure(error, turn: live.run.turn)
+            // A run whose request never reached its connector has nothing to continue (r19 W2): Continue would send it a
+            // second time, after its question's card could already answer again (r18 V4).
+            // A Continue stopped because the chat couldn't write its project keeps its Continue (r25 E1, JJ6).
+            resumable = (outcome != .stopped || live.heldForWrite && live.resumed) && !unsentTurnIDs.contains(live.run.turn.id)
+            // A request held because the chat couldn't write its project never went out: its row waits again rather than
+            // ending stopped (r25 E1).
+            if outcome == .stopped, live.heldForWrite, live.unsentRequest != nil { return }
+            do { try finish(live, status: outcome) }
+            catch {
+                saveFailed = true
+                settleUnsaved(live, stopped: outcome == .stopped)
+                outcome = .failed("Couldn't save the chat turn. The project and paid output are intact.")
+            }
         }
     }
 
     /// The end of a turn that finishes or asks a question (#114 V10): the check card is run again when the checked input
     /// changed (or, for a finished turn, when there is none yet), then a claimed change that didn't happen and a refused
     /// change are said on the turn. False when the turn was stopped meanwhile.
-    private func finalizeChecks(_ run: inout Run, mismatch: String? = nil, refreshOnly: Bool = false) async -> Bool {
-        // The explicitly checked clip, unless a later step removed it: then check a clip that still exists.
+    private func finalizeChecks(_ live: LiveRun, mismatch: String? = nil, refreshOnly: Bool = false) async -> Bool {
+        // The explicitly checked clip, unless a later step removed it; then this turn's own clip scope, then the open clip.
         let liveIDs = Set(project.edits.clips.map(\.id))
-        let checkedClip = (run.checkedInput?.clipID).flatMap { liveIDs.contains($0) ? $0 : nil }
+        let checkedClip = (live.run.checkedInput?.clipID).flatMap { liveIDs.contains($0) ? $0 : nil }
+        let scopedClip = live.run.scope.clipID.flatMap { liveIDs.contains($0) ? $0 : nil }
         let openClip = [openClipID, project.edits.activeClipId].compactMap { $0 }.first { liveIDs.contains($0) }
-        if let clip = checkedClip ?? openClip ?? project.edits.clips.first?.id {
-            let explicitTargets = run.checkedInput?.targets ?? []
-            let names = explicitTargets + TimelineCheck.namedPlatforms(in: run.turn.request.text)
+        if let clip = checkedClip ?? scopedClip ?? openClip ?? project.edits.clips.first?.id {
+            let explicitTargets = live.run.checkedInput?.targets ?? []
+            let names = explicitTargets + TimelineCheck.namedPlatforms(in: live.run.turn.request.text)
                 .filter { !explicitTargets.contains($0) }
-            let input = CheckInput(project: project, clipID: clip, targets: names, turnID: run.turn.id)
-            let stale = run.turn.check != nil && run.checkedInput != input
-            if stale || !refreshOnly && run.turn.check == nil {
+            let input = CheckInput(project: project, clipID: clip, targets: names, turnID: live.run.turn.id)
+            let stale = live.run.turn.check != nil && live.run.checkedInput != input
+            if stale || !refreshOnly && live.run.turn.check == nil {
                 let result = try? await check?(project, clip, names)
-                if stopping || Task.isCancelled { return false }
-                run.turn.check = Self.readCheck(result
+                if live.stopping || Task.isCancelled { return false }
+                live.run.turn.check = Self.readCheck(result
                     ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL))
             }
         } else if !refreshOnly {
-            run.turn.check = nil
+            live.run.turn.check = nil
         }
-        if let mismatch { appendCheck("Claude said it added \(mismatch), but nothing changed there.", to: &run.turn) }
-        if let refusal = run.refusal { appendCheck("Couldn't make this change: \(refusal)", to: &run.turn) }
+        if let mismatch { appendCheck("Claude said it added \(mismatch), but nothing changed there.", to: &live.run.turn) }
+        if let refusal = live.run.refusal { appendCheck("Couldn't make this change: \(refusal)", to: &live.run.turn) }
         return true
     }
 
     private enum HarnessFailure: Error { case toolDiscovery }
 
-    private final class HarnessRun {
-        var run: Run
+    private final class HarnessState {
         var snapshot: Project
         var closed = false
-
-        init(_ run: Run, project: Project) { self.run = run; snapshot = project }
+        init(project: Project) { snapshot = project }
     }
 
-    private func completeHarness(_ run: inout Run) async throws -> RawCompletion {
-        var pictures = await newMarkPictures(&run)
-        let state = HarnessRun(run, project: project)
+    private func completeHarness(_ live: LiveRun) async throws -> RawCompletion {
+        let pictures = await newMarkPictures(live)
+        let state = HarnessState(project: project)
         let projectID = project.id
         let tools = try HarnessTool.mcpDefinitions(shared: shared)
         let rpc = HarnessRPC(tools: tools, allowed: HarnessTool.allCases,
                              instructions: "Read the open VoxClip project. Only the creator can spend, export, or post.",
                              requireToolDiscovery: true) {
-            @MainActor [weak self] tool, args in
-            guard let self, !state.closed, !self.stopping, self.project.id == projectID else {
+            @MainActor [weak self, weak live] tool, args in
+            guard let self, let live, !state.closed, !live.stopping, self.project.id == projectID else {
                 throw HarnessError.invalid("This chat request is no longer open.")
             }
             let call = AgentChatReply.Call(tool: tool.rawValue, args: args)
-            self.beginActivityStep(call)
-            self.setStatus(.running(state.run.turn.summary, step: self.finishedSteps.count + 1))
-            defer { self.finishActivityStep() }
-            var current = state.run
-            let resultCount = current.results.count
-            if let baseline = try await self.perform(call, run: &current, expectedProposalInputs: state.snapshot,
-                                                     advanceOnRead: true) { state.snapshot = baseline }
-            guard !state.closed, current.results.count > resultCount, let result = current.results.last else { throw LLMError.cancelled }
-            state.run = current
+            self.beginActivityStep(call, in: live)
+            live.progress = live.run.turn.summary
+            live.step = live.finishedSteps.count + 1
+            self.refreshStatusAndNotify()
+            defer { self.finishActivityStep(in: live) }
+            let resultCount = live.run.results.count
+            var runCopy = live.run
+            let baseline: Project?
+            do {
+                baseline = try await self.perform(call, run: &runCopy, expectedProposalInputs: state.snapshot, advanceOnRead: true)
+                live.run = runCopy
+            } catch {
+                live.run = runCopy
+                throw error
+            }
+            if let baseline { state.snapshot = baseline }
+            guard !state.closed, live.run.results.count > resultCount, let result = live.run.results.last else { throw LLMError.cancelled }
             let output = result[ai: "result"]
             guard result[ai: "ok"].aiBool == true else {
                 throw HarnessError.invalid(output[ai: "refusal"].aiString ?? AgentChatPrompt.text(output))
             }
-            let images = tool == .readFrames ? current.images.map { HarnessResult.Frame(requested: 0, actual: 0, jpeg: $0.data.base64EncodedString()) } : []
+            let images = tool == .readFrames ? live.run.images.map { HarnessResult.Frame(requested: 0, actual: 0, jpeg: $0.data.base64EncodedString()) } : []
             return HarnessResult(output.aiObject ?? [:], images: images)
         }
+        #if DEBUG
+        try await startingToolHost?()
+        #endif
         let host = try await HarnessHTTP.start(rpc: rpc)
-        activeHarness = host
+        live.activeHarness = host
         defer {
             state.closed = true
             host.stop()
-            activeHarness = nil
-            harnessTask = nil
-            run = state.run
+            live.activeHarness = nil
+            live.harnessTask = nil
         }
-        // Everything awaited comes first: the tool host, then the pictures. The marks are checked against the live project
-        // after that, and the request and the tools' view of the run come from that check with nothing awaited in between
-        // (#114 K2, K3).
-        #if DEBUG
-        await preparingRequest?()
-        #endif
-        repeat { await fillPictures(&pictures) }
-        while recheckMarks(&run, pictures: &pictures) && pictures.hasMore && !stopping && !Task.isCancelled
-        // A Stop from here saves the checked run, not the one from before the check (#114 NM4).
-        state.run = run
-        notePictures(run, pictures, told: nil)
-        guard !stopping else { throw LLMError.cancelled }
-        let aim = aimContext(run)
-        var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
-            instruction: prompt.harnessInstruction(turn: outgoingTurn(run), thread: history(excluding: run.turn.id), aim: aim, steering: run.steering.map(AgentChatPrompt.json),
-                                                   reviewLevel: reviewLevel, claude: mode == .claude, recordingNotes: notesBlock(run.turn.request, aim: aim),
-                                                   projectKit: project.styleKit, learnings: learningsBlock(run.turn)),
-            schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
-            timeout: .seconds(120), tag: "agent-chat-session-v1")
-        request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
-        request.harnessConnection = host.connection
-        if !pictures.images.isEmpty { request.images = pictures.images.map(\.image) }
-        // The request is ready: its steers go out with it now, unless the turn was stopped first (#114 Y5).
-        guard !stopping, !Task.isCancelled else { throw LLMError.cancelled }
-        markSent(&run, pictures)
-        state.run = run
-        state.snapshot = project
-        preparing.removeAll()
-        promoted = nil
-        tellProvisional()
-        let finalRequest = request
-        let task = Task { try await self.sendWithThoughts(finalRequest) }
-        harnessTask = task
+        guard !live.stopping else { throw LLMError.cancelled }
+        let task = Task {
+            // Everything awaited comes first: the tool host, then the pictures. The marks are checked against the live
+            // project after that, and the request and the tools' view of the run come from that check with nothing awaited
+            // in between (#114 K2, K3). It is built inside the task that sends it, so an edit queued while the tools host
+            // started, or ahead of this task, is in the project it is built from (#112).
+            #if DEBUG
+            try await self.preparingRequest?()
+            #endif
+            var current = pictures
+            repeat { await self.fillPictures(&current, in: live) }
+            while self.recheckMarks(live, pictures: &current) && current.hasMore && !live.stopping && !Task.isCancelled
+            // A run stopped or cancelled while its preparation was awaited builds nothing (r23 C4).
+            if live.stopping || Task.isCancelled { throw CancellationError() }
+            self.notePictures(live, current, told: nil)
+            let aim = self.aimContext(live.run)
+            var request = LLMRequest(feature: .agentChat, system: self.prompt.harnessSystem,
+                instruction: self.prompt.harnessInstruction(turn: self.outgoingTurn(live.run), thread: self.history(excluding: live.run.turn.id),
+                                                            aim: aim, steering: live.run.steering.map(AgentChatPrompt.json),
+                                                            reviewLevel: self.reviewLevel, claude: self.mode == .claude,
+                                                            recordingNotes: self.notesBlock(live.run.turn.request, aim: aim),
+                                                            projectKit: self.project.styleKit, learnings: self.learningsBlock(live.run.turn)),
+                schemaName: "agent_turn", schema: self.prompt.harnessSchema, maxOutputTokens: 4096, effort: self.effort,
+                timeout: .seconds(120), tag: "agent-chat-session-v1")
+            request.agentChatKeyApproved = self.keyApproved
+            request.harnessConnection = host.connection
+            if !current.images.isEmpty { request.images = current.images.map(\.image) }
+            self.markSent(live, current)
+            return try await self.sendWithThoughts(request, in: live)
+        }
+        live.harnessTask = task
         do {
             let answer = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             await rpc.stop()
@@ -858,36 +2398,87 @@ import Foundation
 
     /// Sends the step's request, trying again after a network error or timeout. Each attempt builds the request again, so
     /// a mark whose frame was cut during the wait goes without it.
-    private func complete(_ build: () async throws -> LLMRequest) async throws -> RawCompletion {
-        activeStep = .init(ordinal: 0, kind: nil, labelKey: "connector", targetClipID: nil, startedAt: now())
-        onChange?()
-        defer { activeStep = nil; onChange?() }
+    private func complete(in live: LiveRun, _ build: () async throws -> LLMRequest) async throws -> RawCompletion {
+        live.activeStep = .init(ordinal: 0, kind: nil, labelKey: "connector", targetClipID: nil, startedAt: now())
+        refreshStatusAndNotify()
+        defer { live.activeStep = nil; refreshStatusAndNotify() }
         let retries = [2, 8, 30]
         for seconds in retries {
-            do { return try await sendWithThoughts(try await build()) }
+            do { return try await sendWithThoughts(try await build(), in: live) }
             catch let error as LLMError where error == .network || error == .timeout {
-                guard !stopping, !Task.isCancelled else { throw CancellationError() }
+                guard !live.stopping, !Task.isCancelled else { throw CancellationError() }
                 try await delay(.seconds(seconds))
-                guard !stopping, !Task.isCancelled else { throw CancellationError() }
+                guard !live.stopping, !Task.isCancelled else { throw CancellationError() }
             }
         }
-        return try await sendWithThoughts(try await build())
+        return try await sendWithThoughts(try await build(), in: live)
     }
 
-    private func sendWithThoughts(_ original: LLMRequest) async throws -> RawCompletion {
+    private func sendWithThoughts(_ original: LLMRequest, in live: LiveRun) async throws -> RawCompletion {
         let attempt = UUID()
-        thoughtAttempt = attempt
+        live.thoughtAttempt = attempt
         defer {
-            thoughtAttempt = nil
-            if !thoughtSummary.isEmpty { thoughtSummary = ""; onChange?() }
+            live.thoughtAttempt = nil
+            if !live.thoughtSummary.isEmpty { live.thoughtSummary = ""; refreshStatusAndNotify() }
         }
         var request = original
-        request.thoughtObserver = LLMThoughtObserver { [weak self] text in
-            guard let self, self.thoughtAttempt == attempt, !self.stopping else { return }
+        request.thoughtObserver = LLMThoughtObserver { [weak self, weak live] text in
+            guard let self, let live, live.thoughtAttempt == attempt, !live.stopping else { return }
             let summary = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
-            guard !summary.isEmpty, summary != self.thoughtSummary else { return }
-            self.thoughtSummary = summary
-            self.onChange?()
+            guard !summary.isEmpty, summary != live.thoughtSummary else { return }
+            live.thoughtSummary = summary
+            self.refreshStatusAndNotify()
+        }
+        // Stop and cancellation are checked again right before the request goes out: nothing reaches the connector after a
+        // stop, whatever was awaited while the request was built (#112).
+        // The project must be writable, and the editor must hold this run's row, right before anything goes out (r25 E1,
+        // II7): an Undo of Locate, for one, can take both away after admission. Otherwise the run stops here, its request
+        // waiting behind Run on if it never went out. Asking may call the app, so Stop is checked after it.
+        if !live.sentSinceAdmission, writeReason?() != nil || admitsRunningRow?(live.run.turn.id) == false {
+            live.heldForWrite = true
+            live.stopping = true
+            throw LLMError.cancelled
+        }
+        // The gate's third point (#112).
+        guard passesGate(live.epoch, live: live), !Task.isCancelled else { throw LLMError.cancelled }
+        // The second of the row aim's two writers: the aim of what goes out, after rechecks, rebuilds and taken steers
+        // (r19 W1). When it differs from the saved aim or from the row as it is now (an Undo can restore an older row or
+        // take it away, r21 A4), it is committed to the row here, before the request goes out, with the same bounded save
+        // as any checkpoint and no callback; the chat hears it once the send is under way. When the chat can't hold it, the
+        // request doesn't go out (r20 Z1). The session runs on the main actor, so no proposal save can come between this
+        // save and the send (r21 A6 is Windows only).
+        let delivered = live.run.turn.request.aim
+        let row = project.agentThread?.turns.first { $0.id == live.run.turn.id }
+        let committing = savedAim(of: live.run.turn) != delivered || row == nil || row?.request.aim != delivered
+        if committing {
+            let before = savedAims[live.run.turn.id]
+            savedAims[live.run.turn.id] = SavedAim(aim: delivered)
+            do { try save(live.run.turn, notify: false) } catch {
+                savedAims[live.run.turn.id] = before
+                throw ChatFullAtGate()
+            }
+        }
+        // An explicit aim needs no default clip, so no outside reader runs after the Stop check (r21 AA8).
+        live.committed = Committed(live.run, scope: committing && delivered != nil
+            ? AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: nil) : live.committed.scope)
+        // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
+        live.undispatched.removeAll()
+        live.unsentRequest = nil
+        live.sentSinceAdmission = true
+        unsentTurnIDs.remove(live.run.turn.id)
+        reachedConnectorTurnIDs.insert(live.run.turn.id)
+        if let asked = live.run.answers { answeredQuestions[TurnKey(live.run.turn)] = asked }
+        // Its row now closes an earlier question on its scope (r18 V4), and says the aim it went out with. The chat hears
+        // that, and the picture and mark notices of what went out, once the send is under way, so no callback runs between
+        // the last Stop check and the send (r20 Z1, r21 AA8).
+        let notices = live.provisional
+        live.provisional.removeAll()
+        let refreshes = committing || !questions.isEmpty
+        if refreshes || !notices.isEmpty {
+            Task { @MainActor [weak self] in
+                for notice in notices { notice() }
+                if refreshes { self?.refreshStatusAndNotify() }
+            }
         }
         return try await connector.send(request, model: model)
     }
@@ -909,10 +2500,6 @@ import Foundation
 
     private var threadID: String { project.agentThread?.id ?? "agent-\(project.id)" }
 
-    public func hasKeyApproval(for id: ConnectorID) -> Bool {
-        connector.id == id && keyApprovedThreads.contains(threadID)
-    }
-
     private func preflight() async -> Status? {
         guard [.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains(connector.id) else {
             return .unavailable(.unavailable(reason: "This connector isn't available for agent chat."))
@@ -920,66 +2507,103 @@ import Foundation
         let availability = await connector.status()
         guard availability == .ready else { return .unavailable(availability) }
         if connector.id.isLocalServer { return nil }
-        let signIn: CLISignIn
+        let signIn: CLISignIn?
         switch connector.id {
-        case .claudeCode, .codex:
-            guard let billing = CLISignIn.agentChatBilling(await connector.knownCLIAuthMethod(), connector: connector.id) else {
-                return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in."))
-            }
-            signIn = billing
+        case .claudeCode, .codex: signIn = CLISignIn.agentChatBilling(await connector.knownCLIAuthMethod(), connector: connector.id)
         default: signIn = .apiKey
         }
-        guard signIn == .apiKey, !keyApprovedThreads.contains(threadID) else { return nil }
-        return .approvalRequired(.init(connector: connector.id, model: model, estimatedUSD: estimatedUSD, threadID: threadID))
+        // The billing line follows what this check found, never the app's earlier probe (#112). It is set before any refusal,
+        // so a sign-in the check can't classify shows "billing unknown", never the plan an earlier probe saw.
+        let label = AgentChatBinding.billingLabel(connector.id, signIn: signIn)
+        if binding?.connectorID == connector.id { binding?.billing = label }
+        if let checked = binding ?? lastBinding, checked.connectorID == connector.id {
+            checkedBillings[connector.id.rawValue + ":" + checked.cliPath] = .init(
+                connector: connector.id, key: checked.key, signIn: signIn, label: label, sequence: BillingRecency.next(),
+                cliPath: checked.cliPath)
+        }
+        guard let signIn else { return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in.")) }
+        guard signIn == .apiKey, !keyApproved else { return nil }
+        return .approvalRequired(.init(connector: connector.id, model: model, estimatedUSD: estimatedUSD, threadID: threadID,
+                                       bindingKey: lastBinding?.key ?? ""))
     }
 
-    private func finish(_ run: inout Run, status outcome: Status, resumable: Bool = false) throws {
-        // A promoted steer whose request never went out leaves no turn behind: it is quoted instead, and no later
-        // request carries it as the creator's message (#114 Z7).
-        if promoted != nil, run.turn.changes.isEmpty, var thread = project.agentThread {
-            thread.turns.removeAll { $0.id == run.turn.id }
-            project.agentThread = thread
-            setStatus(outcome)
-            return
-        }
+    /// Saves a new or promoted turn's running row now, on the actor and before anything is sent, on both the step loop and
+    /// the CLI session, so two requests can't claim the same last free row (#112). A transition that can't be saved never
+    /// sends: false for any save failure. A run that ends without a saved terminal state settles its row again.
+    private func admit(_ turn: AgentTurn) -> Bool {
+        (try? save(turn, notify: false)) != nil
+    }
+
+    /// A resume's stamped row, through the same bounded pass as a fresh turn's (#112).
+    private func admitResume(_ turn: AgentTurn) -> Bool {
+        guard let next = try? AgentTurns.resume(turn, in: project, pinned: pinnedTurnIDs) else { return false }
+        project = next
+        projectRevision &+= 1
+        return true
+    }
+
+    /// The run ended without a saved terminal state (#112): its terminal save failed, or a CLI couldn't reach VoxClip's
+    /// tools. The row falls back to its last saved checkpoint with a terminal state, or goes when it is an empty
+    /// reservation, so no saved row is left running without a live run. Its paid events and changes stay.
+    private func settleUnsaved(_ live: LiveRun, stopped: Bool) {
+        // A row that stays keeps its events and the aim the gate committed to it, which has passed the same bounds; nothing
+        // changes it after this settle's retention and validation (r19 U3, r20 Z1).
+        guard let next = try? AgentTurns.settleUnsaved(project, turnId: live.run.turn.id, stopped: stopped, at: now(), pinned: pinnedTurnIDs)
+        else { return }
+        guard next != project else { return }
+        project = next
+        projectRevision &+= 1
+        onChange?()
+    }
+
+    private func finish(_ live: LiveRun, status outcome: Status) throws {
         switch outcome {
         case .finished:
-            run.turn.completedAt = now()
-            run.turn.state = mode == .claude || run.turn.changes.isEmpty && run.turn.offers.isEmpty ? .kept : .pending
-        case .question:
-            // A question ends its turn: it is finished, and its rows wait for review as usual (#114 round 8).
-            run.turn.completedAt = now()
-            run.turn.state = run.turn.changes.isEmpty && run.turn.offers.isEmpty ? .kept : .pending
+            live.run.turn.completedAt = now()
+            live.run.turn.state = mode == .claude || live.run.turn.changes.isEmpty && live.run.turn.offers.isEmpty ? .kept : .pending
+        case .question(let question):
+            // A question ends its turn: it is finished, and its rows wait for review as usual (#114 round 8). The card is
+            // recorded before the save, so whoever the save tells sees the open question.
+            live.run.turn.completedAt = now()
+            live.run.turn.state = live.run.turn.changes.isEmpty && live.run.turn.offers.isEmpty ? .kept : .pending
+            questions[TurnKey(live.run.turn)] = question
         case .failed, .modelUnavailable:
-            run.turn.state = run.turn.changes.isEmpty ? .failed : .partial
+            live.run.turn.state = live.run.turn.changes.isEmpty ? .failed : .partial
         default:
-            run.turn.state = .stopped
+            live.run.turn.state = .stopped
         }
-        try save(run.turn)
-        if resumable { suspended = run }
-        // Recorded with the status, so whoever it tells sees the open question (#114 round 8).
-        if case .question(let question) = outcome { questions[TurnKey(run.turn)] = question }
-        setStatus(outcome)
+        try save(live.run.turn)
+    }
+
+    /// The aim a save of `turn`'s row writes (r19 W1): for a running row, what admission or the connector gate wrote last;
+    /// any other row keeps its own.
+    func savedAim(of turn: AgentTurn) -> AgentAim? {
+        guard let saved = savedAims[turn.id] else { return turn.request.aim }
+        return saved.aim
     }
 
     @discardableResult
-    func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false) throws -> Project? {
+    func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false,
+              queuedBefore: String? = nil, notify: Bool = true) throws -> Project? {
         var basis = candidate ?? project
         let thread = basis.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
         var checkpoint = turn
-        if let current = thread.turns.last, current.id == turn.id {
+        checkpoint.request.aim = savedAim(of: turn)
+        if let current = thread.turns.first(where: { $0.id == turn.id }) {
             checkpoint.events = current.events
             let currentOffers = Dictionary(uniqueKeysWithValues: current.offers.map { ($0.id, $0) })
             checkpoint.offers = turn.offers.map { currentOffers[$0.id] ?? $0 }
         }
         basis.agentThread = thread
         let previous = project
-        let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id)
+        let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id, pinned: pinnedTurnIDs,
+                                         queuedBefore: queuedBefore)
         project = next
+        projectRevision &+= 1
         let saved: Project?
         if appliedProposal, let saveProposal { saved = saveProposal(next) } else { saved = next }
         if project == next { project = saved ?? previous }
-        onChange?()
+        if notify { onChange?() }
         return saved
     }
 
@@ -988,38 +2612,71 @@ import Foundation
     var openClipID: String? { context.clipID ?? project.edits.clips.first(where: \.selected)?.id }
 
     private func setPreflightStatus(_ value: Status) {
-        activityTurnID = nil
-        activityStartedAt = nil
-        activityEndedAt = nil
-        activeStep = nil
-        finishedSteps = []
-        setStatus(value)
+        if activeRuns.isEmpty {
+            lastActivityTurnID = nil
+            lastActivityStartedAt = nil
+            lastActivityEndedAt = nil
+            lastFinishedSteps = []
+        }
+        lastTerminalStatus = value
+        refreshStatusAndNotify()
     }
 
-    private func setStatus(_ value: Status) {
-        if case .running = value { activityEndedAt = nil }
-        else if activityStartedAt != nil, activityEndedAt == nil { activityEndedAt = now() }
-        status = value
+    private func refreshStatusAndNotify() {
+        clearApprovalIfIdle()
+        let computed: Status
+        if let primary = primaryLiveRun {
+            computed = .running(primary.progress, step: primary.step)
+        } else if let approval = approvalBanner {
+            computed = .approvalRequired(approval)
+        } else {
+            // A question ends its turn (#114), so it shows as that turn's last status; the cards carry open questions.
+            computed = lastTerminalStatus
+        }
+        status = computed
         onChange?()
     }
 
-    private func beginActivityStep(_ call: AgentChatReply.Call) {
+    private func finishIdleIfNeeded() {
+        // The one place a busy period ends (#112): the drain settled with nothing left, so the next edge reads the
+        // provider again.
+        if binding != nil, !isBusy { binding = nil }
+        if !entryWaiters.isEmpty {
+            var remaining: [EntryWaiter] = []
+            var ready: [EntryWaiter] = []
+            for waiter in entryWaiters {
+                let active = waiter.cancelled
+                    ? isEntryRunning(waiter.requestID)
+                    : isScopeRunning(waiter.scope, requestID: waiter.requestID)
+                if active { remaining.append(waiter) }
+                else { ready.append(waiter) }
+            }
+            entryWaiters = remaining
+            for waiter in ready { waiter.continuation.resume() }
+        }
+        guard !isRunning, !idleWaiters.isEmpty else { return }
+        let waiters = idleWaiters
+        idleWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func beginActivityStep(_ call: AgentChatReply.Call, in live: LiveRun) {
         let kind = HarnessTool(rawValue: call.tool)
         var target = call.args[ai: "clipId"].aiString
         if kind == .proposeTimeline, case .array(let timelines) = call.args[ai: "timelines"] {
             let targets = Set(timelines.compactMap { $0[ai: "clipId"].aiString })
             target = targets.count == 1 ? targets.first : nil
         }
-        activeStep = .init(ordinal: finishedSteps.count + 1, kind: kind,
-                           labelKey: call.tool, targetClipID: target, startedAt: now())
-        onChange?()
+        live.activeStep = .init(ordinal: live.finishedSteps.count + 1, kind: kind,
+                                labelKey: call.tool, targetClipID: target, startedAt: now())
+        refreshStatusAndNotify()
     }
 
-    private func finishActivityStep() {
-        guard let activeStep else { return }
-        finishedSteps.append(.init(step: activeStep, endedAt: now()))
-        self.activeStep = nil
-        onChange?()
+    private func finishActivityStep(in live: LiveRun) {
+        guard let activeStep = live.activeStep else { return }
+        live.finishedSteps.append(.init(step: activeStep, endedAt: now()))
+        live.activeStep = nil
+        refreshStatusAndNotify()
     }
 
     func appendCheck(_ line: String, to turn: inout AgentTurn) {
@@ -1031,10 +2688,20 @@ import Foundation
         return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
     }
 
-    func retarget(_ run: inout Run, publish: Bool = true) throws { try retarget(&run, from: steering, publish: publish) }
+    /// The bounds a step-loop tool call is checked against (#114 I7, V3): the run as the steers accepted while its reply was
+    /// on its way would aim it. They bound that one call only and never change the run's request, which moves only when a
+    /// steer crosses the gate (r19 W1, r20 Z2). A Claude Code or Codex session gets its steers only at its start, so a steer
+    /// pending there never bounds its tools.
+    func toolBounds(_ run: Run) -> Run {
+        guard let live = activeRuns[run.requestID], live.activeHarness == nil else { return run }
+        var bounded = run
+        retarget(&bounded, from: live.pendingSteering)
+        return bounded
+    }
 
-    /// Points the run at the newest aim among `steers`, and saves it when `publish` is set.
-    private func retarget(_ run: inout Run, from steers: [Steer], publish: Bool) throws {
+    /// Points the working run at the newest aim among `steers` (r19 W1). It never saves: the saved row gets that aim only when
+    /// a request carrying it crosses the connector gate.
+    private func retarget(_ run: inout Run, from steers: [Steer]) {
         guard let steered = steers.last(where: { $0.request.aim != nil }), let requested = steered.request.aim else { return }
         let aim = sendable(requested)
         guard aim != run.turn.request.aim else { return }
@@ -1042,7 +2709,6 @@ import Foundation
         run.range = AgentAimBounds.resolveRange(aim, project: project)
         // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
         run.aimedChange = steered.row
-        if publish { try save(run.turn) }
     }
 
     /// A mark goes out at its source frame's place on the clip clock; a mark whose frame was cut goes out as the clip aim,
@@ -1063,15 +2729,16 @@ import Foundation
     }
 
     private func aimContext(_ run: Run) -> JSONValue {
-        run.range?.context ?? AgentAimContext.build(run.turn.request.aim ?? .clip(openClipID), project: project)
+        run.range?.context ?? AgentAimContext.build(run.turn.request.aim ?? .clip(run.scope.clipID ?? openClipID), project: project)
     }
 
     /// Every request checks the run's marks again as it goes out, retries included: the turn's own, each steer's and each
     /// picture's. A mark whose frame was cut since goes as its clip aim, with no picture or coordinates, and the composer
-    /// says so (ADR-R48).
-    /// True when a picture was dropped because its mark was cut.
+    /// says so (ADR-R48). True when a picture was dropped because its mark was cut.
     @discardableResult
-    private func recheckMarks(_ run: inout Run, pictures: inout MarkPictures) -> Bool {
+    private func recheckMarks(_ live: LiveRun, pictures: inout MarkPictures) -> Bool {
+        var run = live.run
+        defer { live.run = run }
         var cut: AgentAim?
         func recheck(_ aim: inout AgentAim?) {
             guard let mark = aim, mark.kind == .mark else { return }
@@ -1087,22 +2754,30 @@ import Foundation
         // A mark cut at this check is retired for the step: its message now carries only the clip, so restoring the frame
         // doesn't bring its picture back (#114 L3).
         for aim in pictures.marks where sendable(aim).kind != .mark && !pictures.isRetired(aim) { pictures.retired.append(aim) }
-        if let cut = cut ?? dropped.first { provisional.append { [weak self] in self?.onMarkCut?(cut) } }
+        if let cut = cut ?? dropped.first { live.provisional.append { [weak self] in self?.onMarkCut?(cut) } }
         return !dropped.isEmpty
     }
 
-    public var reviewLevel: AgentReviewLevel = .balanced
+    private var storedReviewLevel: AgentReviewLevel = .balanced
+    /// The creator's review level, read at each step, never cached from the last send (#112).
+    public var readReviewLevel: (@MainActor () -> AgentReviewLevel)?
+    public var reviewLevel: AgentReviewLevel {
+        get { readReviewLevel?() ?? storedReviewLevel }
+        set { storedReviewLevel = newValue }
+    }
 
     /// Each marked picture travels with the message that carried the mark: the first message or a steer, at any step, in
     /// order, at most `maxMarkPictures` per request. Each picture goes once per run. Without an image, the step's prompt still
     /// carries the mark's time and coordinates; marks past the cap go that way and the composer says so. These are the
-    /// step's new marks; `fillPictures` takes their pictures.
-    private func newMarkPictures(_ run: inout Run) async -> MarkPictures {
+    /// step's new marks; `fillPictures` takes their pictures. Takes the run's live record, not an `inout Run`: a Stop can
+    /// read the run while a marked frame is decoded.
+    private func newMarkPictures(_ live: LiveRun) async -> MarkPictures {
         var marks: [AgentAim] = []
-        for aim in run.outgoingMarks where !run.sentMarks.contains(where: { aim.isSameMark($0) }) && !marks.contains(where: { aim.isSameMark($0) }) {
+        for aim in live.run.outgoingMarks
+        where !live.run.sentMarks.contains(where: { aim.isSameMark($0) }) && !marks.contains(where: { aim.isSameMark($0) }) {
             marks.append(aim)
         }
-        run.outgoingMarks = []
+        live.run.outgoingMarks = []
         guard !marks.isEmpty else { return .init(marks: [], capturing: false) }
         let supportsImages = await connector.supportsImages()
         return .init(marks: marks, capturing: markedFrame != nil && supportsImages)
@@ -1110,28 +2785,29 @@ import Foundation
 
     /// Takes pictures down the step's marks until `maxMarkPictures` are held. A picture whose mark was cut since is dropped
     /// first, and a cut mark or a picture that can't be taken leaves its place to the next mark (#114 PW5, K3).
-    private func fillPictures(_ pictures: inout MarkPictures) async {
+    private func fillPictures(_ pictures: inout MarkPictures, in live: LiveRun) async {
         while true {
             pictures.images.removeAll { sendable($0.aim).kind != .mark }
-            guard pictures.images.count < Self.maxMarkPictures, pictures.hasMore, !stopping, !Task.isCancelled else { return }
+            guard pictures.images.count < Self.maxMarkPictures, pictures.hasMore, !live.stopping, !Task.isCancelled else { return }
             let aim = pictures.marks[pictures.next]
             pictures.next += 1
             guard sendable(aim).kind == .mark, !pictures.isRetired(aim) else { continue }
-            if let image = await markImage(aim) { pictures.images.append((aim, image)) }
-            else if pictures.capturing, !stopping, !Task.isCancelled { pictures.unavailable.append(aim) }
+            if let image = await markImage(aim, in: live) { pictures.images.append((aim, image)) }
+            else if pictures.capturing, !live.stopping, !Task.isCancelled { pictures.unavailable.append(aim) }
         }
     }
 
     /// Only a picture that goes out counts as sent: one past the cap, or one whose mark was cut before the request was
     /// ready, sends its picture when it is steered again (#114 K3).
-    private func markSent(_ run: inout Run, _ pictures: MarkPictures) {
-        for picture in pictures.images where !run.sentMarks.contains(where: { picture.aim.isSameMark($0) }) {
-            run.sentMarks.append(picture.aim)
+    private func markSent(_ live: LiveRun, _ pictures: MarkPictures) {
+        for picture in pictures.images where !live.run.sentMarks.contains(where: { picture.aim.isSameMark($0) }) {
+            live.run.sentMarks.append(picture.aim)
         }
     }
 
     /// A step's pictures: its new marks in order, whether the connector takes pictures, the pictures held, the marks whose
-    /// picture couldn't be taken and how far down the marks the captures have gone.
+    /// picture couldn't be taken and how far down the marks the captures have gone. Each run keeps its own (#112), so one
+    /// run's cut mark never retires another run's picture.
     private struct MarkPictures {
         let marks: [AgentAim]
         let capturing: Bool
@@ -1149,7 +2825,8 @@ import Foundation
     /// positions. Both are told only if the request goes out (#114 I1, I4), and a retry tells each only if it says something
     /// other than what was already `told` (#114 PM1, PW2).
     @discardableResult
-    private func notePictures(_ run: Run, _ pictures: MarkPictures, told: PictureCounts?) -> PictureCounts {
+    private func notePictures(_ live: LiveRun, _ pictures: MarkPictures, told: PictureCounts?) -> PictureCounts {
+        let run = live.run
         let kept = pictures.images
         // Only a mark whose place is in the request counts: whether it still resolves in the project says nothing about what
         // went (#114 J3).
@@ -1158,11 +2835,11 @@ import Foundation
         let counts = PictureCounts(missing: pictures.unavailable.first(where: isCarried), pictures: kept.count,
                                    positions: pictures.marks.filter { aim in isCarried(aim) && !kept.contains { aim.isSameMark($0.aim) } }.count)
         if let missing = counts.missing, missing != told?.missing {
-            provisional.append { [weak self] in self?.onPictureUnavailable?(missing) }
+            live.provisional.append { [weak self] in self?.onPictureUnavailable?(missing) }
         }
         if pictures.capturing, pictures.marks.count > Self.maxMarkPictures, counts.positions > 0,
            counts.pictures != told?.pictures || counts.positions != told?.positions {
-            provisional.append { [weak self] in self?.onPicturesCapped?(counts.pictures, counts.positions) }
+            live.provisional.append { [weak self] in self?.onPicturesCapped?(counts.pictures, counts.positions) }
         }
         return counts
     }
@@ -1174,16 +2851,10 @@ import Foundation
         let positions: Int
     }
 
-    /// The request is going out: its notices are told now (#114 I4).
-    private func tellProvisional() {
-        let notices = provisional
-        provisional.removeAll()
-        for notice in notices { notice() }
-    }
-
-    private func markImage(_ aim: AgentAim?) async -> LLMImage? {
+    /// The run's request is going out: its notices are told now (#114 I4).
+    private func markImage(_ aim: AgentAim?, in live: LiveRun) async -> LLMImage? {
         guard let aim, aim.kind == .mark, aim.shape?.region != nil, let markedFrame, await connector.supportsImages(),
-              !stopping, !Task.isCancelled, let image = await markedFrame(aim), !stopping, !Task.isCancelled,
+              !live.stopping, !Task.isCancelled, let image = await markedFrame(aim), !live.stopping, !Task.isCancelled,
               image.mediaType == "image/jpeg", image.width > 0, image.height > 0, max(image.width, image.height) <= 320 else { return nil }
         return image
     }
@@ -1230,10 +2901,8 @@ import Foundation
         _ = try? learnings.add(offer, projectId: project.id, turnId: turn.id, connector: turn.connector, model: turn.model, at: now())
     }
 
-    /// The turn as its request goes out. An answer carries the question it answers; the transcript keeps the answer alone
-    /// (#114 round 8).
     /// The turn as its request carries it: an answer goes with its question, and a message whose mark is no longer the run's
-    /// aim carries that mark itself (#114 J3).
+    /// aim carries that mark itself (#114 round 8, J3). The transcript keeps the answer alone.
     private func outgoingTurn(_ run: Run) -> AgentTurn {
         var turn = run.turn
         turn.request.aim = run.ownAim.flatMap { $0 != run.turn.request.aim ? $0 : nil }
@@ -1253,7 +2922,7 @@ import Foundation
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),
                                  tag: "agent-chat-v3", images: run.images)
-        request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
+        request.agentChatKeyApproved = keyApproved
         return request
     }
 }

@@ -50,7 +50,8 @@ extension EditorModel {
 
     func chatRangeAim(_ range: ClosedRange<Double>, clipID: String?) -> AgentAim? {
         guard range.lowerBound.isFinite, range.upperBound.isFinite,
-              let timeline = try? RenderCallerInputs.timeline(project: project, clipID: clipID) else { return nil }
+              let timeline = (clipID == renderedActiveClipID && project.edits.activeClipId == renderedActiveClipID ? renderTimeline : nil)
+                  ?? (try? RenderCallerInputs.timeline(project: project, clipID: clipID)) else { return nil }
         let start = timeline.mapTime(max(0, range.lowerBound))
         let end = timeline.mapEndTime(max(0, range.upperBound))
         return AgentAim.range(clipID, start: start, end: end).normalized(duration: timeline.duration, frameRate: timelineFrameRate, sampleRate: timeline.sampleRate)
@@ -164,7 +165,7 @@ extension EditorModel {
         guard effect != current, (try? ClipEffects.validate(effect, projectId: project.id)) != nil else { return }
         let updated: Project
         if let agentCard {
-            guard let adjusted = try? AgentTurns.updatingEffect(effect, for: agentCard, in: project) else { return }
+            guard let adjusted = try? AgentTurns.updatingEffect(effect, for: agentCard, in: project, pinned: agentChat.pinnedTurnIDs) else { return }
             updated = adjusted
         } else {
             guard let next = try? ClipEffects.adding([effect], to: project) else { return }

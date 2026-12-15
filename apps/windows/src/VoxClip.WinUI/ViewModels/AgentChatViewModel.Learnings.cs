@@ -1,4 +1,6 @@
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.LLM;
+using System.Text.Json.Nodes;
 
 namespace VoxClip.App.ViewModels;
 
@@ -8,6 +10,12 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
     private string? learningsProject;
 
     internal LearningsSettingsModel? Learnings { get; private set; }
+
+    /// <summary>Why a priced action can't run: the chat has nowhere durable for its receipt (#112). Null when it has.</summary>
+    internal string? ReceiptRoomReason => AgentTurns.HasReceiptRoom(project()) ? null : AgentChatSession.ChatFullReason;
+
+    string? ILearningsChat.ReceiptRoomReason => ReceiptRoomReason;
+    string? ILearningsChat.WriteReason => WriteReason;
     /// <summary>Opens Settings → Learnings at a rule.</summary>
     internal Action<string>? ReviewLearning { get; set; }
 
@@ -55,16 +63,58 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
             Announced?.Invoke(this, new(LearningsSettingsModel.LineLabel(learning), "chat.learning"));
     }
 
-    bool ILearningsChat.KeyApproved(ConnectorId connector) => session?.HasKeyApproval(connector) == true;
+    bool ILearningsChat.KeyApproved(AgentChatBinding? binding) => KeyApproved(binding);
+    ILlmConnector? ILearningsChat.RequestConnector(string connector) => RequestConnector(connector);
+    AgentChatBinding? ILearningsChat.RequestBinding(string connector, string model) => RequestBinding(connector, model);
+    PricedBinding ILearningsChat.Priced(string connector, string model) => PricedBindingFor(connector, model);
+    string ILearningsChat.PricedLabel(string connector, string model) => PricedLabel(connector, model);
+    AgentChatViewModel.PricedOffer? ILearningsChat.Offer(string connector, string model) => PricedOfferFor(connector, model);
+    bool ILearningsChat.AllowPriced(AgentChatViewModel.PricedOffer offer, string row) => AllowPriced(offer, row);
+    void ILearningsChat.NoteNeedsApproval(AgentChatBinding? binding) => NoteNeedsApproval(binding);
+    string? ILearningsChat.AllowRefusalReason(string row, string connector, string model) => AllowRefusalReason(row, connector, model);
+    Task<JsonObject> ILearningsChat.SendEditAsync(AgentSkillDraft.Prepared prepared, AgentSkillDraft.Dispatch dispatch, CancellationToken ct) =>
+        prepared.SendEditAsync(true, session, ct, dispatch);
     MakeItBudget? ILearningsChat.Cap => cap();
     bool ILearningsChat.IsRunning => IsRunning;
 
     /// <summary>The record agent purchases use: a reopened editor rebuilds the video's spend from it.</summary>
-    void ILearningsChat.RecordCharge(string turnId, string skill, decimal amount)
+    void ILearningsChat.RecordCharge(string projectId, string turnId, string skill, decimal amount)
     {
+        // A closed chat's page may be gone; its charges were settled when it closed (r24 D3). A leaving project settled its
+        // charges at the leave boundary, and a receipt only ever goes to the project it names (r25 E2).
+        if (sessionClosed || WorkspaceEditor?.IsLeaving == true) return;
         var live = project();
-        var next = AgentOffers.RecordCharge(live, turnId, $"Learning for {skill}", amount, DateTimeOffset.UtcNow);
+        if (live.Id != projectId) return;
+        var next = AgentOffers.RecordCharge(live, turnId, $"Learning for {skill}", amount, DateTimeOffset.UtcNow, Mode);
         if (!ReferenceEquals(live, next)) replaceProject(next, "Chat purchase");
+    }
+
+    /// <summary>Paid requests sent for this chat from outside it, until each is captured or ends (r24 D3).</summary>
+    private readonly Dictionary<object, (AgentSkillDraft.Dispatch Dispatch, Action Capture, Action Withdrawn)> pendingCharges = [];
+
+    object? ILearningsChat.HoldCharge(AgentSkillDraft.Dispatch dispatch, Action capture, Action withdrawn)
+    {
+        if (sessionClosed || WorkspaceEditor?.IsLeaving == true) return null;
+        var held = new object();
+        pendingCharges[held] = (dispatch, capture, withdrawn);
+        return held;
+    }
+
+    void ILearningsChat.ReleaseCharge(object held) => pendingCharges.Remove(held);
+
+    /// <summary>Settles every held charge while the project can still take a receipt: at the leave boundary, before the last
+    /// save or a path change (r25 E2), and at the latest when the page closes (r24 D3). One that hasn't started going out
+    /// is withdrawn and never goes out, so nothing is charged; one already going out may be charged, so its receipt is
+    /// recorded now.</summary>
+    internal void SettleCharges()
+    {
+        var charges = pendingCharges.Values.ToArray();
+        pendingCharges.Clear();
+        foreach (var charge in charges)
+        {
+            if (charge.Dispatch.Withdraw()) charge.Withdrawn();
+            else charge.Capture();
+        }
     }
 
     bool ILearningsChat.RevealChange(string turnId, string changeId)

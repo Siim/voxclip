@@ -86,6 +86,108 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await unchosen.requests.isEmpty)
     }
 
+    #if DEBUG
+    /// r23 C4 (EE4): the document closes while an ordinary idle Send waits for its marked picture, and the editor is released
+    /// while the chat itself lives on. When the picture comes back, the stopped run builds nothing: it never reads the released
+    /// editor (that would trap on `unowned`), announces nothing and sends nothing.
+    @Test func closingTheDocumentWhileASendAwaitsItsPictureNeverReadsTheReleasedEditor() async throws {
+        let done = JSONValue.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])
+        let connector = ScriptedConnector(replies: [done])
+        await connector.setImageSupport(true)
+        let (shell, document) = try await openInShell(connector)
+        let (entered, capturing) = AsyncStream<Void>.makeStream()
+        // A capture still decoding its frame finishes when it finishes: the hold ignores the run's cancellation.
+        let captureHeld = ParallelGate()
+        weak var closedEditor: EditorModel?
+        let chat: AgentChatViewModel
+        let sending: Task<Void, Never>
+        do {
+            let editor = try #require(shell.editor)
+            closedEditor = editor
+            chat = editor.agentChat
+            let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+            let mark = try #require(AgentAim.mark(editor.renderedActiveClipID, seconds: 1, shape: shape, project: editor.project))
+            chat.frameMarks.remember(.init(aim: mark, previous: .clip(editor.renderedActiveClipID), capture: {
+                capturing.yield(())
+                await captureHeld.wait()
+                throw CancellationError()
+            }))
+            chat.aim = mark
+            chat.draft = "Blur this."
+            sending = Task { await chat.submitDraft(steer: false) }
+        }
+        for await _ in entered { break }
+        let session = try #require(chat.sessionForTesting)
+        // The unsaved-document review closes the project: the shell detaches and drops the last owner of the editor.
+        shell.documentWillClose(document)
+        #expect(shell.editor == nil && document.editorModel == nil)
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { closedEditor == nil })
+        captureHeld.open()
+        await sending.value
+        // The stopped run winds down after the sender: wait for it to leave the session.
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { !session.isRunning })
+        #expect(await connector.requests.isEmpty)
+        // The composer's sender keeps the chat, not its editor; the chat outlives the run here as it does in the app.
+        withExtendedLifetime(chat) {}
+    }
+
+    /// r23 C4 (LIFETIME1): the editor closes during a run while its Send is still outstanding, and only the sender keeps the
+    /// chat. The reply that comes back afterwards winds the run down without reading the released editor, and nothing else is
+    /// sent. No wait for the turn to settle before the close.
+    @Test func closingTheEditorDuringARunNeverReadsItAgain() async throws {
+        let read = JSONValue.object(["tool": .string("read_clips"), "args": .object([:])])
+        let readStep = JSONValue.object(["say": .string("Reading the clip."), "calls": .array([read]), "done": .bool(false)])
+        let done = JSONValue.object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let replyHeld = ParallelGate()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                await replyHeld.wait()
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: done, model: model, stop: .complete) }
+        ])
+        let (shell, document) = try await openInShell(connector)
+        weak var closedEditor: EditorModel?
+        let chat: AgentChatViewModel
+        let sending: Task<Void, Never>
+        do {
+            let editor = try #require(shell.editor)
+            closedEditor = editor
+            chat = editor.agentChat
+            chat.draft = "Tidy this clip."
+            sending = Task { await chat.submitDraft(steer: false) }
+        }
+        for await _ in entered { break }
+        let session = try #require(chat.sessionForTesting)
+        shell.documentWillClose(document)
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { closedEditor == nil })
+        replyHeld.open()
+        await sending.value
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { !session.isRunning })
+        #expect(await connector.requests.count == 1)
+        withExtendedLifetime(chat) {}
+    }
+
+    /// An editor the shell owns, as an opened document's is, so closing the document releases it (r23 C4).
+    private func openInShell(_ connector: ScriptedConnector) async throws -> (WorkspaceShell, VoxClipDocument) {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        app.set("llm.connector", .string(connector.id.rawValue))
+        let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/projects/clip-from-long-take.voxclip")
+        let document = VoxClipDocument(project: try ProjectJSON.decode(Data(contentsOf: fixture)), demo: true)
+        let shell = WorkspaceShell(app: app)
+        await shell.attachForTesting(document, selection: .fullTake)
+        let editor = try #require(shell.editor)
+        editor.mediaResolved = true
+        editor.refresh()
+        return (shell, document)
+    }
+    #endif
+
     /// #114 H1: a steer whose marked frame was cut goes out with its clip, and the line says so about that queued message.
     /// It doesn't follow the composer: pointing at another mark, clearing it or restoring it leaves the line as it is.
     @Test func steerWhoseMarkedFrameWasCutSaysItWentWithItsClip() async throws {
@@ -277,16 +379,58 @@ struct ChatTestKeys: ProviderKeyStore {
         let other = try #require(editor.project.edits.clips.first { $0.id != editor.renderedActiveClipID })
         let sending = Task { await chat.send("Tidy this clip.") }
         for await _ in entered { break }
-        // As after Ask again on a turn whose mark is on another clip: the message waits behind the running turn.
+        // As after Ask again on a turn whose mark is on another clip. r16 (#112): another clip runs in parallel, so the
+        // message starts while the composer moves on.
         chat.aim = try #require(AgentAim.mark(other.id, seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
         await chat.send("Blur this.")
         chat.aim = try #require(editor.chatWordAim(["w12"]))
         release.yield(())
         await sending.value
+        await chat.waitUntilIdle()
         let requests = await connector.requests
         #expect(requests.count == 2)
         #expect(requests.last?.images.isEmpty == true)
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+    }
+
+    /// r17 (R9, P6): a quoted marked message whose frame was cut since goes out through Edit as the clip aim, and the line
+    /// that says so stays after the send: the earlier line is cleared before the project syncs, as on main.
+    @Test(.timeLimit(.minutes(5))) func aQuotedStaleMarkSentThroughEditKeepsItsResetLine() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let clipID = try #require(editor.renderedActiveClipID)
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        let mark = try #require(AgentAim.mark(clipID, seconds: 1, shape: shape, project: editor.project))
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        chat.aim = mark
+        await chat.send("Blur this.", steer: true)
+        chat.clearAim()
+        chat.stop()
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        let row = try #require(chat.quote.first { $0.request.text == "Blur this." })
+        #expect(row.request.aim?.kind == .mark)
+        // The marked frame is cut while the message waits in the quote.
+        var project = editor.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == clipID })
+        let source = try #require(mark.sourceSeconds)
+        project.edits.clips[index].startWordId = try #require(editor.words.first { $0.start > source + 0.5 }).id
+        _ = try #require(editor.replace(project, name: "Trim the opening"))
+        #expect(chat.editQuoted(key: row.key))
+        #expect(await chat.send(chat.draft))
+        #expect(chat.notice == AgentChatViewModel.markCutNotice)
+        await chat.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.images.isEmpty == true)
     }
 
     /// #114 ZM1: the mark-cut reset is about the composer's mark as it was. Once the creator marks again, the reset is gone
@@ -655,7 +799,8 @@ struct ChatTestKeys: ProviderKeyStore {
     #endif
 
     private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false,
-                      recording: URL? = nil, savedThread: AgentThread? = nil) throws -> EditorModel {
+                      recording: URL? = nil, savedThread: AgentThread? = nil, demo: Bool = true,
+                      adjusting adjust: (inout Project) throws -> Void = { _ in }) throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
         app.providerKeyStoreOverride = ChatTestKeys()
         app.connectorOverride = { _ in connector ?? ScriptedConnector(replies: []) }
@@ -679,8 +824,9 @@ struct ChatTestKeys: ProviderKeyStore {
             ]
         }
         if let recording { project.media.source.absolutePath = recording.path }
+        try adjust(&project)
         if let savedThread { project.agentThread = savedThread }
-        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: demo), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
         editor.refresh()
         if let connector { app.set("llm.connector", .string(connector.id.rawValue)) }
@@ -1662,13 +1808,14 @@ struct ChatTestKeys: ProviderKeyStore {
         // A message with a position-only mark went out before the decision, and an earlier message wasn't sent.
         chat.pictureUnavailable(.clip(editor.renderedActiveClipID))
         #if DEBUG
-        chat.sessionForTesting?.onUnsent?([.init(order: 99, request: .init(text: "Make it shorter."))])
+        chat.quoteForTesting([.init(request: .init(text: "Make it shorter."), reason: AgentChatSession.stoppedBeforeSentReason,
+                                    key: "unsent-99", sequence: 99)])
         let quoted: String? = AgentChatSession.notSentNotice(["Make it shorter."])
         #else
         let quoted: String? = nil
         #endif
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
-        #expect(chat.quote == quoted)
+        #expect(chat.quoteNotice == quoted)
         switch decision {
         case .clipKeep: chat.keepClip(try #require(chat.clipCards(for: turn).first))
         case .sidebarKeep: editor.keep(card.id)
@@ -1685,7 +1832,7 @@ struct ChatTestKeys: ProviderKeyStore {
             chat.undoClip(try #require(chat.clipCards(for: turn).first))
             #expect(!editor.project.edits.clips.contains { $0.id == card.id })
             #expect(chat.notice == nil)
-            #expect(chat.quote == quoted)
+            #expect(chat.quoteNotice == quoted)
             // One undo step: undoing it brings the kept clip back.
             undo.undo()
             #expect(editor.project.edits.clips.contains { $0.id == card.id })
@@ -1705,7 +1852,7 @@ struct ChatTestKeys: ProviderKeyStore {
         default: #expect(chat.pendingCount == 0)
         }
         #expect(chat.notice == nil)
-        #expect(chat.quote == quoted)
+        #expect(chat.quoteNotice == quoted)
     }
 
     /// #114 K5: Remove and Dismiss on a clip the chat still proposes are the chat's decisions, so they wait while a turn can
@@ -2866,7 +3013,7 @@ struct ChatTestKeys: ProviderKeyStore {
     }
 
     @Test func keyApprovalIsInlineAndScopedToThisThread() async throws {
-        let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([]), reply([])])
         let editor = try open(connector)
         defer { editor.close() }
         editor.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
@@ -2883,13 +3030,2006 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.isEmpty)
         await chat.respond(approval, allow: false)
         #expect(await connector.requests.isEmpty)
+        // Not Now ends the hold and drops nothing (#112): the queue waits for Run on, and a request sent now is saved behind it.
+        #expect(chat.approvalBanner == nil)
         await chat.send("First approved request")
-        guard case .approvalRequired(let nextApproval) = chat.status else { Issue.record("Declining must not approve the key"); return }
-        await chat.respond(nextApproval, allow: true)
+        #expect(chat.approvalBanner == nil)
+        #expect(chat.queuedBubbles.map(\.text) == ["First attempt", "First approved request"])
+        // Run on checks again: the banner asks, and Allow runs the queue in order.
+        let runOn = try #require(chat.queueRunOn)
+        chat.resumeQueued(binding: runOn.binding)
+        await chat.waitUntilIdle()
+        let again = try #require(chat.approvalBanner)
+        await chat.respond(again, allow: true)
+        await chat.waitUntilIdle()
         #expect(chat.skillDraftReason(for: finished) == nil)
         await chat.send("Second approved request")
+        #expect(await connector.requests.count == 3)
+        #expect(chat.turns.map(\.request.text) == ["First attempt", "First approved request", "Second approved request"])
+    }
+
+    @Test func notNowEndsTheHoldAndTheSavedQueueWaitsForRunOn() async throws {
+        let connector = ScriptedConnector(id: .anthropic, replies: [])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("First attempt")
+        // The waiting request is an ordinary queued row; the banner carries the approval.
+        #expect(chat.approvalBanner != nil)
+        #expect(chat.queueRunOn == nil)
+        let scope = chat.queuedBubbles.first?.scopeLabel ?? ""
+        #expect(chat.queuedBubbles.map(\.statusLabel) == ["Up next"])
+        #expect(chat.queuedBubbles.map(\.workingRowLabel) == ["Queued · \(scope)"])
+
+        // Not Now ends the hold (#112): the banner goes, and the saved queue's header names where Run on would run it.
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: false)
+        #expect(chat.approvalBanner == nil)
+        let name = try #require(chat.provider?.shortName)
+        #expect(chat.queueRunOn?.header == "Waiting for you to run these on \(name)")
+        #expect(chat.queueRunOn?.action == "Run on \(name)")
+        #expect(chat.queuedBubbles.map(\.text) == ["First attempt"])
+
+        let waiting = try #require(chat.queuedBubbles.first)
+        #expect(chat.removeQueued(id: waiting.id))
+        #expect(chat.queueRunOn == nil)
+        #expect(chat.queuedBubbles.isEmpty)
+        #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func aHeldQueueLeavesThePickerFreeAndAStaleRunOnIsRefused() async throws {
+        let keyed = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
+        let seat = ScriptedConnector(id: .codex, replies: [reply([]), reply([])])
+        let editor = try open(keyed)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? seat : keyed }
+        let chat = editor.agentChat
+        await chat.send("First attempt")
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: false)
+        // Held work isn't busy (#112): the picker stays free.
+        #expect(chat.agentChangeReason == nil)
+        let stale = try #require(chat.queueRunOn)
+        let replacement = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
+        #expect(chat.providerReason(replacement) == nil)
+        chat.selectProvider(replacement)
+        #expect(chat.queueRunOn?.action == "Run on Codex")
+
+        // A Run on that still names the old agent is refused, says why, and sends nothing.
+        chat.resumeQueued(binding: stale.binding)
+        #expect(chat.notice == AgentChatSession.agentChangedReason)
+        #expect(chat.needsResumeQueued)
+        await chat.send("Second attempt")
+        #expect(chat.queuedBubbles.map(\.text) == ["First attempt", "Second attempt"])
+
+        // The header's own Run on runs the saved queue on the agent it names, each request checked there first.
+        let runOn = try #require(chat.queueRunOn)
+        chat.resumeQueued(binding: runOn.binding)
+        await chat.waitUntilIdle()
+        #expect(await keyed.requests.isEmpty)
+        #expect(await seat.requests.count == 2)
+        #expect(chat.turns.map(\.request.text) == ["First attempt", "Second attempt"])
+        #expect(chat.queueRunOn == nil)
+    }
+
+    /// r16: a question ends its turn (#114), so it keeps no agent. A Settings change while it is open applies at once, and
+    /// the answer goes to the new agent carrying the question.
+    @Test func aSettingsChangeWhileAQuestionIsOpenSendsItsAnswerToTheNewAgent() async throws {
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let old = ScriptedConnector(replies: [asking])
+        let new = ScriptedConnector(id: .codex, replies: [reply([]), reply([])])
+        let editor = try open(old)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? new : old }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        let question = try #require(chat.openQuestions.first)
+
+        editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        #expect(chat.shownProvider?.id == ConnectorID.codex.rawValue)
+        #expect(await chat.answer("Crisp", to: question.turn))
+        await chat.waitUntilIdle()
+        #expect(await old.requests.count == 1)
+        #expect(await new.requests.first?.instruction.contains("You asked: \u{201C}Pick a tone\u{201D} My answer: Crisp") == true)
+        #expect(chat.openQuestions.isEmpty)
+
+        await chat.send("Trim the pause")
+        await chat.waitUntilIdle()
+        #expect(await new.requests.count == 2)
+        #expect(await old.requests.count == 1)
+    }
+
+    @Test func aSettingsChangeWhileBusyAppliesAtTheNextIdleEdge() async throws {
+        actor Gate {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+            func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+        }
+        let gate = Gate()
+        let done = reply([])
+        let old = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let new = ScriptedConnector(id: .codex, replies: [reply([])])
+        let editor = try open(old)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? new : old }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await old.requests.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(chat.isRunning && chat.busy)
+
+        // While busy the picker waits, and the labels and gates read the pinned agent, whatever Settings says now.
+        let codex = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
+        #expect(chat.providerReason(codex) == AgentChatViewModel.agentRunningReason)
+        editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        #expect(chat.shownProvider?.id == ConnectorID.claudeCode.rawValue)
+        #expect(chat.agentLabel.hasPrefix(chat.shownProvider?.choiceName ?? "-"))
+        #expect(chat.disabledReason == nil)
+        // A follow-up sent now joins the busy period on the agent it began with.
+        await chat.send("Trim the pause")
+        await gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(await old.requests.count == 2)
+        #expect(await new.requests.isEmpty)
+
+        // Idle: the labels and the next request read Settings.
+        #expect(!chat.busy && chat.pinnedBinding == nil)
+        #expect(chat.shownProvider?.id == ConnectorID.codex.rawValue)
+        await chat.send("Cut the intro")
+        await chat.waitUntilIdle()
+        #expect(await new.requests.count == 1)
+        #expect(chat.turns.map(\.state) == [.kept, .kept, .kept])
+    }
+
+    @Test func aSettingsChangeBeforeAllowRefusesTheOldAgentsAllow() async throws {
+        let keyed = ScriptedConnector(id: .anthropic, replies: [reply([])])
+        let seat = ScriptedConnector(id: .codex, replies: [reply([])])
+        let editor = try open(keyed)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? seat : keyed }
+        let chat = editor.agentChat
+        await chat.send("First attempt")
+        let approval = try #require(chat.approvalBanner)
+
+        // The default changes in Settings before Allow: the banner's Allow is refused and the queue waits for the new agent.
+        editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        await chat.respond(approval, allow: true)
+        #expect(chat.notice == AgentChatSession.agentChangedReason)
+        #expect(await keyed.requests.isEmpty)
+        #expect(chat.approvalBanner == nil)
+        let runOn = try #require(chat.queueRunOn)
+        #expect(runOn.action == "Run on Codex")
+        chat.resumeQueued(binding: runOn.binding)
+        await chat.waitUntilIdle()
+        #expect(await keyed.requests.isEmpty)
+        #expect(await seat.requests.count == 1)
+    }
+
+    /// r16: a question ends its turn (#114), so an open question holds no agent: the provider can change at once.
+    @Test func anOpenQuestionLeavesTheAgentFreeToChange() async throws {
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let editor = try open(ScriptedConnector(replies: [asking]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        #expect(chat.openQuestions.count == 1)
+        let replacement = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
+        #expect(chat.providerReason(replacement) == nil)
+        #expect(chat.agentChangeReason == nil)
+    }
+
+    @Test func aStopWithTwoSteersAndADraftQuotesBothInOrderAndLeavesTheDraft() async throws {
+        actor Gate {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+            func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+        }
+        let gate = Gate()
+        let done = reply([])
+        let a = ScriptedConnector(script: [{ _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) }])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { await !a.requests.isEmpty })
+        await chat.send("Keep the music low", steer: true)
+        await chat.send("And trim the pause", steer: true)
+        chat.draft = "A new idea"
+
+        // One Stop (#112): each steer is its own quote entry, in the order they were sent, and the draft being typed stays.
+        chat.stop()
+        await gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.draft == "A new idea")
+        #expect(chat.quote.map(\.request.text) == ["Keep the music low", "And trim the pause"])
+        #expect(chat.quote.allSatisfy { $0.reason == AgentChatSession.stoppedBeforeSentReason && $0.request.aim != nil })
+        // The draft blocks Edit, which stays visible with its reason.
+        #expect(chat.quoteEditReason == AgentChatViewModel.editBlockedReason)
+        #expect(await a.requests.count == 1)
+    }
+
+    /// r16 (decisions 1 and 2): a question ends its turn, so a steer sent while it ran is quoted as soon as the question
+    /// arrives. Stop during the answer's check then holds the answer behind Run on with its question: its card says so, and
+    /// Run on sends it carrying "You asked:".
+    @Test(.timeLimit(.minutes(5))) func aStopDuringAnAnswersCheckHoldsTheAnswerWithItsQuestionAfterTheQuotedSteer() async throws {
+        let replied = ParallelGate()
+        let check = ParallelGate()
+        let checks = Mutex(0)
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let done = reply([])
+        let a = ScriptedConnector(script: [{ _, model in await replied.wait(); return RawCompletion(object: asking, model: model, stop: .complete) },
+                                           { _, model in RawCompletion(object: done, model: model, stop: .complete) }],
+                                  availability: {
+            if checks.withLock({ $0 += 1; return $0 }) == 2 { await check.wait() }
+            return .ready
+        })
+        let editor = try open(a)
+        defer { editor.close(); replied.open(); check.open() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        await chat.send("Keep the music low", steer: true, context: [captions])
+        replied.open()
+        await running.value
+        #expect(chat.quote.map(\.request.text) == ["Keep the music low"])
+        #expect(chat.quote.first?.reason == AgentChatSession.askedFirstReason && chat.quote.first?.request.context == [captions])
+
+        let question = try #require(chat.openQuestions.first)
+        let answering = Task { await chat.answer("Crisp", to: question.turn) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.withLock { $0 } >= 2 })
+        chat.stop()
+        check.open()
+        _ = await answering.value
+        await chat.waitUntilIdle()
+        #expect(chat.quote.map(\.request.text) == ["Keep the music low"])
+        #expect(chat.queuedBubbles.contains { $0.text == "Crisp" })
+        #expect(chat.questionReason(for: question) == AgentChatViewModel.answerHeldReason)
+        #expect(chat.answerableQuestions.isEmpty && chat.draft.isEmpty)
+        #expect(await a.requests.count == 1)
+
+        let runOn = try #require(chat.queueRunOn)
+        chat.resumeQueued(binding: runOn.binding)
+        await chat.waitUntilIdle()
+        #expect(await a.requests.count == 2)
+        #expect(await a.requests.last?.instruction.contains("You asked: \u{201C}Pick a tone\u{201D} My answer: Crisp") == true)
+        #expect(chat.openQuestions.isEmpty)
+    }
+
+    /// r16 (decision 1): an answer sent while the thread needs approval waits as an ordinary queued row with its question;
+    /// its card says a message for the clip is waiting, and after Allow it goes out carrying "You asked:".
+    @Test(.timeLimit(.minutes(5))) func anAnswerSentWhileApprovalIsNeededWaitsWithItsQuestion() async throws {
+        let gate = ParallelGate()
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, script: [
+            { _, model in RawCompletion(object: asking, model: model, stop: .complete) },
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1"))
+        let question = try #require(chat.openQuestions.first)
+        let running = Task { await chat.send("Trim Clip 3", aim: .clip("fq-clip-3")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await a.requests.count == 2 })
+        // The CLI now bills to a key: another clip's request asks for approval while Clip 3 still runs.
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.send("Trim Clip 2", aim: .clip("fq-clip-2"))
+        try #require(await TestDeadline.until { chat.approvalBanner != nil })
+
+        // The creator points at a moment on Clip 1 and sends from the composer: the only open question on Clip 1 takes it.
+        chat.aim = .moment("fq-clip-1", seconds: 1)
+        chat.draft = "Crisp"
+        await chat.submitDraft()
+        #expect(chat.quote.isEmpty && chat.draft.isEmpty)
+        #expect(chat.queuedBubbles.contains { $0.text == "Crisp" })
+        #expect(chat.questionReason(for: question) == "A message for this clip is waiting to go out.")
+
+        gate.open()
+        _ = await running.value
+        await a.setAuthMethod(CLISignIn.plan.rawValue)
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: true)
+        await chat.waitUntilIdle()
+        let instructions = await a.requests.map(\.instruction)
+        #expect(instructions.contains { $0.contains("You asked: \u{201C}Pick a tone\u{201D} My answer: Crisp") })
+        #expect(chat.openQuestions.isEmpty)
+    }
+
+    /// r16 (decisions 1 and 2): an answer is an ordinary request, so each suggested answer whose check fails is its own
+    /// quote entry, announced once; the question stays open, and a later answer still carries it.
+    @Test(.timeLimit(.minutes(5))) func suggestedAnswersWhoseCheckFailsAreEachQuotedAndTheQuestionStaysOpen() async throws {
+        let checks = Mutex(0)
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let done = reply([])
+        let a = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: asking, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            // The two suggested answers' checks find the agent down; the third answer's passes.
+            (2...3).contains(checks.withLock { $0 += 1; return $0 }) ? .unavailable(reason: "Claude Code isn't running.") : .ready
+        })
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        let question = try #require(chat.openQuestions.first)
+
+        for answer in ["Crisp", "Warm"] {
+            // The chat takes each answer; its check then fails, so the answer is quoted (the call says it wasn't sent).
+            _ = await chat.answer(answer, to: question.turn)
+            await chat.waitUntilIdle()
+            // The failed check disabled Send (#112); a probe that finds the agent ready brings the card back.
+            chat.providerProbed(try #require(chat.provider), result: .ready)
+        }
+        #expect(chat.quote.map(\.request.text) == ["Crisp", "Warm"])
+        #expect(chat.quote.allSatisfy { $0.reason == AgentChatSession.checkFailedReason })
+        #if DEBUG
+        for entry in chat.quote {
+            #expect(editor.announcements.filter { $0 == AgentChatViewModel.quoteAnnouncement(entry) }.count == 1)
+        }
+        #endif
+        #expect(chat.draft.isEmpty && chat.openQuestions.map(\.turn) == [question.turn])
+
+        // Answering from the card doesn't touch the entries, and the answer carries the question.
+        let quoted = chat.quote
+        #expect(await chat.answer("Crisp", to: question.turn))
+        await chat.waitUntilIdle()
+        #expect(chat.openQuestions.isEmpty)
+        #expect(chat.quote == quoted)
+        #expect(await a.requests.last?.instruction.contains("You asked: \u{201C}Pick a tone\u{201D} My answer: Crisp") == true)
+        let warm = try #require(quoted.last)
+        #expect(chat.editQuoted(key: warm.key))
+        #expect(chat.draft == "Warm")
+        #expect(await a.requests.count == 2)
+    }
+
+    /// A chat 199 rows deep, so a second request saved at once leaves no room: the refusals below are real.
+    private func nearlyFullChat(_ connector: ScriptedConnector) throws -> EditorModel {
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...199).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "default", state: .pending)
+        })
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        return editor
+    }
+
+    enum QuoteExit: String, CaseIterable, Sendable {
+        case stop, refusedAtOnce, refusedAtOnceOverADraft, unavailable, faultAfterStop, editThenSend, editRefusedAgain, dismiss, keepUnrelated
+    }
+
+    /// The quote's invariant (#112), walked through every exit: a request the chat refused at once goes back into a composer
+    /// that takes it, otherwise every unsent request has exactly one entry, in acceptance order, never beside a saved row,
+    /// announced once naming its reason, and it leaves only through its own Edit or Dismiss.
+    @Test(.timeLimit(.minutes(5)), arguments: QuoteExit.allCases)
+    func theQuoteKeepsOneEntryPerUnsentRequestThroughEveryExit(_ exit: QuoteExit) async throws {
+        actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
+        let gate = ParallelGate()
+        let other = ParallelGate()
+        let checking = ParallelGate()
+        let checks = Checks()
+        let done = reply([])
+        let connector = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await other.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            let n = await checks.next()
+            if exit == .faultAfterStop { await checking.wait() }
+            return exit == .unavailable && n == 2 ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        // A follower must have room to wait for its own check to find the agent down.
+        let editor = try exit == .unavailable ? open(connector) : nearlyFullChat(connector)
+        defer { editor.close(); gate.open(); other.open(); checking.open() }
+        let chat = editor.agentChat
+        let clip1 = AgentAim.clip("fq-clip-1")
+        if exit != .unavailable { chat.aim = clip1 }
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        let stopped = AgentChatSession.stoppedBeforeSentReason
+
+        switch exit {
+        case .refusedAtOnce, .refusedAtOnceOverADraft:
+            // The chat can't save a request that would wait behind the running one: refused at once, before it was accepted.
+            let running = Task { await chat.send("Tighten Clip 1") }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await !connector.requests.isEmpty })
+            if exit == .refusedAtOnce {
+                chat.attach(captions)
+                chat.draft = "Then trim Clip 1"
+                await chat.submitDraft()
+                // The empty composer takes it back whole; the reason is on the line.
+                #expect(chat.draft == "Then trim Clip 1" && chat.attachments == [captions] && chat.quote.isEmpty)
+            } else {
+                // The composer holds another draft: the request is quoted instead, never mixed in.
+                chat.draft = "Another idea"
+                #expect(await chat.send("Then trim Clip 1", context: [captions]) == false)
+                #expect(chat.draft == "Another idea" && chat.attachments.isEmpty)
+                #expect(chat.quote.map(\.request.text) == ["Then trim Clip 1"] && chat.quote.first?.request.context == [captions])
+            }
+            #expect(chat.notice == AgentChatSession.chatFullReason)
+            gate.open()
+            await running.value
+            return
+        case .unavailable:
+            // A follower's own check finds the agent down after the chat accepted it: quoted once, composer untouched.
+            let running = Task { await chat.send("Tighten Clip 1") }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await !connector.requests.isEmpty })
+            #expect(await chat.send("Then trim Clip 1") == true)
+            gate.open()
+            await running.value
+            await chat.waitUntilIdle()
+            #expect(chat.quote.map(\.request.text) == ["Then trim Clip 1"])
+            #expect(chat.quote.first?.reason == AgentChatSession.checkFailedReason && chat.draft.isEmpty)
+        case .faultAfterStop:
+            // Stop lands during a fresh request's check: it is held behind Run on, so nothing is quoted or lost.
+            let sending = Task { await chat.send("Tighten Clip 1") }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await checks.count >= 1 })
+            chat.stop()
+            checking.open()
+            await sending.value
+            await chat.waitUntilIdle()
+            #expect(chat.quote.isEmpty)
+            #expect(chat.queuedBubbles.map(\.text) == ["Tighten Clip 1"])
+            #expect(await connector.requests.isEmpty)
+            return
+        case .stop, .editThenSend, .editRefusedAgain, .dismiss, .keepUnrelated:
+            let running = Task { await chat.send("Tighten Clip 1") }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await !connector.requests.isEmpty })
+            await chat.send("Keep the music low", steer: true, context: [captions])
+            await chat.send("And trim the pause", steer: true)
+            chat.aim = nil
+            chat.stop()
+            gate.open()
+            await running.value
+            await chat.waitUntilIdle()
+            // Both steers are quoted in the order they were sent, each with its own aim; nothing comes back into the
+            // composer by itself.
+            #expect(chat.quote.map(\.request.text) == ["Keep the music low", "And trim the pause"])
+            #expect(chat.quote.allSatisfy { $0.reason == stopped && $0.request.aim == clip1 })
+            #expect(chat.quote.first?.request.context == [captions] && chat.draft.isEmpty)
+        }
+
+        let first = try #require(chat.quote.first)
+        switch exit {
+        case .refusedAtOnce, .refusedAtOnceOverADraft, .unavailable, .faultAfterStop, .stop:
+            break
+        case .editThenSend:
+            let focusBefore = chat.focusRevision
+            #expect(chat.editQuoted(key: first.key))
+            #expect(chat.draft == "Keep the music low" && chat.aim == clip1 && chat.attachments == [captions])
+            // The move is said and focus follows it into the composer (TW3).
+            #expect(chat.focusRevision > focusBefore)
+            #if DEBUG
+            #expect(editor.announcements.last == AgentChatViewModel.editedAnnouncement("Keep the music low"))
+            #endif
+            // The composer holds a draft now: the other entry's Edit is disabled, with its reason.
+            #expect(chat.quote.count == 1 && chat.quoteEditReason == AgentChatViewModel.editBlockedReason)
+            other.open()
+            await chat.submitDraft()
+            await chat.waitUntilIdle()
+            // Sent: the other entry stays with its Edit enabled again, and nothing refills the composer.
+            #expect(chat.draft.isEmpty && chat.quote.map(\.request.text) == ["And trim the pause"] && chat.quoteEditReason == nil)
+            #expect(await connector.requests.count == 2)
+        case .editRefusedAgain:
+            // Another request runs, so the resend would wait in a chat with no room: refused at once into the composer
+            // that gave it, back whole, the reason on the line, each time.
+            let started = Task { await chat.send("Start on Clip 1", aim: clip1) }
+            try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 2 })
+            #expect(chat.editQuoted(key: first.key))
+            for _ in 0..<2 {
+                await chat.submitDraft()
+                #expect(chat.draft == "Keep the music low" && chat.attachments == [captions])
+                #expect(chat.notice == AgentChatSession.chatFullReason)
+            }
+            #if DEBUG
+            #expect(editor.announcements.filter { $0 == AgentChatSession.chatFullReason }.count == 2)
+            #endif
+            #expect(chat.quote.map(\.request.text) == ["And trim the pause"])
+            other.open()
+            _ = await started.value
+        case .dismiss:
+            #expect(chat.dismissQuoted(key: first.key))
+            #expect(chat.quote.map(\.request.text) == ["And trim the pause"] && chat.draft.isEmpty)
+            // The dismissal is said, and focus goes to the next entry's Edit; after the last one, to the composer (TW3).
+            #expect(chat.quoteFocusKey == chat.quote.first?.key)
+            #if DEBUG
+            #expect(editor.announcements.last == AgentChatViewModel.dismissedAnnouncement("Keep the music low"))
+            #endif
+            let focusBefore = chat.focusRevision
+            #expect(chat.dismissQuoted(key: try #require(chat.quote.first).key))
+            #expect(chat.quoteFocusKey == nil && chat.focusRevision > focusBefore)
+        case .keepUnrelated:
+            // Keep or Discard elsewhere sets only the transient line: the quote stays.
+            chat.keepAll()
+            #expect(chat.quote.map(\.request.text) == ["Keep the music low", "And trim the pause"])
+        }
+        await chat.waitUntilIdle()
+        #if DEBUG
+        // Each entry was announced once, naming its reason.
+        for entry in chat.quote {
+            #expect(editor.announcements.filter { $0.contains(AgentChatViewModel.quoteAnnouncement(entry)) }.count == 1)
+        }
+        #endif
+        // No entry has a saved row beside it.
+        let quoted = Set(chat.quote.map(\.request.text))
+        #expect(!(editor.project.agentThread?.turns ?? []).contains { $0.state == .queued && quoted.contains($0.request.text) })
+    }
+
+    @Test(.timeLimit(.minutes(5))) func anAnswerSentFromTheComposerWhoseCheckFailsIsQuotedWithItsAttachment() async throws {
+        actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
+        let checks = Checks()
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let a = ScriptedConnector(script: [{ _, model in RawCompletion(object: asking, model: model, stop: .complete) }], availability: {
+            // The send's check passes; every answer's check finds the agent down.
+            await checks.next() > 1 ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        let question = try #require(chat.openQuestions.first)
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.attach(captions)
+        chat.draft = "Crisp, and keep it short"
+        await chat.submitDraft()
+        await chat.waitUntilIdle()
+
+        // The send became the open question's answer and its check failed after the chat took it (#112): it is quoted,
+        // attachment and all, the composer stays empty, and the question stays open (r16: an answer is an ordinary request).
+        let entry = try #require(chat.quote.first)
+        #expect(chat.quote.count == 1)
+        #expect(chat.openQuestions.map(\.turn) == [question.turn])
+        #expect(entry.request.text == "Crisp, and keep it short" && entry.request.context == [captions])
+        #expect(chat.draft.isEmpty)
+
+        // Edit brings the answer back as it was. Once a probe finds the agent ready (#112: the failed check disabled Send),
+        // it is sent again while the agent is still down at its own check, and quoted again, never twice.
+        #expect(chat.editQuoted(key: entry.key))
+        #expect(chat.draft == "Crisp, and keep it short" && chat.attachments == [captions])
+        chat.providerProbed(try #require(chat.provider), result: .ready)
+        await chat.submitDraft()
+        await chat.waitUntilIdle()
+        #expect(chat.quote.map(\.request.text) == ["Crisp, and keep it short"] && chat.draft.isEmpty)
+        #expect(await a.requests.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(5))) func editIgnoresTheAimChipAndBringsBackEachSteersOwnClipAndAttachment() async throws {
+        let gate = ParallelGate()
+        let done = reply([])
+        let a = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        let clip1 = AgentAim.clip("fq-clip-1")
+        let clip2 = AgentAim.clip("fq-clip-2")
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        let first = Task { await chat.send("Tighten Clip 1", aim: clip1) }
+        let second = Task { await chat.send("Tighten Clip 2", aim: clip2) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await a.requests.count == 2 })
+        await chat.send("Keep the music low", steer: true, aim: clip1)
+        await chat.send("And trim the pause", steer: true, context: [captions], aim: clip2)
+        chat.stop()
+        gate.open()
+        _ = await first.value
+        _ = await second.value
+        await chat.waitUntilIdle()
+        #expect(chat.quote.map(\.request.text) == ["Keep the music low", "And trim the pause"])
+
+        // Edit and send the Clip 1 steer (#112).
+        let steer1 = try #require(chat.quote.first)
+        #expect(chat.editQuoted(key: steer1.key))
+        #expect(chat.aim == clip1)
+        await chat.submitDraft()
+        await chat.waitUntilIdle()
+
+        // The composer holds only an aim chip, Clip 1's: the Clip 2 steer's Edit is enabled and brings back its own aim and
+        // attachment.
+        chat.aim = clip1
+        let steer2 = try #require(chat.quote.first)
+        #expect(chat.quote.count == 1 && chat.quoteEditReason == nil)
+        #expect(chat.editQuoted(key: steer2.key))
+        #expect(chat.draft == "And trim the pause" && chat.aim == clip2 && chat.attachments == [captions])
+        #expect(await a.requests.count == 3)
+    }
+
+    @Test(.timeLimit(.minutes(5))) func eachUnsentRequestIsAnnouncedOnceNamingItsReasonEvenWithTheSameText() async throws {
+        let first = ParallelGate()
+        let second = ParallelGate()
+        let done = reply([])
+        let a = ScriptedConnector(script: [
+            { _, model in await first.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await second.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close(); first.open(); second.open() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await a.requests.count == 1 })
+        await chat.send("Keep the music low", steer: true)
+        chat.stop()
+        first.open()
+        await running.value
+        await chat.waitUntilIdle()
+        let told = AgentChatViewModel.quoteAnnouncement(try #require(chat.quote.first))
+        #expect(told.contains(AgentChatSession.stoppedBeforeSentReason))
+        #if DEBUG
+        #expect(editor.announcements.filter { $0 == told }.count == 1)
+        #endif
+
+        // Edited and sent, it runs; the same text steered and stopped again is a new request (#112): it is told again, naming
+        // its reason, with no comparison of texts.
+        #expect(chat.editQuoted(key: try #require(chat.quote.first).key))
+        let resent = Task { await chat.submitDraft() }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await a.requests.count == 2 })
+        #expect(chat.quote.isEmpty)
+        await chat.send("Keep the music low", steer: true)
+        chat.stop()
+        second.open()
+        await resent.value
+        await chat.waitUntilIdle()
+        #expect(chat.quote.map(\.request.text) == ["Keep the music low"] && chat.draft.isEmpty)
+        #if DEBUG
+        #expect(editor.announcements.filter { $0 == told }.count == 2)
+        #endif
+    }
+
+    @Test func aCLISwitchedToAKeyShowsKeyBillingFromTheNextCheck() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, done])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        // Before any probe, the CLI's billing is unknown, never assumed to be its plan (#112).
+        #expect(chat.agentLabel.hasSuffix("billing unknown"))
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        #expect(chat.agentLabel.hasSuffix("on your plan"))
+
+        // The CLI is now signed in with an API key, which the app's own probe hasn't seen: the next check finds it (#112).
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.send("Trim the pause")
+        guard case .approvalRequired = chat.status else { Issue.record("Expected key approval, got \(chat.status)"); return }
+        #expect(chat.approvalBanner != nil)
+        #expect(chat.agentLabel.hasSuffix("billed to your key"))
+        #expect(await a.requests.count == 1)
+    }
+
+    @Test func aReadyCLIWhoseSignInCantBeToldShowsBillingUnknownUntilTheProbeChanges() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, done])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        #expect(chat.agentLabel.hasSuffix("on your plan"))
+
+        // Still ready, but its sign-in no longer says how it bills: the check never leaves the plan label up (#112).
+        await a.setAuthMethod(nil)
+        await chat.send("Trim the pause")
+        await chat.waitUntilIdle()
+        #expect(chat.agentLabel.hasSuffix("billing unknown"))
+        #expect(await a.requests.count == 1)
+
+        // Idle, the newer of the app's probe and the chat's check wins (#112): a key probe, then a plan probe, shows the plan,
+        // never the older check's "billing unknown".
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.apiKey.rawValue
+        #expect(chat.agentLabel.hasSuffix("billed to your key"))
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        #expect(chat.agentLabel.hasSuffix("on your plan"))
+    }
+
+    @Test func aRowsAllowAfterSettingsMovedItsBindingGrantsNothingAndTheRowOffersTheNewOne() async throws {
+        let gate = ParallelGate()
+        let done = reply([])
+        let a = ScriptedConnector(script: [{ _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) }])
+        let editor = try open(a)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        let at = Date(timeIntervalSince1970: 1_795_790_000)
+        var finished = AgentTurn(id: "turn-openai", createdAt: at, request: .init(text: "Tighten on OpenAI"), connector: "openai",
+                                 model: "gpt-x", state: .pending)
+        finished.completedAt = at
+        var running = finished
+        running.id = "turn-openai-running"
+        running.state = .running
+        running.completedAt = nil
+        let sending = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
+
+        // A running turn can't be drafted yet, so its row offers no Allow (#112).
+        #expect(chat.skillDraftOffer(for: running) == nil)
+        let shown = try #require(chat.skillDraftOffer(for: finished))
+
+        // Settings point OpenAI elsewhere while the chat works, before the click (#112): the click grants nothing, and the row
+        // now offers the binding it would really send to.
+        editor.app.set("llm.baseUrl.openai", .string("https://proxy.example/v1"))
+        #expect(!chat.allowPriced(shown, row: finished.id))
+        #expect(!chat.keyApproved(shown.binding))
+        let now = try #require(chat.skillDraftOffer(for: finished))
+        #expect(now.binding.key != shown.binding.key && !chat.keyApproved(now.binding))
+        #expect(chat.allowPriced(now, row: finished.id))
+        #expect(chat.keyApproved(now.binding) && chat.skillDraftOffer(for: finished) == nil)
+        gate.open()
+        _ = await sending.value
+    }
+
+    @Test func aPricedPrepareAfterAStalePlanProbeOffersAllowOnTheRow() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        // The app's probe: the plan.
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        #expect(chat.skillDraftOffer(for: turn) == nil)
+
+        // The CLI now bills to a key, which the probe hasn't seen; the draft's own check finds it (#112): nothing is priced or
+        // sent, and the row offers Allow for that exact binding.
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.prepareSkillDraft(turn)?.value
+        #expect(chat.skillDraftQuote == nil)
+        let offer = try #require(chat.skillDraftOffer(for: turn))
+        #expect(chat.skillDraftReason(for: turn) == AgentSkillDraft.keyApprovalReason)
+        #expect(chat.allowPriced(offer, row: turn.id))
+        #expect(chat.skillDraftOffer(for: turn) == nil)
+        #expect(await a.requests.count == 1)
+    }
+
+    /// r23 C2 (EE1, CANCELIDENTITY1): version A has Q waiting behind R1; Q then runs and version B has it finished. While R2
+    /// works on the same clip, a revert to A brings Q back held, Run on releases it behind R2, and a revert to B finds Q
+    /// finished: no bubble, no quote, no second send, and the document and its saved file agree.
+    /// r24 D6 (GG4): with B at capacity, Q's finished row the oldest of 200, R2's live row evicts it when the chat records
+    /// it into B. Q is still found as ran; the history may trim it, but no bubble, quote or second send comes back.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
+    func revertingToAVersionWhereTheRequestRanLeavesNoPhantomInTheQueue(atCapacity: Bool) async throws {
+        let r1 = ParallelGate(), r2 = ParallelGate()
+        let done = reply([])
+        // The request's own message, not the history a later request carries.
+        @Sendable func message(_ request: LLMRequest) -> String {
+            let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+            guard let range = request.instruction.range(of: marker) else { return request.instruction }
+            return String(request.instruction[range.upperBound...].prefix { $0 != "\n" })
+        }
+        let step: ScriptedConnector.Reply = { request, model in
+            if message(request).contains("Tighten Clip 1") { await r1.wait() }
+            if message(request).contains("Shorten Clip 1") { await r2.wait() }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 6))
+        let editor = try open(connector)
+        defer { editor.close(); r1.open(); r2.open() }
+        let chat = editor.agentChat
+        let q = "Then trim the ending"
+        let first = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 1 })
+        await chat.send(q, aim: .clip("fq-clip-1"))
+        try #require(chat.queuedBubbles.map(\.text) == [q])
+        let versionA = editor.project
+        r1.open()
+        await first.value
+        await chat.waitUntilIdle()
+        var versionB = editor.project
+        let rowID = try #require(versionA.agentThread?.turns.first { $0.state == .queued && $0.request.text == q }?.id)
+        try #require(versionB.agentThread?.turns.first { $0.id == rowID }.map { $0.state != .queued } == true)
+        if atCapacity, var thread = versionB.agentThread, let ran = thread.turns.first(where: { $0.id == rowID }) {
+            thread.turns = [ran] + (1..<AgentThreadWire.maxTurns).map { index in
+                var turn = AgentTurn(id: "n\(index)", createdAt: ran.createdAt.addingTimeInterval(Double(index)),
+                                     request: .init(text: "Note \(index)"), connector: ran.connector, model: ran.model,
+                                     summary: "Noted.", state: .kept)
+                turn.completedAt = turn.createdAt
+                return turn
+            }
+            versionB.agentThread = thread
+        }
+
+        let second = Task { await chat.send("Shorten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 3 })
+        editor.document.replaceProject(versionA)
+        editor.reloadFromDocument(previousProjectID: versionA.id)
+        #expect(chat.queuedBubbles.map(\.text) == [q])
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        editor.document.replaceProject(versionB)
+        editor.reloadFromDocument(previousProjectID: versionB.id)
+        #expect(chat.queuedBubbles.isEmpty)
+        #expect(chat.queueRunOn == nil)
+        #expect(editor.project.agentThread?.turns.filter { $0.id == rowID }.count == (atCapacity ? 0 : 1))
+        #expect(editor.project.agentThread?.turns.contains { $0.state == .queued } == false)
+        r2.open()
+        await second.value
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.filter { message($0).contains("\"\(q)\"") }.count == 1)
+        #expect(chat.quote.isEmpty)
+        #expect(chat.notice != AgentChatSession.chatFullReason)
+
+        // The saved file agrees: Q's one finished row unless the history trimmed it, and nothing waiting, so a reopen holds
+        // nothing.
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        #expect(saved.agentThread?.turns.filter { $0.id == rowID }.count == (atCapacity ? 0 : 1))
+        #expect(saved.agentThread?.turns.contains { $0.state == .queued } == false)
+        let reopened = try open(connector, savedThread: saved.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.isEmpty && reopened.agentChat.queueRunOn == nil)
+    }
+
+    /// M3 (#112): a saved row refused into the quote, then Revert to the version that still has it. The file wins: one held
+    /// row, no quote entry for it, and Run on sends it once.
+    @Test(.timeLimit(.minutes(5))) func revertingToAVersionWithAQuotedRowKeepsOneHeldCopy() async throws {
+        actor Agent {
+            var checks = 0
+            var down = false
+            func check() -> (Int, Bool) { checks += 1; return (checks, down) }
+            func set(down: Bool) { self.down = down }
+        }
+        let agent = Agent()
+        let checking = ParallelGate()
+        let done = reply([])
+        let connector = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            let (n, down) = await agent.check()
+            if n == 1 { await checking.wait() }
+            return down ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close(); checking.open() }
+        let chat = editor.agentChat
+        // Stop lands during the request's check: it is saved behind Run on.
+        let sending = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await agent.checks >= 1 })
+        chat.stop()
+        checking.open()
+        await sending.value
+        await chat.waitUntilIdle()
+        try #require(chat.queuedBubbles.map(\.text) == ["Tighten Clip 1"])
+        let saved = editor.project
+
+        // The agent goes down before Run on: the check fails, so the row is gone and the request is quoted.
+        await agent.set(down: true)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        try #require(chat.quote.map(\.request.text) == ["Tighten Clip 1"] && chat.queuedBubbles.isEmpty)
+
+        // Revert to the version that still has the row: it comes back held, and its quote entry goes.
+        editor.document.replaceProject(saved)
+        editor.reloadFromDocument(previousProjectID: saved.id)
+        #expect(chat.queuedBubbles.map(\.text) == ["Tighten Clip 1"])
+        #expect(chat.quote.isEmpty)
+
+        // The agent is back, and the picker's probe says so.
+        await agent.set(down: false)
+        chat.providerProbed(try #require(chat.provider), result: .ready)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+        #expect(chat.quote.isEmpty && chat.queuedBubbles.isEmpty)
+    }
+
+    #if DEBUG
+    /// r23 C6 (EE2): two refusals of the same saved request with a Revert between them are each spoken once. The Revert
+    /// takes the first quote back and forgets that it was said, so the second refusal, under the same acceptance number, is
+    /// said again; an ordinary refresh afterwards says nothing.
+    @Test(.timeLimit(.minutes(5))) func eachRefusalAroundARevertIsSpokenOnce() async throws {
+        actor Agent {
+            var checks = 0
+            var down = false
+            func check() -> (Int, Bool) { checks += 1; return (checks, down) }
+            func set(down: Bool) { self.down = down }
+        }
+        let agent = Agent()
+        let checking = ParallelGate()
+        let connector = ScriptedConnector(script: [], availability: {
+            let (n, down) = await agent.check()
+            if n == 1 { await checking.wait() }
+            return down ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close(); checking.open() }
+        let chat = editor.agentChat
+        let sending = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await agent.checks >= 1 })
+        chat.stop()
+        checking.open()
+        await sending.value
+        await chat.waitUntilIdle()
+        try #require(chat.queuedBubbles.map(\.text) == ["Tighten Clip 1"])
+        let saved = editor.project
+        func spoken() -> Int { editor.announcements.filter { $0.hasPrefix("Not sent: “Tighten Clip 1”") }.count }
+
+        await agent.set(down: true)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        try #require(chat.quote.map(\.request.text) == ["Tighten Clip 1"])
+        #expect(spoken() == 1)
+
+        editor.document.replaceProject(saved)
+        editor.reloadFromDocument(previousProjectID: saved.id)
+        try #require(chat.quote.isEmpty && chat.queuedBubbles.map(\.text) == ["Tighten Clip 1"])
+
+        // The probe says the agent is ready again, then it goes down before the click.
+        await agent.set(down: false)
+        chat.providerProbed(try #require(chat.provider), result: .ready)
+        await agent.set(down: true)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        try #require(chat.quote.map(\.request.text) == ["Tighten Clip 1"])
+        #expect(spoken() == 2)
+
+        editor.refresh()
+        chat.providerProbed(try #require(chat.provider), result: .ready)
+        #expect(spoken() == 2)
+        #expect(await connector.requests.isEmpty)
+    }
+    #endif
+
+    private func savedQueue(_ texts: [String]) -> AgentThread {
+        .init(id: "held", turns: texts.enumerated().map { index, text in
+            AgentTurn(id: "t\(index + 1)", createdAt: Date(timeIntervalSince1970: 1_795_790_000 + Double(index)),
+                      request: .init(text: text, aim: .clip("fq-clip-1")), connector: "claude-code", model: "fixture", state: .queued)
+        })
+    }
+
+    /// r23 C7 (EE3): with the recording missing, a queued row's × still reaches the file. The removal changes only the chat's
+    /// waiting rows, which need no recording, so the document and a reopen hold just the other request. While the chat can't
+    /// change the project at all, the × stays, disabled, and says why.
+    @Test func removingAQueuedRequestWithTheRecordingMissingReachesTheFile() async throws {
+        let editor = try open(ScriptedConnector(replies: []), savedThread: savedQueue(["Saved A", "Saved B"]))
+        defer { editor.close() }
+        editor.mediaResolved = false
+        try #require(!editor.capabilities.media && editor.capabilities.writable)
+        let chat = editor.agentChat
+        try #require(chat.queuedBubbles.map(\.text) == ["Saved A", "Saved B"])
+
+        editor.projectSwitchLocked = true
+        #expect(chat.removeQueuedReason == "Wait for the project switch to finish.")
+        #expect(!chat.removeQueued(id: try #require(chat.queuedBubbles.first).id))
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved A", "Saved B"])
+        editor.projectSwitchLocked = false
+
+        #expect(chat.removeQueuedReason == nil)
+        #expect(chat.removeQueued(id: try #require(chat.queuedBubbles.first).id))
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved B"])
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: saved.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved B"])
+    }
+
+    /// r23 C7 (EE3 with B1): S is held, removed, and B starts its check from idle on S's clip. A Revert brings S back held
+    /// while the recording is still being looked up; B passes its check and yields to S. B's waiting row reaches the
+    /// document, so a save and reopen hold S then B.
+    @Test(.timeLimit(.minutes(5))) func aYieldDuringARevertWhileTheRecordingIsLookedUpReachesTheFile() async throws {
+        let checks = Mutex(0)
+        let checking = ParallelGate()
+        let connector = ScriptedConnector(script: [], availability: {
+            if checks.withLock({ $0 += 1; return $0 }) == 1 { await checking.wait() }
+            return .ready
+        })
+        let editor = try open(connector, savedThread: savedQueue(["Saved S"]))
+        defer { editor.close(); checking.open() }
+        let chat = editor.agentChat
+        let original = editor.project
+        #expect(chat.removeQueued(id: try #require(chat.queuedBubbles.first).id))
+        let sending = Task { await chat.send("Tighten B", aim: .clip("fq-clip-1")) }
+        defer { sending.cancel() }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.withLock { $0 } >= 1 })
+
+        editor.document.replaceProject(original)
+        editor.reloadFromDocument(previousProjectID: original.id)
+        editor.mediaResolved = false
+        try #require(!editor.capabilities.media)
+        checking.open()
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { chat.queuedBubbles.map(\.text) == ["Saved S", "Tighten B"] })
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved S", "Tighten B"])
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: saved.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved S", "Tighten B"])
+        #expect(await connector.requests.isEmpty)
+    }
+
+    #if DEBUG
+    /// r25 E1 (MERGE1, replaces r24 D1's refused run save): a Revert to a version whose recording is missing lands while a
+    /// run is in flight and a request waits behind it. The chat pauses at once: the run stops as Stop stops it, its stopped
+    /// row reaches the document, and the waiting request stays behind Run on with its row. After the next sync, a save and a
+    /// reopen, nothing is lost and nothing went out again.
+    @Test(.timeLimit(.minutes(5))) func aRevertToAMissingRecordingStopsTheRunAndKeepsItsStoppedRow() async throws {
+        let gate = ParallelGate()
+        let started = Mutex(0)
+        let connector = ScriptedConnector(script: [{ _, model in
+            started.withLock { $0 += 1 }
+            await gate.wait()
+            return RawCompletion(object: Self.doneReply, model: model, stop: .complete)
+        }])
+        let editor = try open(connector)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten clip one", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { started.withLock { $0 } == 1 })
+        let queueing = Task { await chat.send("Then trim the ending", aim: .clip("fq-clip-1")) }
+        defer { queueing.cancel() }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { chat.queuedBubbles.map(\.text) == ["Then trim the ending"] })
+        let saved = editor.project
+
+        editor.document.replaceProject(saved)
+        editor.reloadFromDocument(previousProjectID: saved.id)
+        Self.loseRecording(editor)
+        #expect(chat.notice == AgentChatViewModel.stoppedRecordingMissing)
+        gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        let first = { (project: Project) in project.agentThread?.turns.first { $0.request.text == "Tighten clip one" }?.state }
+        let queued = { (project: Project) in project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) }
+        #expect(first(editor.project) == .stopped, "the stopped row reaches the document without the recording")
+        #expect(queued(editor.project) == ["Then trim the ending"])
+        #expect(chat.queuedBubbles.map(\.text) == ["Then trim the ending"] && chat.queueRunOn != nil)
+
+        chat.syncProject()
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        #expect(first(file) == .stopped && queued(file) == ["Then trim the ending"])
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: file.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Then trim the ending"])
+        #expect(reopened.agentChat.needsResumeQueued)
+        #expect(started.withLock { $0 } == 1, "nothing went out after the recording went missing")
+    }
+
+    /// r24 D1 (GG5): Rewrite measures a take and writes its speaking-rate sample straight to the document. × on a held
+    /// request afterwards, with the recording there, keeps that sample: the chat syncs from the editor first and only its
+    /// waiting rows change.
+    @Test func removingAQueuedRequestKeepsAMeasuredTakesSample() async throws {
+        let editor = try open(ScriptedConnector(replies: []), savedThread: savedQueue(["Saved A", "Saved B"]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        try #require(chat.sessionForTesting != nil && editor.capabilities.media)
+        try #require(chat.queuedBubbles.map(\.text) == ["Saved A", "Saved B"])
+        let rewrite = RewriteSession(editor: editor, scope: .selection(12...25),
+            envelope: AudioEnvelope(sampleRate: 48_000, levels: Array(repeating: 0.01, count: 10_000)),
+            connector: RewriteConnector(connector: RewriteFixtureConnector(), model: "fixture-local", name: "Fixture", group: "local", plan: ""))
+        let take = UUID()
+        rewrite.recordSpeakingRate(model: "eleven_multilingual_v2", recordID: "voice-1", take: take, measured: 1.3, baseline: 1)
+        let key = VoiceLabRateCalibration.projectKey("eleven_multilingual_v2")
+        try #require(editor.project.voiceLab.speakingRateSamples?[key]?.map(\.id) == [take.uuidString])
+
+        #expect(chat.removeQueued(id: try #require(chat.queuedBubbles.first).id))
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        #expect(file.voiceLab.speakingRateSamples?[key]?.map(\.id) == [take.uuidString])
+        #expect(file.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+    }
+
+    /// r24 D1 (GG3): Before shows a pending proposal while a Revert looks up the recording. × on a held request changes
+    /// only the waiting rows, so it never cancels that lookup: the removal is saved, and once the lookup answers the
+    /// recording is usable.
+    @Test(.timeLimit(.minutes(5))) func removingAQueuedRowInBeforeKeepsTheRevertsRecordingLookup() async throws {
+        var thread = savedQueue(["Saved A", "Saved B"])
+        var pending = AgentTurn(id: "p1", createdAt: Date(timeIntervalSince1970: 1_795_789_000), request: .init(text: "Tighten clip one"),
+                                connector: "claude-code", model: "fixture", summary: "Tightened.", state: .pending)
+        pending.completedAt = pending.createdAt
+        thread.turns.insert(pending, at: 0)
+        let editor = try open(ScriptedConnector(replies: []), savedThread: thread, demo: false)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        editor.agentPreviewChoice = .before
+        try #require(editor.agentPreviewMode == .before)
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            lookups.withLock { $0 += 1 }
+            await lookup.wait()
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+        let original = editor.project
+        editor.document.replaceProject(original)
+        editor.reloadFromDocument(previousProjectID: original.id)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
+        try #require(!editor.capabilities.media && editor.agentPreviewMode == .before)
+        try #require(chat.queuedBubbles.map(\.text) == ["Saved A", "Saved B"])
+
+        #expect(chat.removeQueued(id: try #require(chat.queuedBubbles.first).id))
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+        lookup.open()
+        let usable = await TestDeadline.until(timeout: .seconds(5)) { editor.capabilities.media }
+        #expect(usable, "the Revert's lookup answered, so the recording is usable")
+        #expect(lookups.withLock { $0 } == 1)
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        #expect(file.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+    }
+    #endif
+
+    #if DEBUG
+    /// The recording's check answered without finding it, as a Revert to a version whose recording is gone or an ejected
+    /// drive leaves it (r25 E1).
+    static func loseRecording(_ editor: EditorModel) {
+        editor.markMediaCheckedForAudit()
+        editor.mediaResolved = false
+    }
+
+    nonisolated private static func message(_ request: LLMRequest) -> String {
+        let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+        guard let range = request.instruction.range(of: marker) else { return request.instruction }
+        return String(request.instruction[range.upperBound...].prefix { $0 != "\n" })
+    }
+
+    /// r25 E1 (ACCEPTANCE1, replaces r24 D8's admission rollback): R runs and Q waits behind it when the recording goes
+    /// missing. The chat pauses at once: R stops, with "Stopped: the recording is missing.", Q never goes out and waits
+    /// behind Run on, which stays in sight with the reason. Locate clears the line, and Run on sends Q once.
+    @Test(.timeLimit(.minutes(5))) func aMissingRecordingPausesTheChatUntilLocate() async throws {
+        let gate = ParallelGate()
+        let done = Self.doneReply
+        let step: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten Clip 1") { await gate.wait() }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try open(connector)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        let q = "Then trim the ending"
+        let first = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 1 })
+        await chat.send(q, aim: .clip("fq-clip-1"))
+        try #require(chat.queuedBubbles.map(\.text) == [q])
+
+        Self.loseRecording(editor)
+        #expect(chat.notice == AgentChatViewModel.stoppedRecordingMissing)
+        gate.open()
+        await first.value
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1, "Q never went out while the recording was missing")
+        #expect(chat.queuedBubbles.map(\.text) == [q])
+        let runOn = try #require(chat.queueRunOn)
+        #expect(chat.disabledReason == EditorModel.chatRecordingMissingReason)
+        chat.resumeQueued(binding: runOn.binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1, "Run on waits with its reason")
+        #expect(editor.project.agentThread?.turns.first { $0.request.text == "Tighten Clip 1" }?.state == .stopped)
+
+        editor.mediaResolved = true
+        #expect(chat.notice == nil, "Locate clears the hold line")
+        #expect(chat.disabledReason == nil)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.count == 1)
+        #expect(chat.queuedBubbles.isEmpty && chat.queueRunOn == nil)
+    }
+
+    /// r25 E1 (REGRESSIONS4): a usable recording being checked again, as after Locate or an Undo or Redo across a relink,
+    /// doesn't hold the chat. Q, waiting behind R, is promoted and goes out while the check is still running.
+    @Test(.timeLimit(.minutes(5))) func aRecheckOfAUsableRecordingDoesntHoldAPromotion() async throws {
+        let gate = ParallelGate()
+        let done = Self.doneReply
+        let step: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten Clip 1") { await gate.wait() }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try open(connector, demo: false)
+        defer { editor.close(); gate.open() }
+        await editor.waitForPendingPreviewForAudit()
+        editor.markRecordingMediaReady()
+        let chat = editor.agentChat
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            lookups.withLock { $0 += 1 }
+            await lookup.wait()
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+        let q = "Then trim the ending"
+        let first = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 1 })
+        await chat.send(q, aim: .clip("fq-clip-1"))
+        try #require(chat.queuedBubbles.map(\.text) == [q])
+
+        // The recording's check starts again, as an Undo or Redo across a relink starts it.
+        editor.schedulePreviewUpdate(mediaChanged: true)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
+        try #require(!editor.mediaMissing && editor.chatWriteReason == nil)
+        gate.open()
+        await first.value
+        let sent = await TestDeadline.until(timeout: .seconds(30)) {
+            await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.count == 1
+        }
+        #expect(sent, "the promotion went out while the check ran")
+        #expect(chat.queueRunOn == nil && chat.notice == nil)
+        lookup.open()
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.count == 1)
+    }
+
+    /// r26 F5 (KK2): an Undo of Locate media puts back a source that was never found usable, and its check is slow. Until
+    /// the check answers, the chat holds new work with "Checking the recording…" and stops nothing: Run on sends nothing and
+    /// the request waits. A check that doesn't find it becomes the missing recording's hold; one that does lets Run on send
+    /// the request once.
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
+    func anUnverifiedSourceHoldsTheChatUntilItsCheckAnswers(found: Bool) async throws {
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector, savedThread: savedQueue(["Saved A"]), demo: false)
+        defer { editor.close() }
+        await editor.waitForPendingPreviewForAudit()
+        editor.markRecordingMediaReady()
+        let chat = editor.agentChat
+        try #require(chat.queuedBubbles.map(\.text) == ["Saved A"] && chat.disabledReason == nil)
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            lookups.withLock { $0 += 1 }
+            await lookup.wait()
+            if !found { throw CocoaError(.fileNoSuchFile) }
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+
+        // The Undo of Locate media: the source goes back to a path no check has found.
+        var undone = editor.project
+        undone.media.source.absolutePath = "/Volumes/Gone/talk.mov"
+        undone.media.source.relativePath = nil
+        try #require(editor.replace(undone, name: "Locate media") != nil)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
+        #expect(chat.disabledReason == "Checking the recording…")
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.isEmpty)
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved A"])
+        #expect(chat.notice == nil, "a check stops nothing")
+
+        lookup.open()
+        let answered = await TestDeadline.until(timeout: .seconds(30)) { editor.mediaChecked }
+        try #require(answered)
+        if found {
+            #expect(chat.disabledReason == nil)
+            chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+            await chat.waitUntilIdle()
+            #expect(await connector.requests.count == 1)
+            #expect(chat.queuedBubbles.isEmpty)
+        } else {
+            #expect(chat.disabledReason == "Locate the recording to chat. Your edits are all here.")
+            #expect(await connector.requests.isEmpty)
+            #expect(chat.queuedBubbles.map(\.text) == ["Saved A"])
+        }
+    }
+
+    /// r26b G1 (MM1, R26MAC4): with several spoken recordings, a Revert to a version whose recording differs starts the one
+    /// check that answers "Checking the recording…", and a tab switch while it is out cuts it short. The switch runs the
+    /// check again, so the hold always ends: a found recording lets Run on send the request once, a missing one becomes the
+    /// missing recording's pause.
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
+    func aTabSwitchDuringARevertsCheckStillEndsTheHold(found: Bool) async throws {
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let recordings = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
+        let spoken = try JSONProjectStore.decode(Data(contentsOf: recordings))
+        let editor = try open(connector, savedThread: savedQueue(["Saved A"]), demo: false) { $0 = spoken }
+        defer { editor.close() }
+        try #require(editor.checksPrimaryRecording && editor.project.edits.activeClipId != nil)
+        await editor.waitForPendingPreviewForAudit()
+        editor.markRecordingMediaReady()
+        let chat = editor.agentChat
+        try #require(chat.queuedBubbles.map(\.text) == ["Saved A"] && chat.disabledReason == nil)
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            lookups.withLock { $0 += 1 }
+            await lookup.wait()
+            if !found { throw CocoaError(.fileNoSuchFile) }
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+
+        // Revert To a version that used another copy of the recording, on a slow volume.
+        var version = editor.project
+        version.media.source.absolutePath = "/Volumes/Slow/DJI_0007.MOV"
+        version.media.source.relativePath = nil
+        editor.document.replaceProject(version)
+        editor.reloadFromDocument(previousProjectID: version.id)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
+        #expect(chat.disabledReason == "Checking the recording…")
+        // Full Take while the volume reads: the tab switch reschedules the preview and cuts the check short.
+        editor.activate(nil)
+        try #require(editor.project.edits.activeClipId == nil)
+
+        lookup.open()
+        let answered = await TestDeadline.until(timeout: .seconds(20)) { editor.mediaChecked }
+        #expect(answered, "the check a tab switch cut short runs again and answers")
+        if found {
+            #expect(chat.disabledReason == nil)
+            chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+            await chat.waitUntilIdle()
+            #expect(await connector.requests.count == 1)
+            #expect(chat.queuedBubbles.isEmpty)
+        } else {
+            #expect(chat.disabledReason == EditorModel.chatRecordingMissingReason)
+            #expect(await connector.requests.isEmpty)
+            #expect(chat.queuedBubbles.map(\.text) == ["Saved A"])
+        }
+    }
+
+    /// r26b G2 (R26MAC3): a check of a new source holds new chat work only. A turn already running when the source changed
+    /// keeps writing its own row: it finishes while the check is out, and the saved file holds the finished row once the
+    /// check finds the recording. (A proposal planned before the change is refused as stale by the Core either way.)
+    @Test(.timeLimit(.minutes(5)))
+    func aRunningTurnsWritesLandWhileANewSourceIsChecked() async throws {
+        let step = ParallelGate()
+        let done = Self.doneReply
+        let connector = ScriptedConnector(script: [{ _, model in await step.wait(); return RawCompletion(object: done, model: model, stop: .complete) }])
+        let editor = try open(connector, demo: false)
+        defer { editor.close(); step.open() }
+        await editor.waitForPendingPreviewForAudit()
+        editor.markRecordingMediaReady()
+        let chat = editor.agentChat
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            lookups.withLock { $0 += 1 }
+            await lookup.wait()
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+        let run = Task { await chat.send("Make a clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 1 })
+        let row = try #require(editor.project.agentThread?.turns.first { $0.request.text == "Make a clip" })
+        try #require(row.state == .running)
+
+        // The source changes under the running turn (an Undo across Locate media), and its check is slow.
+        var undone = editor.project
+        undone.media.source.absolutePath = "/Volumes/Slow/talk.mov"
+        undone.media.source.relativePath = nil
+        try #require(editor.replace(undone, name: "Locate media") != nil)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
+        try #require(chat.disabledReason == "Checking the recording…")
+
+        step.open()
+        let landed = await TestDeadline.until(timeout: .seconds(10)) {
+            editor.project.agentThread?.turns.first { $0.id == row.id }?.state == .kept
+        }
+        #expect(landed, "the running turn's finished row lands while the check is out")
+        #expect(!editor.mediaChecked && chat.disabledReason == "Checking the recording…")
+
+        lookup.open()
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { editor.mediaChecked })
+        await run.value
+        await chat.waitUntilIdle()
+        #expect(chat.disabledReason == nil)
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let savedRow = saved.agentThread?.turns.first { $0.id == row.id }
+        #expect(savedRow?.state == .kept)
+        #expect(savedRow?.summary == "Opened on the result.")
+    }
+
+    /// r26b G3 (R26MAC1, R26MAC2): Locate found the moved recording usable, so the check its relink starts keeps the chat
+    /// writable, for one recording and for several files (whose primary Locate checks exactly): while that check is out, the
+    /// chat has no reason and a waiting request goes out with Run on.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
+    func locateKeepsTheChatWritableWhileItsRecordingIsCheckedAgain(multiFile: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let moved = directory.appendingPathComponent("talk.mov")
+        let bytes = Data("the moved recording".utf8)
+        try bytes.write(to: moved)
+        let key = try JSONProjectStore.contentKey(for: moved)
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector, savedThread: savedQueue(["Saved A"]), demo: false) { project in
+            project.media.source.absolutePath = "/Volumes/Gone/talk.mov"
+            project.media.source.relativePath = nil
+            project.media.source.contentKey = key
+            project.media.source.sizeBytes = Int64(bytes.count)
+            if multiFile {
+                var companion = project.media.source
+                companion.contentKey = "companion"
+                companion.absolutePath = "/Volumes/Gone/companion.mov"
+                project.media.additionalSources = [companion]
+            }
+        }
+        defer { editor.close() }
+        try #require(editor.requiresExactPrimaryLocate == multiFile && !editor.checksPrimaryRecording)
+        await editor.waitForPendingPreviewForAudit()
+        let chat = editor.agentChat
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            if lookups.withLock({ $0 += 1; return $0 }) == 1 { throw CocoaError(.fileNoSuchFile) }
+            await lookup.wait()
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+        editor.schedulePreviewUpdate(mediaChanged: true)
+        await editor.waitForPendingPreviewForAudit()
+        try #require(editor.mediaMissing && chat.disabledReason == EditorModel.chatRecordingMissingReason)
+
+        await editor.prepareMediaRelink(url: moved, probe: MediaProbeResult(durationSeconds: editor.project.media.source.durationSeconds, isPlayable: true))
+        if editor.mediaRelinkCandidate != nil { await editor.confirmMediaRelink() }
+        try #require(editor.project.media.source.absolutePath == moved.path)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 2 })
+        #expect(!editor.mediaChecked, "the relink's own check is still out")
+        #expect(editor.chatWriteReason == nil)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1, "the waiting request went out")
+        #expect(chat.queuedBubbles.isEmpty)
+    }
+
+    /// r25 E1 (II8): a waiting request that holds a receipt is run with Run on, and its connector check is still out when
+    /// the recording goes missing; then the check fails (the local server stopped answering). The request isn't consumed,
+    /// quoted or removed: it waits behind Run on with its queued row and its receipt, in the document and after a reopen.
+    /// After Locate, Run on sends it once.
+    @Test(.timeLimit(.minutes(5))) func aCheckInFlightGoesBehindRunOnWhenTheRecordingGoesMissing() async throws {
+        var thread = savedQueue(["Saved A"])
+        thread.turns[0].events = [.init(kind: .bought, undoName: "Add music", target: "Clip 1", at: thread.turns[0].createdAt)]
+        let checks = Mutex(0)
+        let checking = ParallelGate()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }],
+                                          availability: {
+            if checks.withLock({ $0 += 1; return $0 }) == 1 {
+                await checking.wait()
+                return .unavailable(reason: "The local server stopped answering.")
+            }
+            return .ready
+        })
+        let editor = try open(connector, savedThread: thread)
+        defer { editor.close(); checking.open() }
+        let chat = editor.agentChat
+        let receipts = { (project: Project) in (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }.count }
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.withLock { $0 } == 1 })
+
+        Self.loseRecording(editor)
+        checking.open()
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.isEmpty)
+        #expect(chat.quote.isEmpty, "the request is held, not quoted back")
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved A"] && chat.queueRunOn != nil)
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved A"])
+        #expect(receipts(editor.project) == 1)
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: file.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved A"])
+
+        editor.mediaResolved = true
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+        #expect(chat.queuedBubbles.isEmpty)
+        #expect(receipts(editor.project) == 1)
+    }
+
+    /// r25 E1 (ACCEPTANCE3): R runs and Q waits behind it when a project switch starts (File › Open on a slow volume).
+    /// R finishes during the switch. Q doesn't start then, and nothing tells the creator to locate a recording that is
+    /// there: the composer names the switch. When the switch ends without leaving, Run on sends Q once.
+    @Test(.timeLimit(.minutes(5))) func aPromotionDuringAProjectSwitchWaitsWithTheSwitchsReason() async throws {
+        let gate = ParallelGate()
+        let done = Self.doneReply
+        let step: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten Clip 1") { await gate.wait() }
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try open(connector)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        let q = "Then trim the ending"
+        let first = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 1 })
+        await chat.send(q, aim: .clip("fq-clip-1"))
+        try #require(chat.queuedBubbles.map(\.text) == [q])
+
+        editor.projectSwitchLocked = true
+        gate.open()
+        await first.value
+        await chat.waitUntilIdle()
+        #expect(editor.project.agentThread?.turns.first { $0.request.text == "Tighten Clip 1" }?.state != .stopped,
+                "a switch stops nothing at once")
+        #expect(await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.isEmpty)
+        #expect(chat.disabledReason == "Wait for the project switch to finish.")
+        #expect(chat.notice?.contains("Locate the recording") != true)
+        #expect(chat.queuedBubbles.map(\.text) == [q])
+
+        editor.projectSwitchLocked = false
+        #expect(chat.notice?.contains("Locate the recording") != true)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.count == 1)
+    }
+
+    /// r25 E1 (ACCEPTANCE3): while a project switch is under way the chat names the switch, even with the recording missing
+    /// too, and once the switch ends it names the recording.
+    @Test func aProjectSwitchShowsItsOwnReason() throws {
+        let editor = try open(ScriptedConnector(replies: []), savedThread: savedQueue(["Saved A"]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        Self.loseRecording(editor)
+        editor.projectSwitchLocked = true
+        #expect(chat.disabledReason == EditorModel.chatSwitchReason)
+        #expect(chat.removeQueuedReason == EditorModel.chatSwitchReason)
+        editor.projectSwitchLocked = false
+        #expect(chat.disabledReason == EditorModel.chatRecordingMissingReason)
+        #expect(chat.removeQueuedReason == nil, "× works without the recording")
+        editor.mediaResolved = true
+        #expect(chat.disabledReason == nil)
+    }
+
+    /// r25 E6: a chat without a session (an install missing its shared resources) removes a waiting row through the same
+    /// row merge as the chat's own ×, so it works with the recording missing: the row leaves the document, the file and a
+    /// reopen.
+    @Test func aChatWithoutASessionRemovesAQueuedRowWithTheRecordingMissing() throws {
+        let editor = try open(ScriptedConnector(replies: []), savedThread: savedQueue(["Saved A", "Saved B"]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.detachSessionForTesting()
+        Self.loseRecording(editor)
+        try #require(chat.sessionForTesting == nil && editor.mediaMissing)
+        let id = try #require(chat.queuedBubbles.first { $0.text == "Saved A" }).id
+        #expect(chat.removeQueued(id: id))
+        #expect(editor.project.agentThread?.turns.filter { $0.state == .queued }.map(\.request.text) == ["Saved B"])
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: file.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved B"])
+    }
+
+    /// r25 E1 (MERGE2, replaces r24 D7's receipt-row hold): an older project's waiting row can hold a receipt. Its × works
+    /// with the recording missing: the receipt moves into the history, and the document, the file and a reopen count it once.
+    @Test func aQueuedRowWithAReceiptLeavesWithTheRecordingMissing() async throws {
+        var thread = savedQueue(["Saved A", "Saved B"])
+        var kept = AgentTurn(id: "h1", createdAt: Date(timeIntervalSince1970: 1_795_789_000), request: .init(text: "Add music"),
+                             connector: "claude-code", model: "fixture", summary: "Added.", state: .kept)
+        kept.completedAt = kept.createdAt
+        thread.turns.insert(kept, at: 0)
+        thread.turns[1].events = [.init(kind: .bought, undoName: "Add music", target: "Clip 1", at: thread.turns[1].createdAt)]
+        let editor = try open(ScriptedConnector(replies: []), savedThread: thread)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let receipts = { (project: Project) in (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }.count }
+        let id = try #require(chat.queuedBubbles.first { $0.text == "Saved A" }).id
+        Self.loseRecording(editor)
+        try #require(editor.mediaMissing)
+        #expect(chat.removeQueuedReason(id: id) == nil)
+        #expect(chat.removeQueued(id: id))
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved B"])
+        #expect(receipts(editor.project) == 1)
+        #expect(editor.project.agentThread?.turns.first { $0.id == "h1" }?.events.count == 1)
+        let file = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        #expect(receipts(file) == 1 && file.agentThread?.turns.first { $0.id == "h1" }?.events.count == 1)
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: file.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Saved B"])
+        #expect(receipts(reopened.project) == 1)
+    }
+    #endif
+
+    /// M1's Mac twin (#112): Run on while the composer's Stop is still unwinding a request it caught in its check. The first
+    /// click reaches the chat: the caught request starts again once, the one queued behind it runs once.
+    @Test(.timeLimit(.minutes(5))) func runOnWhileAStoppedCheckUnwindsReachesTheChatOnTheFirstClick() async throws {
+        actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
+        let checking = ParallelGate()
+        let checks = Checks()
+        let done = reply([])
+        let connector = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            if await checks.next() == 1 { await checking.wait() }
+            return .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close(); checking.open() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        let sending = Task { await chat.send("Tighten Clip 1") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await checks.count >= 1 })
+        await chat.send("Then trim Clip 1")
+        chat.stop()
+        let runOn = try #require(chat.queueRunOn)
+        #if DEBUG
+        let before = editor.announcements.count
+        #endif
+        chat.resumeQueued(binding: runOn.binding)
+        checking.open()
+        await sending.value
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 2 })
+        await chat.waitUntilIdle()
+        #expect(chat.queueRunOn == nil && chat.quote.isEmpty)
         #expect(await connector.requests.count == 2)
-        #expect(chat.turns.map(\.request.text) == ["First approved request", "Second approved request"])
+        #if DEBUG
+        // Nothing says the caught request stopped once Run on has started it again (TW4).
+        #expect(!editor.announcements.dropFirst(before).contains { $0.hasSuffix(" stopped.") })
+        #endif
+    }
+
+    @Test func aNewerCheckThatFindsTheKeyKeepsTheRowsAllow() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.prepareSkillDraft(turn)?.value
+        #expect(chat.skillDraftOffer(for: turn) != nil)
+
+        // A chat request on that same binding is checked too, finds the key and asks; Not Now (#112). The newer check agrees
+        // with the prepare, so the row still offers Allow and the label says the same.
+        await chat.send("Trim the pause")
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: false)
+        #expect(chat.skillDraftOffer(for: turn) != nil)
+        #expect(chat.agentLabel.hasSuffix("billed to your key"))
+        #expect(await a.requests.count == 1)
+    }
+
+    @Test func aNewerPlanCheckWithdrawsAStaleKeyProbesAllow() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        // The app's probe is stale: it saw a key, but the CLI is on the plan now. The send's check finds the plan (#112), so
+        // no row asks to allow a key and the label agrees.
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.apiKey.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        #expect(chat.approvalBanner == nil)
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        #expect(chat.skillDraftOffer(for: turn) == nil)
+        #expect(chat.agentLabel.hasSuffix("on your plan"))
+    }
+
+    /// N3 (#112): a check of another agent never replaces what the newest check of this CLI found.
+    @Test func aCheckOfAnotherAgentKeepsThisCLIsCheck() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done])
+        let keyed = ScriptedConnector(id: .anthropic, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.anthropic.rawValue ? keyed : a }
+        let chat = editor.agentChat
+        // The app's probe is stale (a key); the send's check finds the plan, so the finished turn's row asks nothing.
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.apiKey.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        #expect(chat.skillDraftOffer(for: turn) == nil)
+
+        // Another agent is checked next; Not Now. Claude Code's row still reads its own newest check.
+        editor.app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        await chat.send("Trim the pause")
+        let approval = try #require(chat.approvalBanner)
+        await chat.respond(approval, allow: false)
+        #expect(chat.skillDraftOffer(for: turn) == nil)
+        #expect(await keyed.requests.isEmpty)
+    }
+
+    /// N4 (#112), r16: while a running turn pins the agent (a question no longer does, #114), a new probe of the same CLI
+    /// path that finds a key is one answer for the label and the row.
+    @Test(.timeLimit(.minutes(5))) func aNewProbeWhileARunPinsTheAgentIsOneAnswerForLabelAndRow() async throws {
+        let done = reply([])
+        let gate = ParallelGate()
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, script: [
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close(); gate.open() }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        let running = Task { await chat.send("Trim the pause") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await a.requests.count == 2 })
+        try #require(chat.busy)
+        #expect(chat.agentLabel.hasSuffix("on your plan") && chat.skillDraftOffer(for: turn) == nil)
+
+        // Detect runs again for that same path and finds a key: the label and the row say the same.
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.apiKey.rawValue
+        #expect(chat.agentLabel.hasSuffix("billed to your key"))
+        #expect(chat.skillDraftOffer(for: turn) != nil)
+        gate.open()
+        _ = await running.value
+    }
+
+    enum RefusedAllowEnd: CaseIterable { case bannerComesAndGoes, revert }
+
+    /// UM1 (#112): a refused Allow's reason goes for good at the banner's next change, even when a later hold ends and the
+    /// banner is gone again, and a revert drops it.
+    @Test(.timeLimit(.minutes(5)), arguments: RefusedAllowEnd.allCases)
+    func aRefusedAllowsReasonGoesForGood(_ end: RefusedAllowEnd) async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, done])
+        let seat = ScriptedConnector(id: .codex, authMethod: CLISignIn.apiKey.rawValue, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? seat : a }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        let first = try #require(editor.project.agentThread?.turns.last)
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.send("Cut the intro")
+        try #require(chat.approvalBanner != nil)
+        editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        #expect(chat.allowPriced(try #require(chat.skillDraftOffer(for: first)), row: first.id))
+        try #require(chat.allowRefusalReason(row: first.id, for: first.connector, model: first.model) == AgentChatSession.agentChangedReason)
+
+        switch end {
+        case .bannerComesAndGoes:
+            // Run on Codex: its check finds a key and asks; Not Now. The banner came and went, so the old reason stays gone.
+            chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+            try #require(await TestDeadline.until { chat.approvalBanner != nil })
+            await chat.respond(try #require(chat.approvalBanner), allow: false)
+            #expect(chat.approvalBanner == nil)
+        case .revert:
+            let saved = editor.project
+            editor.document.replaceProject(saved)
+            editor.reloadFromDocument(previousProjectID: saved.id)
+        }
+        #expect(chat.allowRefusalReason(row: first.id, for: first.connector, model: first.model) == nil)
+    }
+
+    @Test func aRefusedAllowsReasonShowsOnlyOnTheClickedRowAndClears() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, done, done])
+        let seat = ScriptedConnector(id: .codex, replies: [done])
+        let editor = try open(a)
+        defer { editor.close() }
+        editor.app.connectorOverride = { $0 == ConnectorID.codex.rawValue ? seat : a }
+        let chat = editor.agentChat
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        await chat.send("Trim the pause")
+        await chat.waitUntilIdle()
+        let turns = try #require(editor.project.agentThread?.turns)
+        try #require(turns.count == 2)
+        let (first, second) = (turns[0], turns[1])
+
+        // The CLI now bills to a key: the next send holds the thread. Settings change the agent while the banner holds, so
+        // both earlier rows offer Allow for the held binding (#112).
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.send("Cut the intro")
+        try #require(chat.approvalBanner != nil)
+        editor.app.set("llm.connector", .string(ConnectorID.codex.rawValue))
+        let offer = try #require(chat.skillDraftOffer(for: first))
+        #expect(chat.skillDraftOffer(for: second)?.binding.key == offer.binding.key)
+
+        // The first row's Allow ends the hold as Not Now does: only that row says why.
+        #expect(chat.allowPriced(offer, row: first.id))
+        #expect(chat.allowRefusalReason(row: first.id, for: first.connector, model: first.model) == AgentChatSession.agentChangedReason)
+        #expect(chat.allowRefusalReason(row: second.id, for: second.connector, model: second.model) == nil)
+
+        // Save as skill on that row moves on to the price, and the reason has been read.
+        await chat.prepareSkillDraft(first)?.value
+        #expect(chat.allowRefusalReason(row: first.id, for: first.connector, model: first.model) == nil)
+    }
+
+    @Test func anUnavailableCheckThatChangedTheBillingStillGatesTheComposer() async throws {
+        actor Checks { var count = 0; func next() -> Int { count += 1; return count } }
+        let checks = Checks()
+        let notDone = reply([], done: false), done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, script: [
+            { _, model in RawCompletion(object: notDone, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            // The send's own check passes; the step boundary's check finds the CLI gone.
+            await checks.next() > 1 ? .unavailable(reason: "Claude Code stopped.") : .ready
+        })
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        // No probe yet, so the chat was admitted with "billing unknown"; its check finds the plan (#112).
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        guard case .unavailable = chat.status else { Issue.record("Expected Unavailable, got \(chat.status)"); return }
+        #expect(chat.connectorDisabledReason != nil)
+    }
+
+    /// r16 (decision 1): a question ends its turn (#114), so a question alone keeps nothing busy: there is no Stop to offer,
+    /// the agent is free, and the card stays answerable.
+    @Test func aQuestionAloneOffersNoStopAndLeavesTheCardAnswerable() async throws {
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let editor = try open(ScriptedConnector(replies: [asking]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        #expect(!chat.openQuestions.isEmpty && !chat.isRunning)
+        #expect(!chat.stopAvailable && chat.agentChangeReason == nil)
+        #expect(chat.answerableQuestions.count == 1)
+    }
+
+    @Test func aSettingsChangeWhileBusyKeepsTheLabelsAndGatesOnThePinnedAgent() async throws {
+        actor Gate {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+            func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+        }
+        let gate = Gate()
+        let done = reply([])
+        let a = ScriptedConnector(id: .ollama, script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close() }
+        // A local server chats only with a chosen model (#139).
+        editor.app.set("llm.model.ollama", .string("local-chat"))
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await !a.requests.isEmpty })
+        let label = chat.agentLabel
+        let key = chat.gateBinding?.key
+
+        // Settings moves the local server to another machine while the request runs: the pinned agent's labels and gates
+        // stand, and a follow-up joins it (#112).
+        editor.app.set("llm.baseUrl.ollama", .string("http://192.168.1.20:11434"))
+        #expect(chat.agentLabel == label && chat.gateBinding?.key == key)
+        #expect(chat.disabledReason == nil)
+        await chat.send("Trim the pause")
+        await gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(await a.requests.count == 2)
+
+        // Idle: the replacement's gate applies.
+        #expect(chat.disabledReason == "For chat, use a server on this Mac or choose another connector.")
+    }
+
+    /// r16 (decision 1): a later request on the question's clip closes it. Its card stays under its turn, disabled with why,
+    /// and an answer from it sends nothing.
+    @Test func aClosedQuestionsCardSaysWhyAndSendsNothing() async throws {
+        let asking: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let connector = ScriptedConnector(replies: [asking, reply([])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the open clip")
+        let asked = try #require(chat.turns.last)
+        #expect(chat.openQuestions.count == 1)
+        await chat.send("Trim the pause")
+        await chat.waitUntilIdle()
+        #expect(chat.openQuestions.isEmpty)
+        let card = try #require(chat.questionCard(for: asked))
+        #expect(chat.questionReason(for: card) == "A later request came after this question.")
+        #expect(!(await chat.answer("Crisp", to: card.turn)))
+        #expect(await connector.requests.count == 2)
+        #expect(chat.quote.isEmpty)
+    }
+
+    @Test func oneStopReachesIdleSoThePickerIsFreeAndTheFollowerWaitsForRunOn() async throws {
+        actor Gate {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+            func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+        }
+        let gate = Gate()
+        let done = reply([])
+        let a = ScriptedConnector(script: [
+            { _, model in await gate.wait(); return RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the open clip") }
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { await !a.requests.isEmpty })
+        await chat.send("Trim the pause")
+        #expect(chat.agentChangeReason == AgentChatViewModel.agentRunningReason)
+
+        // One Stop (#112): the running request stops, its follower waits saved behind Run on, and the picker is free.
+        chat.stop()
+        await gate.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(await a.requests.count == 1)
+        #expect(chat.agentChangeReason == nil)
+        #expect(chat.queueRunOn != nil)
+        #expect(chat.queuedBubbles.map(\.text) == ["Trim the pause"])
+    }
+
+    @Test func aModeChosenBeforeTheThreadExistsIsTheNewThreadsMode() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(editor.project.agentThread == nil)
+        chat.setMode(.claude)
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        #expect(editor.project.agentThread?.mode == .claude)
+    }
+
+    @Test func aPricedActionIsDisabledWhenTheChatHasNowhereDurableForItsReceipt() throws {
+        func queued(_ count: Int) -> [AgentTurn] {
+            (0..<count).map { AgentTurn(id: "q\($0)", createdAt: Date(timeIntervalSince1970: 0), request: .init(text: "Tighten clip \($0)"),
+                                        connector: "claude-code", model: "fixture", state: .queued) }
+        }
+        let full = try open(ScriptedConnector(replies: []), savedThread: .init(id: "full", turns: queued(AgentThreadWire.maxTurns)))
+        defer { full.close() }
+        // Every row is a queued request and there's no room for a kept receipt row: a priced action waits, before any charge.
+        #expect(full.agentChat.receiptRoomReason == AgentChatSession.chatFullReason)
+        let roomy = try open(ScriptedConnector(replies: []), savedThread: .init(id: "roomy", turns: queued(AgentThreadWire.maxTurns - 1)))
+        defer { roomy.close() }
+        #expect(roomy.agentChat.receiptRoomReason == nil)
+    }
+
+    @Test func aLearningReceiptNeverLandsOnAQueuedRowSoRemovingItKeepsTheSpend() throws {
+        var kept = AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 0), request: .init(text: "Keep the first invented beat."),
+                             connector: "claude-code", model: "fixture", summary: "Kept it.", state: .kept)
+        kept.completedAt = kept.createdAt
+        let queued = AgentTurn(id: "t2", createdAt: Date(timeIntervalSince1970: 1), request: .init(text: "Tighten the open clip"),
+                               connector: "claude-code", model: "fixture", state: .queued)
+        let editor = try open(ScriptedConnector(replies: []), savedThread: .init(id: "reopened", turns: [kept, queued]))
+        let chat = editor.agentChat
+        let cap = Decimal(editor.app.settings.clipsAutopilot.capUSD)
+        // The learning's source turn aged out of the history; the last row is a queued request.
+        chat.recordLearningCharge(project: editor.project.id, turnID: "aged-out", skill: "Tighten", usd: Decimal(string: "0.05")!)
+        #expect(chat.removeQueued(id: "t2"))
+        let project = editor.project
+        editor.close()
+        let reopened = EditorModel(document: VoxClipDocument(project: project, demo: true), app: editor.app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        #expect(reopened.videoSpendBudget.remaining == cap - Decimal(string: "0.05")!)
     }
 
     @Test func declinedKeyKeepsTheReopenedSkillDraftDisabled() async throws {
@@ -3026,7 +5166,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(asked.state != .running)
         #expect(asked.completedAt != nil)
         #expect(asked.summary == "Before I start: Open on the result?")
-        #expect(chat.liveTurnID == nil)
+        #expect(chat.runningTurnIDs.isEmpty)
     }
 
     @Test func transcribingDisablesTheComposerAtTheDisplayedProgress() async throws {
@@ -3075,6 +5215,1229 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.draft.isEmpty)
     }
 
+    private final class ParallelGate: Sendable {
+        struct State: Sendable {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+        }
+        private let state = Mutex(State())
+
+        var isOpen: Bool { state.withLock { $0.opened } }
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                let ready = state.withLock { s -> Bool in
+                    if s.opened { return true }
+                    s.waiters.append(continuation)
+                    return false
+                }
+                if ready { continuation.resume() }
+            }
+        }
+
+        func open() {
+            let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+                s.opened = true
+                let list = s.waiters
+                s.waiters.removeAll()
+                return list
+            }
+            for waiter in waiters { waiter.resume() }
+        }
+    }
+
+    private nonisolated static func currentPromptMessage(_ instruction: String) -> String {
+        let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+        guard let range = instruction.range(of: marker) else { return instruction }
+        let tail = instruction[range.upperBound...]
+        return String(tail.prefix { $0 != "\n" })
+    }
+
+    private func openFiveQuestions(_ connector: ScriptedConnector) throws -> EditorModel {
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        let project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        return editor
+    }
+
+    @Test func aFullChatRefusalDuringPreflightIsQuotedWithItsText() async throws {
+        let release = ParallelGate()
+        let okReply = reply([])
+        let connector = ScriptedConnector(authMethod: "plan", script: (0..<3).map { _ in
+            { request, model in
+                if Self.currentPromptMessage(request.instruction).contains("Start on Clip 1") { await release.wait() }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...199).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "default", state: .pending)
+        })
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        defer { editor.close(); release.open() }
+        let chat = editor.agentChat
+
+        chat.aim = .clip("fq-clip-1")
+        let running = Task { await chat.send("Start on Clip 1") }
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count >= 1 })
+        // The CLI switches to a key: Clip 2 is admitted, then its preflight can't save it to wait for approval.
+        await connector.setAuthMethod("api_key")
+        chat.aim = .clip("fq-clip-2")
+        chat.draft = "Tighten Clip 2"
+        await chat.submitDraft()
+        try #require(await TestDeadline.until { !chat.quote.isEmpty })
+        // Refused after the chat accepted it, so it is quoted with its reason, never pushed into the composer (#112).
+        let refusal = AgentChatSession.chatFullReason
+        #expect(chat.quote.map(\.request.text) == ["Tighten Clip 2"] && chat.quote.first?.reason == refusal)
+        #expect(chat.draft.isEmpty)
+
+        release.open()
+        await running.value
+        await chat.waitUntilIdle()
+        // Clip 1's finish doesn't clear the quote.
+        #expect(chat.quote.map(\.request.text) == ["Tighten Clip 2"])
+        #expect(await !connector.requests.contains { Self.currentPromptMessage($0.instruction).contains("Tighten Clip 2") })
+    }
+
+    /// Parks connector checks made after `arm()` until `open()`.
+    private final class ArmedGate: Sendable {
+        private let armed = Mutex(false)
+        let gate = ParallelGate()
+        func arm() { armed.withLock { $0 = true } }
+        func open() { gate.open() }
+        func check() async { if armed.withLock({ $0 }) { await gate.wait() } }
+    }
+
+    /// A chat whose 200 rows are all pending, on a CLI billed to a key: a request's preflight asks for spending approval,
+    /// can't save the request to wait, and refuses it.
+    /// 200 protected rows on an API key. With `lastRowQueued`, the last is a saved queued request, so the chat opens
+    /// waiting for Resume and a new send is refused at admission, before anything is sent.
+    private func fullChatOnAKey(gate: ArmedGate? = nil, lastRowQueued: Bool = false, onPlan: Bool = false) throws
+        -> (EditorModel, AgentChatViewModel, ScriptedConnector) {
+        let connector = ScriptedConnector(authMethod: onPlan ? "plan" : "api_key", script: [], availability: {
+            await gate?.check()
+            return .ready
+        })
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...200).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "default", state: lastRowQueued && index == 200 ? .queued : .pending)
+        })
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        return (editor, editor.agentChat, connector)
+    }
+
+    @Test func aRefusalAfterAcceptanceIsQuotedWholeAndEditBringsItBack() async throws {
+        let (editor, chat, connector) = try fullChatOnAKey()
+        defer { editor.close() }
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.draft = "Tighten the open clip"
+        chat.attachSelection([captions], adding: true)
+        let aim = chat.currentAim
+        await chat.submitDraft()
+        try #require(await TestDeadline.until { !chat.quote.isEmpty })
+
+        let entry = try #require(chat.quote.first)
+        #expect(entry.reason == AgentChatSession.chatFullReason && chat.draft.isEmpty)
+        #expect(chat.editQuoted(key: entry.key))
+        #expect(chat.draft == "Tighten the open clip")
+        #expect(chat.attachments == [captions])
+        #expect(chat.aim == aim)
+        #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func aFullChatQuotesTheRequestEvenWithAFreeSlotAndEditBringsItBackWhole() async throws {
+        // On the plan nothing waits for approval: the request starts at once, and the chat can't hold its row.
+        let (editor, chat, connector) = try fullChatOnAKey(onPlan: true)
+        defer { editor.close() }
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.draft = "Tighten the open clip"
+        chat.attachSelection([captions], adding: true)
+        let aim = chat.currentAim
+        await chat.submitDraft()
+        try #require(await TestDeadline.until { !chat.quote.isEmpty })
+
+        let entry = try #require(chat.quote.first)
+        #expect(entry.reason == AgentChatSession.chatFullReason && chat.draft.isEmpty)
+        #expect(chat.editQuoted(key: entry.key) && chat.quote.isEmpty)
+        #expect(chat.draft == "Tighten the open clip")
+        #expect(chat.attachments == [captions])
+        #expect(chat.aim == aim)
+        #expect(await connector.requests.isEmpty)
+        // Its saved queued row went with it: no request is both quoted and saved.
+        #expect(!(editor.project.agentThread?.turns ?? []).contains { $0.request.text == "Tighten the open clip" })
+    }
+
+    @Test func aHandEditTheFullChatCantLogStillAppliesAndSaysWhyOnce() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make a clip")
+        let clip = try #require(editor.project.edits.clips.first { $0.title == "Result" })
+        let wordID = try #require(clip.parts?.first?.startWordId)
+        #expect(editor.setScope(clip.id))
+        // A queued request keeps its whole text through every save; the chat is a hand edit short of full.
+        var project = editor.project
+        var thread = try #require(project.agentThread)
+        for index in thread.turns.indices { thread.turns[index].steps = [] }
+        let waiting = AgentTurn(id: "waiting", createdAt: Date(timeIntervalSince1970: 1_795_790_000),
+                                request: .init(text: "Plan clip two. " + String(repeating: "Check the pacing. ", count: 96_000)),
+                                connector: "claude-code", model: "fixture", state: .queued)
+        thread.turns.append(waiting)
+        let room = AgentThreadWire.maxBytes - 120 - (try AgentThreadWire.size(thread))
+        try #require(room >= 0)
+        thread.turns[thread.turns.count - 1].request.text += String(repeating: "x", count: room)
+        project.agentThread = thread
+        #expect(editor.replace(project, name: "Fill the chat", fromAgentChat: true) != nil)
+
+        editor.apply(.correct(id: wordID, text: "First"), name: "Correct spelling")
+        #expect(editor.project.edits.corrections[wordID] == "First")
+        #expect(editor.chatHistoryNotice == AgentChatSession.chatFullReason)
+        #expect(!(editor.project.agentThread?.turns ?? []).contains { $0.events.contains { $0.kind == .hand } })
+        editor.apply(.correct(id: wordID, text: "Second"), name: "Correct spelling")
+        #expect(editor.project.edits.corrections[wordID] == "Second")
+        #expect(editor.chatHistoryNotice == AgentChatSession.chatFullReason)
+    }
+
+    @Test func anImmediateRefusalGoesBackIntoAnEmptyComposerWhole() async throws {
+        let (editor, chat, connector) = try fullChatOnAKey(lastRowQueued: true)
+        defer { editor.close() }
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.draft = "Tighten the open clip"
+        chat.attachSelection([captions], adding: true)
+        let aim = chat.currentAim
+        await chat.submitDraft()
+
+        // Refused before the chat accepted it (#112): the reason shows on the line and the whole request is back.
+        #expect(chat.notice == AgentChatSession.chatFullReason && chat.quote.isEmpty)
+        #expect(chat.draft == "Tighten the open clip")
+        #expect(chat.attachments == [captions])
+        #expect(chat.aim == aim)
+        #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func aRefusalNeverMixesItsPayloadIntoAnotherDraft() async throws {
+        let gate = ArmedGate()
+        let (editor, chat, connector) = try fullChatOnAKey(gate: gate)
+        defer { editor.close(); gate.open() }
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        let music = AgentTurn.Context(kind: .panel, panel: "music")
+        chat.draft = "Tighten the open clip"
+        chat.attachSelection([captions], adding: true)
+        gate.arm()
+        let sending = Task { await chat.submitDraft() }
+        // While the request is still checking its connector, the creator attaches something else to the empty composer.
+        try #require(await TestDeadline.until { chat.draft.isEmpty && chat.attachments.isEmpty })
+        chat.attachSelection([music], adding: true)
+        gate.open()
+        await sending.value
+        try #require(await TestDeadline.until { !chat.quote.isEmpty })
+
+        #expect(chat.draft.isEmpty)
+        #expect(chat.attachments == [music])
+        let entry = try #require(chat.quote.first)
+        #expect(entry.request.text == "Tighten the open clip" && entry.reason == AgentChatSession.chatFullReason)
+        // The composer holds an attachment: Edit stays visible but disabled, with its reason, and moves nothing.
+        #expect(chat.quoteEditReason == AgentChatViewModel.editBlockedReason)
+        #expect(!chat.editQuoted(key: entry.key) && chat.attachments == [music])
+        #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func queuedSendIntoAFullChatShowsTheReasonInline() async throws {
+        let release = ParallelGate()
+        let okReply = reply([])
+        let connector = ScriptedConnector(script: (0..<2).map { _ in
+            { request, model in
+                if Self.currentPromptMessage(request.instruction).contains("Start on Clip 1") { await release.wait() }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...199).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "default", state: .pending)
+        })
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        defer { editor.close(); release.open() }
+        let chat = editor.agentChat
+
+        chat.aim = .clip("fq-clip-1")
+        let running = Task { await chat.send("Start on Clip 1") }
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count >= 1 })
+        await chat.send("Follow-up on Clip 1")
+
+        // Refused at once, and the composer holds only the aim the request itself kept: the whole request comes back into
+        // it, with the reason on the line (#112).
+        #expect(chat.notice == AgentChatSession.chatFullReason && chat.draft == "Follow-up on Clip 1" && chat.quote.isEmpty)
+        #expect(chat.queuedBubbles.isEmpty)
+        release.open()
+        await running.value
+    }
+
+    @Test func parallelClipsShowWorkingRowsQueuedBubblesWithRemoveAndPerTurnStop() async throws {
+        let entered = Mutex(0)
+        let bothIn = ParallelGate()
+        let releaseClip1 = ParallelGate()
+        let releaseClip2 = ParallelGate()
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let okReply = reply([])
+
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                let message = Self.currentPromptMessage(request.instruction)
+                if message.contains("First on Clip 1") {
+                    if entered.withLock({ n -> Int in n += 1; return n }) == 2 { bothIn.open() }
+                    await releaseClip1.wait()
+                    return .init(object: okReply, model: model, stop: .complete)
+                }
+                if message.contains("Work on Clip 2") {
+                    if entered.withLock({ n -> Int in n += 1; return n }) == 2 { bothIn.open() }
+                    await releaseClip2.wait()
+                    return .init(object: okReply, model: model, stop: .complete)
+                }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseClip1.open(); releaseClip2.open() }
+        let chat = editor.agentChat
+
+        chat.aim = .clip(clip1)
+        let running = Task { await chat.send("First on Clip 1") }
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count >= 1 })
+        chat.aim = .clip(clip2)
+        await chat.send("Work on Clip 2")
+        await bothIn.wait()
+
+        #expect(chat.disabledReason == nil)
+        #expect(chat.workingRows.count == 2)
+        #expect(Set(chat.workingRows.map(\.scopeLabel)) == ["Clip 1", "Clip 2"])
+        #expect(chat.activeWorkerClipIDs.contains(clip1))
+        #expect(chat.activeWorkerClipIDs.contains(clip2))
+
+        // Queue two follow-ups on Clip 1 while both clips run; remove the second before it starts.
+        chat.aim = .clip(clip1)
+        await chat.send("Second on Clip 1")
+        await chat.send("Third on Clip 1")
+        #expect(chat.queuedBubbles.map(\.text) == ["Second on Clip 1", "Third on Clip 1"])
+        #expect(chat.queuedBubbles.map(\.statusLabel) == ["Up next", "Queued"])
+        #expect(chat.queuedBubbles.first?.workingRowLabel == "Queued · Clip 1")
+
+        let third = try #require(chat.queuedBubbles.last)
+        #expect(chat.removeQueued(id: third.id))
+        #expect(chat.queuedBubbles.map(\.text) == ["Second on Clip 1"])
+
+        // Stop ONLY Clip 1: Clip 2 keeps running, and Second on Clip 1 starts and completes.
+        let clip1Row = try #require(chat.workingRows.first { $0.scopeLabel == "Clip 1" })
+        chat.stop(turnID: clip1Row.id)
+        releaseClip1.open()
+        try #require(await TestDeadline.until { chat.queuedBubbles.isEmpty })
+        #expect(chat.workingRows.contains { $0.scopeLabel == "Clip 2" })
+
+        releaseClip2.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.workingRows.isEmpty)
+        #expect(chat.turns.contains { $0.request.text == "First on Clip 1" && $0.state == .stopped })
+        #expect(chat.turns.contains { $0.request.text == "Second on Clip 1" && $0.state == .kept })
+        #expect(chat.turns.contains { $0.request.text == "Work on Clip 2" && $0.state == .kept })
+        #expect(!chat.turns.contains { $0.request.text == "Third on Clip 1" })
+    }
+
+    /// #110's card acts on one change while another clip's turn runs: Keep, Revise and Undo stay on for Clip 1's change, the
+    /// change a running Revise targets waits and reads Revising, and Clip 1's Undo survives the other turns finishing.
+    @Test func changeCardActsOnOneChangeWhileAnotherClipsTurnRuns() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2", clip3 = "fq-clip-3"
+        let entered = Mutex(0)
+        let bothIn = ParallelGate()
+        let release = ParallelGate()
+        let clip1Reply = reply([call("propose_timeline", ["clipId": .string(clip1), "reason": .string("Speed up Clip 1"),
+                                                          "speed": .object(["rate": .number(1.15)])])])
+        let clip2Reply = reply([call("propose_timeline", ["clipId": .string(clip2), "reason": .string("Speed up Clip 2"),
+                                                          "speed": .object(["rate": .number(1.2)])])])
+        let idle = reply([])
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Slow it a little") || message.contains("Warm Clip 3") {
+                if entered.withLock({ n -> Int in n += 1; return n }) == 2 { bothIn.open() }
+                await release.wait()
+                return .init(object: idle, model: model, stop: .complete)
+            }
+            return .init(object: message.contains("Speed up Clip 1") ? clip1Reply : clip2Reply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); release.open() }
+        let chat = editor.agentChat
+        chat.aim = .clip(clip1)
+        await chat.send("Speed up Clip 1")
+        chat.aim = .clip(clip2)
+        await chat.send("Speed up Clip 2")
+        let t1 = try #require(chat.turns.first { $0.request.text == "Speed up Clip 1" })
+        let t2 = try #require(chat.turns.first { $0.request.text == "Speed up Clip 2" })
+        let change1 = try #require(t1.changes.first), change2 = try #require(t2.changes.first)
+
+        chat.aim = .change(t2.id, change: change2.id)
+        let revising = Task { await chat.send("Slow it a little") }
+        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        chat.aim = .clip(clip3)
+        await chat.send("Warm Clip 3")
+        await bothIn.wait()
+
+        let row1 = try #require(chat.reviewRows.first { $0.turnID == t1.id })
+        let row2 = try #require(chat.reviewRows.first { $0.turnID == t2.id })
+        #expect(row2.displayState == .revising)
+        #expect(row1.displayState != .revising)
+        #expect(chat.keepCardReason(row1) == nil)
+        #expect(chat.reviseCardReason(row1) == nil)
+        #expect(chat.undoReason(t1.id, change: change1.id) == nil)
+        #expect(chat.keepCardReason(row2) == "Stop the running turn to change this proposal.")
+        #expect(chat.undoReason(t2.id, change: change2.id) != nil)
+
+        chat.undo(t1.id, change: change1.id)
+        #expect(editor.project.agentThread?.turns.first { $0.id == t1.id }.map { $0.reviewState(for: change1) } == .undone)
+        release.open()
+        await revising.value
+        try #require(await TestDeadline.until { !chat.isRunning })
+        let after = try #require(editor.project.agentThread?.turns.first { $0.id == t1.id })
+        #expect(after.reviewState(for: try #require(after.changes.first)) == .undone)
+        #expect(after.changes.first?.decidedAt != nil)
+    }
+
+    @Test func parallelTurnsOnOtherClipsDoNotPausePlaybackOrRebuildActiveClipPreview() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2", clip3 = "fq-clip-3"
+        let entered = Mutex(0)
+        let bothIn = ParallelGate()
+        let release = ParallelGate()
+
+        let clip2Call = call("propose_timeline", [
+            "clipId": .string(clip2),
+            "reason": .string("Reorder Clip 2 parts and speed it up"),
+            "speed": .object(["rate": .number(1.2)]),
+            "parts": .array([
+                .object(["startWord": .number(32), "endWord": .number(43)]),
+                .object(["startWord": .number(22), "endWord": .number(31)])
+            ])
+        ])
+        let clip3Call = call("propose_timeline", ["clipId": .string(clip3), "reason": .string("Warm up Clip 3"), "look": .object(["id": .string("softSkin"), "amount": .number(60)])])
+        let sharedPartCall = call("propose_timeline", [
+            "clipId": .string(clip2),
+            "reason": .string("Cut a word in a part shared with Clip 1"),
+            "parts": .array([
+                .object(["startWord": .number(8), "endWord": .number(14)]),
+                .object(["startWord": .number(22), "endWord": .number(31)])
+            ]),
+            "cuts": .array([.object(["startWord": .number(10), "endWord": .number(10), "kind": .string("other"), "reason": .string("Trim shared word")])])
+        ])
+        let clip1Call = call("propose_timeline", ["clipId": .string(clip1), "reason": .string("Speed up Clip 1"), "speed": .object(["rate": .number(1.15)])])
+        let clip2Reply = reply([clip2Call])
+        let clip3Reply = reply([clip3Call])
+        let sharedPartReply = reply([sharedPartCall])
+        let clip1Reply = reply([clip1Call])
+
+        let perfStep: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Edit Clip 2") || message.contains("Edit Clip 3") {
+                let isClip2 = message.contains("Edit Clip 2")
+                for index in 1...20 {
+                    await request.thoughtObserver?.publish("Streaming \(isClip2 ? "Clip 2" : "Clip 3") step \(index)")
+                }
+                if entered.withLock({ n -> Int in n += 1; return n }) == 2 { bothIn.open() }
+                await release.wait()
+                return .init(object: isClip2 ? clip2Reply : clip3Reply, model: model, stop: .complete)
+            }
+            if message.contains("Shared part") {
+                return .init(object: sharedPartReply, model: model, stop: .complete)
+            }
+            return .init(object: clip1Reply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: perfStep, count: 4))
+
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); release.open() }
+        editor.setScope(clip1)
+        editor.cancelPendingPreviewUpdate()
+        await editor.start()
+        try #require(editor.preview.installedTimeline != nil)
+        editor.isPlaying = true
+
+        let baselinePreviewRevision = editor.previewRevision
+        let baselineTranscriptRevision = editor.transcriptLayoutRevision
+        let startedAt = ContinuousClock.now
+
+        let chat = editor.agentChat
+        chat.aim = .clip(clip2)
+        let running = Task { await chat.send("Edit Clip 2") }
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count >= 1 })
+        chat.aim = .clip(clip3)
+        await chat.send("Edit Clip 3")
+        await bothIn.wait()
+        release.open()
+        await running.value
+        await chat.waitUntilIdle()
+
+        let elapsed = startedAt.duration(to: .now)
+        #expect(elapsed < .seconds(30))
+        // Parallel edits (including reordering Clip 2's parts) and 40 streamed thoughts on Clip 2 and Clip 3
+        // must NOT pause Clip 1 or rebuild its preview/transcript.
+        #expect(editor.isPlaying)
+        #expect(editor.previewRevision == baselinePreviewRevision)
+        #expect(editor.transcriptLayoutRevision == baselineTranscriptRevision)
+        #expect(editor.project.clipControls.first { $0.clipId == clip2 }?.speed == 1.2)
+        #expect(editor.project.edits.clips.first { $0.id == clip2 }?.parts?.count == 2)
+        #expect(editor.project.clipControls.first { $0.clipId == clip3 } != nil)
+
+        // Changing a part/word that Clip 1 shares MUST rebuild the active transcript layout and preview.
+        chat.aim = .clip(clip2)
+        await chat.send("Shared part edit on Clip 2")
+        await chat.waitUntilIdle()
+        #expect(editor.transcriptLayoutRevision > baselineTranscriptRevision)
+        #expect(editor.previewRevision > baselinePreviewRevision)
+        #expect(editor.project.edits.cutWordIds.contains("fq-11"))
+
+        // Editing the active playing clip itself MUST still pause and schedule a preview rebuild.
+        editor.isPlaying = true
+        let preClip1Preview = editor.previewRevision
+        chat.aim = .clip(clip1)
+        await chat.send("Edit Clip 1")
+        await chat.waitUntilIdle()
+        #expect(!editor.isPlaying)
+        #expect(editor.previewRevision > preClip1Preview)
+        #expect(editor.project.clipControls.first { $0.clipId == clip1 }?.speed == 1.15)
+    }
+
+    /// With a proposal pending in Clip 1, rearranging only Clip 2's parts changes nothing Clip 1's transcript shows, so
+    /// its content key (what decides a rebuild) stays the same: it follows the open clip's layout and proposal marks, not
+    /// the project's revision.
+    @Test func disjointEditKeepsTheTranscriptContentWhileAProposalIsPending() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let clip1Cut = call("propose_timeline", [
+            "clipId": .string(clip1), "reason": .string("Open on the answer"),
+            "parts": .array([
+                .object(["startWord": .number(11), "endWord": .number(21)]),
+                .object(["startWord": .number(0), "endWord": .number(10)])
+            ])
+        ])
+        let clip2Reorder = call("propose_timeline", [
+            "clipId": .string(clip2), "reason": .string("Reorder Clip 2 parts"),
+            "parts": .array([
+                .object(["startWord": .number(32), "endWord": .number(43)]),
+                .object(["startWord": .number(22), "endWord": .number(31)])
+            ])
+        ])
+        let clip1Reply = reply([clip1Cut]), clip2Reply = reply([clip2Reorder])
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            return .init(object: message.contains("Reorder Clip 2") ? clip2Reply : clip1Reply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 3))
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        editor.setScope(clip1)
+        let chat = editor.agentChat
+        chat.aim = .clip(clip1)
+        await chat.send("Trim Clip 1")
+        await chat.waitUntilIdle()
+        try #require(chat.pendingCount > 0)
+        let before = TranscriptTextView.Coordinator.Content(model: editor)
+        let revision = editor.projectRevision
+
+        chat.aim = .clip(clip2)
+        await chat.send("Reorder Clip 2")
+        await chat.waitUntilIdle()
+        try #require(editor.project.edits.clips.first { $0.id == clip2 }?.parts?.count == 2)
+        try #require(editor.projectRevision != revision)
+        #expect(editor.activeClip?.id == clip1)
+        #expect(TranscriptTextView.Coordinator.Content(model: editor) == before)
+    }
+
+
+    /// r16 (decision 1): a card answers on its own question's scope. With no chip and Clip 2 the active tab, Clip 1's card
+    /// sends to Clip 1 and leaves the composer without a chip.
+    @Test func withNoChipAndClipTwoActiveClipOnesCardSendsToClipOne() async throws {
+        let qReply: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let connector = ScriptedConnector(replies: [qReply, reply([])])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Tighten Clip 1")
+        let card = try #require(chat.openQuestions.first)
+        chat.aim = nil
+        #expect(editor.setScope("fq-clip-2"))
+        #expect(await chat.answer("Crisp", to: card.turn))
+        await chat.waitUntilIdle()
+        #expect(chat.openQuestions.isEmpty)
+        #expect(chat.aim == nil)
+        #expect(chat.turns.last?.request.aim == .clip("fq-clip-1"))
+        #expect(await connector.requests.last?.instruction.contains("You asked: \u{201C}Pick a tone\u{201D} My answer: Crisp") == true)
+    }
+
+    /// r16 (decision 1): another clip's run leaves a question open and answerable. While Clip 2 runs, Clip 1's card has no
+    /// reason and counts in the inbox, and its answer goes out at once on Clip 1 beside Clip 2's run.
+    @Test(.timeLimit(.minutes(5))) func clipOnesQuestionStaysAnswerableWhileClipTwoRuns() async throws {
+        let qReply: JSONValue = .object([
+            "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let okReply = reply([])
+        let clip2In = ParallelGate(), releaseClip2 = ParallelGate()
+        let asked = Mutex(false)
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Tighten Clip 1"), !asked.withLock({ was -> Bool in defer { was = true }; return was }) {
+                return .init(object: qReply, model: model, stop: .complete)
+            }
+            if message.contains("Polish Clip 2") { clip2In.open(); await releaseClip2.wait() }
+            return .init(object: okReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseClip2.open() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Tighten Clip 1")
+        let card = try #require(chat.openQuestions.first)
+        chat.aim = .clip("fq-clip-2")
+        let running = Task { await chat.send("Polish Clip 2") }
+        await clip2In.wait()
+        #expect(chat.questionReason(for: card) == nil)
+        #expect(chat.needsYouCount == 1)
+        // r17 (R8, P9): Clip 2's running row is now the last turn, and Clip 1's question turn stays open in the transcript with
+        // its card, rather than folding into its history line.
+        let askedTurn = try #require(chat.turns.first { AgentChatSession.TurnKey($0) == card.turn })
+        #expect(askedTurn.id != chat.turns.last?.id)
+        #expect(chat.transcriptShowsOpen(askedTurn))
+        #expect(chat.questionCard(for: askedTurn) != nil)
+        let view = try String(contentsOfFile: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxClip/AgentChatView.swift").path, encoding: .utf8)
+        #expect(view.contains("if chat.transcriptShowsOpen(turn) {"))
+        #expect(await chat.answer("Crisp", to: card.turn))
+        try #require(await TestDeadline.until { await connector.requests.count == 3 })
+        #expect(await connector.requests.last?.instruction.contains("My answer: Crisp") == true)
+        releaseClip2.open()
+        _ = await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.openQuestions.isEmpty)
+        #expect(chat.turns.contains { $0.request.text == "Crisp" && $0.request.aim == .clip("fq-clip-1") })
+    }
+
+    /// r17 (TESTS3 twin): questions with the same words on two clips each keep their own card and spoken clip label, and
+    /// both answer, in either order: each answer goes to its own clip with its own "You asked:", and then nothing is open.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
+    func duplicateQuestionsOnDifferentClipsAnswerEachOnItsOwnClip(reverse: Bool) async throws {
+        let qReply: JSONValue = .object([
+            "say": .string("Pick a tone."), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])]),
+        ])
+        let okReply = reply([])
+        let step: ScriptedConnector.Reply = { request, model in
+            let answered = Self.currentPromptMessage(request.instruction).contains("You asked:")
+            return .init(object: answered ? okReply : qReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Ask Clip 1")
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Ask Clip 2")
+        chat.clearAim()
+        // Both questions are open before either is answered; a slow run fails here rather than indexing a missing card.
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { chat.openQuestions.count == 2 })
+        let cards = chat.openQuestions
+        try #require(cards.map { chat.scopeLabel($0.scope) } == ["Clip 1", "Clip 2"])
+        #expect(chat.answerableQuestions.count == 2)
+        #if DEBUG
+        let asks = editor.announcements.filter { $0.hasSuffix(": Pick a tone") }
+        #expect(asks.count == 2)
+        #expect(asks.first?.contains(" asks about Clip 1: ") == true)
+        #expect(asks.last?.contains(" asks about Clip 2: ") == true)
+        #endif
+        let order = reverse ? [(cards[1], "Warm"), (cards[0], "Crisp")] : [(cards[0], "Crisp"), (cards[1], "Warm")]
+        for (card, answer) in order {
+            #expect(await chat.answer(answer, to: card.turn))
+            await chat.waitUntilIdle()
+            let sent = await connector.requests.last?.instruction ?? ""
+            #expect(sent.contains("You asked: “Pick a tone” My answer: \(answer)"))
+            let row = try #require(chat.turns.last { $0.request.text == answer })
+            #expect(row.request.aim == card.scope.clipID.map { AgentAim.clip($0) })
+        }
+        #expect(chat.openQuestions.isEmpty)
+    }
+
+    @Test func questionOnClipOneKeepsInboxNeedsYouAccurateWhileClipTwoRuns() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let qReply: JSONValue = .object([
+            "say": .string("Which tone?"),
+            "calls": .array([]),
+            "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let okReply = reply([])
+        let clip1Seen = Mutex(0)
+        let connector = ScriptedConnector(script: (0..<4).map { _ in
+            { request, model in
+                let message = Self.currentPromptMessage(request.instruction)
+                if message.contains("Tighten Clip 1") {
+                    if clip1Seen.withLock({ n -> Int in n += 1; return n }) == 1 {
+                        return .init(object: qReply, model: model, stop: .complete)
+                    }
+                    return .init(object: okReply, model: model, stop: .complete)
+                }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let library = SkillLibrary.load(shared: try SharedResources.locate().root, data: dataRoot)
+        let skill = try #require(library.entries.first { $0.resolved != nil }?.resolved)
+        let chat = editor.agentChat
+
+        chat.aim = .clip(clip1)
+        await chat.send("Tighten Clip 1")
+        #expect(chat.openQuestions.count == 1)
+        #expect(chat.needsYouCount == 1)
+
+        // Clip 2 runs and completes in parallel; another clip's turn leaves Clip 1's question open and answerable (r16).
+        chat.aim = .clip(clip2)
+        await chat.send("Polish Clip 2")
+        await chat.waitUntilIdle()
+        #expect(chat.turns.contains { $0.request.text == "Polish Clip 2" && $0.state == .kept })
+        #expect(chat.openQuestions.count == 1)
+        #expect(chat.needsYouCount == 1)
+
+        // Answer Question 1 from its card: the chip on Clip 2 stays, and the answer goes to Clip 1.
+        let card = try #require(chat.openQuestions.first)
+        #expect(await chat.answer("Crisp", to: card.turn))
+        await chat.waitUntilIdle()
+        #expect(chat.openQuestions.isEmpty)
+        #expect(chat.needsYouCount == 0)
+        #expect(chat.aim == .clip(clip2))
+        #expect(chat.turns.last?.request.aim == .clip(clip1))
+
+        // Then the /skill on Clip 1 runs as its own turn (r16: a skill sent after the answer, never as one).
+        chat.aim = .clip(clip1)
+        await chat.send("/\(skill.name)", skill: skill)
+        await chat.waitUntilIdle()
+        #expect(chat.queuedBubbles.isEmpty)
+        #expect(chat.turns.last?.request.skill == skill)
+    }
+
+    @MainActor private final class GatedPreviewEngine: PreviewEngine {
+        let events: AsyncStream<PreviewEvent>
+        private let continuation: AsyncStream<PreviewEvent>.Continuation
+        private(set) var installedTimeline: RenderTimeline?
+        private(set) var isPlaying = false
+        private(set) var editedTime = 0.0
+        private(set) var updateStartControlsCounts: [Int] = []
+        var pauseFirstUpdateAndCancel = false
+        var enteredUpdate: ParallelGate?
+        var releaseUpdate: ParallelGate?
+        var currentControlsCount: () -> Int = { 0 }
+        /// Runs during each update, after it installs: a save made while the render installs.
+        var onUpdate: ((Int) -> Void)?
+        private(set) var updateCalls = 0
+
+        init() { (events, continuation) = AsyncStream.makeStream() }
+        func load(_ request: RenderRequest) async throws {
+            installedTimeline = request.timeline
+        }
+        func update(_ request: RenderRequest) async throws {
+            let startCount = currentControlsCount()
+            if pauseFirstUpdateAndCancel {
+                pauseFirstUpdateAndCancel = false
+                enteredUpdate?.open()
+                await releaseUpdate?.wait()
+                // Simulate preparation rejecting the invalidated baseline before installing.
+                throw CancellationError()
+            }
+            updateStartControlsCounts.append(startCount)
+            installedTimeline = request.timeline
+            updateCalls += 1
+            onUpdate?(updateCalls)
+        }
+        func seek(to editedTime: Double, exact: Bool) async throws {}
+        func play() { isPlaying = true }
+        func pause() { isPlaying = false }
+        func close() { isPlaying = false; installedTimeline = nil; continuation.finish() }
+    }
+
+    #if DEBUG
+    private func openGatedPreview() throws -> (EditorModel, GatedPreviewEngine) {
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        let project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        let preview = GatedPreviewEngine()
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: preview)
+        editor.mediaResolved = true
+        editor.refresh()
+        return (editor, preview)
+    }
+
+    /// Saves `speed` for `clipID` straight into the document, as a save that schedules no preview update would.
+    private func saveSpeed(_ speed: Double, clipID: String, in editor: EditorModel) {
+        var next = editor.project
+        next.clipControls.removeAll { $0.clipId == clipID }
+        next.clipControls.append(ProjectClipControls(clipId: clipID, speed: speed))
+        editor.document.replaceProject(next)
+    }
+
+    /// Another clip saving during every preview build changes none of Clip 1's render inputs, so Clip 1's first render
+    /// installs instead of being discarded and rebuilt until the saves stop.
+    @Test func unrelatedSavesDuringEveryPreviewBuildStillInstallTheActiveClip() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let (editor, preview) = try openGatedPreview()
+        defer { editor.close() }
+        editor.setScope(clip1)
+        editor.cancelPendingPreviewUpdate()
+        let expected = try RenderCallerInputs.timeline(project: editor.project, clipID: clip1).duration
+        preview.onUpdate = { [unowned editor] call in
+            if call <= 20 { self.saveSpeed(1 + Double(call) / 100, clipID: clip2, in: editor) }
+        }
+        let installs = editor.previewInstallCountForAudit
+        await editor.updatePreview(load: false)
+        await editor.waitForPendingPreviewForAudit()
+        #expect(preview.updateCalls == 1)
+        #expect(editor.previewInstallCountForAudit == installs + 1)
+        #expect(abs((preview.installedTimeline?.duration ?? 0) - expected) < 0.01)
+    }
+
+    /// When Clip 1's own inputs change during every build, the editor rebuilds at most 3 times in a row, then installs
+    /// the latest complete render and builds once more.
+    @Test func activeClipChangingDuringEveryBuildInstallsAfterThreeRetries() async throws {
+        let clip1 = "fq-clip-1"
+        let (editor, preview) = try openGatedPreview()
+        defer { editor.close() }
+        editor.setScope(clip1)
+        editor.cancelPendingPreviewUpdate()
+        preview.onUpdate = { [unowned editor] call in
+            if call <= 6 { self.saveSpeed(1 + Double(call) / 100, clipID: clip1, in: editor) }
+        }
+        let installs = editor.previewInstallCountForAudit
+        await editor.updatePreview(load: false)
+        await editor.waitForPendingPreviewForAudit()
+        #expect(preview.updateCalls == 7)
+        #expect(editor.previewInstallCountForAudit == installs + 2)
+        let expected = try RenderCallerInputs.timeline(project: editor.project, clipID: clip1).duration
+        #expect(abs((preview.installedTimeline?.duration ?? 0) - expected) < 0.01)
+    }
+
+    @Test func switchingToClipOneWhileClipTwoSavesReschedulesInvalidatedPreview() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let clip2InFlight = ParallelGate()
+        let releaseClip2 = ParallelGate()
+        let clip2Call = call("propose_timeline", ["clipId": .string(clip2), "reason": .string("Speed up Clip 2"), "speed": .object(["rate": .number(1.2)])])
+        let clip2Reply = reply([clip2Call])
+        let connector = ScriptedConnector(script: [{ _, model in
+            clip2InFlight.open()
+            await releaseClip2.wait()
+            return .init(object: clip2Reply, model: model, stop: .complete)
+        }])
+
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        let project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        let preview = GatedPreviewEngine()
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: preview)
+        preview.currentControlsCount = { editor.project.clipControls.count }
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        defer { editor.close(); releaseClip2.open() }
+
+        // Start viewing Clip 2.
+        editor.setScope(clip2)
+        editor.cancelPendingPreviewUpdate()
+        await editor.updatePreview(load: true)
+        let clip2Duration = try #require(preview.installedTimeline?.duration)
+        let expectedClip1Duration = try RenderCallerInputs.timeline(project: editor.project, clipID: clip1).duration
+        #expect(abs(clip2Duration - expectedClip1Duration) > 0.1)
+
+        // Start a parallel edit on Clip 2 and pause it before it saves.
+        let chat = editor.agentChat
+        chat.aim = .clip(clip2)
+        let clip2Turn = Task { await chat.send("Speed up Clip 2") }
+        await clip2InFlight.wait()
+
+        // Switch to Clip 1 and hold its in-flight preview while Clip 2 saves.
+        let enteredUpdate = ParallelGate()
+        let releaseUpdate = ParallelGate()
+        preview.pauseFirstUpdateAndCancel = true
+        preview.enteredUpdate = enteredUpdate
+        preview.releaseUpdate = releaseUpdate
+        defer { releaseUpdate.open() }
+
+        editor.setScope(clip1)
+        editor.cancelPendingPreviewUpdate()
+        let firstBuild = Task { await editor.updatePreview(load: false) }
+        await enteredUpdate.wait()
+
+        // Let Clip 2 save while Clip 1's preview build is awaiting preparation/install.
+        releaseClip2.open()
+        try #require(await TestDeadline.until { editor.project.clipControls.contains { $0.clipId == clip2 } })
+        releaseUpdate.open()
+        await firstBuild.value
+        await clip2Turn.value
+        await chat.waitUntilIdle()
+        await editor.waitForPendingPreviewForAudit()
+
+        #expect(editor.activeClip?.id == clip1)
+        let installedDuration = try #require(preview.installedTimeline?.duration)
+        #expect(abs(installedDuration - expectedClip1Duration) < 0.01)
+        #expect(preview.updateStartControlsCounts.last == 1)
+    }
+    #endif
+
+    @Test func chatRangeAimMatchesCorePlanAfterRestoringStoryPacingPause() async throws {
+        // Single-recording transcript with a 0.8s pacing pause inside part 1 of a 2-part story clip.
+        let words: [TimedWord] = [
+            TimedWord(id: "sp-0", text: "One", start: 0.0, end: 0.4),
+            TimedWord(id: "sp-1", text: "two", start: 0.45, end: 0.85),
+            // 0.85 -> 1.65 is an 0.80s pacing pause (auto-cut down to 0.12s when pacingPauseCuts[id] == true).
+            TimedWord(id: "sp-2", text: "three", start: 1.65, end: 2.05),
+            TimedWord(id: "sp-3", text: "four", start: 2.10, end: 2.50),
+            TimedWord(id: "sp-4", text: "five", start: 3.00, end: 3.40),
+            TimedWord(id: "sp-5", text: "six", start: 3.45, end: 3.85),
+        ]
+        let pacingPauses = try detectPauses(words, thresholdSeconds: 0.4)
+        let pause = try #require(pacingPauses.first { $0.afterIndex == 1 })
+        var storyClip = ClipRange(
+            id: "story-1",
+            startWordId: "sp-0",
+            endWordId: "sp-5",
+            parts: [
+                ClipPart(id: "p1", startWordId: "sp-0", endWordId: "sp-3"),
+                ClipPart(id: "p2", startWordId: "sp-4", endWordId: "sp-5"),
+            ],
+            kind: .story
+        )
+        storyClip.pacingPauseCuts = [pause.id: true]
+
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.transcript?.words = words
+        project.transcript?.durationSeconds = 5.0
+        project.media.source.durationSeconds = 5.0
+        project.edits.pauseThresholdSeconds = 1.0
+        project.edits.pauseKeepSeconds = 0.15
+        project.edits.cutWordIds = []
+        project.edits.cutPauseIds = []
+        project.edits.keptPauseIds = []
+        project.edits.corrections = [:]
+        project.edits.clips = [storyClip]
+        project.edits.activeClipId = storyClip.id
+
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        defer { editor.close() }
+
+        let targetSourceRange = 3.00...3.85
+        let beforeDuration = try #require(editor.renderTimeline?.duration)
+
+        // Restore the auto-cut pacing pause and verify cached renderTimeline + chatRangeAim match Core.
+        var restored = editor.project
+        restored.edits.keptPauseIds = [pause.id]
+        editor.document.replaceProject(restored)
+        editor.refresh()
+
+        let editorAim = try #require(editor.chatRangeAim(targetSourceRange, clipID: storyClip.id))
+        let coreTimeline = try RenderCallerInputs.timeline(project: editor.project, clipID: storyClip.id)
+        let coreAim = AgentAim.range(
+            storyClip.id,
+            start: coreTimeline.mapTime(targetSourceRange.lowerBound),
+            end: coreTimeline.mapEndTime(targetSourceRange.upperBound)
+        ).normalized(duration: coreTimeline.duration, frameRate: editor.timelineFrameRate, sampleRate: coreTimeline.sampleRate)
+
+        #expect(coreTimeline.duration > beforeDuration + 0.5)
+        #expect(editorAim == coreAim)
+        #expect(editor.renderTimeline?.duration == coreTimeline.duration)
+    }
+
+    /// Five Questions with the later clip stored first, so storage order is the reverse of tab order (Clip 1 = `earlyID`).
+    private func openReversedClips(_ connector: ScriptedConnector, lateID: String, earlyID: String) throws -> EditorModel {
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.edits.clips = [
+            ClipRange(id: lateID, startWordId: "fq-23", endWordId: "fq-44"),
+            ClipRange(id: earlyID, startWordId: "fq-1", endWordId: "fq-22"),
+        ]
+        project.edits.activeClipId = earlyID
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        return editor
+    }
+
+    /// Working, queued and question rows read in clip tab order even when Clip 2 started, queued and asked first. Only
+    /// the presentation is sorted: the scheduler keeps its own order.
+    @Test func workingQueuedAndQuestionRowsAreListedInClipTabOrder() async throws {
+        let lateID = "late-clip", earlyID = "early-clip"
+        let lateRunning = ParallelGate(), earlyRunning = ParallelGate(), release = ParallelGate()
+        let qReply: JSONValue = .object([
+            "say": .string("Which tone?"),
+            "calls": .array([]),
+            "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let okReply = reply([])
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Ask") { return .init(object: qReply, model: model, stop: .complete) }
+            if message.contains("Work late") { lateRunning.open(); await release.wait() }
+            if message.contains("Work early") { earlyRunning.open(); await release.wait() }
+            return .init(object: okReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 8))
+        let editor = try openReversedClips(connector, lateID: lateID, earlyID: earlyID)
+        defer { editor.close(); release.open() }
+        let chat = editor.agentChat
+
+        chat.aim = .clip(lateID)
+        let late = Task { await chat.send("Work late clip") }
+        await lateRunning.wait()
+        chat.aim = .clip(earlyID)
+        let early = Task { await chat.send("Work early clip") }
+        await earlyRunning.wait()
+        try #require(await TestDeadline.until { chat.workingRows.count == 2 })
+        #expect(chat.workingRows.map(\.scopeLabel) == ["Clip 1", "Clip 2"])
+
+        chat.aim = .clip(lateID)
+        await chat.send("Follow up late clip")
+        chat.aim = .clip(earlyID)
+        await chat.send("Follow up early clip")
+        try #require(chat.queuedBubbles.count == 2)
+        #expect(chat.queuedBubbles.map(\.scopeLabel) == ["Clip 1", "Clip 2"])
+        #expect(chat.activity.queuedTurns.map(\.request.text) == ["Follow up late clip", "Follow up early clip"])
+
+        release.open()
+        await late.value
+        await early.value
+        await chat.waitUntilIdle()
+
+        chat.aim = .clip(lateID)
+        await chat.send("Ask late clip")
+        chat.aim = .clip(earlyID)
+        await chat.send("Ask early clip")
+        try #require(await TestDeadline.until { chat.openQuestions.count == 2 })
+        #expect(chat.openQuestions.map { chat.scopeLabel($0.scope) } == ["Clip 1", "Clip 2"])
+        chat.stop()
+    }
+
+    @Test func workingQueuedAndQuestionRowsUseClipTabOrderRatherThanStorageOrder() async throws {
+        let lateID = "late-clip", earlyID = "early-clip"
+        let lateRunning = ParallelGate()
+        let releaseLate = ParallelGate()
+        let qReply: JSONValue = .object([
+            "say": .string("Which tone?"),
+            "calls": .array([]),
+            "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let okReply = reply([])
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Ask early") {
+                return .init(object: qReply, model: model, stop: .complete)
+            }
+            if message.contains("Work late") {
+                lateRunning.open()
+                await releaseLate.wait()
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+            return .init(object: okReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+
+        let editor = try openReversedClips(connector, lateID: lateID, earlyID: earlyID)
+        defer { editor.close(); releaseLate.open() }
+
+        // Tab numbering: earlier clip is Clip 1, later clip is Clip 2.
+        #expect(editor.clipNumber(earlyID) == 1)
+        #expect(editor.clipNumber(lateID) == 2)
+
+        let chat = editor.agentChat
+        // 1. A question on the earlier clip -> question label must be Clip 1.
+        chat.aim = .clip(earlyID)
+        await chat.send("Ask early clip")
+        let asked = try #require(chat.openQuestions.first)
+        #expect(chat.scopeLabel(asked.scope) == "Clip 1")
+
+        // 2. Start a running turn on the later clip -> Working row must be Clip 2.
+        chat.aim = .clip(lateID)
+        let running = Task { await chat.send("Work late clip") }
+        await lateRunning.wait()
+        let lateRow = try #require(chat.workingRows.first)
+        #expect(lateRow.scopeLabel == "Clip 2")
+
+        // 3. Queue a follow-up and a skill on the later clip -> both Queued rows must be Clip 2. r16: a skill queues only
+        // behind a running same-clip turn (#114), so the earlier clip's label is the question's.
+        await chat.send("Follow up late clip")
+        let lateQueued = try #require(chat.queuedBubbles.first { $0.text == "Follow up late clip" })
+        #expect(lateQueued.scopeLabel == "Clip 2")
+        #expect(lateQueued.workingRowLabel == "Queued · Clip 2")
+
+        let library = SkillLibrary.load(shared: try SharedResources.locate().root, data: dataRoot)
+        let skill = try #require(library.entries.first { $0.resolved != nil }?.resolved)
+        await chat.send("/\(skill.name)", skill: skill)
+        let lateSkill = try #require(chat.queuedBubbles.first { $0.skillName == skill.name })
+        #expect(lateSkill.scopeLabel == "Clip 2")
+        #expect(lateSkill.workingRowLabel == "Queued · Clip 2")
+        #expect(chat.openQuestions.map { chat.scopeLabel($0.scope) } == ["Clip 1"])
+
+        releaseLate.open()
+        await running.value
+        chat.stop()
+    }
+
+    #if DEBUG
+    @Test func composerStopReadsStopAllAndAnnouncesWhenMultipleRequestsRun() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let clip1In = ParallelGate(), clip2In = ParallelGate()
+        let releaseAll = ParallelGate()
+        let okReply = reply([])
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Clip 1") { clip1In.open() }
+            if message.contains("Clip 2") { clip2In.open() }
+            try await withTaskCancellationHandler {
+                await releaseAll.wait()
+                try Task.checkCancellation()
+            } onCancel: {
+                releaseAll.open()
+            }
+            return .init(object: okReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseAll.open() }
+        let chat = editor.agentChat
+
+        // 1 running request -> plain "Stop".
+        chat.aim = .clip(clip1)
+        let first = Task { await chat.send("Polish Clip 1") }
+        await clip1In.wait()
+        try #require(await TestDeadline.until { chat.workingRows.count == 1 })
+        #expect(chat.composerStopLabel == "Stop")
+        #expect(chat.composerStopHelp == "Stop at the next safe point")
+
+        // 2 running requests -> "Stop all (2)".
+        chat.aim = .clip(clip2)
+        await chat.send("Polish Clip 2")
+        await clip2In.wait()
+        try #require(await TestDeadline.until { chat.workingRows.count == 2 })
+        #expect(chat.composerStopLabel == "Stop all (2)")
+        #expect(chat.composerStopHelp == "Stop all 2 running requests at the next safe point")
+
+        // Composer Stop / Escape stops all running requests and announces it.
+        chat.stopFromComposer()
+        #expect(editor.announcements.contains("Stopping all 2 requests."))
+        await first.value
+        await chat.waitUntilIdle()
+        #expect(chat.workingRows.isEmpty)
+        #expect(chat.composerStopLabel == "Stop")
+
+        // Verify AgentChatComposer wires both the Stop button and Escape to stopFromComposer().
+        let source = try String(contentsOfFile: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxClip/AgentChatComposer.swift").path, encoding: .utf8)
+        #expect(source.contains("Button(chat.composerStopLabel) { chat.stopFromComposer() }"))
+        #expect(source.contains("chat.stopFromComposer()"))
+    }
+
+    /// Stop all cancels a request still in its connector check as well as running ones, so the label, its help and the
+    /// announcement count it too.
+    @Test func composerStopCountsARequestStillInPreflight() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let clip1In = ParallelGate(), releaseAll = ParallelGate()
+        let probing = ParallelGate(), releaseProbe = ParallelGate()
+        let okReply = reply([])
+        let step: ScriptedConnector.Reply = { _, model in
+            clip1In.open()
+            try await withTaskCancellationHandler {
+                await releaseAll.wait()
+                try Task.checkCancellation()
+            } onCancel: {
+                releaseAll.open()
+            }
+            return .init(object: okReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4), availability: {
+            if clip1In.isOpen {
+                probing.open()
+                await releaseProbe.wait()
+            }
+            return .ready
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseAll.open(); releaseProbe.open() }
+        let chat = editor.agentChat
+
+        chat.aim = .clip(clip1)
+        let first = Task { await chat.send("Polish Clip 1") }
+        await clip1In.wait()
+        try #require(await TestDeadline.until { chat.workingRows.count == 1 })
+
+        // Clip 2 is still checking its connector: it has no Working row yet, but Stop all cancels it too.
+        chat.aim = .clip(clip2)
+        let second = Task { await chat.send("Polish Clip 2") }
+        await probing.wait()
+        #expect(await TestDeadline.until { chat.composerStopLabel == "Stop all (2)" })
+        #expect(chat.workingRows.count == 1)
+        #expect(chat.composerStopHelp == "Stop all 2 running requests at the next safe point")
+
+        chat.stopFromComposer()
+        #expect(editor.announcements.contains("Stopping all 2 requests."))
+        releaseProbe.open()
+        await first.value
+        await second.value
+        await chat.waitUntilIdle()
+        #expect(chat.composerStopLabel == "Stop")
+        #expect(await connector.requests.count == 1)
+    }
+    #endif
     /// Two openings of the open clip as one `propose_timeline` call with versions A and B.
     private func twoOpenings() throws -> JSONValue {
         let probe = try open()
@@ -3275,7 +6638,7 @@ struct ChatTestKeys: ProviderKeyStore {
         await hold.arm()
         let revising = Task { await chat.send("Make the opening tighter.") }
         _ = await checking.next()
-        #expect(chat.revisingChange == row.cursor)
+        #expect(chat.revisingChanges == [row.cursor])
         release.yield()
         await revising.value
 
@@ -3284,12 +6647,151 @@ struct ChatTestKeys: ProviderKeyStore {
         let tidying = Task { await chat.send("Tidy the ending.", aim: .clip(clip)) }
         _ = await checking.next()
         #expect(chat.isRunning)
-        #expect(chat.revisingChange == nil)
+        #expect(chat.revisingChanges.isEmpty)
         release.yield()
         await tidying.value
     }
 
     /// Holds the next status check once it is armed.
+    /// r17 (P12): two steers with the same words, stopped together, are two quote entries with their own keys; Dismiss on one
+    /// and Edit on the other each act on their own entry.
+    @Test(.timeLimit(.minutes(5))) func twoIdenticalSteersStoppedTogetherAreTwoEntries() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released)])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Keep the joke.", steer: true)
+        await chat.send("Keep the joke.", steer: true)
+        chat.stop()
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        try #require(chat.quote.map(\.request.text) == ["Keep the joke.", "Keep the joke."])
+        let keys = chat.quote.map(\.key)
+        try #require(Set(keys).count == 2)
+        #expect(chat.dismissQuoted(key: keys[0]))
+        #expect(chat.quote.map(\.key) == [keys[1]])
+        #expect(chat.editQuoted(key: keys[1]))
+        #expect(chat.quote.isEmpty)
+        #expect(chat.draft == "Keep the joke.")
+        #expect(await connector.requests.count == 1)
+    }
+
+    /// The opening question as it is said: it names its clip, as the card's header does (r17 R11).
+    nonisolated private static func asksOpenOnTheResult(_ line: String) -> Bool {
+        line.contains(" asks about Clip ") && line.hasSuffix(": Open on the result?")
+    }
+
+    /// r17 (R11, LOSTMAIN3): after Stop with a steer waiting, the stop line is said first and then the quote, as on main, so
+    /// the stop line never cuts the quote off.
+    #if DEBUG
+    @Test(.timeLimit(.minutes(5))) func stopWithAWaitingSteerSaysTheStopLineThenTheQuote() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released)])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Keep the joke.", steer: true)
+        editor.announcements = []
+        chat.stop()
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        let said = editor.announcements
+        #expect(said.count >= 2)
+        #expect(said.dropLast().last?.hasSuffix(" stopped.") == true)
+        #expect(said.last?.contains("Keep the joke.") == true)
+    }
+
+    /// r18 V5 (r17 S3): one project-changing notification brings back a failed queued message and lets the question it held
+    /// answer. The nested project sync refreshes the card without saying it: the quote is said first, the question last.
+    @Test(.timeLimit(.minutes(5))) func aFailedMessageThatFreesAQuestionIsQuotedBeforeTheQuestionIsSaid() async throws {
+        let clip1In = ParallelGate(), clip2In = ParallelGate()
+        let releaseClip1 = ParallelGate(), releaseClip2 = ParallelGate()
+        let signedOut = Mutex(false)
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let question = Self.openingQuestion, done = Self.doneReply
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                let message = Self.currentPromptMessage(request.instruction)
+                if message.contains("Tighten the opening.") {
+                    clip1In.open()
+                    await releaseClip1.wait()
+                    // The creator signs out before the follow-up queued behind this request is checked.
+                    signedOut.withLock { $0 = true }
+                    return .init(object: question, model: model, stop: .complete)
+                }
+                if message.contains("Work on Clip 2") {
+                    clip2In.open()
+                    await releaseClip2.wait()
+                }
+                return .init(object: done, model: model, stop: .complete)
+            }
+        }, availability: { signedOut.withLock { $0 } ? .unavailable(reason: "Sign in to Claude Code again.") : .ready })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseClip1.open(); releaseClip2.open() }
+        let chat = editor.agentChat
+        chat.aim = .clip(clip2)
+        let working = Task { await chat.send("Work on Clip 2") }
+        await clip2In.wait()
+        chat.aim = .clip(clip1)
+        let asking = Task { await chat.send("Tighten the opening.") }
+        await clip1In.wait()
+        await chat.send("Tidy the ending.")
+        #expect(chat.queuedBubbles.map(\.text) == ["Tidy the ending."])
+        editor.announcements = []
+        releaseClip1.open()
+        try #require(await TestDeadline.until { chat.quote.contains { $0.request.text == "Tidy the ending." } })
+        try #require(await TestDeadline.until { editor.announcements.contains { Self.asksOpenOnTheResult($0) } })
+        let said = editor.announcements
+        let quoted = try #require(said.firstIndex { $0.contains("Tidy the ending.") })
+        let asked = try #require(said.firstIndex { Self.asksOpenOnTheResult($0) })
+        #expect(quoted < asked, "Said: \(said)")
+        #expect(said.filter { Self.asksOpenOnTheResult($0) }.count == 1)
+        releaseClip2.open()
+        await asking.value
+        await working.value
+        await chat.waitUntilIdle()
+    }
+    #endif
+
+    /// r18 (WINFIXES3's twin), r17 R1 in the chat: a steer stopped before it went out comes back in the quote. Dismissed, it is
+    /// gone from the quote, and its text still never goes out in the next request.
+    @Test(.timeLimit(.minutes(5))) func aDismissedStoppedSteerNeverGoesOutWithTheNextMessage() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Keep the joke.", steer: true)
+        chat.stop()
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.quote.map(\.request.text) == ["Keep the joke."])
+        #expect(chat.dismissQuoted(key: try #require(chat.quote.first).key))
+        #expect(chat.quote.isEmpty)
+        await chat.send("Tidy the ending.")
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("Tidy the ending.") == true)
+        #expect(requests.last?.instruction.contains("Keep the joke.") == false)
+    }
+
     nonisolated private static let openingQuestion: JSONValue = .object([
         "say": .string("Before I start:"), "done": .bool(false), "calls": .array([]),
         "question": .object(["text": .string("Open on the result?"), "answers": .array([.string("Yes"), .string("No")])])])
@@ -3370,6 +6872,303 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.agentThread?.turns.first { $0.id == turn.id }.map { $0.state != .running } ?? true)
     }
 
+    /// r16 (decision 6): Undo restores only what a run owns right now. A snapshot taken while a turn ran, restored once that
+    /// turn stopped at its step budget and can be continued, brings the row back stopped, never running.
+    @Test func undoToASnapshotTakenWhileATurnRanLeavesItsContinuableTurnStopped() async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let next: ScriptedConnector.Reply = { _, model in RawCompletion(object: working, model: model, stop: .complete) }
+        // The turn's first step waits; the rest of its eight steps work on, so it stops at its step budget.
+        let editor = try open(ScriptedConnector(script: [held(working, entered: started, released: released)] + Array(repeating: next, count: 7)))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        let turn = try #require(editor.project.agentThread?.turns.last)
+        #expect(turn.state == .running)
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        release.yield()
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        guard case .budget = chat.status else { Issue.record("Expected the step budget, got \(chat.status)"); return }
+
+        undo.undo()
+        #expect(!editor.project.edits.cutWordIds.contains(word))
+        #expect(editor.project.agentThread?.turns.first { $0.id == turn.id }?.state == .stopped)
+    }
+
+    /// r16 (decision 6): a restored snapshot never brings back a queued row the session doesn't own. A request queued when
+    /// the snapshot was taken, which has run since, isn't queued again after Cmd-Z, and reopening and pressing Run on sends
+    /// nothing twice.
+    @Test func undoNeverRequeuesARequestThatRan() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Make it shorter.")
+        #expect(editor.project.agentThread?.turns.contains { $0.state == .queued && $0.request.text == "Make it shorter." } == true)
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        release.yield()
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 2)
+
+        undo.undo()
+        #expect(!editor.project.edits.cutWordIds.contains(word))
+        #expect(editor.project.agentThread?.turns.contains { $0.state == .queued } == false)
+        #expect(chat.queuedBubbles.isEmpty && chat.queueRunOn == nil)
+        chat.resumeQueued()
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 2)
+
+        // Reopened from what it saved, the chat holds nothing to run on.
+        let reopened = try open(ScriptedConnector(replies: []), savedThread: editor.project.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.isEmpty && reopened.agentChat.queueRunOn == nil)
+    }
+
+    /// r17 (R4, P5): Undo restores a snapshot with 200 saved turns while the chat holds a queued row, so the restore would
+    /// hold 201. It goes through the save's retention pass: the oldest history turn gives way, the queued row stays once,
+    /// and the document still encodes for a save.
+    @Test(.timeLimit(.minutes(5))) func undoAtTheTurnLimitKeepsTheQueuedRowAndTheDocumentSaves() async throws {
+        func history(_ count: Int) -> [AgentTurn] {
+            (0..<count).map {
+                var turn = AgentTurn(id: "h\($0)", createdAt: Date(timeIntervalSince1970: Double($0)), request: .init(text: "Tighten clip \($0)"),
+                                     connector: "claude-code", model: "fixture", summary: "Done.", state: .stopped)
+                turn.completedAt = turn.createdAt
+                return turn
+            }
+        }
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector, savedThread: .init(id: "full", turns: history(AgentThreadWire.maxTurns)))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Make it shorter.")
+        #expect(editor.project.agentThread?.turns.count == AgentThreadWire.maxTurns)
+        undo.undo()
+        #expect(!editor.project.edits.cutWordIds.contains(word))
+        let turns = editor.project.agentThread?.turns ?? []
+        #expect(turns.count <= AgentThreadWire.maxTurns)
+        #expect(turns.filter { $0.state == .queued && $0.request.text == "Make it shorter." }.count == 1)
+        #expect(editor.chatHistoryNotice == nil)
+        #expect(throws: Never.self) { _ = try JSONProjectStore.encodeForSave(editor.project) }
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+    }
+
+    /// r18 (T4's twin): a chat-decision Undo restores the snapshot's own rows: a stale running row no run owns and two queued
+    /// rows, beside live ones. The running row ends stopped, and of the queued rows only the one still waiting comes back,
+    /// which is all that saves.
+    @Test func aChatDecisionUndoStopsAStaleRunningRowAndKeepsOnlyTheWaitingQueuedRow() throws {
+        func row(_ id: String, _ text: String, _ state: AgentTurn.State) -> AgentTurn {
+            AgentTurn(id: id, createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: text),
+                      connector: "claude-code", model: "fixture", state: state)
+        }
+        let turns = [row("p", "Polish the opening.", .pending), row("r", "Tighten the ending.", .running),
+                     row("q1", "Make it shorter.", .queued), row("q2", "Add captions.", .queued)]
+        let editor = try open(ScriptedConnector(replies: [Self.doneReply]), savedThread: .init(id: "snapshot", turns: turns))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        chat.keep("p")
+        undo.endUndoGrouping()
+        #expect(editor.project.agentThread?.turns.first { $0.id == "r" }?.state == .running)
+        if let captions = chat.queuedBubbles.first(where: { $0.text == "Add captions." }) { #expect(chat.removeQueued(id: captions.id)) }
+        undo.undo()
+        let thread = try #require(editor.project.agentThread)
+        #expect(thread.turns.first { $0.id == "p" }?.isPending == true)
+        #expect(thread.turns.first { $0.id == "r" }?.state == .stopped)
+        let saved = try ProjectJSON.decode(JSONProjectStore.encodeForSave(editor.project)).agentThread
+        #expect(saved?.turns.contains { $0.state == .running } == false)
+        #expect(thread.turns.filter { $0.state == .queued }.map(\.id) == ["q1"])
+        #expect(saved?.turns.filter { $0.state == .queued }.map(\.id) == ["q1"])
+        #expect(chat.queuedBubbles.map(\.text) == ["Make it shorter."])
+    }
+
+    /// r18 (S7): when Undo can't fit the chat from then, the passing line says so, and a later decision clears it like any
+    /// other line. 198 rows hold purchases and never give way. The Keep frees one pending row, whose place the saved row of
+    /// a request held for key approval takes; Undo brings the kept row back pending beside that held row, so it can't fit.
+    /// r19 (W5): the line is spoken, and with the chat hidden the stage shows it, until the same decision clears it.
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false]) func aRestoreThatCantFitSaysSoUntilTheNextDecision(chatShown: Bool) async throws {
+        var turns = (0..<(AgentThreadWire.maxTurns - 2)).map { index -> AgentTurn in
+            var turn = AgentTurn(id: "b\(index)", createdAt: Date(timeIntervalSince1970: Double(index)), request: .init(text: "Add music \(index)"),
+                                 connector: "claude-code", model: "fixture", summary: "Added.", state: .stopped)
+            turn.completedAt = turn.createdAt
+            turn.events = [.init(kind: .bought, undoName: "Add music", target: "Clip 1", at: turn.createdAt)]
+            return turn
+        }
+        for id in ["p1", "p2"] {
+            var turn = AgentTurn(id: id, createdAt: Date(timeIntervalSince1970: 1_000), request: .init(text: "Tighten \(id)."),
+                                 connector: "claude-code", model: "fixture", summary: "Tightened.", state: .pending)
+            turn.completedAt = turn.createdAt
+            turns.append(turn)
+        }
+        let connector = ScriptedConnector(replies: [Self.doneReply])
+        await connector.setSignIn("api_key")
+        let editor = try open(connector, savedThread: .init(id: "full", turns: turns))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        chat.keep("p1")
+        undo.endUndoGrouping()
+        await chat.send("Tighten the opening.")
+        guard case .approvalRequired = chat.status else { Issue.record("Expected the approval, got \(chat.status)"); return }
+        #expect(editor.project.agentThread?.turns.contains { $0.id == "p1" } == false)
+        #expect(editor.project.agentThread?.turns.contains { $0.state == .queued } == true)
+        let shell = WorkspaceShell(app: editor.app)
+        shell.layout.chatVisible = chatShown
+        undo.undo()
+        #expect(editor.project.agentThread?.turns.contains { $0.id == "p1" } == false)
+        #expect(chat.notice == EditorModel.restoreRoomNotice)
+        #expect(editor.chatHistoryNotice == nil)
+        #if DEBUG
+        #expect(editor.announcements.filter { $0 == EditorModel.restoreRoomNotice }.count == 1)
+        #endif
+        #expect(shell.stageChatNotice(for: editor) == (chatShown ? nil : EditorModel.restoreRoomNotice))
+        undo.beginUndoGrouping()
+        chat.keep("p2")
+        undo.endUndoGrouping()
+        #expect(editor.project.agentThread?.turns.first { $0.id == "p2" }?.state == .kept)
+        #expect(chat.notice == nil)
+        #expect(shell.stageChatNotice(for: editor) == nil)
+    }
+
+    /// r22 B7 (CC3): a Run on that releases the hold clears the restore warning, in the chat and on the stage with the chat
+    /// hidden. A message waits behind Run on (Not Now) and the agent switches to a plan; a refused restore posts the warning
+    /// as the editor does, then Run on sends the message. The full-thread refusal itself is covered above; this one stays small.
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false]) func aRunOnThatGoesAheadClearsTheRestoreWarning(chatShown: Bool) async throws {
+        let connector = ScriptedConnector(replies: [Self.doneReply])
+        await connector.setSignIn("api_key")
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected the approval, got \(chat.status)"); return }
+        await chat.respond(approval, allow: false)
+        #expect(chat.queuedBubbles.map(\.text) == ["Tighten the opening."])
+        await connector.setSignIn("plan")
+        let shell = WorkspaceShell(app: editor.app)
+        shell.layout.chatVisible = chatShown
+        chat.restoreDidNotFit(EditorModel.restoreRoomNotice)
+        #expect(chat.notice == EditorModel.restoreRoomNotice)
+        #expect(shell.stageChatNotice(for: editor) == (chatShown ? nil : EditorModel.restoreRoomNotice))
+        chat.resumeQueued(binding: chat.queueRunOn?.binding)
+        // Run on only launches the request, so wait for it to go out and for its turn to settle before the editor closes.
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { await connector.requests.count == 1 })
+        try #require(await TestDeadline.until(timeout: .seconds(90)) {
+            editor.project.agentThread?.turns.contains { $0.state == .running || $0.state == .queued } == false
+        })
+        await chat.waitUntilIdle()
+        #expect(chat.notice == nil)
+        #expect(shell.stageChatNotice(for: editor) == nil)
+    }
+
+    /// r17 (R3): Cmd-Z while a queued request is in its check keeps that request's saved row. Stop then holds it behind Run on
+    /// with its row in the project, so after a reopen it is there once and Run on sends it once.
+    @Test(.timeLimit(.minutes(5))) func undoDuringAQueuedRequestsCheckKeepsItsSavedRowThroughStopAndReopen() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+        }
+        let checks = Count()
+        let checking = ParallelGate(), finishCheck = ParallelGate()
+        let connector = ScriptedConnector(script: [held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }],
+                                          availability: {
+            // The second check is the queued request's own, once it is promoted.
+            if checks.next() == 2 { checking.open(); await finishCheck.wait() }
+            return .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close(); finishCheck.open() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let running = Task { await chat.send("Tighten the opening.") }
+        for await _ in entered { break }
+        await chat.send("Make it shorter.")
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        release.yield()
+        release.finish()
+        // The send returns only once the queue drains, so wait for the promoted request's check instead.
+        await checking.wait()
+        undo.undo()
+        chat.stop()
+        finishCheck.open()
+        await running.value
+        await chat.waitUntilIdle()
+        let rows = editor.project.agentThread?.turns.filter { $0.state == .queued && $0.request.text == "Make it shorter." } ?? []
+        #expect(rows.count == 1)
+        #expect(chat.queuedBubbles.map(\.text) == ["Make it shorter."] && chat.queueRunOn != nil)
+        #expect(await connector.requests.count == 1)
+
+        // Reopened from what it saved, the held row is there once and Run on sends it once.
+        let next = ScriptedConnector(replies: [Self.doneReply])
+        let reopened = try open(next, savedThread: editor.project.agentThread)
+        defer { reopened.close() }
+        #expect(reopened.agentChat.queuedBubbles.map(\.text) == ["Make it shorter."])
+        reopened.agentChat.resumeQueued(binding: reopened.agentChat.queueRunOn?.binding)
+        await reopened.agentChat.waitUntilIdle()
+        let sent = await next.requests
+        #expect(sent.count == 1)
+        #expect(sent.first?.instruction.contains("Make it shorter.") == true)
+    }
+
     /// #114 round 7: steers live only in the session. While one waits behind a running request, what the autosave writes
     /// holds none of it.
     @Test func autosaveNeverHoldsAQueuedSteer() async throws {
@@ -3391,6 +7190,49 @@ struct ChatTestKeys: ProviderKeyStore {
         await running.value
     }
 
+    #if DEBUG
+    /// r23 C3 (WARNINGSCARDS1): the card's reason comes from observed chat state. While the card's own answer runs, it reads
+    /// "Claude is working on this clip.". Read inside observation tracking, as the card's body reads it, that observation
+    /// fires when the answer finishes, is stopped after it went out, or is refused at the gate by a Stop before it went out,
+    /// and the reason changes.
+    @Test(arguments: ["finish", "stop", "gate"]) func theCardsReasonRedrawsWhenItsAnswerEnds(_ ending: String) async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(Self.doneReply, entered: started, released: released)])
+        let editor = try open(connector)
+        let preparing = ParallelGate()
+        defer { editor.close(); release.finish(); preparing.open() }
+        let chat = editor.agentChat
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        let (prepared, preparingStarted) = AsyncStream<Void>.makeStream()
+        if ending == "gate" {
+            try #require(chat.sessionForTesting).preparingRequest = {
+                preparingStarted.yield(())
+                await preparing.wait()
+            }
+        }
+        let answering = Task { await chat.answer("Yes") }
+        if ending == "gate" { for await _ in prepared { break } } else { for await _ in entered { break } }
+        let redrawn = Mutex(false)
+        let reason = withObservationTracking { chat.questionReason(for: card) } onChange: { redrawn.withLock { $0 = true } }
+        #expect(reason == "Claude is working on this clip.")
+        switch ending {
+        case "finish": release.yield(())
+        case "stop": chat.stop()
+        default:
+            chat.stop()
+            preparing.open()
+        }
+        await answering.value
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { redrawn.withLock { $0 } })
+        #expect(chat.questionReason(for: card) != "Claude is working on this clip.")
+        if ending != "finish" { #expect(await connector.requests.count == (ending == "stop" ? 2 : 1)) }
+    }
+    #endif
+
     /// #114 R2, round 8: the question card answers only while its turn is the latest and nothing runs. While the answer is
     /// out, and after it, the card stays under its turn with its buttons disabled and a reason, so a second answer can't go
     /// out.
@@ -3407,7 +7249,8 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.questionReason(for: asked) == nil)
         let first = Task { await chat.answer("Yes") }
         for await _ in entered { break }
-        #expect(chat.questionReason(for: asked) == "A later request came after this question.")
+        // While its own answer is out, the card says where that answer works (r22 B5); after it, the closed reason.
+        #expect(chat.questionReason(for: asked) == "Claude is working on this clip.")
         await chat.answer("No")
         release.yield()
         release.finish()
@@ -3440,10 +7283,12 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.reviewQuestion == nil)
 
         await chat.send("Add a warm music bed.")
-        let reused = try #require(chat.turns.last)
-        #expect(reused.id == asked.id)
+        // r16: #112's session never hands a turn ID out twice, so the next turn can't take the asking turn's ID; either way
+        // no card attaches to it.
+        let next = try #require(chat.turns.last)
+        #expect(next.id != asked.id || next.createdAt != asked.createdAt)
         #expect(await connector.requests.last?.instruction.contains("You asked:") == false)
-        #expect(chat.question(for: reused) == nil)
+        #expect(chat.question(for: next) == nil)
         #expect(chat.reviewQuestion == nil)
         #expect(chat.needsYouCount == chat.waitingReviewRows.count)
     }
@@ -3489,8 +7334,14 @@ struct ChatTestKeys: ProviderKeyStore {
     }
 
     /// #114 V7: while an answer waits for the key approval, the question can't be answered again: the inbox neither shows
-    /// nor counts it, and its card says why.
+    /// nor counts it, and its card says why. r17 (R7, P8): the inbox renders the list it counts.
     @Test func anAnswerWaitingForApprovalTakesTheQuestionOutOfTheInbox() async throws {
+        let inbox = try String(contentsOfFile: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxClip/AgentReviewInbox.swift").path, encoding: .utf8)
+        #expect(inbox.contains("ForEach(chat.inboxQuestions)"))
+        #expect(!inbox.contains("ForEach(chat.openQuestions)"))
+        #expect(inbox.contains("waitingReviewRows.count + inboxQuestions.count"))
         let connector = ScriptedConnector(replies: [Self.openingQuestion, Self.doneReply])
         let editor = try open(connector)
         defer { editor.close() }
@@ -3499,11 +7350,15 @@ struct ChatTestKeys: ProviderKeyStore {
         guard case .question = chat.status else { Issue.record("Expected a question"); return }
         let asked = try #require(chat.turns.last)
         #expect(chat.needsYouCount == chat.waitingReviewRows.count + 1)
+        #expect(chat.inboxQuestions.map(\.turn) == [.init(asked)])
         await connector.setSignIn("api_key")
         await chat.answer("Yes")
         guard case .approvalRequired = chat.status else { Issue.record("Expected the approval, got \(chat.status)"); return }
         #expect(chat.reviewQuestion == nil)
+        #expect(chat.inboxQuestions.isEmpty)
         #expect(chat.needsYouCount == chat.waitingReviewRows.count)
+        // The transcript keeps the card, disabled with its reason.
+        #expect(chat.questionCard(for: asked) != nil)
         #expect(chat.questionReason(for: asked) != nil)
         await chat.answer("No")
         #expect(await connector.requests.count == 1)
@@ -3517,7 +7372,7 @@ struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         await chat.send("Tighten the opening.")
         guard case .question = chat.status else { Issue.record("Expected a question"); return }
-        let asks: (String) -> Bool = { $0.hasSuffix(" asks: Open on the result?") }
+        let asks: (String) -> Bool = { Self.asksOpenOnTheResult($0) }
         #expect(editor.announcements.filter(asks).count == 1)
         let original = chat.provider?.id
         let others = chat.providers.filter { $0.id != original && AgentChatViewModel.supports($0) }
@@ -3542,7 +7397,7 @@ struct ChatTestKeys: ProviderKeyStore {
         let running = Task { await chat.send("Tighten the opening.") }
         for await _ in entered { break }
         let turn = try #require(editor.project.agentThread?.turns.last)
-        #expect(chat.setUpReason == "Stop the running turn to switch the AI.")
+        #expect(chat.agentChangeReason == AgentChatViewModel.agentRunningReason)
         chat.switchToClaudeCode()
         chat.setUp(.claudeCode)
         #expect(chat.provider?.id == selected)
@@ -3620,9 +7475,365 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.last?.instruction.contains("You asked:") == false)
     }
 
-    /// #114 W2: Stop while an answer is checked, with a message queued behind it, quotes that message back and leaves
-    /// nothing waiting: the card answers again, and its answer carries the question.
-    @Test func aStoppedAnswerLeavesTheCardAnswerable() async throws {
+    /// r17 (R5, MACPATHS1): Cmd-Z while a card's answer runs restores a snapshot without the answer's row, so the question
+    /// reads open again; the card stays blocked while Claude works on its clip, and the question is never answered twice.
+    @Test(.timeLimit(.minutes(5))) func undoWhileAnAnswerRunsKeepsItsCardBlocked() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(Self.doneReply, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        // An undoable edit whose snapshot already holds the question.
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        let answering = Task { await chat.answer("Yes", to: card.turn) }
+        for await _ in entered { break }
+        undo.undo()
+        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        let reason = card.scope.clipID == nil ? "Claude is working on the full take." : "Claude is working on this clip."
+        #expect(chat.questionReason(for: card) == reason)
+        #expect(chat.answerableQuestions.isEmpty)
+        #expect(!(await chat.answer("No", to: card.turn)))
+        release.yield(())
+        release.finish()
+        _ = await answering.value
+        await chat.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.contains { $0.instruction.contains("My answer: No") } == false)
+    }
+
+    /// r18 (RULEHOLES5): a card blocked by a running request names that request's scope. Clip 1's question, reopened by Cmd-Z
+    /// while the full take runs, says Claude is working on the full take, not on this clip.
+    @Test(.timeLimit(.minutes(5))) func aBlockedCardNamesTheScopeOfTheRequestRunning() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(Self.doneReply, entered: started, released: released)])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        #expect(card.scope == .clip("fq-clip-1"))
+        // An undoable edit whose snapshot already holds the question.
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        chat.aim = nil
+        let finding = Task { await chat.send("Find clips across the take.") }
+        for await _ in entered { break }
+        #expect(chat.workingRows.map(\.scopeLabel) == ["All"])
+        undo.undo()
+        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(chat.questionReason(for: card) == "Claude is working on the full take.")
+        release.yield(())
+        release.finish()
+        await finding.value
+        await chat.waitUntilIdle()
+    }
+
+    #if DEBUG
+    /// r19 (W2): an answer that fails before it goes out offers no Try Again or Continue on the Mac, so its card answers again
+    /// at once (r18 V4), nothing keeps the failed answer to send later, and the next answer goes out once with its question.
+    @Test(.timeLimit(.minutes(5))) func anAnswerThatFailedBeforeItWentOutLeavesItsCardAnswerable() async throws {
+        struct HostDidNotStart: Error {}
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) },
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        let session = try #require(chat.sessionForTesting)
+        session.preparingRequest = { throw HostDidNotStart() }
+        #expect(await chat.answer("Yes", to: card.turn))
+        await chat.waitUntilIdle()
+        session.preparingRequest = nil
+        #expect(await connector.requests.count == 1)
+        #expect(editor.project.agentThread?.turns.last?.state == .failed)
+        #expect(session.liveTurnIDs(in: .resumable).isEmpty)
+        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(chat.questionReason(for: card) == nil)
+        #expect(await chat.answer("No", to: card.turn))
+        await chat.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("You asked: “Open on the result?” My answer: No") == true)
+        #expect(!chat.openQuestions.contains { $0.turn == card.turn })
+    }
+    #endif
+
+    #if DEBUG
+    /// r19 (W1 U2): a pending marked steer never moves its row. Clip 2 has a question open; a send on Clip 1 is steered with
+    /// a picture mark on Clip 2. A hand edit during the picture capture, then Stop before the steer goes out, and Undo of the
+    /// edit: the steer is quoted, the stopped row keeps Clip 1, and Clip 2's card stays answerable.
+    @Test(.timeLimit(.minutes(5))) func aMarkedSteerStoppedDuringItsCaptureNeverMovesTheRowThroughUndo() async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(working, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        await connector.setImageSupport(true)
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        #expect(card.scope == .clip("fq-clip-2"))
+        let session = try #require(chat.sessionForTesting)
+        let (capturing, capture) = AsyncStream<Void>.makeStream()
+        let (captured, finishCapture) = AsyncStream<Void>.makeStream()
+        session.markedFrame = { _ in
+            capture.yield()
+            for await _ in captured { break }
+            return nil
+        }
+        chat.aim = .clip("fq-clip-1")
+        let sending = Task { await chat.send("Trim the pauses.") }
+        for await _ in entered { break }
+        let row = try #require(editor.project.agentThread?.turns.last)
+        #expect(row.request.aim == .clip("fq-clip-1"))
+        let mark = try #require(AgentAim.mark("fq-clip-2", seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)),
+                                              project: editor.project))
+        chat.aim = mark
+        await chat.send("Blur this.", steer: true)
+        chat.clearAim()
+        release.yield(())
+        release.finish()
+        for await _ in capturing { break }
+        // A hand edit while the marked picture is taken, then Stop before the steer goes out.
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        chat.syncProject()
+        chat.stop()
+        finishCapture.yield()
+        finishCapture.finish()
+        await sending.value
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 2)
+        #expect(chat.quote.map(\.request.text) == ["Blur this."])
+        #expect(editor.project.agentThread?.turns.first { $0.id == row.id }?.request.aim == .clip("fq-clip-1"))
+
+        undo.undo()
+        #expect(!editor.project.edits.cutWordIds.contains(word))
+        let restored = try #require(editor.project.agentThread?.turns.first { $0.id == row.id })
+        #expect(restored.request.aim == .clip("fq-clip-1"))
+        #expect(restored.state == .stopped)
+        #expect(chat.quote.map(\.request.text) == ["Blur this."])
+        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(chat.questionReason(for: card) == nil)
+    }
+    #endif
+
+    /// r20 Z1 (X1, CREATORVIEW3): a steer delivered at the gate is on the row while its request is out. Clip 2 has a question
+    /// open; a send on Clip 1 is steered to Clip 2 and the next check passes. While step 2's reply is held, the transcript,
+    /// the Working row and the clip highlight say Clip 2 and Clip 2's card is closed. A hand edit there, Stop and Undo keep
+    /// the row on Clip 2.
+    @Test(.timeLimit(.minutes(5))) func aDeliveredSteerIsOnTheRowAndTheWorkingRowWhileItsRequestIsOut() async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let (firstEntered, firstStarted) = AsyncStream<Void>.makeStream()
+        let (firstReleased, firstRelease) = AsyncStream<Void>.makeStream()
+        let (secondEntered, secondStarted) = AsyncStream<Void>.makeStream()
+        let (secondReleased, secondRelease) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(working, entered: firstStarted, released: firstReleased),
+                                                   held(working, entered: secondStarted, released: secondReleased),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        #expect(card.scope == .clip("fq-clip-2"))
+        chat.aim = .clip("fq-clip-1")
+        let sending = Task { await chat.send("Trim the pauses.") }
+        for await _ in firstEntered { break }
+        let row = try #require(editor.project.agentThread?.turns.last)
+        #expect(row.request.aim == .clip("fq-clip-1"))
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Work on this clip instead.", steer: true)
+        chat.clearAim()
+        firstRelease.yield(())
+        firstRelease.finish()
+        for await _ in secondEntered { break }
+        var spins = 0
+        while chat.turns.first(where: { $0.id == row.id })?.request.aim != .clip("fq-clip-2"), spins < 200 {
+            spins += 1
+            await Task.yield()
+        }
+        #expect(chat.turns.first { $0.id == row.id }?.request.aim == .clip("fq-clip-2"))
+        #expect(!chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(chat.workingRows.map(\.id) == [row.id])
+        #expect(chat.workingRows.map(\.scopeLabel) == [chat.scopeLabel(.clip("fq-clip-2"))])
+        #expect(chat.activeWorkerClipIDs == ["fq-clip-2"])
+        // A hand edit while that request is out, then Stop and Undo.
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        chat.syncProject()
+        chat.stop()
+        secondRelease.yield(())
+        secondRelease.finish()
+        await sending.value
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 3)
+        #expect(editor.project.agentThread?.turns.first { $0.id == row.id }?.request.aim == .clip("fq-clip-2"))
+        undo.undo()
+        #expect(!editor.project.edits.cutWordIds.contains(word))
+        let restored = try #require(editor.project.agentThread?.turns.first { $0.id == row.id })
+        #expect(restored.request.aim == .clip("fq-clip-2"))
+        #expect(!chat.openQuestions.contains { $0.turn == card.turn })
+    }
+
+    /// r20 Z4 (X6): an answer that went out keeps its card closed. Clip 1's card is answered; while the answer's first step
+    /// is out, a steer moves the run to Clip 2 and goes out with step 2, and the run finishes. Clip 1's card stays closed and
+    /// a second click on it sends no second answer.
+    @Test(.timeLimit(.minutes(5))) func anAnswerThatWentOutKeepsItsCardClosedAfterASteerMovesItsRow() async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(working, entered: started, released: released),
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) },
+                                                   { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        let answering = Task { await chat.answer("Yes", to: card.turn) }
+        for await _ in entered { break }
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Do the other clip too.", steer: true)
+        chat.clearAim()
+        release.yield(())
+        release.finish()
+        #expect(await answering.value)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 3)
+        #expect(editor.project.agentThread?.turns.first { $0.request.text == "Yes" }?.request.aim == .clip("fq-clip-2"))
+        #expect(!chat.openQuestions.contains { $0.turn == card.turn })
+        // The closed card sends nothing: no second request answers that question.
+        #expect(await chat.answer("No", to: card.turn) == false)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 3)
+        #expect(!chat.openQuestions.contains { $0.turn == card.turn })
+    }
+
+    /// r21 A3 (AA4, ANSWERSWARNINGS1): a running answer keeps its card closed, even across Undo. Clip 1's card is answered; a
+    /// steer moves the answer to Clip 2 and goes out with step 2. Cmd-Z while step 2 is out restores a snapshot without the
+    /// answer's row, so the question reads open again, but the card stays blocked and names where its answer works. A second
+    /// click sends nothing, and a message typed on Clip 1 waits as an ordinary message rather than answering the question
+    /// again. Nothing else goes out until the answer's step ends.
+    @Test(.timeLimit(.minutes(5))) func undoAfterASteerMovesARunningAnswerKeepsItsCardBlocked() async throws {
+        let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let (enteredSecond, startedSecond) = AsyncStream<Void>.makeStream()
+        let (releasedSecond, releaseSecond) = AsyncStream<Void>.makeStream()
+        let finished: ScriptedConnector.Reply = { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
+                                                   held(working, entered: started, released: released),
+                                                   held(Self.doneReply, entered: startedSecond, released: releasedSecond),
+                                                   finished, finished])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Tighten the opening.")
+        let asked = try #require(chat.turns.last)
+        let card = try #require(chat.questionCard(for: asked))
+        // An undoable edit whose snapshot already holds the question.
+        let word = try #require(editor.project.transcript?.words.first?.id)
+        var cut = editor.project
+        cut.edits.cutWordIds.append(word)
+        undo.beginUndoGrouping()
+        editor.replace(cut, name: "Cut word")
+        undo.endUndoGrouping()
+        let answering = Task { await chat.answer("Yes", to: card.turn) }
+        for await _ in entered { break }
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Do the other clip too.", steer: true)
+        chat.clearAim()
+        release.yield(())
+        release.finish()
+        for await _ in enteredSecond { break }
+        // r22 B5 (CC4): the card names where its own answer works, before and after Undo.
+        let workingOn = "Claude is working on \(chat.scopeLabel(.clip("fq-clip-2")))."
+        #expect(chat.questionReason(for: card) == workingOn)
+        undo.undo()
+        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(chat.questionReason(for: card) == workingOn)
+        #expect(chat.answerableQuestions.isEmpty)
+        #expect(!(await chat.answer("No", to: card.turn)))
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Make it warmer.")
+        chat.clearAim()
+        #expect(await connector.requests.count == 3)
+        releaseSecond.yield(())
+        releaseSecond.finish()
+        #expect(await answering.value)
+        await chat.waitUntilIdle()
+        #expect(chat.questionReason(for: card) == "A later request came after this question.")
+        let requests = await connector.requests
+        #expect(requests.count == 4)
+        #expect(!requests.contains { $0.instruction.contains("My answer: No") })
+        #expect(requests.last?.instruction.contains("Make it warmer.") == true)
+        #expect(requests.last?.instruction.contains("You asked:") == false)
+    }
+
+    /// #114 W2, r16 (decision 1): Stop while an answer is checked holds the answer behind Run on with its question. The
+    /// card is disabled and says why; removing the held row makes it answerable again, and its next answer carries the
+    /// question.
+    @Test func aStoppedAnswerHoldsTheCardUntilItsRowIsRemoved() async throws {
         let (checking, checkStarted) = AsyncStream<Void>.makeStream()
         let (checked, finishCheck) = AsyncStream<Void>.makeStream()
         final class Count: @unchecked Sendable {
@@ -3643,24 +7854,31 @@ struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let chat = editor.agentChat
         await chat.send("Tighten the opening.")
-        guard case .question = chat.status else { Issue.record("Expected a question, got \(chat.status)"); return }
         let asked = try #require(chat.turns.last)
-        let answering = Task { await chat.answer("Yes") }
+        let card = try #require(chat.questionCard(for: asked))
+        let answering = Task { await chat.answer("Yes", to: card.turn) }
         for await _ in checking { break }
-        await chat.send("Make it shorter.")
         chat.stop()
         finishCheck.yield(())
         finishCheck.finish()
-        await answering.value
-        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
-        #expect(chat.questionReason(for: asked) == nil)
-        #expect(chat.reviewQuestion?.text == "Open on the result?")
+        _ = await answering.value
+        await chat.waitUntilIdle()
+        #expect(chat.quote.isEmpty)
+        let held = try #require(chat.queuedBubbles.first { $0.text == "Yes" })
+        #expect(chat.questionReason(for: card) == AgentChatViewModel.answerHeldReason)
+        #expect(chat.answerableQuestions.isEmpty)
+        // r17 (R7): the inbox renders and counts none, and the transcript keeps the card.
+        #expect(chat.inboxQuestions.isEmpty && chat.needsYouCount == chat.waitingReviewRows.count)
+        #expect(chat.questionCard(for: asked) != nil)
+        #expect(!(await chat.answer("No", to: card.turn)))
 
-        await chat.answer("No")
+        #expect(chat.removeQueued(id: held.id))
+        #expect(chat.questionReason(for: card) == nil)
+        #expect(await chat.answer("No", to: card.turn))
+        await chat.waitUntilIdle()
         let requests = await connector.requests
         #expect(requests.count == 2)
-        #expect(requests.last?.instruction.contains("You asked: “Open on the result?” My answer: No") == true)
-        #expect(requests.contains { $0.instruction.contains("Make it shorter.") } == false)
+        #expect(requests.last?.instruction.contains("You asked: \u{201C}Open on the result?\u{201D} My answer: No") == true)
     }
 
     #if DEBUG
@@ -3680,7 +7898,7 @@ struct ChatTestKeys: ProviderKeyStore {
         await running.value
         #expect(chat.turns.last?.request.text == "Add a warm music bed.")
         #expect(chat.reviewQuestion == nil)
-        #expect(editor.announcements.contains { $0.contains(" asks: ") } == false)
+        #expect(editor.announcements.contains { $0.contains(" asks") } == false)
     }
     #endif
 
@@ -3751,7 +7969,7 @@ struct ChatTestKeys: ProviderKeyStore {
         release.finish()
         await running.value
         #expect(chat.reviewQuestion == nil)
-        #expect(editor.announcements.contains { $0.hasSuffix(" asks: Open on the result?") } == false)
+        #expect(editor.announcements.contains { Self.asksOpenOnTheResult($0) } == false)
         return editor
     }
 
@@ -3761,10 +7979,10 @@ struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let chat = editor.agentChat
         let provider = try #require(chat.provider)
-        chat.applyConnectorStatus(.ready, for: provider)
+        chat.providerProbed(provider, result: .ready)
         #expect(chat.reviewQuestion?.text == "Open on the result?")
-        chat.applyConnectorStatus(.ready, for: provider)
-        #expect(editor.announcements.filter { $0.hasSuffix(" asks: Open on the result?") }.count == 1)
+        chat.providerProbed(provider, result: .ready)
+        #expect(editor.announcements.filter { Self.asksOpenOnTheResult($0) }.count == 1)
     }
 
     /// #114 A2: a question its connector kept from answering is said once when the creator picks a ready AI.
@@ -3778,12 +7996,12 @@ struct ChatTestKeys: ProviderKeyStore {
         editor.app.connectorOverride = { _ in ScriptedConnector(replies: [Self.doneReply]) }
         chat.selectProvider(replacement)
         #expect(chat.reviewQuestion?.text == "Open on the result?")
-        #expect(editor.announcements.filter { $0.hasSuffix(" asks: Open on the result?") }.count == 1)
+        #expect(editor.announcements.filter { Self.asksOpenOnTheResult($0) }.count == 1)
     }
     #endif
 
-    /// #114 A4: the quote of a message queued behind a stopped chip outlasts the chip's own send.
-    @Test func aQuoteOutlastsTheStoppedChipSend() async throws {
+    /// #114 A4, r16: a message queued behind a stopped chip outlasts the chip's own send as a held row (#112).
+    @Test func aMessageQueuedBehindAStoppedChipSendIsHeld() async throws {
         let (checking, checkStarted) = AsyncStream<Void>.makeStream()
         let (checked, finishCheck) = AsyncStream<Void>.makeStream()
         final class Count: @unchecked Sendable {
@@ -3809,8 +8027,12 @@ struct ChatTestKeys: ProviderKeyStore {
         finishCheck.yield(())
         finishCheck.finish()
         await using.value
-        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
-        #expect(chat.turns.isEmpty)
+        // r16 (decision 2): Stop holds what hadn't gone out. The chip's request and the message behind it are held rows
+        // behind Run on; nothing is quoted.
+        #expect(chat.quote.isEmpty)
+        #expect(chat.turns.isEmpty && chat.queuedBubbles.count == 2)
+        #expect(chat.queuedBubbles.last?.text == "Make it shorter.")
+        #expect(chat.queueRunOn != nil)
     }
 
     /// Holds the connector's check each time a test arms it, so a chip send waits in its check (#114 round 12).
@@ -3838,16 +8060,12 @@ struct ChatTestKeys: ProviderKeyStore {
         }
     }
 
-    /// Sends `text` while a chip waits in its check, then stops: the chip's request is dropped and `text` is quoted (#114 A4).
-    private func quoteBehindAChip(_ chat: AgentChatViewModel, gate: CheckGate, text: String) async throws {
-        let round = gate.arm()
-        let chip = try #require(chat.chips.first { $0.id == "shape-showreel" })
-        let using = Task { await chat.useChip(chip) }
-        for await _ in round.entered { break }
-        await chat.send(text)
-        chat.stop()
-        round.release.yield(())
-        await using.value
+    #if DEBUG
+    /// Puts `text` in the quote as a request the session handed back. r16: a Stop now holds what hadn't gone out (#112), so
+    /// the notice tests below take their quote entry from the session's hand-back seam.
+    private func quoteAnUnsentRequest(_ chat: AgentChatViewModel, text: String) {
+        chat.quoteForTesting([.init(request: .init(text: text), reason: AgentChatSession.stoppedBeforeSentReason, key: "unsent-\(text)",
+                                    sequence: 1)])
     }
 
     /// #114 C3, XT1: a refusal under the quote is a passing line. A successful decision removes it, and the quote stays until
@@ -3859,7 +8077,7 @@ struct ChatTestKeys: ProviderKeyStore {
                                                 availability: { await gate.check() }))
         defer { editor.close() }
         let chat = editor.agentChat
-        try await quoteBehindAChip(chat, gate: gate, text: "Make it shorter.")
+        quoteAnUnsentRequest(chat, text: "Make it shorter.")
         await chat.send("Make two clips.")
         let turn = try #require(chat.turns.last)
         #expect(turn.state == .pending)
@@ -3868,9 +8086,9 @@ struct ChatTestKeys: ProviderKeyStore {
         chat.keep(turn.id)
         #expect(chat.turns.last?.state == .kept)
         #expect(chat.notice == nil)
-        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
-        chat.dismissQuote()
-        #expect(chat.quote == nil)
+        #expect(chat.quoteNotice == AgentChatSession.notSentNotice(["Make it shorter."]))
+        #expect(chat.dismissQuoted(key: try #require(chat.quote.first).key))
+        #expect(chat.quoteNotice == nil)
     }
 
     /// #114 XT2: a missing-words notice under the quote clears when the creator picks new words, and the quote stays.
@@ -3879,7 +8097,7 @@ struct ChatTestKeys: ProviderKeyStore {
         let editor = try open(ScriptedConnector(script: [], availability: { await gate.check() }))
         defer { editor.close() }
         let chat = editor.agentChat
-        try await quoteBehindAChip(chat, gate: gate, text: "Make it shorter.")
+        quoteAnUnsentRequest(chat, text: "Make it shorter.")
         chat.aim = try #require(editor.chatWordAim(["w12"]))
         var next = editor.project
         next.transcript?.words.removeAll { $0.id == "w12" }
@@ -3887,19 +8105,29 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == "The words you pointed at are gone. Aiming at the clip.")
         chat.aim = try #require(editor.chatWordAim(["w13"]))
         #expect(chat.notice == nil)
-        #expect(chat.quote == AgentChatSession.notSentNotice(["Make it shorter."]))
+        #expect(chat.quoteNotice == AgentChatSession.notSentNotice(["Make it shorter."]))
     }
+    #endif
 
-    /// #114 C5: two requests that weren't sent are both quoted, even when they say the same thing.
-    @Test func twoUnsentRequestsWithTheSameWordsAreBothQuoted() async throws {
+    /// #114 C5, r16: two requests that weren't sent are both kept, even when they say the same thing: Stop holds each as its
+    /// own row (#112).
+    @Test func twoUnsentRequestsWithTheSameWordsAreBothHeld() async throws {
         let gate = CheckGate()
         let editor = try open(ScriptedConnector(script: [], availability: { await gate.check() }))
         defer { editor.close() }
         let chat = editor.agentChat
-        try await quoteBehindAChip(chat, gate: gate, text: "Shorten this.")
-        try await quoteBehindAChip(chat, gate: gate, text: "Shorten this.")
-        #expect(chat.quote == AgentChatSession.notSentNotice(["Shorten this.", "Shorten this."]))
-        #expect(chat.turns.isEmpty)
+        let round = gate.arm()
+        let chip = try #require(chat.chips.first { $0.id == "shape-showreel" })
+        let using = Task { await chat.useChip(chip) }
+        for await _ in round.entered { break }
+        await chat.send("Shorten this.")
+        await chat.send("Shorten this.")
+        chat.stop()
+        round.release.yield(())
+        await using.value
+        #expect(chat.quote.isEmpty)
+        let held = chat.queuedBubbles.filter { $0.text == "Shorten this." }
+        #expect(held.count == 2 && Set(held.map(\.id)).count == 2)
     }
 
     /// #114 T5, round 8: a typed answer with a picture mark, a word selection and a second clip meets the key approval.
@@ -4004,7 +8232,7 @@ struct ChatTestKeys: ProviderKeyStore {
         chat.reviseChangeCard(row)
         let revising = Task { await chat.send("Make the opening tighter.") }
         for await _ in entered { break }
-        #expect(chat.revisingChange == row.cursor)
+        #expect(chat.revisingChanges == [row.cursor])
         let clip = try #require(editor.project.edits.clips.first?.id)
         await chat.send("Tidy the ending.", aim: .clip(clip))
         await hold.arm()
@@ -4012,7 +8240,7 @@ struct ChatTestKeys: ProviderKeyStore {
         var checking = checks.makeAsyncIterator()
         _ = await checking.next()
         #expect(chat.isRunning)
-        #expect(chat.revisingChange == nil)
+        #expect(chat.revisingChanges.isEmpty)
         releaseCheck.yield()
         await revising.value
     }
@@ -4605,4 +8833,23 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.changePreviewCursor == nil)
         #expect(editor.agentPreviewMode == .proposed)
     }
+}
+
+/// #114's single-question names, read through r16's per-question cards (#112). Each test that uses them asks one question at
+/// a time.
+@MainActor extension AgentChatViewModel {
+    fileprivate func question(for turn: AgentTurn) -> AgentChatSession.Question? { questionCard(for: turn)?.question }
+    fileprivate func questionReason(for turn: AgentTurn) -> String? {
+        guard let card = questionCard(for: turn) else { return "A later request came after this question." }
+        return questionReason(for: card)
+    }
+    /// The question the inbox offers: the first answerable card's.
+    fileprivate var reviewQuestion: AgentChatSession.Question? { answerableQuestions.first?.question }
+    /// A card's answer, on the one open question.
+    fileprivate func answer(_ text: String) async {
+        guard let card = openQuestions.first else { return }
+        _ = await answer(text, to: card.turn)
+    }
+    /// #114's one-line quote: the not-sent notice over every quoted request.
+    fileprivate var quoteNotice: String? { quote.isEmpty ? nil : AgentChatSession.notSentNotice(quote.map(\.request.text)) }
 }

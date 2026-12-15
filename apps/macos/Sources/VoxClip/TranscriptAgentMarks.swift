@@ -50,7 +50,7 @@ extension AgentChange {
 
 extension EditorModel {
     func transcriptAgentMarks() -> [String: TranscriptAgentMark] {
-        let turns = agentChat.turns.filter(\.isPending)
+        let turns = (project.agentThread?.turns ?? []).filter { $0.state != .queued && $0.isPending }
         guard !turns.isEmpty else { return [:] }
         let project = project
         let words = words, index = wordIndex

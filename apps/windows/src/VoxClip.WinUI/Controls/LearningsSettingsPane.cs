@@ -94,6 +94,8 @@ internal sealed class LearningsSettingsPane : UserControl
         private readonly Dictionary<string, UIElement> buttonParts = [];
         private Learning learning;
         private LearningRowState? shown;
+        // The offer the Allow button rendered: a click grants exactly it (#112).
+        private AgentChatViewModel.PricedOffer? allowOffer;
         private string[] names = [];
         private bool updating;
 
@@ -221,6 +223,11 @@ internal sealed class LearningsSettingsPane : UserControl
                 ? pane.model.ConfirmDraftAsync(learning.Id, rule.Text, pane.lifetime)
                 : pane.model.ApproveDraftAsync(learning.Id, rule.Text, pane.lifetime))),
             "notNow" => Button("Not now", () => { pane.model.CancelQuote(); pane.Refresh(); }),
+            // The rule's own binding asks first, on its line (#112); Approve then shows the price.
+            "allow" => Button("", () =>
+            {
+                if (allowOffer is { } offer) _ = pane.Run(pane.model.AllowAsync(learning.Id, offer, pane.lifetime));
+            }),
             _ => Button("Decline", () => { pane.model.Decline(learning.Id); pane.Refresh(); })
         };
 
@@ -235,6 +242,11 @@ internal sealed class LearningsSettingsPane : UserControl
                     button.IsEnabled = state.Reason is null;
                     AutomationProperties.SetName(button, $"{verb} the rule for {learning.Skill}{price}");
                     AutomationProperties.SetHelpText(button, state.Reason ?? "");
+                    break;
+                case "allow":
+                    allowOffer = state.Offer;
+                    button.Content = $"Allow {state.Allow} for This Thread";
+                    AutomationProperties.SetName(button, $"Allow {state.Allow} for this thread");
                     break;
                 case "decline":
                     AutomationProperties.SetName(button, $"Decline the rule for {learning.Skill}");

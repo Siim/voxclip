@@ -374,6 +374,23 @@
           ]
         },
         "events": []
+      },
+      {
+        "id": "t2",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:13:00Z",
+        "request": {
+          "text": "Then tighten the intro",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "",
+        "steps": [],
+        "state": "queued",
+        "changes": [],
+        "offers": [],
+        "events": []
       }
     ]
   },

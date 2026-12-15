@@ -21,6 +21,9 @@ internal sealed partial class AgentChatViewModel
     private readonly HashSet<AgentContext> selectionAttachments = [];
     private readonly HashSet<(string Turn, string Offer)> announcedOffers = [];
     private readonly HashSet<AgentChatSession.TurnKey> announcedQuestions = [];
+    /// <summary>Set while a session update is handled (r18 V5). A refresh in it, or one nested in its project update, keeps
+    /// the cards current but leaves the question to the update's end, after the progress line and the quote.</summary>
+    private int holdsQuestionSpeech;
     private Status? announcedStatus;
     private (string Turn, int Step)? announcedProgress;
     private (string Turn, int Step)? announcedActivityStep;
@@ -47,11 +50,222 @@ internal sealed partial class AgentChatViewModel
         set
         {
             provider = value;
-            if (value is { Id: ConnectorId.ClaudeCode or ConnectorId.Codex })
-                cliUsesApiKey[value.Id] = value.UsesApiKey;
+            // A placeholder before the probe knows nothing about the sign-in and is never recorded (#112).
+            if (value is { Id: ConnectorId.ClaudeCode or ConnectorId.Codex, UsesApiKey: not null }) NoteProbe(value);
         }
     }
     internal Func<AgentMode> DefaultMode { get; set; } = () => AgentMode.Propose;
+    /// <summary>The chat agents the picker lists, so the composer can name the pinned one while busy (#112).</summary>
+    internal IReadOnlyList<AgentChatAgent> Agents { get; set; } = [];
+    /// <summary>The binding the chat would start on now and its agent's short name, or null when it can't start (#112). The
+    /// session reads the page's provider only at its idle → busy edge; this is what the Run on header names.</summary>
+    internal Func<(AgentChatBinding Binding, string Name)?> CurrentBinding { get; set; } = () => null;
+    /// <summary>The editor's live context, read by the session at each admission and step (#112).</summary>
+    internal Func<AgentChatSession.Context> ReadLiveContext { get; set; } = () => new();
+
+    /// <summary>While the chat is busy its agent is pinned (#112): the picker and every action that changes the agent wait.</summary>
+    internal const string AgentRunningReason = "Stop or finish the running requests to change the agent.";
+    /// <summary>Whether the session is busy; held work (waiting for approval or for Run on) isn't.</summary>
+    internal bool Busy => session?.IsBusy == true;
+    /// <summary>The binding the session pinned for this busy period, or null while idle.</summary>
+    internal AgentChatBinding? PinnedBinding => session is { IsBusy: true } active ? active.Binding : null;
+    /// <summary>Why the agent can't change now: the picker and the fixes that change the agent wait while the chat is busy.</summary>
+    internal string? AgentChangeReason => Busy ? AgentRunningReason : null;
+    /// <summary>The binding the app shows and gates on (#112), its one owner: the session's pinned binding while busy, the
+    /// provider's while idle. Labels, billing, the Run on header, the mark disclosure, and approval for learnings and skill
+    /// drafts read it.</summary>
+    internal AgentChatBinding? GateBinding => Busy ? PinnedBinding : CurrentBinding()?.Binding;
+    /// <summary>The agent the composer shows, with the billing <see cref="ShownBilling"/> picks (#112).</summary>
+    internal AgentChatAgent? ShownAgent => GateBinding is { } gate
+        ? (Agents.FirstOrDefault(agent => agent.Id == gate.ConnectorId) ?? (Provider?.Id == gate.ConnectorId ? Provider : null)) is { } agent
+            ? agent with { Billing = ShownBilling(gate) } : Provider
+        : Provider;
+
+    /// <summary>The billing the agent menu shows next to <paramref name="agent"/> (#112): for the agent the chat shows, the
+    /// same answer as the collapsed button; for the others, what their probe found.</summary>
+    internal string AgentMenuBilling(AgentChatAgent agent) => ShownAgent is { } shown && shown.Id == agent.Id ? shown.Billing : agent.Billing;
+
+    /// <summary>The billing the agent label shows (#112): <see cref="BillingFinding"/> of the binding the chat shows (the
+    /// pinned one while busy), the same answer a priced row's Allow and a learning's Approve read; the pinned binding's own
+    /// check counts by recency like any other. Billing never changes what the gates compare.</summary>
+    private string ShownBilling(AgentChatBinding gate) => BillingFinding(gate) is { Label: { } label } ? label : gate.Billing;
+
+    /// <summary>How a binding bills (#112): the newest, on <see cref="AgentChatSession.NextBillingRecency"/>, of the app's
+    /// completed probe of its own connector and CLI path, the chat's newest check of that connector and path, and a priced
+    /// prepare that found this exact binding billed to a key. Whether it bills to a key (null when the newest couldn't tell)
+    /// and its label; null when nothing has looked yet.</summary>
+    private (bool? UsesKey, string? Label)? BillingFinding(AgentChatBinding binding)
+    {
+        (bool? UsesKey, string? Label, long Recency)? newest =
+            cliProbes.TryGetValue(ProbeKey(binding.ConnectorId, binding.CliPath), out var probe)
+                ? (probe.UsesKey, AgentChatBinding.BillingLabel(binding.ConnectorId, probe.UsesKey), probe.Recency) : null;
+        if (session?.CheckedBillingFor(binding.ConnectorId, binding.CliPath) is { } check && check.Sequence > (newest?.Recency ?? 0))
+            newest = (check.UsesKey, check.Label, check.Sequence);
+        if (session?.NeedsApprovalRecency(binding.Key) is { } found && found > (newest?.Recency ?? 0))
+            newest = (true, AgentChatBinding.BillingLabel(binding.ConnectorId, true), found);
+        return newest is { } seen ? (seen.UsesKey, seen.Label) : null;
+    }
+
+    /// <summary>The CLI path the app runs a connector from, for keying its sign-in probe (#112).</summary>
+    internal Func<ConnectorId, string> CliPathOf { get; set; } = _ => "";
+
+    // What each completed probe found a CLI's sign-in to be, by connector and CLI path, and its recency (#112).
+    private readonly Dictionary<string, (bool? UsesKey, long Recency)> cliProbes = new(StringComparer.Ordinal);
+
+    private static string ProbeKey(ConnectorId id, string cliPath) => $"{id}:{cliPath}";
+
+    private void NoteProbe(AgentChatAgent agent) =>
+        cliProbes[ProbeKey(agent.Id, CliPathOf(agent.Id))] = (agent.UsesApiKey, session?.NextBillingRecency() ?? 0);
+
+    /// <summary>The page's probe of the chat's provider completed (#112): what it found, even an unknown sign-in, is now the
+    /// newest word on that connector and CLI path.</summary>
+    internal void ProbeCompleted()
+    {
+        if (Provider is not { Id: ConnectorId.ClaudeCode or ConnectorId.Codex } shown) return;
+        NoteProbe(shown);
+        SignInChanged();
+    }
+
+    // A sign-in answer changed (a probe, a check or a priced prepare, #112): this chat's rows, and the open Learnings pane's
+    // lines, look again. The learnings model's change refreshes this chat; this chat's own refresh never notifies it back.
+    private void SignInChanged()
+    {
+        if (Learnings is { } learnings) learnings.RowsChanged();
+        else Refresh();
+    }
+
+    // Whether a CLI binding bills to a key (#112): its BillingFinding, else the picker's entry before anything looked.
+    private bool? CliUsesKey(AgentChatBinding binding, bool? offered) => BillingFinding(binding) is { } found ? found.UsesKey : offered;
+
+    /// <summary>The mark's privacy note for the agent the chat shows, or null with no agent: what goes is what is sent (#112).</summary>
+    internal string? MarkSendNote => ShownAgent is not { } shown ? null : new LlmCatalog().SupportsImages(shown.Id)
+        ? "On send: one small marked frame goes to this connector if it accepts images. Otherwise, only the time and coordinates go."
+        : "On send: only the mark’s time and coordinates go to this connector.";
+
+    /// <summary>Spending approval for a learning or a skill draft (#112): whether the thread allowed the binding it really
+    /// sends to.</summary>
+    internal bool KeyApproved(AgentChatBinding? binding) => binding is not null && session?.IsApproved(binding) == true;
+
+    /// <summary>The binding a learning or a skill draft from a turn on <paramref name="wireId"/> and <paramref name="model"/>
+    /// sends to (#112): the connector it goes through (<see cref="RequestConnector"/>) with that turn's model, never just the
+    /// model the chat shows. Null when that connector isn't the chat's, so it asks for approval.</summary>
+    internal AgentChatBinding? RequestBinding(string wireId, string model) =>
+        GateBinding is { } gate && Enum.TryParse<ConnectorId>(wireId.Replace("-", ""), true, out var id) && id == gate.ConnectorId
+            ? gate with { Model = model, EstimatedUSD = Estimate(model) } : null;
+
+    /// <summary>The binding a learning or a skill draft on another connector than the chat's sends to (#112): that connector
+    /// with the turn's model, or null when the app can't name it. The page supplies one with the connector's own settings.</summary>
+    internal Func<ConnectorId, string, AgentChatBinding?> ConnectorBinding { get; set; } = (id, model) => new(id, model);
+
+    /// <summary>The chat agent the app offers for <paramref name="id"/>: a picker entry, the provider, or the one the chat
+    /// would start on.</summary>
+    private (string Name, bool? UsesApiKey)? OfferedAgent(ConnectorId id) =>
+        (Agents.FirstOrDefault(agent => agent.Id == id) ?? (Provider?.Id == id ? Provider : null)) is { } agent ? (agent.Name, agent.UsesApiKey)
+        : CurrentBinding() is { } current && current.Binding.ConnectorId == id ? (current.Name, null)
+        : PinnedBinding?.ConnectorId == id ? (id.ToString(), null) : null;
+
+    /// <summary>The one lookup for a learning or a skill draft from a turn on <paramref name="wireId"/> and
+    /// <paramref name="model"/> (#112): exactly one of ready, needing this thread's Allow for that exact binding, or
+    /// unavailable with a reason that names the connector and model.</summary>
+    internal PricedBinding PricedBindingFor(string wireId, string model)
+    {
+        var label = PricedLabel(wireId, model);
+        if (!Enum.TryParse<ConnectorId>(wireId.Replace("-", ""), true, out var id) || OfferedAgent(id) is not { } offered ||
+            (RequestBinding(wireId, model) ?? ConnectorBinding(id, model)) is not { } binding)
+            return new PricedBinding.Unavailable($"{label} isn’t available now.");
+        bool? usesKey = id switch
+        {
+            ConnectorId.ClaudeCode or ConnectorId.Codex => CliUsesKey(binding, offered.UsesApiKey),
+            ConnectorId.Ollama or ConnectorId.LmStudio or ConnectorId.AppleFoundation => false,
+            _ => true,
+        };
+        if (usesKey is null) return new PricedBinding.Unavailable($"Select {label} in the chat to check how it’s signed in.");
+        return usesKey == false || KeyApproved(binding) ? new PricedBinding.Ready(binding) : new PricedBinding.NeedsApproval(binding);
+    }
+
+    /// <summary>The name a binding's Allow and reasons use: its connector and model.</summary>
+    internal string PricedLabel(string wireId, string model)
+    {
+        var name = Enum.TryParse<ConnectorId>(wireId.Replace("-", ""), true, out var id) ? OfferedAgent(id)?.Name ?? wireId : wireId;
+        return $"{name} · {model}";
+    }
+
+    /// <summary>The binding a priced action prepares its quote for: only one that is ready (#112).</summary>
+    internal AgentChatBinding? ReadyBinding(string wireId, string model) =>
+        PricedBindingFor(wireId, model) is PricedBinding.Ready ready ? ready.Binding : null;
+
+    /// <summary>A priced row's Allow as the row showed it (#112): the exact binding, and the session and thread it was shown
+    /// for.</summary>
+    internal sealed record PricedOffer(string WireId, string Model, AgentChatBinding Binding, AgentChatSession? Session, string? ThreadId);
+
+    /// <summary>The Allow a priced row shows now, or null when its binding needs none.</summary>
+    internal PricedOffer? PricedOfferFor(string wireId, string model) =>
+        PricedBindingFor(wireId, model) is PricedBinding.NeedsApproval needed
+            ? new(wireId, model, needed.Binding, session, project().AgentThread?.Id) : null;
+
+    /// <summary>The inline Allow on a priced action's own row (#112): it grants exactly the binding the row showed. At the click
+    /// it looks again only to compare: when the session, the thread or the binding's key changed since, it grants nothing and
+    /// the row shows what it needs now. When the banner held the thread for the same binding and the agent changed since, the
+    /// hold ends as Not Now ends it and the reason shows on the row.</summary>
+    internal bool AllowPriced(PricedOffer offer, string row)
+    {
+        if (session is not { } active || !ReferenceEquals(active, offer.Session) || project().AgentThread?.Id != offer.ThreadId ||
+            PricedBindingFor(offer.WireId, offer.Model) is not PricedBinding.NeedsApproval now || now.Binding.Key != offer.Binding.Key)
+        {
+            Refresh();
+            return false;
+        }
+        if (active.Allow(offer.Binding) is { } refusal) allowRefusals[row] = new(offer.Binding.Key, Approval, refusal);
+        else allowRefusals.Remove(row);
+        Refresh();
+        return true;
+    }
+
+    /// <summary>A priced prepare found <paramref name="binding"/> billed to a key this thread hasn't allowed (#112): its row
+    /// then offers Allow for it, whatever an older probe said.</summary>
+    internal void NoteNeedsApproval(AgentChatBinding? binding)
+    {
+        if (binding is null || session is not { } active) return;
+        active.NoteNeedsApproval(binding);
+        SignInChanged();
+    }
+
+    // Why a row's Allow ended the banner's hold instead of releasing it (#112): the binding it granted, the hold as the refusal
+    // left it, and the reason.
+    private sealed record AllowRefusal(string Key, AgentChatApproval? Hold, string Reason);
+
+    // Each refused Allow, by the row that was clicked (#112): a turn's skill draft row by turn ID, a learning line by its ID.
+    private readonly Dictionary<string, AllowRefusal> allowRefusals = new(StringComparer.Ordinal);
+
+    /// <summary>The row's next priced step starts, so its refused Allow's reason has been read (#112).</summary>
+    internal void ClearAllowRefusal(string row)
+    {
+        if (allowRefusals.Remove(row)) Refresh();
+    }
+
+    /// <summary>Why the Allow on <paramref name="row"/>, for <paramref name="wireId"/> and <paramref name="model"/>, ended the
+    /// banner's hold instead of releasing it, or null (#112). Only the clicked row shows it, and only while the hold and that
+    /// row's binding are as the refusal left them.</summary>
+    internal string? AllowRefusalReason(string row, string wireId, string model) =>
+        allowRefusals.TryGetValue(row, out var refused) && refused.Hold == Approval && PricedBindingFor(wireId, model) switch
+        {
+            PricedBinding.Ready ready => ready.Binding.Key,
+            PricedBinding.NeedsApproval needed => needed.Binding.Key,
+            _ => null,
+        } == refused.Key ? refused.Reason : null;
+
+    /// <summary>The per-reply estimate a binding on <paramref name="model"/> carries.</summary>
+    internal static (decimal Minimum, decimal Maximum)? Estimate(string model) => model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
+
+    /// <summary>The connector a learning or a skill draft on <paramref name="wireId"/> sends through: the pinned one while
+    /// busy, or null for Settings' connector while idle, so it is the binding its approval was checked for (#112).</summary>
+    internal ILlmConnector? RequestConnector(string wireId) =>
+        Busy && PinnedBinding is { } pinned && Enum.TryParse<ConnectorId>(wireId.Replace("-", ""), true, out var id) &&
+        id == pinned.ConnectorId ? session?.PinnedConnector : null;
+
+    /// <summary>Whether the last check's Unavailable status was about the agent the chat would use now.</summary>
+    private bool UnavailableIsCurrent => session?.LastBinding is not { } checkedBinding
+        || (PinnedBinding is { } pinned ? checkedBinding.Key == pinned.Key : CurrentBinding()?.Binding.Key == checkedBinding.Key);
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
     /// <summary>The composer's words are gone, so it aims at the clip, or at the full take when no clip is open (#114 H5).</summary>
@@ -102,6 +316,7 @@ internal sealed partial class AgentChatViewModel
             if (value.StartsWith('/') && !draft.StartsWith('/')) skillLibrary = LoadSkills();
             if (!value.StartsWith('/')) skillsDismissed = false;
             draft = value;
+            RefreshEditIfChanged();
             skillIndex = 0;
             styleKitIndex = 0;
             mentionsDismissed = false;
@@ -170,7 +385,11 @@ internal sealed partial class AgentChatViewModel
         if (Draft.LastIndexOf('@') is var at && at >= 0) Draft = Draft[..at];
     }
 
-    internal void RemoveStyleKit() => ChosenStyleKit = null;
+    internal void RemoveStyleKit()
+    {
+        ChosenStyleKit = null;
+        RefreshEditIfChanged();
+    }
     private string? SkillQuery => Draft.StartsWith('/') && !Draft.Contains('\r') && !Draft.Contains('\n') ? Draft[1..] : null;
     internal bool SkillPickerOpen => SkillQuery is not null && !skillsDismissed;
     internal IReadOnlyList<SkillLibrary.Entry> SkillMatches => SkillPickerOpen ? skillLibrary.Matching(SkillQuery ?? "") : [];
@@ -198,7 +417,11 @@ internal sealed partial class AgentChatViewModel
         Draft = "";
     }
     internal void DismissSkills() => skillsDismissed = true;
-    internal void RemoveSkill() => ChosenSkill = null;
+    internal void RemoveSkill()
+    {
+        ChosenSkill = null;
+        RefreshEditIfChanged();
+    }
 
     internal void RefreshSkillLibrary()
     {
@@ -220,8 +443,13 @@ internal sealed partial class AgentChatViewModel
         ChosenSkill is null && ChosenStyleKit is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
         PublishReason("change this setting") ?? editReason();
-    internal bool CanStop => IsRunning && !stopRequested;
-    internal bool StopAvailable => IsRunning;
+    /// <summary>Why the agent can't change now: the busy period's agent is pinned until it ends (#112); held work doesn't lock
+    /// the picker.</summary>
+    internal string? ProviderReason => AgentChangeReason ?? editReason();
+    /// <summary>The composer's Stop is there whenever the chat is busy (#112). A question ends its turn, so it keeps nothing
+    /// busy.</summary>
+    internal bool StopAvailable => IsRunning || Busy;
+    internal bool CanStop => StopAvailable && !stopRequested;
     internal AgentChatActivity Activity => session?.GetActivity(workerActivity) ??
         new(new Status.Idle(), null, null, null, null, [], workerActivity);
 
@@ -233,17 +461,15 @@ internal sealed partial class AgentChatViewModel
         return elapsed < TimeSpan.Zero ? TimeSpan.Zero : elapsed;
     }
 
-    internal string? CurrentStepLabel
+    internal string? CurrentStepLabel => Activity.ActiveStep is { } step ? StepLabelFor(step) : null;
+
+    private string StepLabelFor(AgentChatActivity.Step step)
     {
-        get
-        {
-            if (Activity.ActiveStep is not { } step) return null;
-            var label = stepLabels.GetValueOrDefault(step.LabelKey, "Working");
-            var clips = project().Edits.Clips;
-            var match = clips.Select((clip, index) => (clip, index)).FirstOrDefault(item => item.clip.Id == step.TargetClipId);
-            var target = match.clip is not { } clip ? "the edit" : string.IsNullOrEmpty(clip.Title) ? $"Clip {match.index + 1}" : clip.Title;
-            return label.Replace("{target}", target, StringComparison.Ordinal);
-        }
+        var label = stepLabels.GetValueOrDefault(step.LabelKey, "Working");
+        var clip = project().Edits.Clips.FirstOrDefault(item => item.Id == step.TargetClipId);
+        var target = clip is null ? "the edit"
+            : string.IsNullOrEmpty(clip.Title) ? (ClipNumber(clip.Id) is { } number ? $"Clip {number}" : "Clip") : clip.Title;
+        return label.Replace("{target}", target, StringComparison.Ordinal);
     }
 
     internal string? FoldedActivitySummary
@@ -294,23 +520,38 @@ internal sealed partial class AgentChatViewModel
     internal string? CapLine => cap() is { } funds ? $"Cap {Dollars(funds.Cap)} · {Dollars(funds.Remaining)} left" : null;
     internal string? CapRemainingLabel => cap() is { } funds ? $"{Dollars(funds.Remaining)} left" : null;
 
-    internal void DetachSession()
+    /// <summary>Set once the page closed the chat (r23 C4): a send still finishing then touches nothing of the page.</summary>
+    private bool sessionClosed;
+
+    /// <summary>Closes the chat's one session when the page goes (#112): the only place it closes.</summary>
+    internal void CloseSession()
     {
+        // Held charges settle first, while their receipts can still reach the project (r24 D3).
+        SettleCharges();
+        sessionClosed = true;
+        leaseWaitCts?.Cancel();
+        leaseWaitCts?.Dispose();
+        leaseWaitCts = null;
+        waitingLeaseAnswers.Clear();
         if (session is not null)
         {
+            // Every reader of the page goes before the close (r23 C4): a run the close stops can still be finishing its
+            // preparation, and it then reads the session's own defaults, never this chat or its page.
             session.OnChange = null;
             session.SaveProposal = null;
-            session.Unsent = null;
+            session.BeforeStartAsync = null;
+            session.MarkCut = null;
+            session.WriteReason = null;
+            session.AdmitsRunningRow = null;
+            session.PicturesCapped = null;
+            session.PictureUnavailable = null;
+            session.ReadLiveContext = null;
+            session.ReadReviewLevel = null;
+            session.MarkedFrame = null;
+            session.Close();
         }
         session = null;
-        lastRequest = null;
-        // The quote of what never went out stays, also across a provider change; only the passing line goes (#114 R14, C3).
-        ClearNotice();
-    }
-
-    internal void ClearUnavailableSessionIfReady(ConnectorStatus availability)
-    {
-        if (availability is ConnectorStatus.Ready && session?.Status is Status.Unavailable) DetachSession();
+        ReleaseChatLeaseIfIdle(force: true);
     }
 
     internal static string ModeTitle(AgentMode mode) => mode == AgentMode.Claude ? "Claude does it all" : "Propose";
@@ -362,6 +603,7 @@ internal sealed partial class AgentChatViewModel
     {
         selectionAttachments.Remove(context);
         if (!attachments.Remove(context)) return;
+        RefreshEditIfChanged();
         Refresh();
         Announced?.Invoke(this, new($"Removed {AttachmentLabel(context)}.", "chat.context"));
     }
@@ -393,17 +635,41 @@ internal sealed partial class AgentChatViewModel
         return request;
     }
 
-    /// <summary>A card's answer: an ordinary request with the option's text, the composer's aim and its attached context. The
-    /// draft stays as typed. Null when the card can't answer now (#114 V4, XW1).</summary>
+    // Requests the composer's Stop cancels: running turns and those still checking their connector.
+    internal int StopAllCount => Math.Max(Activity.StoppableRequestCount, WorkingRows.Count);
+    internal string ComposerStopLabel => StopAllCount > 1 ? $"Stop all ({StopAllCount})" : "Stop";
+    internal string ComposerStopHelp => StopAllCount > 1
+        ? $"Stop all {StopAllCount} running requests at the next safe point"
+        : "Stop at the next safe point";
+
+    /// <summary>A card's answer (#114 V4, XW1; #112): an ordinary request with the option's text that answers its own card. It
+    /// keeps the composer's chip and attached context only when the chip (its stored aim, never the open clip it falls back
+    /// to) resolves inside the asking turn's scope; otherwise it aims at that scope, its clip or the full take. The draft stays
+    /// as typed. Null when the card can't answer now.</summary>
     internal AgentRequest? TakeAnswer(AgentChatSession.TurnKey turn, string answer)
     {
-        if (ReviewQuestion is not { } card || card.Turn != turn) return null;
+        if (OpenQuestions.FirstOrDefault(card => card.Turn == turn) is not { } open || QuestionReason(turn) is not null) return null;
+        if (!ChipResolvesInside(open.Scope))
+        {
+            Refresh();
+            return new AgentRequest(answer.Trim(), [], AgentAim.Clip(open.Scope.TargetClipId));
+        }
         ValidateAimForSend();
-        var request = new AgentRequest(answer, attachments.ToArray(), CurrentAim);
+        var request = new AgentRequest(answer.Trim(), attachments.ToArray(), CurrentAim);
         attachments.Clear();
         selectionAttachments.Clear();
         Refresh();
         return request;
+    }
+
+    /// <summary>Whether the composer's own chip resolves inside <paramref name="scope"/>: a mark, range or words on that clip,
+    /// or any chip for a full-take question (#114 V4, #112).</summary>
+    private bool ChipResolvesInside(AgentChatScope scope)
+    {
+        if (Aim is not { } chip) return false;
+        if (scope.TargetClipId is not { } clip) return true;
+        if (chip.Kind == AgentAimKind.Change) return AgentChatScope.Resolve(new AgentRequest("", [], chip), project()) == scope;
+        return chip.ClipId == clip;
     }
 
     internal void Stop()
@@ -414,10 +680,19 @@ internal sealed partial class AgentChatViewModel
         Refresh();
     }
 
-    internal static AgentChatKey ComposerKey(string key, bool shift, bool control, bool alt, bool empty, bool running) => key switch
+    internal void StopFromComposer()
+    {
+        if (!CanStop || session is null) return;
+        var count = StopAllCount;
+        Stop();
+        Announced?.Invoke(this, new(count > 1 ? $"Stopping all {count} requests." : "Stopping request.", "chat.stop"));
+    }
+
+    internal static AgentChatKey ComposerKey(string key, bool shift, bool control, bool alt, bool empty, bool running,
+        bool? stoppable = null) => key switch
     {
         "Enter" when !shift && !alt => control && running ? AgentChatKey.Steer : AgentChatKey.Send,
-        "Escape" when !shift && !control && !alt && empty && running => AgentChatKey.Stop,
+        "Escape" when !shift && !control && !alt && empty && (stoppable ?? running) => AgentChatKey.Stop,
         _ => AgentChatKey.None,
     };
 
@@ -488,15 +763,16 @@ internal sealed partial class AgentChatViewModel
         PostReset(MissingWordsNotice(project().Edits.ActiveClipId));
     }
 
-    /// <summary>A chat session on the connector the creator chose, looked up among the registered ones. A Send, and any marked
-    /// frame with it, goes only to that connector (ADR-R48).</summary>
-    internal AgentChatSession NewSession(Project project, string root, Func<ConnectorId, ILlmConnector> connectors, ConnectorId chosen,
-        string model, (decimal Minimum, decimal Maximum)? estimate = null, string? projectPath = null, AgentChatWorkers? agentWorkers = null,
-        FrameMarkComposer? marks = null, Func<AgentAim, CancellationToken, Task<LlmImage?>>? recapture = null)
+    /// <summary>The chat's one session (#112), made when the chat attaches. <paramref name="provider"/> is read only at each
+    /// idle → busy edge; a Send, and any marked frame with it, goes only to the connector it pinned (ADR-R48).</summary>
+    internal AgentChatSession NewSession(Project project, string root, Func<AgentChatProvision> provider, string? projectPath = null,
+        AgentChatWorkers? agentWorkers = null, FrameMarkComposer? marks = null, Func<AgentAim, CancellationToken, Task<LlmImage?>>? recapture = null)
     {
         var composer = marks ?? new FrameMarkComposer();
-        return new(project, root, connectors(chosen), model, defaultMode: Mode, estimatedUSD: estimate, projectPath: projectPath,
-            agentWorkers: agentWorkers) { MarkedFrame = (aim, ct) => MarkedImageAsync(aim, composer, recapture, ct) };
+        return new(project, root, provider, projectPath: projectPath, agentWorkers: agentWorkers)
+        {
+            MarkedFrame = (aim, ct) => MarkedImageAsync(aim, composer, recapture, ct)
+        };
     }
 
     /// <summary>Undo the latest mark; a mark restored from a saved turn has no earlier aim here, so it returns to the clip.</summary>
@@ -552,16 +828,8 @@ internal sealed partial class AgentChatViewModel
         _ => aim.Label(),
     };
 
-    private string? AimClipLabel(string? clipId)
-    {
-        var index = 0;
-        foreach (var clip in project().Edits.Clips)
-        {
-            index++;
-            if (clip.Id == clipId) return $"Clip {index}";
-        }
-        return null;
-    }
+    private string? AimClipLabel(string? clipId) =>
+        ClipNumber(clipId) is { } number ? $"Clip {number}" : null;
 
     private string AimedWords(AgentAim aim)
     {
@@ -630,12 +898,8 @@ internal sealed partial class AgentChatViewModel
 
     private string ClipLabel(string? id)
     {
-        var index = 0;
-        foreach (var clip in project().Edits.Clips)
-        {
-            index++;
-            if (clip.Id == id) return string.IsNullOrWhiteSpace(clip.Title) ? $"Clip {index}" : clip.Title;
-        }
+        if (project().Edits.Clips.FirstOrDefault(clip => clip.Id == id) is { } clip)
+            return string.IsNullOrWhiteSpace(clip.Title) ? (ClipNumber(clip.Id) is { } number ? $"Clip {number}" : "Clip") : clip.Title;
         return "Clip";
     }
 
@@ -681,17 +945,39 @@ internal sealed partial class AgentChatViewModel
             var work = run();
             if (!work.IsCompleted) Refresh();
             await work;
+            if (session is { IsRunning: true } active) await active.WaitUntilIdleAsync();
         }
-        finally { dispatching = false; stopRequested = false; Refresh(); }
+        finally
+        {
+            dispatching = false;
+            stopRequested = false;
+            // After the page closed the chat, its sends end without reading the page (r23 C4).
+            if (!sessionClosed) { Refresh(); ReleaseChatLeaseIfIdle(); }
+        }
     }
+
+    /// <summary>The questions' own Narrator activity, queued (r17 R11).</summary>
+    internal const string QuestionActivity = "chat.question";
+
+    /// <summary>#114's words, naming the clip as the card's header does, so two clips' questions are told apart (r17 R11):
+    /// "Claude asks about Clip 1: …". A question on the full take keeps "Claude asks: …".</summary>
+    internal static string QuestionAnnouncement(string agent, string scopeLabel, string question) =>
+        scopeLabel == "All" ? $"{agent} asks: {question}" : $"{agent} asks about {scopeLabel}: {question}";
 
     /// <summary>Says the latest question once, when its card first can answer: after the request that asked it, and anything
     /// queued behind it, settle. A question a later request superseded at once is never said, and a session taking the cards
     /// over says nothing new (#114 V8, W4).</summary>
     private void AnnounceAnswerableQuestion()
     {
-        if (ReviewQuestion is not { } card || !announcedQuestions.Add(card.Turn) || Turns.LastOrDefault() is not { } row) return;
-        Announced?.Invoke(this, new($"{row.Agent} asks: {card.Question.Text}", "chat.progress"));
+        if (holdsQuestionSpeech > 0) return;
+        // Each question is said once, with its clip, the first time its card can answer (#112).
+        foreach (var card in AnswerableQuestions)
+        {
+            if (!announcedQuestions.Add(card.Turn)) continue;
+            var agent = Turns.FirstOrDefault(row => AgentChatSession.TurnKey.Of(row.Turn) == card.Turn)?.Agent ?? "Claude";
+            // Its own queued activity, so another clip's progress or a second question never replaces it (r17 R11).
+            Announced?.Invoke(this, new(QuestionAnnouncement(agent, ScopeLabel(card.Scope), card.Question.Text), QuestionActivity, Queue: true));
+        }
     }
 
     private void AnnounceSessionChange(AgentChatSession current)

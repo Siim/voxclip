@@ -30,7 +30,7 @@ import VoxClipCore
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
-                        if index == chat.turns.count - 1 || turn.isPending || turn.proposedClips?.isEmpty == false || !chat.effectCards(for: turn).isEmpty || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
+                        if chat.transcriptShowsOpen(turn) {
                             AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
                             TurnQuestion(chat: chat, turn: turn)
                         } else {
@@ -40,9 +40,16 @@ import VoxClipCore
                             }.font(.callout).padding(.leading, 12)
                         }
                     }
+                    ForEach(chat.queuedBubbles) { item in
+                        AgentQueuedRequestBubble(chat: chat, item: item)
+                    }
                     AgentWorkingActivity(chat: chat)
-                    AgentUnsentQuote(chat: chat)
-                    if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                    ForEach(chat.quote) { entry in
+                        AgentQuoteRow(chat: chat, entry: entry)
+                    }
+                    if let notice = chat.notice {
+                        Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                 }
                 .padding(12)
             }
@@ -80,6 +87,8 @@ import VoxClipCore
     }
 
     @ViewBuilder private func activity(at time: Date) -> some View {
+        let runningRows = chat.workingRows
+        let queuedRows = chat.queuedBubbles
         if let header = chat.workingHeader(at: time, reduceMotion: reduceMotion) {
             VStack(alignment: .leading, spacing: 5) {
                 if let title = header.title, let spokenLabel = header.spokenLabel {
@@ -92,7 +101,10 @@ import VoxClipCore
                     .font(.callout.weight(.semibold))
                     .accessibilityLabel(spokenLabel)
                 }
-                if let step = header.step { Text(step).font(.callout) }
+                ForEach(runningRows) { row in
+                    AgentWorkingTurnRowView(chat: chat, row: row, reduceMotion: reduceMotion)
+                }
+                if runningRows.isEmpty, let step = header.step { Text(step).font(.callout) }
                 if let thought = header.thought { Text(thought).font(.caption).foregroundStyle(.secondary) }
                 if let count = header.agentCount { Text(count).font(.caption).foregroundStyle(.secondary) }
                 ForEach(header.workers) { worker in
@@ -106,8 +118,53 @@ import VoxClipCore
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(worker.spokenLabel)
                 }
+                if !queuedRows.isEmpty, let runOn = chat.queueRunOn {
+                    AgentQueueRunOnHeader(chat: chat, runOn: runOn)
+                }
+                ForEach(queuedRows) { item in
+                    AgentQueuedWorkingRowView(chat: chat, item: item)
+                }
             }
         }
+    }
+}
+
+@MainActor private struct AgentQueuedRequestBubble: View {
+    let chat: AgentChatViewModel
+    let item: AgentChatViewModel.QueuedBubble
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let skill = item.skillName {
+                    Text("/\(skill)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                if let kit = item.styleKitName {
+                    Text("@\(kit)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                Text(item.text).font(.callout)
+                Spacer(minLength: 4)
+                Button {
+                    _ = chat.removeQueued(id: item.id)
+                } label: {
+                    Image(systemName: "xmark").font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .disabled(chat.removeQueuedReason(id: item.id) != nil)
+                .help(chat.removeQueuedReason(id: item.id) ?? "Remove queued request")
+                .accessibilityLabel("Remove queued request")
+                .accessibilityHint(chat.removeQueuedReason(id: item.id) ?? "")
+            }
+            HStack(spacing: 6) {
+                Text(item.statusLabel).font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text("·").font(.caption).foregroundStyle(.secondary)
+                Text(item.scopeLabel).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -268,6 +325,18 @@ import VoxClipCore
 
     private var skillDraftActions: some View {
         VStack(alignment: .leading, spacing: 5) {
+            if let offer = chat.skillDraftOffer(for: turn) {
+                // The draft's own binding asks first, here on its row (#112); Save as skill then shows the price. The click
+                // grants exactly the binding shown here.
+                Button("Allow \(chat.pricedLabel(for: turn.connector, model: turn.model)) for This Thread") {
+                    chat.allowPriced(offer, row: turn.id)
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier("voxclip.chat.allow-skill-draft")
+            }
+            if let refused = chat.allowRefusalReason(row: turn.id, for: turn.connector, model: turn.model) {
+                Text(refused).font(.caption).foregroundStyle(.secondary)
+            }
             ChatAction(title: "Save as skill", reason: chat.skillDraftReason(for: turn)) { chat.prepareSkillDraft(turn) }
                 .accessibilityIdentifier("voxclip.chat.save-as-skill")
             if chat.skillDraftTurn == turn.id {
@@ -379,14 +448,15 @@ import VoxClipCore
     }
 }
 
-/// The question a turn ended with sits under that turn. It stays in the transcript and answers only while its turn is the
-/// latest and nothing runs (#114 round 8).
+/// The question a turn ended with sits under that turn, which stays unfolded while the question is open (#114 round 8,
+/// r17 R8). Whether it answers follows `questionReason`: another clip's run leaves it answerable, while a run or a waiting
+/// request on its own scope blocks it with the reason shown (#112, r17 R5).
 @MainActor private struct TurnQuestion: View {
     let chat: AgentChatViewModel
     let turn: AgentTurn
 
     var body: some View {
-        if let question = chat.question(for: turn) { AgentChatQuestion(chat: chat, turn: turn, question: question) }
+        if let card = chat.questionCard(for: turn) { AgentChatQuestion(chat: chat, card: card, scopeLabel: chat.scopeLabel(card.scope)) }
     }
 }
 
@@ -413,19 +483,46 @@ func contextLabel(_ context: AgentTurn.Context) -> String {
     }
 }
 
-/// What the chat didn't send, with an inline Dismiss. It stays through later notices and decisions until the creator
-/// dismisses it (#114 C3).
-struct AgentUnsentQuote: View {
+/// One request the chat didn't send (#112): its text, which the creator can select and copy, its reason, and its own Edit
+/// and Dismiss. Edit stays visible, disabled with its reason, while the composer holds a draft. The quote stays through
+/// later notices, Keep and Discard.
+struct AgentQuoteRow: View {
     let chat: AgentChatViewModel
+    let entry: AgentChatViewModel.QuoteEntry
+    private enum Action: Hashable { case edit, dismiss }
+    @FocusState private var focusedAction: Action?
+    @AccessibilityFocusState private var spokenAction: Action?
 
     var body: some View {
-        if let quote = chat.quote {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(quote).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                Button("Dismiss") { chat.dismissQuote() }
-                    .buttonStyle(.borderless)
-                    .font(.caption)
-                    .accessibilityLabel("Dismiss what wasn't sent")
+        let editReason = chat.quoteEditReason
+        VStack(alignment: .leading, spacing: 4) {
+            // #114's notice text and styling (#114 X1, C3) on #112's entry with its own Edit and Dismiss.
+            Text(AgentChatSession.notSentNotice([entry.request.text])).font(.caption).foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            Text(entry.reason).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button("Edit") { chat.editQuoted(key: entry.key) }
+                    .disabled(editReason != nil)
+                    .help(editReason ?? "Put this request back in the composer")
+                    .accessibilityLabel("Edit: \(entry.request.text)")
+                    .focused($focusedAction, equals: .edit)
+                    .accessibilityFocused($spokenAction, equals: .edit)
+                Button("Dismiss") { chat.dismissQuoted(key: entry.key) }
+                    .accessibilityLabel("Dismiss: \(entry.request.text)")
+                    .focused($focusedAction, equals: .dismiss)
+                    .accessibilityFocused($spokenAction, equals: .dismiss)
+            }
+            // The entry before this one was dismissed (#112): its Edit takes focus, or its Dismiss while Edit waits.
+            .onChange(of: chat.quoteFocusRevision) { _, _ in
+                guard chat.quoteFocusKey == entry.key else { return }
+                let action: Action = editReason == nil ? .edit : .dismiss
+                focusedAction = action
+                spokenAction = action
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+            if let editReason {
+                Text(editReason).font(.caption2).foregroundStyle(.secondary)
             }
         }
     }

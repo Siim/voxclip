@@ -21,11 +21,12 @@ internal sealed partial class AgentChatViewModel
     internal event Action? ChangePreviewEnded;
     internal event Action<AgentProposalChange>? ChangePreviewRequested;
 
-    /// <summary>The row a Revise is working on: the aim of the request the session is checking or running, queued, resumed or
-    /// on a CLI, never a previous turn's (#114 Z11, R8).</summary>
-    private (string Turn, string Change)? RevisingChange =>
-        (session?.Status is VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus.Running || dispatching ? session?.WorkingAim : null)
-            is { Kind: AgentAimKind.Change, TurnId: { } turn, ChangeId: { } change } ? (turn, change) : null;
+    /// <summary>The changes a Revise is working on: the aims of the requests the session is checking or running, on any clip,
+    /// never a previous turn's (#114 Z11, R8; #112).</summary>
+    private HashSet<(string Turn, string Change)> RevisingChanges => IsRunning && session is { } current
+        ? current.WorkingAims.Where(aim => aim is { Kind: AgentAimKind.Change, TurnId: not null, ChangeId: not null })
+            .Select(aim => (aim.TurnId!, aim.ChangeId!)).ToHashSet()
+        : [];
 
     private static (string Turn, string Change) Key(AgentProposalChange entry) => (entry.Turn.Id, entry.Change.Id);
 
@@ -128,7 +129,7 @@ internal sealed partial class AgentChatViewModel
 
     internal string? KeepCardReason(ReviewRow row)
     {
-        if (EditReason is { } reason) return reason;
+        if (CardEditReason(row.Entry.Turn.Id, row.Change.Id) is { } reason) return reason;
         if (row.State == AgentReviewState.Undone) return "This change is undone.";
         if (row.Change.HasAlternates)
         {

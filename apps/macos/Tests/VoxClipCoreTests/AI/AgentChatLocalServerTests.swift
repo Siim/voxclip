@@ -39,7 +39,8 @@ struct AgentChatLocalServerTests {
         let turn = try #require(session.project.agentThread?.turns.last)
         #expect(turn.state == .kept)
         #expect(turn.summary.contains(say))
-        #expect(!session.hasKeyApproval(for: server.id))
+        #expect(!session.isApproved(AgentChatBinding(connectorID: server.id, model: "local-chat", baseURL: server.base)))
+        #expect(session.approvalBanner == nil)
         let chat = try #require(HTTPStubProtocol.requests.last)
         #expect(chat.request.url?.host() == URL(string: server.base)?.host())
         #expect(chat.request.url?.path.hasSuffix(server.id == .ollama ? "/api/chat" : "/chat/completions") == true)
@@ -56,7 +57,7 @@ struct AgentChatLocalServerTests {
 
         let refused = await session.send(request) { accepted = true }
 
-        #expect(refused == request)
+        #expect(refused == AgentChatSession.needsModelReason)
         #expect(!accepted)
         #expect(session.status == .idle)
         #expect(session.project.agentThread?.turns.isEmpty ?? true)

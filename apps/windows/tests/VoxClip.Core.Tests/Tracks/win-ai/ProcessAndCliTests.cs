@@ -1,10 +1,12 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Diagnostics;
+using System.Net.Sockets;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Process;
+using VoxClip.Core.Services.Project;
 using VoxClip.Tests.Support;
 using Xunit;
 using static VoxClip.Core.Tests.Tracks.WinAi.AiTestSupport;
@@ -14,6 +16,20 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class ProcessAndCliTests
 {
+    /// <summary>r25 E3 (CHARGES2, JJ5): a process that never starts sent nothing. A priced request's claim is given back: it
+    /// isn't sent, so nothing is charged, and its owner can still withdraw it.</summary>
+    [Fact]
+    public async Task AProcessThatNeverStartsLeavesItsRequestNotSent()
+    {
+        var directory = Path.GetTempPath();
+        var dispatch = new VoxClip.Core.Services.LLM.AgentSkillDraft.Dispatch();
+        var request = new ProcessRequest(Path.Combine(directory, "missing-cli-" + Guid.NewGuid().ToString("N")), [], directory, null,
+            TimeSpan.FromSeconds(5)) { SkillDraftDispatch = dispatch };
+        await Assert.ThrowsAnyAsync<Exception>(() => new ProcessRunner().RunAsync(request, null, TestContext.Current.CancellationToken));
+        Assert.False(dispatch.WasSent);
+        Assert.True(dispatch.Withdraw());
+    }
+
     [Fact]
     public async Task PaidWindowsProcessChargesOnlyAfterLaunch()
     {
@@ -160,7 +176,11 @@ public sealed class ProcessAndCliTests
         if (name == "noConnection")
         {
             Assert.Equal(new AgentChatSession.SessionStatus.Failed((id == ConnectorId.Codex ? codex[name]! : scenario)["error"]!.GetValue<string>()), session.Status);
-            Assert.Equal(project, session.Project);
+            // The row reserved when the request was admitted (#112) goes again: it never ran, so no turn is left behind and
+            // the edit is untouched.
+            Assert.Empty(session.Project.AgentThread?.Turns ?? []);
+            Assert.Equal(JsonSerializer.Serialize(project.Edits, JsonSerializerOptions.Web),
+                JsonSerializer.Serialize(session.Project.Edits, JsonSerializerOptions.Web));
             return;
         }
         Assert.True(session.Project.AgentThread is not null, $"Status {session.Status}, generations {generationCount}");
@@ -197,9 +217,22 @@ public sealed class ProcessAndCliTests
         Assert.Equal(calls.Select(call => call!["ok"]!.GetValue<bool>()), turn.Steps.Select(step => step.Ok));
         if (aim is not null)
         {
-            Assert.Equal(aim, turn.Request.Aim);
-            Assert.Equal(scenario["refusal"]!.GetValue<string>(), JsonNode.Parse(turn.Steps.Last().Digest)!["refusal"]!.GetValue<string>());
+            // r19 W1: a session gets its steers only at its start, so the steer accepted mid-session never moves it. Its tools
+            // are checked against the range it went out with, and the steer runs after it as its own request, which the steer's
+            // range bounds.
+            static string? RefusalOf(AgentTurn row) => JsonNode.Parse(row.Steps.Last().Digest)!["refusal"]?.GetValue<string>();
+            var refusal = scenario["refusal"]!.GetValue<string>();
+            var turns = session.Project.AgentThread!.Turns;
+            Assert.Equal(2, turns.Count);
+            var followUp = turns[^1];
+            Assert.Equal(initialAim, turn.Request.Aim);
+            Assert.StartsWith("Outside what the creator pointed at", RefusalOf(turn));
+            Assert.NotEqual(refusal, RefusalOf(turn));
+            Assert.Equal(aim, followUp.Request.Aim);
+            Assert.Equal(calls.Select(call => call!["ok"]!.GetValue<bool>()), followUp.Steps.Select(step => step.Ok));
+            Assert.Equal(refusal, RefusalOf(followUp));
             Assert.Empty(turn.Changes);
+            Assert.Empty(followUp.Changes);
             Assert.Equal(project.Edits.Clips.Count, session.Project.Edits.Clips.Count);
             return;
         }
@@ -284,6 +317,77 @@ public sealed class ProcessAndCliTests
         Assert.Equal(id == ConnectorId.Codex ? 0 : 13, session.LastRequestMetrics?.CacheWriteTokens);
         Assert.Equal(id == ConnectorId.Codex ? 278 : 362, session.LastRequestMetrics?.TotalTokens);
         Assert.Equal(1_900, step.LastRequestMetrics?.TotalTokens);
+    }
+
+    [Theory]
+    [InlineData(ConnectorId.ClaudeCode)]
+    [InlineData(ConnectorId.Codex)]
+    public async Task ParallelClipsRunTwoLiveMcpHarnessSessionsConcurrently(ConnectorId id)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var live = fixture["liveHarness"]!;
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var barrierDir = Path.Combine(Path.GetTempPath(), $"voxclip-mcp-barrier-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(barrierDir);
+        try
+        {
+            var generationCount = 0;
+            using var runner = new FixtureProcessRunner(id, Catalog(), new());
+            var python = PythonPath();
+            var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays",
+                id == ConnectorId.Codex ? "fake-codex.py" : "fake-claude.py");
+            using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+            runner.Generate = async (command, cancellation) =>
+            {
+                Interlocked.Increment(ref generationCount);
+                var environment = new Dictionary<string, string?>(command.Environment!)
+                {
+                    ["VOXCLIP_PARALLEL_BARRIER_DIR"] = barrierDir,
+                };
+                var result = await new ProcessRunner().RunAsync(command with
+                {
+                    Executable = python,
+                    Arguments = [script, .. command.Arguments],
+                    Environment = environment,
+                }, null, cancellation);
+                if (result.ExitCode != 0)
+                    TestContext.Current.TestOutputHelper!.WriteLine($"[parallel-mcp exit={result.ExitCode}] {result.StandardError}");
+                return result;
+            };
+            var connector = new LlmConnector(id, Catalog(), http, new MemoryKeys(null), new Redactor(),
+                processes: runner, binaryOverride: runner.BinaryPath);
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+
+            var first = session.SendAsync(new(live["clip1Message"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), ct);
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            while (!session.IsRunning && session.Status is not AgentChatSession.SessionStatus.ApprovalRequired && DateTimeOffset.UtcNow < deadline)
+                await Task.Delay(10, ct);
+            await session.SendAsync(new(live["clip2Message"]!.GetValue<string>(), [], AgentAim.Clip(clip2)), ct);
+            await first;
+            if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval)
+                await session.RespondAsync(approval.Approval, true, ct);
+            await session.WaitUntilIdleAsync(ct);
+
+            Assert.Equal(2, generationCount);
+            Assert.True(File.Exists(Path.Combine(barrierDir, "clip1.ready")));
+            Assert.True(File.Exists(Path.Combine(barrierDir, "clip2.ready")));
+            Assert.NotEqual(
+                await File.ReadAllTextAsync(Path.Combine(barrierDir, "clip1.ready"), ct),
+                await File.ReadAllTextAsync(Path.Combine(barrierDir, "clip2.ready"), ct));
+
+            var turns = session.Project.AgentThread!.Turns;
+            Assert.Equal(2, turns.Count);
+            Assert.All(turns, turn => Assert.Equal(AgentTurnState.Pending, turn.State));
+            Assert.Equal(1.2, Assert.Single(session.Project.ClipControls, c => c.ClipId == clip1).Speed);
+            Assert.Single(session.Project.ClipControls, c => c.ClipId == clip2);
+        }
+        finally
+        {
+            if (Directory.Exists(barrierDir)) Directory.Delete(barrierDir, recursive: true);
+        }
     }
 
     [Theory]
@@ -858,6 +962,286 @@ public sealed class ProcessAndCliTests
         runner.Generate = (command, cancellation) => new ProcessRunner().RunAsync(command with
             { Executable = PythonPath(), Arguments = [script, .. command.Arguments] }, null, cancellation);
         return runner;
+    }
+
+    /// <summary>P5/Q7: a CLI session reserves its history row when it is admitted, so two clips can't claim the chat's last free
+    /// row.</summary>
+    [Fact]
+    public async Task TwoCliSessionsCantClaimTheSameLastFreeRow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
+        var message = fixture["message"]!.GetValue<string>();
+        // The fixture runner reports a plan seat, so neither request is saved as queued before it starts.
+        using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new JsonObject());
+        var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
+        var python = PythonPath();
+        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", "fake-claude.py");
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var generations = 0;
+        runner.Generate = async (command, cancellation) =>
+        {
+            // The first session holds before its first tool call while the second clip's request is admitted.
+            if (Interlocked.Increment(ref generations) == 1)
+            {
+                firstStarted.TrySetResult();
+                await release.Task.WaitAsync(cancellation);
+            }
+            var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
+            return await new ProcessRunner().RunAsync(command with
+                { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
+        };
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner,
+            binaryOverride: runner.BinaryPath);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var clips = project.Edits.Clips.Select(clip => clip.Id).ToArray();
+        Assert.True(clips.Length >= 2);
+        // 199 rows the history must keep: one row is free.
+        var earlier = Enumerable.Range(1, 199).Select(index => new AgentTurn($"t{index}", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch,
+            new($"Earlier request {index}", []), "claude-code", "fixture", "", [], AgentTurnState.Pending, [], [], [])).ToArray();
+        project = project with { AgentThread = new AgentThread($"agent-{project.Id}", AgentMode.Propose, earlier) };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+        var first = session.SendAsync(new(message, [], AgentAim.Clip(clips[0])), ct);
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(20), ct);
+
+        await session.SendAsync(new("Tighten the other clip", [], AgentAim.Clip(clips[1])), ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var refused = new List<AgentChatSession.RefusedRequest>();
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (refused.Count == 0 && Volatile.Read(ref generations) == 1 && DateTime.UtcNow < deadline)
+        {
+            refused.AddRange(session.TakeRefusedRequests());
+            await Task.Delay(10, ct);
+        }
+        release.TrySetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+        refused.AddRange(session.TakeRefusedRequests());
+        // The second request is refused with the full-chat reason before it is sent, so the app restores or quotes it.
+        Assert.Equal(["Tighten the other clip"], refused.Select(item => item.Request.Text));
+        Assert.Equal([AgentChatSession.ChatFullReason], refused.Select(item => item.Reason));
+        Assert.Equal(1, Volatile.Read(ref generations));
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten the other clip");
+        session.Close();
+    }
+
+    /// <summary>#112: a steer sent while a CLI session runs never reaches it once the creator stops; it comes back on the
+    /// composer line.</summary>
+    [Fact]
+    public async Task AStopHandsBackASteerTheCliSessionNeverGot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
+        var message = fixture["message"]!.GetValue<string>();
+        using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new JsonObject());
+        var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
+        var python = PythonPath();
+        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", "fake-claude.py");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var generations = 0;
+        runner.Generate = async (command, cancellation) =>
+        {
+            // The session holds before its first tool call while the creator steers and then stops.
+            Interlocked.Increment(ref generations);
+            started.TrySetResult();
+            await release.Task.WaitAsync(cancellation).ContinueWith(_ => { }, TaskScheduler.Default);
+            var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
+            return await new ProcessRunner().RunAsync(command with
+                { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
+        };
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner,
+            binaryOverride: runner.BinaryPath);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var clip = project.Edits.Clips[0].Id;
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+        var first = session.SendAsync(new(message, [], AgentAim.Clip(clip)), ct);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(20), ct);
+
+        Assert.Null(await session.SteerAsync(new("Keep the pause", [], AgentAim.Clip(clip)), ct));
+        session.Stop();
+        release.TrySetResult();
+        try { await first.WaitAsync(TimeSpan.FromSeconds(30), ct); } catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+        var refused = session.TakeRefusedRequests();
+        Assert.Equal(["Keep the pause"], refused.Select(item => item.Request.Text));
+        Assert.Equal([AgentChatSession.StoppedBeforeSentReason], refused.Select(item => item.Reason));
+        Assert.Equal(1, Volatile.Read(ref generations));
+        session.Close();
+    }
+
+    /// <summary>A Claude Code connector whose sessions replay the shared fake, with a hook at each session's start (r19 W1).
+    /// </summary>
+    private static (LlmConnector Connector, IDisposable Owned) FakeClaude(Func<int, Task> onStart)
+    {
+        var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new JsonObject());
+        var python = PythonPath();
+        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", "fake-claude.py");
+        var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var generation = 0;
+        runner.Generate = async (command, cancellation) =>
+        {
+            await onStart(Interlocked.Increment(ref generation));
+            return await new ProcessRunner().RunAsync(command with { Executable = python, Arguments = [script, .. command.Arguments] }, null,
+                cancellation);
+        };
+        var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner,
+            binaryOverride: runner.BinaryPath);
+        return (connector, new Owned(runner, http));
+    }
+
+    private sealed class Owned(params IDisposable[] items) : IDisposable
+    {
+        public void Dispose() { foreach (var item in items) item.Dispose(); }
+    }
+
+    private static async Task SendApprovedAsync(AgentChatSession session, AgentRequest request, CancellationToken ct)
+    {
+        await session.SendAsync(request, ct);
+        if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval) await session.RespondAsync(approval.Approval, true, ct);
+    }
+
+    /// <summary>r19 W1 (AIM1, U1, Astra-W1): a steer accepted while a Claude Code session runs stays pending, since the
+    /// session gets its steers only at its start. Whether the session reads the clips and asks, or is stopped while it decodes
+    /// a frame, the steer is quoted, the session's row keeps the clip it went out with, and the other clip's open question
+    /// stays answerable.</summary>
+    [Theory]
+    [InlineData("steered")]
+    [InlineData("framed")]
+    public async Task ASteerPendingInASessionNeverMovesItsRow(string name)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-steer-pending.json"))!;
+        static AgentRequest Request(JsonNode node) =>
+            new((node["message"] ?? node["text"])!.GetValue<string>(), [], node["aim"].Deserialize<AgentAim>(JsonSerializerOptions.Web));
+        var ask = Request(replay["ask"]!);
+        var asking = Request(replay[name]!);
+        var steer = Request(replay["steer"]!);
+        AgentChatSession session = null!;
+        // The asking session's own start: the steer is accepted after it has its request.
+        var (connector, owned) = FakeClaude(async generation => { if (generation == 2) await session.SteerAsync(steer, ct); });
+        using var _ = owned;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        // A frame read reaches its decode only with the source video on disk.
+        var source = new FileInfo(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "media", "counter-1080p.mp4"));
+        var key = await new ProjectStore().ComputeContentKeyAsync(source.FullName, null, ct);
+        project = project with { Media = project.Media with { Source = project.Media.Source with
+            { AbsolutePath = source.FullName, SizeBytes = source.Length, ContentKey = key } } };
+        var decoding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default", decodeFrames: (_, _, token) =>
+        {
+            decoding.TrySetResult();
+            token.WaitHandle.WaitOne(TimeSpan.FromSeconds(30));
+            token.ThrowIfCancellationRequested();
+            return [];
+        });
+        var notices = new QuotedRequests(session, joined: false);
+        await SendApprovedAsync(session, ask, ct);
+        var card = Assert.Single(session.OpenQuestions);
+        Assert.Equal(new AgentChatScope.Clip(ask.Aim!.ClipId!), card.Scope);
+        var sending = SendApprovedAsync(session, asking, ct);
+        if (name == "framed")
+        {
+            await decoding.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            session.Stop();
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(20), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal([steer.Text], notices);
+        var row = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.Request.Text == asking.Text);
+        Assert.Equal(asking.Aim, row.Request.Aim);
+        Assert.Equal(name == "framed" ? AgentTurnState.Stopped : AgentTurnState.Kept, row.State);
+        Assert.Contains(session.OpenQuestions, open => open.Turn == card.Turn);
+        Assert.False(session.HasRunningRequests(card.Scope) || session.HasWaitingRequests(card.Scope));
+        if (name == "steered")
+            Assert.Contains(session.OpenQuestions, open => open.Turn != card.Turn && open.Scope == new AgentChatScope.Clip(asking.Aim!.ClipId!));
+        session.Close();
+    }
+
+    /// <summary>r19 (U5): a Claude Code request whose tool host can't start listening fails before its connector. Its failed
+    /// row stays, Claude Code never runs, and after the creator switches to another agent, that agent's whole prompt leaves
+    /// the failed request's text out.</summary>
+    [Fact]
+    public async Task AHarnessWhoseListenerCantStartNeverSendsItsTextToTheNextAgent()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var runs = 0;
+        var (claude, owned) = FakeClaude(_ => { Interlocked.Increment(ref runs); return Task.CompletedTask; });
+        using var _ = owned;
+        var other = new ScriptedConnector([JsonNode.Parse("""{"say":"Tightened.","calls":[],"done":true}""")], ConnectorId.Codex, "plan");
+        AgentChatProvision current = new AgentChatProvision.Bound(new(ConnectorId.ClaudeCode, "default"), claude);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, () => current)
+        {
+            StartingToolHost = _ => Task.FromException(new SocketException((int)SocketError.AddressAlreadyInUse)),
+        };
+        const string failedText = "Blur the logo in the corner.";
+        await SendApprovedAsync(session, new(failedText, []), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        session.StartingToolHost = null;
+        Assert.Equal(0, Volatile.Read(ref runs));
+        Assert.Equal(AgentTurnState.Failed, session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == failedText).State);
+        current = new AgentChatProvision.Bound(new(ConnectorId.Codex, "fixture"), other);
+        await session.SendAsync(new("Tighten the ending.", []), ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var sent = Assert.Single(other.Requests).Instruction;
+        Assert.Contains("Tighten the ending.", sent, StringComparison.Ordinal);
+        Assert.DoesNotContain(failedText, sent, StringComparison.Ordinal);
+        Assert.Equal(AgentTurnState.Failed, session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == failedText).State);
+        Assert.Equal(0, Volatile.Read(ref runs));
+    }
+
+    /// <summary>r19 W1 (U3): a marked request whose frame is cut while its picture is taken goes out as its clip. When Claude
+    /// Code then can't reach VoxClip's tools, the failed row keeps the hand edit logged on it and says the clip it went out
+    /// with, not the mark its first checkpoint held.</summary>
+    [Fact]
+    public async Task ASessionThatCantReachItsToolsSavesTheClipItWentOutWith()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var mark = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var marked = mark["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var cutClip = mark["cut"]!["clipId"]!.GetValue<string>();
+        var startWord = mark["cut"]!["startWordId"]!.GetValue<string>();
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
+        var message = fixture["noConnection"]!["message"]!.GetValue<string>();
+        var error = fixture["noConnection"]!["error"]!.GetValue<string>();
+        var (connector, owned) = FakeClaude(_ => Task.CompletedTask);
+        using var _ = owned;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.MarkedFrame = async (_, token) =>
+        {
+            framing.TrySetResult();
+            await framed.Task.WaitAsync(token);
+            return new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        };
+        var sending = SendApprovedAsync(session, new(message, [], marked.Aim), ct);
+        try
+        {
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            // The marked word is cut while the picture is taken, and the edit is logged on the running row.
+            var current = session.Project;
+            var thread = current.AgentThread!;
+            var hand = new AgentEvent(AgentEventKind.Hand, "Cut word", "Clip 1", DateTimeOffset.UtcNow);
+            session.UpdateProject(current with
+            {
+                Edits = current.Edits with { Clips = current.Edits.Clips.Select(clip => clip.Id == cutClip ? clip with { StartWordId = startWord } : clip).ToArray() },
+                AgentThread = thread with { Turns = thread.Turns.Select(turn => turn.State == AgentTurnState.Running
+                    ? turn with { Events = [.. turn.Events, hand] } : turn).ToArray() },
+            });
+        }
+        finally { framed.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(20), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(new AgentChatSession.SessionStatus.Failed(error), session.Status);
+        var row = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.Request.Text == message);
+        Assert.Equal(AgentTurnState.Failed, row.State);
+        Assert.Equal(AgentAim.Clip(cutClip), row.Request.Aim);
+        Assert.Equal(["Cut word"], row.Events.Select(item => item.UndoName));
+        session.Close();
     }
 
     private static string PythonPath()

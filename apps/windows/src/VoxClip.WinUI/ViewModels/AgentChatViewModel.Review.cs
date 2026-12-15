@@ -1,5 +1,6 @@
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
 using System.Globalization;
 
 namespace VoxClip.App.ViewModels;
@@ -27,10 +28,32 @@ internal sealed partial class AgentChatViewModel
         }
     }
 
-    internal bool ShowChanges { get; set; }
-    internal ReviewRow[] ReviewRows => (project().AgentThread?.Turns ?? [])
-        .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change), turn.ReviewState(change),
-            RevisingChange == (turn.Id, change.Id)))).ToArray();
+    /// <summary>Whether the Changes tab is up, which hides the transcript and its passing line: the editor's line shows the
+    /// restore warning meanwhile (r20 Z7).</summary>
+    internal bool ShowChanges
+    {
+        get => showChanges;
+        set
+        {
+            if (showChanges == value) return;
+            showChanges = value;
+            Changed?.Invoke(this, EventArgs.Empty);
+            TranscriptToggled?.Invoke(this, EventArgs.Empty);
+        }
+    }
+    private bool showChanges;
+
+    /// <summary>Raised when the Changes tab hides or shows the transcript.</summary>
+    internal event EventHandler? TranscriptToggled;
+    internal ReviewRow[] ReviewRows
+    {
+        get
+        {
+            var revising = RevisingChanges;
+            return (project().AgentThread?.Turns ?? []).SelectMany(turn => turn.Changes.Select(change =>
+                new ReviewRow(new(turn, change), turn.ReviewState(change), revising.Contains((turn.Id, change.Id))))).ToArray();
+        }
+    }
     internal bool ReviewDoneOpen { get; set; }
     internal ReviewRow[] VisibleReviewRows
     {
@@ -41,28 +64,30 @@ internal sealed partial class AgentChatViewModel
                 .Concat(rows.Where(row => ReviewDoneOpen && row.State != AgentReviewState.NeedsYou && !row.IsSafe)).ToArray();
         }
     }
-    internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + (Question is null ? 0 : 1);
+    /// <summary>The inbox count: the proposals waiting on the creator and the question cards they can answer now (#114 V7,
+    /// #112).</summary>
+    internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + InboxQuestions.Count;
+
+    /// <summary>The question cards the review inbox renders, one per question the creator can answer now (#114 V7, r17 R7).
+    /// One the chat can't answer now, such as an answer waiting for Allow or held by Stop, stays in the transcript, disabled
+    /// with its reason, and isn't listed here; a focused answer whose card leaves hands focus to the composer.</summary>
+    internal IReadOnlyList<AgentChatActivity.OpenQuestion> InboxQuestions => AnswerableQuestions;
     internal string? ReviewClipTitle => project().Edits is { ActiveClipId: { } id } edits ? edits.Clips.FirstOrDefault(clip => clip.Id == id)?.Title : null;
     internal Func<AgentReviewLevel> ReadReviewLevel { get; set; } = () => AgentReviewLevel.Balanced;
     internal Action<AgentReviewLevel>? WriteReviewLevel { get; set; }
 
     internal bool IsOpenReviewRow(ReviewRow row) => cursor == (row.Entry.Turn.Id, row.Change.Id);
     internal void OpenReviewRow(ReviewRow row) => OpenChangeCard(row.Entry, ChangeCardSource.Changes);
-    internal void KeepSafeReviewRows()
-    {
-        Edit("Keep safe changes", current => AgentTurns.KeepSafe(current));
-    }
-
-    internal void KeepReviewRow(ReviewRow row)
-    {
-        Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
-    }
+    internal void KeepSafeReviewRows() => Edit("Keep safe changes", current => AgentTurns.KeepSafe(current, pinned: PinnedTurnIds));
+    internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id, pinned: PinnedTurnIds),
+        only: (row.Entry.Turn.Id, row.Change.Id));
 
     internal void KeepAlternateRow(ReviewRow row, string alternateId)
     {
         Edit($"Keep version {alternateId}",
-            current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId),
-            afterEdit: (_, _) => Announced?.Invoke(this, new($"You kept version {alternateId} of {row.Change.Label}.", "chat.change.keep")));
+            current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId, pinned: PinnedTurnIds),
+            afterEdit: (_, _) => Announced?.Invoke(this, new($"You kept version {alternateId} of {row.Change.Label}.", "chat.change.keep")),
+            only: (row.Entry.Turn.Id, row.Change.Id));
     }
 
     internal (string Time, string Marker) ReviewRowDetails(ReviewRow row)
@@ -168,10 +193,8 @@ internal sealed partial class AgentChatViewModel
         else if (Turns.LastOrDefault(row => row.Turn.IsPending) is { } row) Keep(row.Turn.Id);
     }
 
-    internal void UndoReviewed(AgentTurns.UndoPlan plan)
-    {
-        Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true));
-    }
+    internal void UndoReviewed(AgentTurns.UndoPlan plan) => Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true, pinned: PinnedTurnIds),
+        only: plan.ChangeId is { } changeId ? (plan.TurnId, changeId) : null);
 
     internal bool IsSelectedPreview(Project? loaded) => loaded is not null && (UsesTemporaryPreview
         ? ReferenceEquals(loaded, beforeProject) && ReferenceEquals(project(), beforeSource) && previewKey == CurrentPreviewKey()

@@ -43,7 +43,7 @@ public sealed partial class AgentChatView
         };
         Composer.PreviewKeyDown += ComposerKeyDown;
         SendButton.Click += (_, _) => SubmitDraft(steer: false);
-        StopButton.Click += (_, _) => { FocusComposer(); model.Stop(); };
+        StopButton.Click += (_, _) => { FocusComposer(); model.StopFromComposer(); };
         ModeButton.Click += (_, _) => ToggleModeOptions();
         AgentButton.Click += (_, _) =>
         {
@@ -126,11 +126,11 @@ public sealed partial class AgentChatView
             return;
         }
         var action = AgentChatViewModel.ComposerKey(args.Key.ToString(), InputState.Down(VirtualKey.Shift), InputState.Down(VirtualKey.Control),
-            InputState.Down(VirtualKey.Menu), Composer.Text.Length == 0, model.IsRunning);
+            InputState.Down(VirtualKey.Menu), Composer.Text.Length == 0, model.IsRunning, model.StopAvailable);
         if (action == AgentChatKey.None) return;
         args.Handled = true;
         if (args.KeyStatus.WasKeyDown) return;
-        if (action == AgentChatKey.Stop) model.Stop();
+        if (action == AgentChatKey.Stop) model.StopFromComposer();
         else SubmitDraft(action == AgentChatKey.Steer);
     }
 
@@ -166,33 +166,32 @@ public sealed partial class AgentChatView
             var icon = aim.Kind switch { AgentAimKind.Moment => "◷", AgentAimKind.Range => "⟷", AgentAimKind.Words => "❝", AgentAimKind.Mark => "▢", _ => "⊙" };
             SetButtonText(AimTag, $"{icon} {label} ×", $"Clear aim: {label}");
         }
-        MarkSendNote.Visibility = aim.Kind == AgentAimKind.Mark && model.Provider is not null ? Visibility.Visible : Visibility.Collapsed;
+        // The disclosure names what goes to the agent the chat shows: the pinned one while busy (#112).
+        MarkSendNote.Visibility = aim.Kind == AgentAimKind.Mark && model.MarkSendNote is not null ? Visibility.Visible : Visibility.Collapsed;
         UndoMark.Visibility = aim.Kind == AgentAimKind.Mark ? Visibility.Visible : Visibility.Collapsed;
-        if (MarkSendNote.Visibility == Visibility.Visible && model.Provider is { } markedProvider)
-            MarkSendNote.Text = new LlmCatalog().SupportsImages(markedProvider.Id)
-                ? "On send: one small marked frame goes to this connector if it accepts images. Otherwise, only the time and coordinates go."
-                : "On send: only the mark’s time and coordinates go to this connector.";
+        if (model.MarkSendNote is { } note) MarkSendNote.Text = note;
         SetAvailable(Composer, blocked);
         RefreshDraftActions();
         RefreshSkills();
-        StopButton.Visibility = model.IsRunning ? Visibility.Visible : Visibility.Collapsed;
-        SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", "Stop at the next safe point");
+        StopButton.Visibility = model.StopAvailable ? Visibility.Visible : Visibility.Collapsed;
+        SetButtonText(StopButton, model.ComposerStopLabel, model.ComposerStopLabel);
+        SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", model.ComposerStopHelp);
         SetLine(CapLine, model.CapLine);
-        SetLine(OptionReason, model.OptionReason);
+        SetLine(OptionReason, model.AgentChangeReason ?? model.OptionReason);
         SetAvailable(ModeButton, model.OptionReason);
-        SetAvailable(AgentButton, model.OptionReason);
-        if (model.OptionReason is not null)
-        {
-            ModeOptions.Visibility = Visibility.Collapsed;
-            AgentsScroll.Visibility = Visibility.Collapsed;
-        }
+        SetAvailable(AgentButton, model.ProviderReason);
+        if (model.OptionReason is not null) ModeOptions.Visibility = Visibility.Collapsed;
+        if (model.ProviderReason is not null) AgentsScroll.Visibility = Visibility.Collapsed;
         var mode = AgentChatViewModel.ModeTitle(model.Mode);
-        var provider = model.Provider;
+        var provider = model.ShownAgent;
         SetButtonText(ModeButton, $"{mode} ▾", $"Mode: {mode}");
         SetButtonText(AgentButton, provider is null ? "No agent chosen ▾" : $"{provider.Name} ▾ · {provider.Billing}", $"Agent: {provider?.Name ?? "No agent chosen"}{(provider is null ? "" : $", {provider.Billing}")}");
         RefreshModeButtons();
 
         KeyApproval.Visibility = approval is null ? Visibility.Collapsed : Visibility.Visible;
+        // Allow stays in sight while the project can't be written, disabled, with the reason (r25 E1).
+        AllowKey.IsEnabled = model.AllowReason is null;
+        AutomationProperties.SetHelpText(AllowKey, model.AllowReason ?? "");
         if (approval is not null)
         {
             ApprovalDetails.Text = approval.EstimatedUSD is { } estimate
@@ -213,11 +212,13 @@ public sealed partial class AgentChatView
 
     private void RefreshFixes(IReadOnlyList<(string Label, Func<Task> Action)> fixes)
     {
-        var labels = fixes.Select(fix => fix.Label).ToArray();
+        // A fix that changes the agent waits while the chat is busy, with why (#112).
+        string? Reason(string label) => label is "Save a Copy…" or "AI Settings…" ? null : model.AgentChangeReason;
+        var labels = fixes.Select(fix => fix.Label + "\n" + Reason(fix.Label)).ToArray();
         if (renderedFixes.SequenceEqual(labels)) return;
         renderedFixes = labels;
         ComposerFixes.Children.Clear();
-        foreach (var fix in fixes) ComposerFixes.Children.Add(ActionButton(fix.Label, null, () => _ = fix.Action()));
+        foreach (var fix in fixes) ComposerFixes.Children.Add(ActionButton(fix.Label, Reason(fix.Label), () => _ = fix.Action()));
         ComposerFixes.Visibility = fixes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -362,12 +363,14 @@ public sealed partial class AgentChatView
         foreach (var agent in agents)
         {
             var selected = model.Provider?.Id == agent.Id;
-            AgentOptions.Children.Add(ActionButton($"{(selected ? "✓ " : "")}{agent.Name} · {agent.Billing}", null, () =>
+            // The selected entry says what the collapsed button says (#112).
+            var billing = selected ? model.AgentMenuBilling(agent) : agent.Billing;
+            AgentOptions.Children.Add(ActionButton($"{(selected ? "✓ " : "")}{agent.Name} · {billing}", null, () =>
             {
                 AgentsScroll.Visibility = Visibility.Collapsed;
                 _ = chooseAgent(agent.Id);
                 AgentButton.Focus(FocusState.Programmatic);
-            }, $"{agent.Name}, {agent.Billing}{(selected ? ", selected" : "")}"));
+            }, $"{agent.Name}, {billing}{(selected ? ", selected" : "")}"));
         }
     }
 
@@ -379,9 +382,10 @@ public sealed partial class AgentChatView
 
     private static void SetButtonText(Button button, string text, string name)
     {
-        if (button.Content is TextBlock current && current.Text == text) return;
-        button.Content = Line(text);
-        AutomationProperties.SetName(button, name);
+        var (changesText, changesName) = ChatChipStrip.ButtonLabelChanges(
+            (button.Content as TextBlock)?.Text, AutomationProperties.GetName(button), text, name);
+        if (changesText) button.Content = Line(text);
+        if (changesName) AutomationProperties.SetName(button, name);
     }
 
     private static void SetLine(TextBlock line, string? text)

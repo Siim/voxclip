@@ -65,7 +65,7 @@ take_cases = {case["id"]: case["recordings"] for case in
 thread = json.loads((ROOT / "agent-chat/pending-turn.voxclip").read_text())["agentThread"]
 track = json.loads((ROOT / "music/music-project.voxclip").read_text())["music"][0]
 
-# The v10 step (ADR-R60, ADR-R61, #113's decidedAt): a project holding every field older builds refuse, plus v9 recording notes
+# The v10 step (ADR-R60, ADR-R61, #113's decidedAt, #112's queued turns): a project holding every field older builds refuse, plus v9 recording notes
 # (ADR-R59). Each case keeps some of them; the rest are removed by JSON pointer. The writer picks the lowest version the kept fields need: 10 with
 # any v10 field, 9 with notes alone and the v8 frame otherwise. A file at an older version reads only when that is enough.
 v10 = deepcopy(json.loads((ROOT / "recordings/two-recordings.voxclip").read_text()))
@@ -91,8 +91,13 @@ v10["agentThread"]["turns"][0]["changes"][0]["chosenAlternate"] = "A"
 v10["agentThread"]["turns"][0]["changes"][0]["decidedAt"] = "2026-10-25T09:16:00Z"
 v10["notes"] = [dict(id="note-mark", recordingKey=v10_key, seconds=0.3, text="Try the marked corner closer.", spoken=False,
                      createdAt="2026-10-25T09:14:00Z")]
+# A request the creator sent while the first turn was still waiting for review (#112): saved as queued, not yet started.
+v10["agentThread"]["turns"].append(dict(
+    id="t2", kind="agent", createdAt="2026-11-27T14:13:00Z", request=dict(text="Then tighten the intro", context=[]),
+    connector="claude-code", model="default", summary="", steps=[], state="queued", changes=[], offers=[], events=[]))
 write(ROOT / "agent-chat/v10-project.voxclip", v10)
 noncanonical = deepcopy(v10)
+del noncanonical["agentThread"]["turns"][1]
 del noncanonical["notes"]
 del noncanonical["media"]["footage"][0]["region"]
 del noncanonical["motionCues"][0]["region"]
@@ -107,7 +112,7 @@ v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/me
                   motionCueRegion="/motionCues/0/region", changeClip="/agentThread/turns/0/changes/0/clipId",
                   changeAlternates="/agentThread/turns/0/changes/0/alternates",
                   changeChosenAlternate="/agentThread/turns/0/changes/0/chosenAlternate",
-                  changeDecided="/agentThread/turns/0/changes/0/decidedAt", notes="/notes")
+                  changeDecided="/agentThread/turns/0/changes/0/decidedAt", queuedTurn="/agentThread/turns/1", notes="/notes")
 write(ROOT / "agent-chat/v10-cases.json", dict(
     project="agent-chat/v10-project.voxclip", version=10, previous=9, fields=v10_fields,
     cases=[dict(name=name, keep=keep, writes=10 if set(keep) - {"notes"} else 9 if keep else 8) for name, keep in [
@@ -120,6 +125,7 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         ("a change row's clip", ["changeClip"]),
         ("a change row's alternates", ["changeAlternates", "changeChosenAlternate"]),
         ("a change row's decidedAt only", ["changeDecided"]),
+        ("a queued turn only", ["queuedTurn"]),
         ("no v10 field", []),
     ]],
     # A file another producer wrote: a clip aim left with a mark's source time or shape, and no other v10 field. Either one
@@ -587,6 +593,25 @@ write(replays / "harness-range-aim.json", dict(
     initialAim=dict(range_request["aim"], start=1.0, end=2.0), calls=[live_harness["calls"][0], outside],
     refusal="Outside what the creator pointed at (0:00–0:00). Change only inside it, or ask.",
     result=dict(say="No changes to review.", done=True, question=None, next=[])))
+# A session gets its steers only at its start (#112 r19 W1, AIM1, U1): a steer accepted while it runs stays pending, never
+# moves its saved row or gates its tools, and another clip's open question stays answerable.
+asking_clip, other_clip = (clip["id"] for clip in long_take["edits"]["clips"][:2])
+write(replays / "harness-steer-pending.json", dict(
+    description=("#112 r19 W1 (AIM1, U1): a Claude Code or Codex session gets its steers only at its start. A steer accepted "
+                 "while it runs stays pending: it never moves the session's saved row or gates its tools, so a question the "
+                 "session asks stays on the asking clip, a Stop during a tool keeps that clip, the steer is quoted, and another "
+                 "clip's open question stays answerable."),
+    ask=dict(message="What tone should the ending have?", aim=dict(kind="clip", clipId=other_clip), calls=[],
+             result=dict(say="Before I start:", done=False, question=dict(text="Which tone for the ending?", answers=["Calm", "Bright"]),
+                         next=[])),
+    steered=dict(message="Read the clips, then ask me which tone to use for this clip.", aim=dict(kind="clip", clipId=asking_clip),
+                 calls=[dict(call("read_clips"), ok=True)],
+                 result=dict(say="I read the clips.", done=False, question=dict(text="Which tone for this clip?", answers=["Calm", "Bright"]),
+                             next=[])),
+    framed=dict(message="Look closely at a frame of this clip.", aim=dict(kind="clip", clipId=asking_clip),
+                calls=[dict(call("read_frames", times=[1.0]), ok=True)],
+                result=dict(say="I looked at the frame.", done=True, question=None, next=[])),
+    steer=dict(text="Also trim the ending.", aim=dict(kind="clip", clipId=other_clip))))
 
 words_request = next(request for request in aim_requests if request["aim"]["kind"] == "words")
 write(replays / "harness-aim-review.json", dict(

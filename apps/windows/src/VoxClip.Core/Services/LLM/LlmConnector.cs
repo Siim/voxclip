@@ -313,6 +313,8 @@ public sealed partial class LlmConnector
                     request.Content.Headers.ContentType!.CharSet = null;
                 }
                 deadline.Token.ThrowIfCancellationRequested();
+                // A request its owner withdrew before it started never starts (r24 D3).
+                if (canonical?.SkillDraftDispatch is { } dispatch && !dispatch.BeginSend()) throw new OperationCanceledException();
                 var responseTask = http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
                 canonical?.SkillDraftDispatch?.MarkSent();
                 using var response = await responseTask.ConfigureAwait(false);

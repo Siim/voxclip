@@ -207,9 +207,10 @@ internal sealed class RightColumn : Grid
             selector.SelectedItem = selector.Items.First(item => Equals(item.Tag, tabs.Selected));
         }
         finally { syncingTabs = false; }
-        UIElement? active = tabs.Selected switch
+        UIElement? active = RightColumnTabs.Pane(tabs.Selected, transcriptBodyAllowed) switch
         {
-            RightColumnTabs.Transcript => transcriptBodyAllowed ? transcript : null,
+            null => null,
+            RightColumnTabs.Transcript => transcript,
             RightColumnTabs.Captions => captions, RightColumnTabs.Music => music,
             "Voice" => voice, "Rewrite" => director, "Picture" => Picture, _ => job,
         };

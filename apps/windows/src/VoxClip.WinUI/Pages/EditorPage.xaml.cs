@@ -210,7 +210,7 @@ public sealed partial class EditorPage : Page
         {
             if (workspaceVariant.TimelineInCanvas()) SelectCanvasTab(rightContent.IsTranscript ? WorkspaceCanvasTab.Transcript : WorkspaceCanvasTab.Viewer);
         };
-        EditorNotice.SizeChanged += (_, _) => SizeStageLayout();
+        EditorNotices.SizeChanged += (_, _) => SizeStageLayout();
         InitializeAgentChat();
         Grid.SetRow(rightContent, 1);
         CaptionsHost.Children.Add(rightContent);
@@ -539,7 +539,8 @@ public sealed partial class EditorPage : Page
         Untranscribed.Visibility = ViewModel.HasTranscript ? Visibility.Collapsed : Visibility.Visible;
         UpdateFindClips();
         UpdateShellChrome();
-        playback.Refreshing(RunAsync(UpdatePreviewAsync, "Preview"));
+        if (ViewModel.PreviewUpdateNeeded)
+            playback.Refreshing(RunAsync(UpdatePreviewAsync, "Preview"));
         if (ViewModel.IsReadOnly) pendingStandIn = RenderUnavailableCaptionsAsync();
         if (!ViewModel.IsRelinking && !ViewModel.IsScopeChange) SaveRequested(sender, args);
     }
@@ -630,10 +631,12 @@ public sealed partial class EditorPage : Page
                 $"Original: {Path.GetFileName(snapshot.Media.Source.AbsolutePath)} · {EditorViewModel.Duration(snapshot.Media.Source.DurationSeconds)}\nSelected: {Path.GetFileName(selectedMedia?.Path)} · {EditorViewModel.Duration(selectedMedia?.DurationSeconds ?? 0)}",
                 lifetime.Token);
         }, lifetime.Token);
+        // Whatever the relink did, a change made while it waited is saved now (r24 D1).
+        projectWrites = ViewModel.WritesAfterRelink(projectWrites, relinked);
+        if (projectWrites.HasChanges) SaveRequested(this, EventArgs.Empty);
         if (!relinked) return;
         // Another file may have another content key: the lease moves with the project.
         cacheLease?.Hold(ViewModel.Project.Media.Source.ContentKey);
-        projectWrites = new(ViewModel.Project, ViewModel.MarkSaved);
         MediaPath = ViewModel.Project.Media.Source.AbsolutePath;
         media = selectedMedia;
         mediaState = media?.Video is null ? EditorMediaState.AudioOnly : EditorMediaState.Ready;
@@ -653,53 +656,64 @@ public sealed partial class EditorPage : Page
     private async Task UpdatePreviewAsync()
     {
         if (media is null || ViewModel.IsReadOnly || ViewModel.IsRelinking) return;
+        var rebuild = false;
         await previewChanges.WaitAsync(lifetime.Token);
         try
         {
-            if (ViewModel.IsRelinking) return;
-            var capturedProject = ViewModel.Project;
-            var temporary = agentChat?.UsesTemporaryPreview == true;
-            var comparing = agentChat?.ComparingBefore == true;
-            var previewAlternate = agentChat?.PreviewAlternateId;
-            Project render;
-            try { render = agentChat?.PreviewProject() ?? capturedProject; }
-            catch (Exception) when (temporary)
-            {
-                agentChat!.ClearTemporaryPreview();
-                agentChat.SetNotice(comparing ? "The earlier preview is no longer available." : "That version preview is no longer available.");
-                temporary = comparing = false; previewAlternate = null; render = capturedProject;
-            }
-            var state = temporary ? EditingEngine.FromProject(render) : ViewModel.State;
-            var snapshot = await SnapshotAsync(lifetime.Token, state, temporary ? render : ViewModel.ScopedProject(state));
-            if (ViewModel.IsRelinking || !ReferenceEquals(capturedProject, ViewModel.Project) ||
-                comparing != (agentChat?.ComparingBefore == true) || previewAlternate != agentChat?.PreviewAlternateId) return;
-            var clipChanged = previewClipId != render.Edits.ActiveClipId;
-            previewClipId = render.Edits.ActiveClipId;
-            previewDuration = snapshot.Timeline.Duration;
-            RefreshProposalBar();
-            previewStoryEnd = render.Edits.Clips.FirstOrDefault(clip => clip.Id == previewClipId)?.Parts is null ? null : new TimelinePieces(snapshot.Timeline).Pieces.LastOrDefault().Source.End;
-            if (clipChanged) previewStop = null;
-            previewProject = null;
-            previewSpeed = snapshot.Speed;
-            previewStage.Cleared();
-            if (preview is null)
-            {
-                preview = new PreviewEngine();
-                Hook(preview);
-                await preview.LoadAsync(snapshot, null, lifetime.Token);
-                presenter = new(PreviewImage, preview, PositionChanged,
-                    PreviewFailed) { Display = PreviewDisplay() };
-                presenter.Attach(snapshot);
-                presenter.Start(); PreviewStandIn.Visibility = Visibility.Collapsed;
-            }
-            else { await preview.UpdateSnapshotAsync(snapshot, lifetime.Token); presenter?.Attach(snapshot); }
-            previewProject = render;
-            loadedSnapshot = snapshot;
-            CaptionDrag.IsHitTestVisible = !temporary;
-            CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
-            if (!temporary) Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
-            if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
-            previewStage.ClearRecordingRetry();
+            rebuild = EditorViewModel.PreviewInstall.InstalledStale == await ViewModel.RunPreviewInstallLoopAsync(
+                () => disposed || ViewModel.IsRelinking || lifetime.IsCancellationRequested,
+                async capturedProject =>
+                {
+                    // The Before preview and a version's preview are temporary: built from the chat's preview project, not
+                    // the editor's state (#114).
+                    var temporary = agentChat?.UsesTemporaryPreview == true;
+                    var comparing = agentChat?.ComparingBefore == true;
+                    var previewAlternate = agentChat?.PreviewAlternateId;
+                    Project render;
+                    try { render = agentChat?.PreviewProject() ?? capturedProject; }
+                    catch (Exception) when (temporary)
+                    {
+                        agentChat!.ClearTemporaryPreview();
+                        agentChat.SetNotice(comparing ? "The earlier preview is no longer available." : "That version preview is no longer available.");
+                        temporary = comparing = false; previewAlternate = null; render = capturedProject;
+                    }
+                    var state = temporary ? EditingEngine.FromProject(render) : ViewModel.State;
+                    var snapshot = await SnapshotAsync(lifetime.Token, state, temporary ? render : ViewModel.ScopedProject(state));
+                    return (temporary, comparing, previewAlternate, render, snapshot);
+                },
+                async (capturedProject, prepared) =>
+                {
+                    var (temporary, comparing, previewAlternate, render, snapshot) = prepared;
+                    if (comparing != (agentChat?.ComparingBefore == true) || previewAlternate != agentChat?.PreviewAlternateId) return;
+                    var clipChanged = previewClipId != render.Edits.ActiveClipId;
+                    previewClipId = render.Edits.ActiveClipId;
+                    previewDuration = snapshot.Timeline.Duration;
+                    RefreshProposalBar();
+                    previewStoryEnd = render.Edits.Clips.FirstOrDefault(clip => clip.Id == previewClipId)?.Parts is null ? null : new TimelinePieces(snapshot.Timeline).Pieces.LastOrDefault().Source.End;
+                    if (clipChanged) previewStop = null;
+                    previewProject = null;
+                    previewSpeed = snapshot.Speed;
+                    previewStage.Cleared();
+                    if (preview is null)
+                    {
+                        preview = new PreviewEngine();
+                        Hook(preview);
+                        await preview.LoadAsync(snapshot, null, lifetime.Token);
+                        presenter = new(PreviewImage, preview, PositionChanged,
+                            PreviewFailed) { Display = PreviewDisplay() };
+                        presenter.Attach(snapshot);
+                        presenter.Start(); PreviewStandIn.Visibility = Visibility.Collapsed;
+                    }
+                    else { await preview.UpdateSnapshotAsync(snapshot, lifetime.Token); presenter?.Attach(snapshot); }
+                    previewProject = render;
+                    loadedSnapshot = snapshot;
+                    CaptionDrag.IsHitTestVisible = !temporary;
+                    CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
+                    if (!temporary) Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
+                    if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
+                    previewStage.ClearRecordingRetry();
+                },
+                anyChangeIsStale: () => agentChat?.UsesTemporaryPreview == true);
         }
         catch (Exception exception)
         {
@@ -712,7 +726,12 @@ public sealed partial class EditorPage : Page
             PreviewFailed(exception);
         }
         finally { UpdateRecordingPlayback(); previewChanges.Release(); }
+        if (rebuild) SchedulePreviewRebuild();
     }
+    // The bounded run installed a build that was already stale: build once more as its own operation, after preview work
+    // such as Reload Preview that queued behind the lock this run just released.
+    private void SchedulePreviewRebuild() =>
+        DispatcherQueue.TryEnqueue(() => { if (!disposed) _ = RunAsync(UpdatePreviewAsync, "Preview"); });
     private Task SeekSourceAsync(double source)
     {
         ViewModel.CancelShowCutsSeek();
@@ -745,10 +764,9 @@ public sealed partial class EditorPage : Page
         if (showCutsPosition is not null)
             return await ViewModel.SeekPreviewAsync(() => preview, _ =>
             {
-                if (!ViewModel.IsStoryClip || loadedSnapshot is not { } installed ||
-                    !ReferenceEquals(previewProject, ViewModel.Project)) return Task.FromResult<double?>(null);
+                if (loadedSnapshot is not { } installed) return Task.FromResult<double?>(null);
                 var story = new TimelineStory(ViewModel, installed.Plan, installed.Timeline);
-                return Task.FromResult(ViewModel.ResolveShowCutsSeek(seek, story));
+                return Task.FromResult(ViewModel.ResolveShowCutsSeek(seek, story, previewProject));
             }, () => RecordingPlaybackHold, token);
 
         await ViewModel.SeekPreviewAsync(source, edited, () => preview, ct => SnapshotAsync(ct), () => RecordingPlaybackHold, token);
@@ -1584,6 +1602,10 @@ public sealed partial class EditorPage : Page
         harnessTimer?.Stop();
         // Work still reading the entry, such as a waveform load, holds its own lease.
         cacheLease?.Dispose();
+        // The chat closes before the lifetime ends (r17 R12): its requests are bound to the lifetime's token, and a cancelled
+        // queued request is removed and quoted, while closing keeps its saved row for the next open.
+        agentChat?.EndEffectAdjustment();
+        agentChat?.CloseSession();
         await lifetime.CancelAsync();
         await pendingSave;
         await pendingWaveform;
@@ -1598,7 +1620,6 @@ public sealed partial class EditorPage : Page
             ViewModel.ReleaseFinishedTakeReviews();
             DetachCutEdges();
         }
-        agentChat?.EndEffectAdjustment();
         AskClaudeBox.Detach();
         Transcript.Detach(); Timeline.Detach(); captions?.Detach();
         FindClips.Close();

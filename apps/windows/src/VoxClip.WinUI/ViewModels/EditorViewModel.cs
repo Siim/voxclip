@@ -76,7 +76,29 @@ public sealed partial class EditorViewModel : ObservableObject
         ExportStatesChanged?.Invoke(this, EventArgs.Empty);
     }
     public bool IsReadOnly { get; private set; }
-    public bool IsRelinking { get; private set; }
+    /// <summary>A relink is choosing or confirming a recording. The chat's queued rows show why their × waits (r24 D1).</summary>
+    public bool IsRelinking
+    {
+        get => isRelinking;
+        private set
+        {
+            if (isRelinking == value) return;
+            isRelinking = value;
+            Chat?.WritabilityChanged();
+        }
+    }
+
+    internal const string ChatRecordingMissingReason = "Locate the recording to chat. Your edits are all here.";
+    internal const string ChatLeavingReason = "This project is closing.";
+
+    /// <summary>Why the chat can't write this project now, or null: the one question every chat action asks (r25 E1). A
+    /// project closing or switching, a recording that is missing or can't be read, or a relink still choosing its file. Only
+    /// a missing recording pauses the chat; a close or a relink holds new work and stops nothing at once.</summary>
+    internal string? ChatWriteReason => isLeaving ? ChatLeavingReason
+        : IsReadOnly ? ChatRecordingMissingReason
+        : IsRelinking ? AgentChatViewModel.RelinkingQueueReason
+        : null;
+    private bool isRelinking;
     private bool HasAdditionalSources => project.Media.AdditionalSources is { Count: > 0 };
 
     public void SetMediaUnavailable(bool unavailable)
@@ -85,6 +107,8 @@ public sealed partial class EditorViewModel : ObservableObject
         OnPropertyChanged(nameof(IsReadOnly));
         OnPropertyChanged(nameof(CanExport));
         NotifySpokenRetakeUndo();
+        // The chat asks the one predicate again, and its × reasons and controls refresh (r25 E1, E5).
+        Chat?.WritabilityChanged();
     }
 
     public async Task<bool> RelinkAsync(IProjectStore store, string projectPath, Func<Task<string?>> choose,
@@ -133,7 +157,9 @@ public sealed partial class EditorViewModel : ObservableObject
                 }
                 await store.SaveAsync(relinked, projectPath, ct);
                 if (relinked.Media.Source.ContentKey != project.Media.Source.ContentKey) importPreview = null;
-                project = relinked;
+                // The chat's writes made while the relink waited stay (r24 D1, r26 F4): its waiting rows, receipts and stop
+                // rows go onto the relinked project, as the chat's own merge takes them, and the page saves the difference.
+                project = ChatRowsOnto(relinked, project) ?? relinked with { AgentThread = project.AgentThread };
                 MarkSaved(relinked);
                 if (requiresOriginal) await RefreshRecordingMediaAsync(store, projectPath, relinked.Media.Source.AbsolutePath, ct);
                 SetMediaUnavailable(false);
@@ -177,6 +203,15 @@ public sealed partial class EditorViewModel : ObservableObject
     private static string DirtyIdentity(Project snapshot) => System.Text.Json.JsonSerializer.Serialize(
         snapshot with { Edits = snapshot.Edits with { ActiveClipId = null } }, ProjectJsonContext.Default.Project);
     public bool IsDirty => !ReferenceEquals(project, savedProject) && DirtyIdentity(project) != savedJson;
+    /// <summary>What the page saves once a relink ends (r24 D1): after a relink, writes that start from its saved file. A
+    /// change made while it waited (a queue edit, or one whose autosave Locate held) is marked either way, so it is
+    /// written even though the relink's own save is already on disk.</summary>
+    internal PendingProjectSave WritesAfterRelink(PendingProjectSave writes, bool relinked)
+    {
+        if (relinked) writes = new(savedProject, MarkSaved);
+        if (IsDirty) writes.Mark(project);
+        return writes;
+    }
     internal void MarkSaved(Project snapshot)
     {
         savedProject = snapshot;
@@ -194,7 +229,28 @@ public sealed partial class EditorViewModel : ObservableObject
     internal bool HasProjectWorkInFlight => projectWorkHolds > 0;
     internal Func<Task>? SaveProjectWork { get; set; }
     /// <summary>The project's chat: a restored snapshot keeps running only the turn it still runs (#114 round 7).</summary>
-    internal AgentChatViewModel? Chat { get; set; }
+    internal AgentChatViewModel? Chat
+    {
+        get => chat;
+        set
+        {
+            if (chat is not null)
+            {
+                chat.Changed -= ChatChanged;
+                chat.TranscriptToggled -= TranscriptToggled;
+            }
+            chat = value;
+            if (chat is not null)
+            {
+                chat.Changed += ChatChanged;
+                chat.TranscriptToggled += TranscriptToggled;
+            }
+        }
+    }
+    private AgentChatViewModel? chat;
+    // The restore warning's InfoBar follows the chat's warning and where the transcript is (r23 C1).
+    private void ChatChanged(object? sender, EventArgs args) => OnPropertyChanged(nameof(ShowsRestoreWarning));
+    private void TranscriptToggled(object? sender, EventArgs args) => OnPropertyChanged(nameof(ShowsRestoreWarning));
     internal Task SaveProjectWorkAsync() => SaveProjectWork?.Invoke() ?? Task.CompletedTask;
 
     internal IDisposable? TryHoldProjectWork()
@@ -223,7 +279,11 @@ public sealed partial class EditorViewModel : ObservableObject
         CancelEffectRetrack();
         // Leaving takes the focus from an open correction: save its typed text before the project is saved (design §4.2).
         EndCorrection();
+        // The leave boundary (r25 E2): before the last save or a path change, while the project can still be written, the
+        // chat settles every priced request sent for it from outside, so the save carries any receipt.
+        Chat?.SettleCharges();
         isLeaving = true;
+        Chat?.WritabilityChanged();
         OnPropertyChanged(nameof(CanFindClips));
         NotifySpokenRetakeUndo();
         Notice = "Saving this project before leaving. Editing is paused.";
@@ -232,6 +292,7 @@ public sealed partial class EditorViewModel : ObservableObject
     internal void ResumeEditing()
     {
         isLeaving = false;
+        Chat?.WritabilityChanged();
         OnPropertyChanged(nameof(CanFindClips));
         NotifySpokenRetakeUndo();
         OnPropertyChanged(nameof(CanExport));
@@ -276,7 +337,15 @@ public sealed partial class EditorViewModel : ObservableObject
     /// <summary>Edited length of the whole take, whatever clip is active; the Full take row's duration.</summary>
     public double FullTakeDuration { get; private set; }
     public bool HasEditorNotice => !string.IsNullOrEmpty(Notice) || pendingPaidSpotRetry is not null;
-    public string Notice { get => notice; set { if (SetProperty(ref notice, value)) OnPropertyChanged(nameof(HasEditorNotice)); } }
+    public string Notice
+    {
+        get => notice;
+        set
+        {
+            if (!SetProperty(ref notice, value)) return;
+            OnPropertyChanged(nameof(HasEditorNotice));
+        }
+    }
     public bool Busy { get => busy || LlmRuns.IsBusy; set { if (SetProperty(ref busy, value)) { OnPropertyChanged(nameof(CanFindClips)); OnPropertyChanged(nameof(CanExport)); } } }
     public bool CanFindClips => HasTranscript && !Busy && !IsLeaving;
     public bool HasTranscript => state is not null;
@@ -308,7 +377,11 @@ public sealed partial class EditorViewModel : ObservableObject
     public bool HasSelection => SelectionStart >= 0 && SelectionEnd < Words.Count;
     public double SourceTime { get => sourceTime; set { if (SetProperty(ref sourceTime, value)) OnPropertyChanged(nameof(TimeLabel)); } }
     private (Project Project, TimelineSeek Seek)? pendingShowCutsSeek;
-    private TimelineSeek? PendingShowCutsSeek => pendingShowCutsSeek is { } pending && ReferenceEquals(pending.Project, Project) ? pending.Seek : null;
+    internal bool PreviewMatchesCurrentClip(Project? previewProject) =>
+        previewProject is not null && (ReferenceEquals(previewProject, Project) ||
+            (previewProject.Edits.ActiveClipId == Project.Edits.ActiveClipId &&
+             AgentChatSession.ClipInputsMatch(previewProject, Project, Project.Edits.ActiveClipId)));
+    private TimelineSeek? PendingShowCutsSeek => pendingShowCutsSeek is { } pending && PreviewMatchesCurrentClip(pending.Project) ? pending.Seek : null;
     internal double? ShowCutsPlayhead => PendingShowCutsSeek?.ShowCutsPosition;
     internal double? TimelineEditedTime { get; private set; }
     internal double StoryPlayhead(TimelineStory story, bool edited) => story.Playhead(SourceTime, edited, TimelineEditedTime, ShowCutsPlayhead);
@@ -319,6 +392,8 @@ public sealed partial class EditorViewModel : ObservableObject
         TimelineEditedTime = seek.Edited;
         SourceTime = seek.Source;
     }
+    internal double? ResolveShowCutsSeek(TimelineSeek seek, TimelineStory story, Project? previewProject) =>
+        !IsStoryClip || !PreviewMatchesCurrentClip(previewProject) ? null : ResolveShowCutsSeek(seek, story);
     internal double? ResolveShowCutsSeek(TimelineSeek seek, TimelineStory story)
     {
         if (!ReferenceEquals(PendingShowCutsSeek, seek) || seek.ShowCutsPosition is not { } position || story.PreviewClock is not { } clock)
@@ -420,6 +495,52 @@ public sealed partial class EditorViewModel : ObservableObject
     }
 
     internal bool IsScopeChange { get; private set; }
+    internal bool PreviewUpdateNeeded { get; private set; } = true;
+    internal long PreviewRequestRevision { get; private set; }
+
+    /// <summary>Preview builds discarded in a row because the open clip's render inputs changed while they built. At the
+    /// limit the run installs the latest complete build and returns; the page builds once more as its own operation
+    /// (Mac <c>previewInputRetryLimit</c>).</summary>
+    internal const int PreviewInputRetryLimit = 3;
+
+    /// <summary>How a preview install run ended: cancelled or taken over by a newer request, installed, or installed a
+    /// build that was already stale after the retry limit, so one more build is due.</summary>
+    internal enum PreviewInstall { Cancelled, Installed, InstalledStale }
+
+    /// <summary>Builds and installs the open clip's preview. A build goes stale only when the open clip's render inputs
+    /// changed while it built (another clip's save leaves them as they were), or on any change when
+    /// <paramref name="anyChangeIsStale"/> says so (the Before comparison, which also depends on the pending turns).
+    /// A newer preview request takes over.</summary>
+    internal async Task<PreviewInstall> RunPreviewInstallLoopAsync<TSnapshot>(
+        Func<bool> cancelled,
+        Func<Project, Task<TSnapshot>> buildSnapshot,
+        Func<Project, TSnapshot, Task> installSnapshot,
+        Func<bool>? anyChangeIsStale = null)
+    {
+        var retries = 0;
+        while (!cancelled())
+        {
+            var capturedProject = project;
+            var capturedRevision = PreviewRequestRevision;
+            var snapshot = await buildSnapshot(capturedProject);
+            if (cancelled()) return PreviewInstall.Cancelled;
+            if (!ReferenceEquals(capturedProject, project))
+            {
+                if (capturedRevision != PreviewRequestRevision) return PreviewInstall.Cancelled;
+                if (anyChangeIsStale?.Invoke() == true || !PreviewMatchesCurrentClip(capturedProject))
+                {
+                    if (retries < PreviewInputRetryLimit) { retries++; continue; }
+                    // Bounded: install the latest complete build and return, so the caller releases the preview lock
+                    // before the one extra build.
+                    await installSnapshot(capturedProject, snapshot);
+                    return PreviewInstall.InstalledStale;
+                }
+            }
+            await installSnapshot(capturedProject, snapshot);
+            return PreviewInstall.Installed;
+        }
+        return PreviewInstall.Cancelled;
+    }
     public bool SetScope(string? clipId)
     {
         if (isLeaving || state is null || state.ActiveClipId == clipId || clipId is not null && !state.Clips.Any(clip => clip.Id == clipId)) return false;
@@ -710,6 +831,11 @@ public sealed partial class EditorViewModel : ObservableObject
     /// <summary>Why the chat's proposals wait: a chat turn that can still publish (#114), or null.</summary>
     internal string? AgentChatPublishReason { get => agentChatPublishReason; set => SetProperty(ref agentChatPublishReason, value); }
 
+    /// <summary>The chat's live pinned rows (running or resuming turns). Every hand edit this editor logs into the chat
+    /// history passes them to retention, which never trims them (#112).</summary>
+    internal Func<IReadOnlySet<string>>? AgentChatPinnedTurnIds { get; set; }
+    private IReadOnlySet<string> AgentChatPinnedTurns => AgentChatPinnedTurnIds?.Invoke() ?? new HashSet<string>(StringComparer.Ordinal);
+
     // A turn that can still publish holds only the chat's proposals; other suggestions stay keepable (Rewrite and Export keep
     // first) (#114).
     internal string? WorkspaceClipKeepReason(ClipRange clip) => ChatDecisionReason(clip.Id) is { } waiting ? waiting
@@ -867,21 +993,95 @@ public sealed partial class EditorViewModel : ObservableObject
     public void Undo() => MoveHistory(undo, redo);
     internal bool CanUndoTo(Project previous) => undo.TryPeek(out var entry) && ReferenceEquals(entry.Project.Edits, previous.Edits);
     public void Redo() => MoveHistory(redo, undo);
+    /// <summary>Why Undo or Redo changed nothing (r17 R4): the chat's history from then, with its queue, can't fit.</summary>
+    internal const string RestoreRoomNotice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
+
+    /// <summary>Whether the chat column is shown, so a chat line that must be seen goes where the creator is looking (r19 W5).
+    /// The page sets it.</summary>
+    internal bool ChatShown
+    {
+        get => chatShown;
+        set
+        {
+            if (chatShown == value) return;
+            chatShown = value;
+            OnPropertyChanged(nameof(ShowsRestoreWarning));
+        }
+    }
+    private bool chatShown = true;
+
+    /// <summary>Undo or Redo changed nothing because the chat from then can't fit (r17 R4). The warning has elements of its
+    /// own (r23 C1): the chat's row while its transcript shows, and the editor's restore InfoBar while it is hidden (the chat
+    /// column is closed or its Changes tab is up). Each refusal opens it, even after a dismiss, and says it once. It never
+    /// touches the editor's notice or the chat's passing line. Without a chat, the editor's InfoBar says it.</summary>
+    private void RestoreDidNotFit()
+    {
+        if (Chat is { } current) current.RestoreDidNotFit(RestoreRoomNotice);
+        else
+        {
+            restoreWarningOpen = true;
+            Announce(RestoreRoomNotice);
+        }
+        // Raised even when it already said so, so an InfoBar the creator closed opens again.
+        OnPropertyChanged(nameof(ShowsRestoreWarning));
+    }
+
+    private bool TranscriptHidden => !ChatShown || Chat?.ShowChanges == true;
+
+    /// <summary>Whether the editor's restore InfoBar is open: the chat's warning while its transcript is hidden, or, without a
+    /// chat, the editor's own (r23 C1).</summary>
+    public bool ShowsRestoreWarning => Chat is { } current ? TranscriptHidden && current.RestoreWarningOpen : restoreWarningOpen;
+    public string RestoreWarningText => RestoreRoomNotice;
+    private bool restoreWarningOpen;
+
+    /// <summary>The creator closed the restore InfoBar: it stays closed, whatever the layout does, until the next refusal.</summary>
+    internal void DismissRestoreWarning()
+    {
+        if (Chat is { } current) current.DismissRestoreWarning();
+        else restoreWarningOpen = false;
+        OnPropertyChanged(nameof(ShowsRestoreWarning));
+    }
+
     private void MoveHistory(Stack<History> from, Stack<History> to)
     {
         if (isLeaving || from.Count == 0 || IsReadOnly && (!ReferenceEquals(from.Peek().State, state) ||
             !ReferenceEquals(from.Peek().Project.VoiceLab, project.VoiceLab))) return;
         var next = from.Peek();
         AgentThread? thread;
-        try { thread = RestoreReview(next, project.AgentThread); }
+        try { thread = RestoreReview(next, project.AgentThread, AgentChatPinnedTurns); }
         catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
         {
-            Notice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
+            RestoreDidNotFit();
             return;
         }
-        // A restored snapshot never brings back a live turn: one it holds running is stopped unless the chat still runs it.
-        if (Chat is { } chat && thread?.Turns.Any(turn => turn.State == AgentTurnState.Running && turn.Id != chat.LiveTurnId) == true)
-            thread = AgentTurns.RecoveringAfterRelaunch(project with { AgentThread = thread }, chat.LiveTurnId).AgentThread;
+        // A restored snapshot never brings back a live turn: one it holds running is stopped unless a run owns it now (a turn
+        // stopped for approval or one Continue can resume stays stopped). Its queued rows are the chat's own, in the chat's
+        // order, so a request that ran or was removed never waits again and one still waiting stays (#112).
+        if (Chat is { } chat && thread is not null)
+        {
+            var running = chat.RunningTurnIds;
+            if (thread.Turns.Any(turn => turn.State == AgentTurnState.Running && !running.Contains(turn.Id)))
+                thread = AgentTurns.RecoveringAfterRelaunch(project with { AgentThread = thread }, running).AgentThread;
+            if (chat.QueuedTurnIds is { } queued && thread is not null)
+            {
+                var current = project.AgentThread?.Turns ?? [];
+                var rows = queued.Select(id => current.FirstOrDefault(turn => turn.Id == id)).OfType<AgentTurn>().ToArray();
+                if (!thread.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Id).SequenceEqual(rows.Select(row => row.Id)))
+                    thread = AgentTurns.ReplacingQueuedRows(project with { AgentThread = thread }, rows, project.AgentThread).AgentThread;
+            }
+        }
+        // The snapshot's rows with the chat's queued rows can pass 200 turns or 2 MiB, so they go through the save's retention
+        // pass. One that can't fit isn't restored: the chat, its queue and the edits stay as they are, and the line says why,
+        // so the document always saves (r17 R4).
+        if (thread is not null && !ReferenceEquals(thread, project.AgentThread))
+        {
+            try { thread = AgentTurns.RetainCheckpoints(thread, AgentChatPinnedTurns); }
+            catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
+            {
+                RestoreDidNotFit();
+                return;
+            }
+        }
         CaptionDrag.Cancel();
         if (undoGroup is not null) undoGroup.Interrupted = true;
         from.Pop();
@@ -923,7 +1123,7 @@ public sealed partial class EditorViewModel : ObservableObject
         else if (!keepRewrite) next.RewriteFinish?.Reapply(this);
     }
 
-    private static AgentThread? RestoreReview(History entry, AgentThread? live)
+    private static AgentThread? RestoreReview(History entry, AgentThread? live, IReadOnlySet<string> pinned)
     {
         if (entry.ReplacedThread is not { } expected || live is null || expected.Id != live.Id) return live;
         var target = entry.Project.AgentThread;
@@ -960,7 +1160,7 @@ public sealed partial class EditorViewModel : ObservableObject
             if (remaining.ContainsKey(turn.Id) && !(turn.IsPending && replaced.TryGetValue(turn.Id, out var restored) && turn == restored))
                 turns.Add(turn);
         var retained = AgentTurns.RetainCheckpoints(live with { Mode = target.Mode != expected.Mode && live.Mode == expected.Mode ? target.Mode : live.Mode,
-            Turns = turns });
+            Turns = turns }, pinned);
         if (retained.Turns.Count != turns.Count) throw new AgentTurnException(AgentTurnError.ThreadFull);
         return retained;
     }
@@ -1191,8 +1391,18 @@ public sealed partial class EditorViewModel : ObservableObject
             ClipControls = VoxClip.Core.Domain.Clips.ClipControlsProject.Pruned(project.ClipControls, clipIds) };
     }
 
-    private void Refresh()
+    private void Refresh(bool previewAffected = true, bool editsChanged = true, bool transcriptLayoutAffected = true)
     {
+        PreviewUpdateNeeded = previewAffected;
+        if (previewAffected) PreviewRequestRevision++;
+        if (!editsChanged)
+        {
+            if (exportRecords.Count > 0 || exportActivity.Count > 0) RefreshExportRows();
+            OnPropertyChanged(nameof(Project));
+            OnPropertyChanged(nameof(IsDirty));
+            Changed?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         if (spokenRetakeReview is { } review && state is { } current)
             review.CutWordIds.RemoveWhere(id => !current.CutWordIds.Contains(id));
         if (spokenRetakeReview is { } pending)
@@ -1204,8 +1414,11 @@ public sealed partial class EditorViewModel : ObservableObject
         else if (project.PendingSpokenRetakes is not null) project = project with { PendingSpokenRetakes = null };
         // Another scope, or another transcript, leaves the exact range behind (issue #41).
         if (exactRange is not null && (state is null || state.ActiveClipId != exactRangeScope)) DropExactRange();
-        RefreshClipParts();
-        RefreshTranscriptParagraphs();
+        if (transcriptLayoutAffected)
+        {
+            RefreshClipParts();
+            RefreshTranscriptParagraphs();
+        }
         Clips.Clear();
         if (state is not null)
         {
