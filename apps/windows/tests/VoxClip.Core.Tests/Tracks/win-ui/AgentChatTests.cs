@@ -5950,6 +5950,31 @@ public sealed class AgentChatTests
         Assert.False(bar.IsOpen);
     }
 
+    /// <summary>r23 C7 (EE3's Windows check): with the recording unavailable the editor is read-only, and a queued row's ×
+    /// still reaches the document, so a reopen doesn't bring the removed request back.</summary>
+    [Fact]
+    public void RemovingAQueuedRequestWithTheRecordingUnavailableReachesTheFile()
+    {
+        static AgentChatViewModel Open(EditorViewModel editor)
+        {
+            var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+            editor.Changed += (_, _) => chat.UpdateProject();
+            chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, new ScriptedConnector(Array.Empty<JsonNode?>(), ConnectorId.ClaudeCode), "fixture"));
+            return chat;
+        }
+        var rows = new[] { "Saved A", "Saved B" }.Select((text, index) => new AgentTurn($"t{index + 1}", AgentTurnKind.Agent,
+            DateTimeOffset.UnixEpoch.AddSeconds(index), new(text, []), "claude-code", "fixture", "", [], AgentTurnState.Queued, [], [], []));
+        var editor = new EditorViewModel(FiveQuestions() with { AgentThread = new("held", AgentMode.Propose, [.. rows]) });
+        var chat = Open(editor);
+        editor.SetMediaUnavailable(true);
+        Assert.Equal(["Saved A", "Saved B"], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        Assert.True(chat.RemoveQueued(chat.QueuedBubbles.First().Id));
+        Assert.Equal(["Saved B"], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        Assert.Equal(["Saved B"], editor.Project.AgentThread!.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Request.Text));
+        var reopened = Open(new EditorViewModel(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project))));
+        Assert.Equal(["Saved B"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
+    }
+
     /// <summary>r18 (WINFIXES3), r17 R1 in the chat: a promoted marked steer stopped while its frame is taken comes back in
     /// the quote. Dismissed, it is gone from the quote, and its text still never goes out in the next request.</summary>
     [Fact]

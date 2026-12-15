@@ -166,12 +166,36 @@ public sealed partial class EditorViewModel
     internal bool ReplaceChatProject(Project next, string name)
     {
         if (name == "Chat proposal") return SaveChatProposal(next) is not null;
+        // The chat's waiting rows need no recording (r23 C7): a change to them alone reaches the file while the recording is
+        // unavailable, so the queue the chat shows is the one a reopen finds.
+        if (IsReadOnly && !isLeaving && OnlyQueuedRowsChanged(next))
+        {
+            var changedAt = now();
+            project = project with { AgentThread = next.AgentThread, ModifiedAt = changedAt > project.ModifiedAt ? changedAt : project.ModifiedAt };
+            Refresh(previewAffected: false, editsChanged: false);
+            return true;
+        }
         if (name != "Chat purchase") return CommitProject(next, name, joinsEarlierUndo: name == "Chat update", allowsUntranscribed: true, fromAgentChat: name == "Chat update") is not null;
         if (IsReadOnly || next.Id != project.Id || !ReferenceEquals(next.Edits, project.Edits)) return false;
         var modifiedAt = now();
         project = project with { AgentThread = next.AgentThread, ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
         Refresh(previewAffected: false, editsChanged: false);
         return true;
+    }
+
+    /// <summary>Whether <paramref name="next"/> differs from the project only in the chat's waiting rows (r23 C7). Compared
+    /// as written, so the write pass's own normalization and the session's copies of unchanged parts aren't changes.</summary>
+    private bool OnlyQueuedRowsChanged(Project next)
+    {
+        Project Settled(Project source) => source with
+        {
+            ModifiedAt = project.ModifiedAt,
+            AgentThread = source.AgentThread is { } thread
+                ? thread with { Turns = [.. thread.Turns.Where(turn => turn.State != AgentTurnState.Queued)] }
+                : null,
+        };
+        try { return ProjectSerialization.Serialize(Settled(next)) == ProjectSerialization.Serialize(Settled(project)); }
+        catch (Exception) { return false; }
     }
 
     private Project LogHandEdit(Project next, string name, DateTimeOffset at)
