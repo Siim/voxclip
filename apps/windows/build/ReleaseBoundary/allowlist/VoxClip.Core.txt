@@ -21409,6 +21409,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field public AskedFirstReas
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public ChatFullReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public CheckFailedReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public MaxMarkPictures
+member VoxClip.Core.Services.LLM.AgentChatSession :: field public RunNeedsRecordingReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public StaleResumeReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public StoppedBeforeSentReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public UncheckedConnectorReason
@@ -21557,6 +21558,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private StopEntry(st
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private StopEntryLocked(string,bool)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SyncPromotionHoldLocked()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ToolBounds(VoxClip.Core.Services.LLM.AgentChatSession+Run)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private UndoAdmissionLocked(VoxClip.Core.Services.LLM.AgentChatScheduler+Entry,VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,VoxClip.Core.Services.LLM.AgentChatSession+PendingRequest)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Unordered(VoxClip.Core.Domain.Shared.ProjectEdits)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private WaitForEntryAsync(string,VoxClip.Core.Services.LLM.AgentChatScope,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private YieldsToEarlierLocked(VoxClip.Core.Services.LLM.AgentChatScheduler+Entry)
@@ -21647,6 +21649,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_QueuedTur
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_ReadLiveContext()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_ReadReviewLevel()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_ReviewLevel()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_RunHeld()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_RunningTurnIds()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_RunningTurns()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_SaveProposal()
@@ -21664,6 +21667,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_PicturesC
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_ReadLiveContext(System.Func`1<VoxClip.Core.Services.LLM.AgentChatSession+Context>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_ReadReviewLevel(System.Func`1<VoxClip.Core.Domain.Editing.AgentReviewLevel>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_ReviewLevel(VoxClip.Core.Domain.Editing.AgentReviewLevel)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_RunHeld(System.Action`1<string>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_SaveProposal(System.Func`2<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project>)
 member VoxClip.Core.Services.LLM.AgentChatSession+AskedQuestion :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+AskedQuestion)
 member VoxClip.Core.Services.LLM.AgentChatSession+AskedQuestion :: method private PrintMembers(System.Text.StringBuilder)

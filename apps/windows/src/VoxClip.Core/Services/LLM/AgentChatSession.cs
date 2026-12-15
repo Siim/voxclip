@@ -341,6 +341,9 @@ public sealed partial class AgentChatSession : IDisposable
     /// with the aim it went out with instead: the mark's clip, or the full take. It is about that message, never the
     /// composer's aim (#114 H1).</summary>
     public Action<AgentAim>? MarkCut { get; set; }
+    /// <summary>Told when a request waits because the editor couldn't record it running (r24 D8), with
+    /// <see cref="RunNeedsRecordingReason"/> to say.</summary>
+    public Action<string>? RunHeld { get; set; }
     /// <summary>Called when a request goes out with more marks than it carries pictures for, with how many pictures went and
     /// how many marks went as their positions only, counted after the final check (#114 H1, I1). Never for a connector that
     /// takes no images.</summary>
@@ -1689,13 +1692,32 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// <summary>Whether the gate must commit the delivered aim: it differs from the saved aim, or the row as it is now doesn't
-    /// carry it, because an Undo restored an older row or took it away (r20 Z1, r21 A4).</summary>
+    /// carry it, because an Undo restored an older row or took it away (r20 Z1, r21 A4). Only the running row counts (r24
+    /// D8): a queued row with the same aim is the request before it was admitted.</summary>
     private bool RowNeedsCommitLocked(LiveRun live)
     {
         var delivered = live.Run.Turn.Request.Aim;
         if (SavedAimLocked(live.Run.Turn) != delivered) return true;
         var row = project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == live.Run.Turn.Id);
-        return row is null || row.Request.Aim != delivered;
+        return row is not { State: AgentTurnState.Running } || row.Request.Aim != delivered;
+    }
+
+    /// <summary>Undoes an admission the editor couldn't record (r24 D8): the run goes before anything is sent, and its
+    /// request waits at its place behind Run on with its queued row, or, when the chat can't hold that row, in the quote.</summary>
+    private void UndoAdmissionLocked(AgentChatScheduler.Entry entry, LiveRun live, PendingRequest pending)
+    {
+        activeRuns.Remove(entry.Id);
+        unsentTurnIds.Remove(live.Run.Turn.Id);
+        savedAims.Remove(live.Run.Turn.Id);
+        pendingRequests[entry.Id] = pending;
+        entryEpochs[entry.Id] = live.Epoch;
+        scheduler.RequeueFront(entry.Id);
+        awaitingResume = true;
+        if (PersistQueuedLocked(entry.Id)) return;
+        scheduler.RemoveQueuedWithoutScheduling(entry.Id);
+        pendingRequests.Remove(entry.Id);
+        RefuseLocked(pending.Request, ChatFullReason, pending.TurnId);
+        EndHoldIfNoVisibleRowsLocked();
     }
 
     /// <summary>Whether a request that passed its check must wait for an earlier-accepted request now waiting on an
@@ -1852,6 +1874,7 @@ public sealed partial class AgentChatSession : IDisposable
             var yieldSaved = false;
             var stopHeldSaved = false;
             string? refusedTurnId = null;
+            PendingRequest? admitted = null;
             // The commit gate keeps a save that is publishing a proposal from overwriting the row reserved here.
             lock (commitGate)
             lock (gate)
@@ -1987,6 +2010,7 @@ public sealed partial class AgentChatSession : IDisposable
                             OwnAim = pending.Request.Aim?.Kind == AgentAimKind.Mark ? request.Aim : null,
                         };
                         live = new LiveRun(run, now()) { RunCancellation = cts, UnsentRequest = pending.Request };
+                        admitted = pending;
                         unsentTurnIds.Add(turn.Id);
                         // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
                         if (cut is { } cutAim) live.Provisional.Add(() => Notify(MarkCut, cutAim));
@@ -2011,6 +2035,27 @@ public sealed partial class AgentChatSession : IDisposable
             }
 
             if (reservedRow) Notify(OnChange);
+            // The editor holds the running row before anything goes out (r24 D8). Its sync on that change put the editor's
+            // project back here, so a row it couldn't take (its recording went missing) isn't running now. The admission is
+            // undone: the request waits at its place behind Run on, with its queued row, and nothing is sent.
+            if (live is not null && admitted is not null)
+            {
+                bool undone;
+                lock (commitGate)
+                lock (gate)
+                {
+                    undone = activeRuns.TryGetValue(entry.Id, out var still) && ReferenceEquals(still, live) && !live.Stopping
+                        && project.AgentThread?.Turns.Any(turn => turn.Id == live.Run.Turn.Id && turn.State == AgentTurnState.Running) != true;
+                    if (undone) UndoAdmissionLocked(entry, live, admitted);
+                }
+                if (undone)
+                {
+                    Notify(RunHeld is { } held ? () => held(RunNeedsRecordingReason) : null);
+                    RefreshStatusAndNotify();
+                    FinishIdleIfNeeded();
+                    return;
+                }
+            }
             if (fullAtStart && refusedTurnId is not null) RemovePersistedQueuedTurn(refusedTurnId);
 
             if (refusedAtStart)
@@ -2894,6 +2939,8 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     public const string ChatFullReason = "This chat is full. Start a new chat or remove queued requests.";
+    /// <summary>Said when a request waits because the editor couldn't record it running (r24 D8).</summary>
+    public const string RunNeedsRecordingReason = "Locate the recording to run this request. It waits behind Run on.";
     /// <summary>A request or steer a stop (or its caller's cancellation) caught before it went out comes back with this
     /// (#112).</summary>
     public const string StoppedBeforeSentReason = "Stopped before this went out, so nothing was sent. Send it again.";
