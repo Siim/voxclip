@@ -3823,7 +3823,10 @@ struct ChatTestKeys: ProviderKeyStore {
     /// r23 C2 (EE1, CANCELIDENTITY1): version A has Q waiting behind R1; Q then runs and version B has it finished. While R2
     /// works on the same clip, a revert to A brings Q back held, Run on releases it behind R2, and a revert to B finds Q
     /// finished: no bubble, no quote, no second send, and the document and its saved file agree.
-    @Test(.timeLimit(.minutes(1))) func revertingToAVersionWhereTheRequestRanLeavesNoPhantomInTheQueue() async throws {
+    /// r24 D6 (GG4): with B at capacity, Q's finished row the oldest of 200, R2's live row evicts it when the chat records
+    /// it into B. Q is still found as ran; the history may trim it, but no bubble, quote or second send comes back.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func revertingToAVersionWhereTheRequestRanLeavesNoPhantomInTheQueue(atCapacity: Bool) async throws {
         let r1 = ParallelGate(), r2 = ParallelGate()
         let done = reply([])
         // The request's own message, not the history a later request carries.
@@ -3850,9 +3853,19 @@ struct ChatTestKeys: ProviderKeyStore {
         r1.open()
         await first.value
         await chat.waitUntilIdle()
-        let versionB = editor.project
+        var versionB = editor.project
         let rowID = try #require(versionA.agentThread?.turns.first { $0.state == .queued && $0.request.text == q }?.id)
         try #require(versionB.agentThread?.turns.first { $0.id == rowID }.map { $0.state != .queued } == true)
+        if atCapacity, var thread = versionB.agentThread, let ran = thread.turns.first(where: { $0.id == rowID }) {
+            thread.turns = [ran] + (1..<AgentThreadWire.maxTurns).map { index in
+                var turn = AgentTurn(id: "n\(index)", createdAt: ran.createdAt.addingTimeInterval(Double(index)),
+                                     request: .init(text: "Note \(index)"), connector: ran.connector, model: ran.model,
+                                     summary: "Noted.", state: .kept)
+                turn.completedAt = turn.createdAt
+                return turn
+            }
+            versionB.agentThread = thread
+        }
 
         let second = Task { await chat.send("Shorten Clip 1", aim: .clip("fq-clip-1")) }
         try #require(await TestDeadline.until(timeout: .seconds(30)) { await connector.requests.count == 3 })
@@ -3864,7 +3877,7 @@ struct ChatTestKeys: ProviderKeyStore {
         editor.reloadFromDocument(previousProjectID: versionB.id)
         #expect(chat.queuedBubbles.isEmpty)
         #expect(chat.queueRunOn == nil)
-        #expect(editor.project.agentThread?.turns.filter { $0.id == rowID }.count == 1)
+        #expect(editor.project.agentThread?.turns.filter { $0.id == rowID }.count == (atCapacity ? 0 : 1))
         #expect(editor.project.agentThread?.turns.contains { $0.state == .queued } == false)
         r2.open()
         await second.value
@@ -3873,9 +3886,10 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.quote.isEmpty)
         #expect(chat.notice != AgentChatSession.chatFullReason)
 
-        // The saved file agrees: Q's one finished row and nothing waiting, so a reopen holds nothing.
+        // The saved file agrees: Q's one finished row unless the history trimmed it, and nothing waiting, so a reopen holds
+        // nothing.
         let saved = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
-        #expect(saved.agentThread?.turns.filter { $0.id == rowID }.count == 1)
+        #expect(saved.agentThread?.turns.filter { $0.id == rowID }.count == (atCapacity ? 0 : 1))
         #expect(saved.agentThread?.turns.contains { $0.state == .queued } == false)
         let reopened = try open(connector, savedThread: saved.agentThread)
         defer { reopened.close() }
