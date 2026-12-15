@@ -1664,11 +1664,19 @@ public sealed partial class AgentChatSession : IDisposable
 
     private string AllocateRequestIdLocked() => $"q{++nextRequestOrdinal}";
 
+    /// <summary>How new turn IDs are made (r25 E7). The app's are unique across a document's versions; tests keep sequential
+    /// ones.</summary>
+    public AgentTurnIds TurnIds { get; set; } = AgentTurnIds.Standard;
+
     private string AllocateTurnIdLocked()
     {
-        var existingMax = (project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max();
+        var turns = project.AgentThread?.Turns ?? [];
+        var existingMax = turns.Select(turn => AgentTurnIds.Ordinal(turn.Id) ?? 0).DefaultIfEmpty().Max();
         nextTurnOrdinal = Math.Max(nextTurnOrdinal, existingMax) + 1;
-        return $"t{nextTurnOrdinal}";
+        var taken = turns.Select(turn => turn.Id).ToHashSet(StringComparer.Ordinal);
+        var id = TurnIds.Make(nextTurnOrdinal);
+        while (taken.Contains(id)) id = TurnIds.Make(++nextTurnOrdinal);
+        return id;
     }
 
     /// <summary>Starts each check registered for <paramref name="entries"/>, once, after the caller's notification (#112).

@@ -152,10 +152,15 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         return Schedule();
     }
 
+    /// <summary>Whether an entry with <paramref name="id"/> is queued or running. An ID names one request (r25 E7): a second
+    /// entry under it is never created.</summary>
+    public bool Holds(string id) => queued.Any(entry => entry.Id == id) || running.Any(entry => entry.Id == id);
+
     /// <summary>Queues <paramref name="entry"/> at its place in acceptance order: ahead of the first waiting entry accepted
-    /// after it, behind the held Continues at the front.</summary>
+    /// after it, behind the held Continues at the front. An ID already queued or running is refused (r25 E7).</summary>
     public void EnqueueWithoutScheduling(Entry entry, long? number = null)
     {
+        if (Holds(entry.Id)) return;
         var mine = number ?? lastOrder + 1;
         lastOrder = Math.Max(lastOrder, mine);
         order[entry.Id] = mine;
@@ -170,11 +175,15 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     public IReadOnlyList<Entry> EnqueueFront(Entry entry)
     {
+        if (Holds(entry.Id)) return [];
         queued.Insert(0, entry);
         return Schedule();
     }
 
-    public void EnqueueFrontWithoutScheduling(Entry entry) => queued.Insert(0, entry);
+    public void EnqueueFrontWithoutScheduling(Entry entry)
+    {
+        if (!Holds(entry.Id)) queued.Insert(0, entry);
+    }
 
     /// <summary>
     /// Sends an active entry back to the queue ahead of everything queued after it, so checks held together keep the

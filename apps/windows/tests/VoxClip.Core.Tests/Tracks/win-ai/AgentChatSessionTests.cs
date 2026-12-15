@@ -416,6 +416,41 @@ public sealed class AgentChatSessionTests
         Assert.Single(connector.Requests);
     }
 
+    /// <summary>r25 E7: the app's turn IDs are t&lt;N&gt;-&lt;8 hex&gt;, numbered in order and unique; a test host keeps plain
+    /// t&lt;N&gt;.</summary>
+    [Fact]
+    public async Task TheAppsTurnIdsAreNumberedAndUnique()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var ids = Enumerable.Range(1, 200).Select(AgentTurnIds.Unique.Make).ToArray();
+        Assert.Equal(ids.Length, ids.Distinct().Count());
+        Assert.All(ids, id => Assert.Matches("^t[0-9]+-[0-9a-f]{8}$", id));
+        Assert.All(ids, id => Assert.False(AgentTurnIds.IsLegacy(id)));
+        Assert.Equal(Enumerable.Range(1, 200).Select(number => (int?)number), ids.Select(AgentTurnIds.Ordinal));
+        Assert.Same(AgentTurnIds.Sequential, AgentTurnIds.Standard);
+        Assert.True(AgentTurnIds.IsLegacy("t7") && !AgentTurnIds.IsLegacy("q7") && !AgentTurnIds.IsLegacy("t"));
+        var session = SyntheticSession(new ScriptedConnector([Reply("Done.", true)]));
+        session.TurnIds = AgentTurnIds.Unique;
+        await session.SendAsync(new AgentRequest("Tighten this.", []), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Matches("^t[0-9]+-[0-9a-f]{8}$", session.Project.AgentThread!.Turns[^1].Id);
+    }
+
+    /// <summary>r25 E7: a request ID names one scheduler entry; a second entry under it is never created.</summary>
+    [Fact]
+    public void ASecondEntryUnderAnExistingIdIsNeverCreated()
+    {
+        var scheduler = new AgentChatScheduler(1);
+        scheduler.EnqueueWithoutScheduling(new("a", new AgentChatScope.Clip("c1")));
+        scheduler.EnqueueWithoutScheduling(new("a", new AgentChatScope.Clip("c2")));
+        scheduler.EnqueueFrontWithoutScheduling(new("a", new AgentChatScope.Clip("c3")));
+        Assert.Equal(["a"], scheduler.Queued.Select(entry => entry.Id));
+        scheduler.Schedule();
+        scheduler.EnqueueWithoutScheduling(new("a", new AgentChatScope.Clip("c1")));
+        Assert.Empty(scheduler.Queued);
+        Assert.Equal(["a"], scheduler.Running.Select(entry => entry.Id));
+    }
+
     /// <summary>r23 C4: a run stopped while its marked picture is taken builds nothing once the picture comes back. It reads
     /// no live context or review level after the Stop, since the chat that supplies them may be gone, and sends nothing.</summary>
     [Fact]

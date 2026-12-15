@@ -62,5 +62,10 @@ internal sealed class ScriptedConnector : ILlmConnector
 internal static class ObserverFailures
 {
     [ModuleInitializer]
-    internal static void Initialize() => AgentChatSession.AssertsObserverFailures = false;
+    internal static void Initialize()
+    {
+        AgentChatSession.AssertsObserverFailures = false;
+        // Tests read sequential turn IDs; the app's unique ones have tests of their own (r25 E7).
+        AgentTurnIds.Standard = AgentTurnIds.Sequential;
+    }
 }
