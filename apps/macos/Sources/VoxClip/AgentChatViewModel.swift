@@ -295,9 +295,10 @@ import VoxClipMedia
         let reason = editor.chatWriteReason
         guard reason != lastWriteReason else { return }
         lastWriteReason = reason
-        if reason == EditorModel.chatLeavingReason || reason == EditorModel.chatSwitchReason {
-            // A close or a project switch holds new work but stops nothing at once: one the creator cancels or the app
-            // refuses carries on, and a close that goes ahead closes the chat, which stops it then.
+        if reason == EditorModel.chatLeavingReason || reason == EditorModel.chatSwitchReason || reason == EditorModel.chatCheckingReason {
+            // A close, a project switch or a first check of a source holds new work but stops nothing at once: one the
+            // creator cancels or the app refuses carries on, a close that goes ahead closes the chat, which stops it then,
+            // and a check that fails becomes the missing recording's pause (r26 F5).
         } else if let reason {
             let stopped = reason == EditorModel.chatRecordingMissingReason ? Self.stoppedRecordingMissing : Self.stoppedReadOnly
             if session?.pauseForUnwritable() == true { postNotice(stopped) }

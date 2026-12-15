@@ -4285,6 +4285,58 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.filter { Self.message($0).contains("\"\(q)\"") }.count == 1)
     }
 
+    /// r26 F5 (KK2): an Undo of Locate media puts back a source that was never found usable, and its check is slow. Until
+    /// the check answers, the chat holds new work with "Checking the recording…" and stops nothing: Run on sends nothing and
+    /// the request waits. A check that doesn't find it becomes the missing recording's hold; one that does lets Run on send
+    /// the request once.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func anUnverifiedSourceHoldsTheChatUntilItsCheckAnswers(found: Bool) async throws {
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
+        let editor = try open(connector, savedThread: savedQueue(["Saved A"]), demo: false)
+        defer { editor.close() }
+        await editor.waitForPendingPreviewForAudit()
+        editor.markRecordingMediaReady()
+        let chat = editor.agentChat
+        try #require(chat.queuedBubbles.map(\.text) == ["Saved A"] && chat.disabledReason == nil)
+        let lookup = ParallelGate()
+        let lookups = Mutex(0)
+        editor.mediaLookupForTests = { project in
+            lookups.withLock { $0 += 1 }
+            await lookup.wait()
+            if !found { throw CocoaError(.fileNoSuchFile) }
+            return URL(fileURLWithPath: project.media.source.absolutePath)
+        }
+        defer { lookup.open() }
+
+        // The Undo of Locate media: the source goes back to a path no check has found.
+        var undone = editor.project
+        undone.media.source.absolutePath = "/Volumes/Gone/talk.mov"
+        undone.media.source.relativePath = nil
+        try #require(editor.replace(undone, name: "Locate media") != nil)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
+        #expect(chat.disabledReason == "Checking the recording…")
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.isEmpty)
+        #expect(chat.queuedBubbles.map(\.text) == ["Saved A"])
+        #expect(chat.notice == nil, "a check stops nothing")
+
+        lookup.open()
+        let answered = await TestDeadline.until(timeout: .seconds(30)) { editor.mediaChecked }
+        try #require(answered)
+        if found {
+            #expect(chat.disabledReason == nil)
+            chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+            await chat.waitUntilIdle()
+            #expect(await connector.requests.count == 1)
+            #expect(chat.queuedBubbles.isEmpty)
+        } else {
+            #expect(chat.disabledReason == "Locate the recording to chat. Your edits are all here.")
+            #expect(await connector.requests.isEmpty)
+            #expect(chat.queuedBubbles.map(\.text) == ["Saved A"])
+        }
+    }
+
     /// r25 E1 (II8): a waiting request that holds a receipt is run with Run on, and its connector check is still out when
     /// the recording goes missing; then the check fails (the local server stopped answering). The request isn't consumed,
     /// quoted or removed: it waits behind Run on with its queued row and its receipt, in the document and after a reopen.

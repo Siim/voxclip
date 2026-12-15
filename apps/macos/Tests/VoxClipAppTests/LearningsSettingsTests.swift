@@ -452,6 +452,91 @@ import VoxClipTestSupport
         #expect(receipts(reopened.project) == before + 1)
     }
 
+    /// r26 F1 (CHARGES1, WRITABILITY1, KK1): a project switch locks project A before it starts leaving. A priced Approve
+    /// already going out is captured under that lock: when its sent mark lands while B opens, or when the leave boundary
+    /// settles it. The receipt still reaches A, so A's last save holds it exactly once, and so does a reopen. If B fails to
+    /// open and A stays, A's file has it too.
+    @Test(.timeLimit(.minutes(1)), arguments: [CaptureDuringSwitch.sentWhileOpening, .settledAtLeave, .openFailed])
+    func aReceiptCapturedDuringAProjectSwitchIsSaved(_ when: CaptureDuringSwitch) async throws {
+        actor Probe {
+            private var open = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async {
+                if open { return }
+                await withCheckedContinuation { waiters.append($0) }
+            }
+            func release() {
+                open = true
+                waiters.forEach { $0.resume() }
+                waiters = []
+            }
+        }
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
+            .appending(path: "fixtures/agent-chat/replays/learnings.json")))
+        let probe = Probe()
+        let handedOff = Mutex(false)
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { request, model in
+                guard request.skillDraftDispatch?.beginSend() != false else { throw CancellationError() }
+                handedOff.withLock { $0 = true }
+                await probe.wait()
+                request.skillDraftDispatch?.markSent()
+                return RawCompletion(object: replay[ai: "approve"][ai: "edit"], model: model, stop: .complete)
+            },
+        ])
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5", root: root)
+        let app = fixture.app
+        fixture.editor.mediaResolved = true
+        fixture.editor.refresh()
+        app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        await fixture.chat.send("Approve the key for this thread.")
+        guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
+        await fixture.chat.respond(approval, allow: true)
+        await app.learnings.approve(fixture.learning)?.value
+        let approving = try #require(app.learnings.confirmQuote())
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { handedOff.withLock { $0 } })
+        let receipts = { (project: Project) in (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }.count }
+        let before = receipts(fixture.editor.project)
+
+        // File › Open of B starts: A is locked for the switch before it starts leaving.
+        fixture.editor.projectSwitchLocked = true
+        if when != .settledAtLeave {
+            // The sent mark lands while B is still opening.
+            await probe.release()
+            await approving.value
+        }
+        switch when {
+        case .sentWhileOpening, .settledAtLeave:
+            fixture.editor.isLeaving = true
+        case .openFailed:
+            fixture.editor.projectSwitchLocked = false
+        }
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(fixture.editor.project))
+        #expect(receipts(saved) == before + 1, "the receipt is in A's save")
+        await probe.release()
+        await approving.value
+        #expect(receipts(fixture.editor.project) == before + 1, "no second receipt")
+        fixture.editor.close()
+        let reopened = EditorModel(document: VoxClipDocument(project: saved, demo: true), app: app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        #expect(receipts(reopened.project) == before + 1)
+    }
+
+    enum CaptureDuringSwitch: Sendable, CustomTestStringConvertible {
+        case sentWhileOpening, settledAtLeave, openFailed
+        var testDescription: String {
+            switch self {
+            case .sentWhileOpening: "sent while B opens"
+            case .settledAtLeave: "settled at the leave"
+            case .openFailed: "B fails to open"
+            }
+        }
+    }
+
     /// r25 E1 (MERGE2): a priced Approve waits while its project's recording is missing, since its receipt goes into that
     /// project. The price's Approve stays in sight, disabled with the chat's reason, and nothing is sent or charged; once the
     /// recording is back it can go. A close holds it the same way.

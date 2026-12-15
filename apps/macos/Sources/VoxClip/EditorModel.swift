@@ -676,7 +676,18 @@ struct EditorRenderSnapshot {
     var exportTotal: Int?
     var exportStartedAt: Date?
     var sourceURL: URL { URL(fileURLWithPath: project.media.source.absolutePath) }
-    var mediaResolved = false { didSet { document.setMediaResolved(mediaResolved); if !mediaResolved { suspendWorkWithoutVideo() }; followWaveformKey(); chatWritabilityChanged() } }
+    var mediaResolved = false { didSet { document.setMediaResolved(mediaResolved); if mediaResolved { verifiedSource = Self.identity(of: project.media.source) }; if !mediaResolved { suspendWorkWithoutVideo() }; followWaveformKey(); chatWritabilityChanged() } }
+    /// The recording source last found usable (r26 F5): a check of that same source again keeps the chat writable, while a
+    /// first or changed source holds new chat work until its check answers.
+    @ObservationIgnored private var verifiedSource: SourceIdentity?
+    private struct SourceIdentity: Equatable { let contentKey: String; let sizeBytes: Int64; let absolutePath: String }
+    private static func identity(of source: MediaReference) -> SourceIdentity {
+        SourceIdentity(contentKey: source.contentKey, sizeBytes: source.sizeBytes, absolutePath: source.absolutePath)
+    }
+    /// The recording's check hasn't answered for a source not yet found usable (r26 F5).
+    private var checkingUnverifiedSource: Bool {
+        !mediaChecked && !mediaResolved && verifiedSource != Self.identity(of: project.media.source)
+    }
     /// The video's check (as the project opens or reverts, or after its video changes) has answered, found or not. A
     /// video not resolved before then is only not checked yet, so Locate… and the read-only note wait for the answer
     /// rather than flash while a slow or external volume reads.
@@ -689,6 +700,7 @@ struct EditorRenderSnapshot {
     static let chatSwitchReason = "Wait for the project switch to finish."
     static let chatReadOnlyReason = "This project opened read-only, so the chat can't change it. Save a copy to edit."
     static let chatLeavingReason = "This project is closing."
+    static let chatCheckingReason = "Checking the recording…"
     /// Why the chat can't write this project now, or nil: the one question every chat action asks (r25 E1). A recording that
     /// is usable but being checked again (after Locate, or Undo or Redo across a relink) counts as writable; one the check
     /// didn't find, can't read or that waits for the creator to confirm a different-looking file doesn't.
@@ -697,6 +709,7 @@ struct EditorRenderSnapshot {
         if document.isVersion { return Self.chatReadOnlyReason }
         if isLeaving { return Self.chatLeavingReason }
         if mediaMissing || mediaUnreadable || mediaRelinkCandidate != nil { return Self.chatRecordingMissingReason }
+        if checkingUnverifiedSource { return Self.chatCheckingReason }
         return nil
     }
     /// Tells the chat when `chatWriteReason` may have changed (r25 E1).
@@ -1463,8 +1476,11 @@ struct EditorRenderSnapshot {
         // A Versions-browser version is read-only.
         // The chat writes whenever it may (r25 E1): its one predicate, which counts a usable recording that is being checked
         // again as writable.
-        guard capabilities.writable, notesOnly || capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject)
-                || queueOnly || fromAgentChat && chatWriteReason == nil else { return nil }
+        // The chat's rows that need no recording (waiting rows, receipts, stop rows) land during a project switch too: a
+        // receipt captured then is money spent (r26 F1). Only a version or a project already leaving refuses them.
+        let chatRowsOnly = queueOnly && !document.isVersion && !isLeaving
+        guard capabilities.writable || chatRowsOnly, notesOnly || capabilities.media || name == "Locate media"
+                || onlyCaptionPositionChanged(newProject) || queueOnly || fromAgentChat && chatWriteReason == nil else { return nil }
         // The title follows the document's name, not the edit history (design §2), so
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
@@ -1627,7 +1643,7 @@ struct EditorRenderSnapshot {
     /// unrecorded: every receipt the editor or the chat has stays, once. False when the project can't take the rows.
     @discardableResult
     func mergeChatRows(of candidate: Project, name: String) -> Bool {
-        guard capabilities.writable else { return false }
+        guard !document.isVersion, !isLeaving else { return false }
         var base = project
         if var thread = base.agentThread {
             let theirs = Dictionary((candidate.agentThread?.turns ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1802,6 +1818,8 @@ struct EditorRenderSnapshot {
     }
     private func applyMediaRelink(_ next: Project) async {
         mediaResolved = true; mediaUnreadable = false; previewError = nil
+        // Locate found this file usable, so its own check that follows keeps the chat writable (r26 F5).
+        verifiedSource = Self.identity(of: next.media.source)
         replace(next, name: "Locate media")
         await updatePreview(load: true)
     }
