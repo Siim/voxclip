@@ -995,7 +995,10 @@ import VoxClipTestSupport
     /// r23 C2 (CANCELIDENTITY1, EE1): the file wins. Version A has Q queued behind R1; Q then runs and version B has it
     /// finished. R2 works on the same clip; a revert to A brings Q back held, Run on releases it behind R2, and a revert to B
     /// finds Q's row finished: Q leaves the queue without a queued row, a send or a quote, and a save and reopen agree.
-    @Test(.timeLimit(.minutes(1))) func aRevertToAVersionWhereTheRequestRanDropsItFromTheQueue() async throws {
+    /// r24 D6 (GG4): with B at capacity, Q's finished row the oldest of 200, recording R2's live row into B evicts it. Q is
+    /// still found as ran, in the file as opened; the history may trim it, but no queue, quote or second send comes back.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aRevertToAVersionWhereTheRequestRanDropsItFromTheQueue(atCapacity: Bool) async throws {
         let r1 = Gate(), r2 = Gate()
         let done = Self.done
         let reply: ScriptedConnector.Reply = { request, model in
@@ -1016,8 +1019,9 @@ import VoxClipTestSupport
         await first.value
         await session.waitUntilIdle()
         #expect(await sentTexts(connector, [q]) == [q])
-        let versionB = session.project
+        var versionB = session.project
         #expect(versionB.agentThread?.turns.first { $0.id == rowID }.map { $0.state != .queued } == true)
+        if atCapacity { versionB = Self.atCapacity(versionB, oldest: rowID) }
 
         let second = Task { await session.send(.init(text: "Shorten clip one", aim: .clip(clips.clip1))) }
         try await waitUntil("R2") { await connector.requests.count == 3 }
@@ -1027,7 +1031,7 @@ import VoxClipTestSupport
         session.reloadProject(versionB)
         #expect(session.queuedRequests.isEmpty)
         #expect(queuedRowTexts(session.project).isEmpty)
-        #expect(session.project.agentThread?.turns.filter { $0.id == rowID }.count == 1)
+        #expect(session.project.agentThread?.turns.filter { $0.id == rowID }.count == (atCapacity ? 0 : 1))
         #expect(session.project.agentThread?.turns.first { $0.id == rowID }?.state != .queued)
         await r2.open()
         await second.value
@@ -1036,13 +1040,75 @@ import VoxClipTestSupport
         #expect(await sentTexts(connector, [q]) == [q])
         #expect(session.takeRefusedRequests().isEmpty)
 
-        // A save and reopen agree: no queued row, Q's one finished row, and nothing goes out.
+        // A save and reopen agree: no queued row, Q's one finished row unless the history trimmed it, and nothing goes out.
         let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         #expect(queuedRowTexts(saved).isEmpty)
-        #expect(saved.agentThread?.turns.filter { $0.id == rowID }.count == 1)
+        #expect(saved.agentThread?.turns.filter { $0.id == rowID }.count == (atCapacity ? 0 : 1))
         let reopened = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: connector, model: "fixture")
         #expect(reopened.queuedRequests.isEmpty && !reopened.needsResume)
         #expect(await sentTexts(connector, [q]) == [q])
+    }
+
+    /// `version` with its thread at the 200-row cap: the row `oldest` first, then plain finished rows that can give way.
+    static func atCapacity(_ version: Project, oldest: String) -> Project {
+        var version = version
+        guard var thread = version.agentThread, let first = thread.turns.first(where: { $0.id == oldest }) else { return version }
+        thread.turns = [first] + (1..<AgentThreadWire.maxTurns).map { index in
+            var turn = AgentTurn(id: "n\(index)", createdAt: first.createdAt.addingTimeInterval(Double(index)),
+                                 request: .init(text: "Note \(index)"), connector: first.connector, model: first.model,
+                                 summary: "Noted.", state: .kept)
+            turn.completedAt = turn.createdAt
+            return turn
+        }
+        version.agentThread = thread
+        return version
+    }
+
+    /// r24 D4 (WRITESREVERT2): turn IDs repeat across a document's versions. A version restored while W waits has a different,
+    /// finished request under W's row ID; W never ran, so it stays, saved again under a fresh ID, and Run on sends it once.
+    /// The other request's row is left as it was.
+    @Test(.timeLimit(.minutes(1))) func aRevertToAVersionWithAnotherRequestUnderTheWaitingRowsIDKeepsIt() async throws {
+        let r = Gate()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Tighten clip one") { await r.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 4))
+        let (session, clips) = try session(connector)
+        let w = "Add captions"
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("R") { await connector.requests.count == 1 }
+        #expect(await session.send(.init(text: w, aim: .clip(clips.clip1))) == nil)
+        let rowID = try #require(session.queuedTurnIDs.first)
+        // The other version: the same row ID holds a different request that finished in an earlier chat session.
+        var other = session.project
+        var thread = try #require(other.agentThread)
+        let index = try #require(thread.turns.firstIndex { $0.id == rowID })
+        var earlier = AgentTurn(id: rowID, createdAt: thread.turns[index].createdAt.addingTimeInterval(-3_600),
+                                request: .init(text: "Read the clips"), connector: "claude-code", model: "fixture",
+                                summary: "Read.", state: .kept)
+        earlier.completedAt = earlier.createdAt
+        thread.turns.remove(at: index)
+        thread.turns.insert(earlier, at: thread.turns.firstIndex { $0.state == .queued } ?? thread.turns.endIndex)
+        other.agentThread = thread
+
+        session.reloadProject(other)
+        #expect(session.queuedRequests.map(\.request.text) == [w])
+        let freshID = try #require(session.queuedTurnIDs.first)
+        #expect(freshID != rowID)
+        #expect(queuedRowTexts(session.project) == [w])
+        #expect(session.project.agentThread?.turns.first { $0.id == rowID } == earlier)
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        await r.open()
+        await first.value
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, [w]) == [w])
+        #expect(session.takeRefusedRequests().isEmpty)
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(queuedRowTexts(saved).isEmpty)
+        let kept = saved.agentThread?.turns.first { $0.id == rowID }
+        #expect(kept?.request.text == earlier.request.text && kept?.state == .kept)
     }
 
     /// r21 A1 (AA3): File › Revert between two conversions keeps the steers in the order they were accepted. S1 (on the

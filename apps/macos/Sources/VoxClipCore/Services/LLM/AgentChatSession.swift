@@ -976,6 +976,10 @@ public enum BillingRecency {
         let held = scheduler.holdsPromotion
         let liveThread = project.agentThread
         let liveRows = (liveThread?.turns ?? []).filter { liveIDs.contains($0.id) }
+        // What the file says already ran, read as opened (r24 D6): recording the live rows into it can evict an old finished
+        // row under the 200-row cap, and that row is the evidence.
+        let ranInFile = Dictionary((live.agentThread?.turns ?? []).filter { $0.state != .queued }.map { ($0.id, $0.request) },
+                                   uniquingKeysWith: { first, _ in first })
         updateProject(live)
         if project.agentThread == nil, !liveRows.isEmpty {
             project.agentThread = AgentThread(id: liveThread?.id ?? threadID, mode: liveThread?.mode ?? mode)
@@ -1036,10 +1040,15 @@ public enum BillingRecency {
             guard let pending = pendingRequests[requestID] else { continue }
             if held { pendingRequests.removeValue(forKey: requestID); continue }
             // The file wins (r23 C2): a row it has under the request's ID that isn't queued means the request ran in that
-            // version, so it leaves the queue without going out again or coming back in the quote.
-            if let row = pending.turnID, project.agentThread?.turns.contains(where: { $0.id == row }) == true {
-                pendingRequests.removeValue(forKey: requestID)
-                continue
+            // version, so it leaves the queue without going out again or coming back in the quote. Only when that row is this
+            // request (r24 D4): IDs repeat across a document's versions, so another request's row under the same ID leaves
+            // this one waiting, saved again under a fresh ID.
+            if let row = pending.turnID, let ran = ranInFile[row] {
+                if Self.ran(pending.request, as: ran) {
+                    pendingRequests.removeValue(forKey: requestID)
+                    continue
+                }
+                pendingRequests[requestID]?.turnID = nil
             }
             missing.insert(requestID)
             order.append(requestID)
@@ -1074,6 +1083,12 @@ public enum BillingRecency {
         awaitingResume = !scheduler.queued.isEmpty
         finishIdleIfNeeded()
         refreshStatusAndNotify()
+    }
+
+    /// Whether `row`, a saved row's request, is `request` as it went out (r24 D4): the same text on the same clip. A mark is
+    /// re-checked and a steer can move the aim when the request goes out, but never to another clip.
+    static func ran(_ request: AgentTurn.Request, as row: AgentTurn.Request) -> Bool {
+        request.text == row.text && request.aim?.clipId == row.aim?.clipId
     }
 
     /// A live row the reloaded file can't take: its owner ends rather than run on without a row (#112).
