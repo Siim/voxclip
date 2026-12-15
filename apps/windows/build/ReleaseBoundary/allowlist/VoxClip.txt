@@ -4690,6 +4690,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private sendNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private sendReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private session
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private sessionClosed
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private sessionSyncedProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private showChanges
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private showingAlternateId
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private shownEditReason
@@ -6877,6 +6878,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private Cancelled(System
 member VoxClip.App.ViewModels.EditorViewModel :: method private CaptionStyleName(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private CaptureHistory(string,VoxClip.Core.Domain.Editing.AgentThread)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ChatChanged(object,System.EventArgs)
+member VoxClip.App.ViewModels.EditorViewModel :: method private ChatRowsOnto(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method private CheckLocatedRecordingAsync(VoxClip.Core.Services.Project.IProjectStore,VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Clamp(double)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ClaudeModeContinueAsync(bool,System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>)
@@ -6945,7 +6947,6 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private Progress(System.
 member VoxClip.App.ViewModels.EditorViewModel :: method private ProjectWithEdits(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.EditorViewModel :: method private PublishRecordingMedia(System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Services.Project.RecordingMediaResolution>,System.ValueTuple`2<string,string>,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private PushHistory(string,VoxClip.Core.Domain.Editing.AgentThread,bool)
-member VoxClip.App.ViewModels.EditorViewModel :: method private QueuedRows(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ReadCutEdgeChoice(System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ReadCutEdgeOffer()
 member VoxClip.App.ViewModels.EditorViewModel :: method private ReadRecordingStamp(string)
