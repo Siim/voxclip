@@ -21412,7 +21412,6 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field public AskedFirstReas
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public ChatFullReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public CheckFailedReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public MaxMarkPictures
-member VoxClip.Core.Services.LLM.AgentChatSession :: field public RunNeedsRecordingReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public StaleResumeReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public StoppedBeforeSentReason
 member VoxClip.Core.Services.LLM.AgentChatSession :: field public UncheckedConnectorReason
