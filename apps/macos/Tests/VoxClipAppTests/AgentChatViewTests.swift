@@ -3933,6 +3933,61 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.quote.isEmpty && chat.queuedBubbles.isEmpty)
     }
 
+    /// r23 C6 (EE2): two refusals of the same saved request with a Revert between them are each spoken once. The Revert
+    /// takes the first quote back and forgets that it was said, so the second refusal, under the same acceptance number, is
+    /// said again; an ordinary refresh afterwards says nothing.
+    @Test(.timeLimit(.minutes(1))) func eachRefusalAroundARevertIsSpokenOnce() async throws {
+        actor Agent {
+            var checks = 0
+            var down = false
+            func check() -> (Int, Bool) { checks += 1; return (checks, down) }
+            func set(down: Bool) { self.down = down }
+        }
+        let agent = Agent()
+        let checking = ParallelGate()
+        let connector = ScriptedConnector(script: [], availability: {
+            let (n, down) = await agent.check()
+            if n == 1 { await checking.wait() }
+            return down ? .unavailable(reason: "Down for a moment.") : .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close(); checking.open() }
+        let chat = editor.agentChat
+        let sending = Task { await chat.send("Tighten Clip 1", aim: .clip("fq-clip-1")) }
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { await agent.checks >= 1 })
+        chat.stop()
+        checking.open()
+        await sending.value
+        await chat.waitUntilIdle()
+        try #require(chat.queuedBubbles.map(\.text) == ["Tighten Clip 1"])
+        let saved = editor.project
+        func spoken() -> Int { editor.announcements.filter { $0.hasPrefix("Not sent: “Tighten Clip 1”") }.count }
+
+        await agent.set(down: true)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        try #require(chat.quote.map(\.request.text) == ["Tighten Clip 1"])
+        #expect(spoken() == 1)
+
+        editor.document.replaceProject(saved)
+        editor.reloadFromDocument(previousProjectID: saved.id)
+        try #require(chat.quote.isEmpty && chat.queuedBubbles.map(\.text) == ["Tighten Clip 1"])
+
+        // The probe says the agent is ready again, then it goes down before the click.
+        await agent.set(down: false)
+        chat.providerProbed(try #require(chat.provider), result: .ready)
+        await agent.set(down: true)
+        chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
+        await chat.waitUntilIdle()
+        try #require(chat.quote.map(\.request.text) == ["Tighten Clip 1"])
+        #expect(spoken() == 2)
+
+        editor.refresh()
+        chat.providerProbed(try #require(chat.provider), result: .ready)
+        #expect(spoken() == 2)
+        #expect(await connector.requests.isEmpty)
+    }
+
     /// M1's Mac twin (#112): Run on while the composer's Stop is still unwinding a request it caught in its check. The first
     /// click reaches the chat: the caught request starts again once, the one queued behind it runs once.
     @Test(.timeLimit(.minutes(1))) func runOnWhileAStoppedCheckUnwindsReachesTheChatOnTheFirstClick() async throws {

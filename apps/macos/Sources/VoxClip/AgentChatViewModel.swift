@@ -1183,7 +1183,11 @@ import VoxClipMedia
         // The file wins: a saved row it brings back as held replaces the quoted refusal of that same row, matched by the
         // row's ID and never by text, so the request is not both quoted and runnable.
         let held = Set((editor.project.agentThread?.turns ?? []).filter { $0.state == .queued }.map(\.id))
+        let reconciled = quote.filter { $0.sourceTurnID.map(held.contains) == true }
         quote.removeAll { $0.sourceTurnID.map(held.contains) == true }
+        // Their speech goes with them (r23 C6): a later refusal of the same request, under its same acceptance number, is
+        // said again, as Edit and Dismiss already allow.
+        for entry in reconciled { announcedQuote.remove(entry.key) }
         endEffectAdjustment()
         effectEditRedo = nil
         retargetedEffectKeys.removeAll()
