@@ -28,13 +28,14 @@ internal sealed partial class AgentChatViewModel
     internal Func<AgentTurn, CancellationToken, Task<AgentSkillDraft.Prepared>>? PrepareSkill { get; set; }
     internal Action<string>? OpenSkill { get; set; }
 
-    private string? SkillReason => PrepareSkill is null || OpenSkill is null ? "The skill library is unavailable." :
+    // A priced draft writes its receipt into this project (r25 E1).
+    private string? SkillReason => WriteReason ?? (PrepareSkill is null || OpenSkill is null ? "The skill library is unavailable." :
         IsRunning ? "Wait until the running turn finishes." : skillDraftBusy ? "VoxClip is drafting a skill." :
-        skillDraftQuote is not null ? "Answer the skill price first." : null;
+        skillDraftQuote is not null ? "Answer the skill price first." : null);
 
-    private string? SkillPriceReason => IsRunning ? "Wait until the running turn finishes." :
+    private string? SkillPriceReason => WriteReason ?? (IsRunning ? "Wait until the running turn finishes." :
         skillDraftQuote is { } prepared && !KeyApproved(prepared.Binding) ? AgentSkillDraft.KeyApprovalReason :
-        skillDraftQuote?.MaximumUsd is { } amount && cap()?.Remaining >= amount ? null : "This request would exceed the video's cap.";
+        skillDraftQuote?.MaximumUsd is { } amount && cap()?.Remaining >= amount ? null : "This request would exceed the video's cap.");
 
     private AgentSkillDraftRow? SkillDraftRow(AgentTurn turn)
     {

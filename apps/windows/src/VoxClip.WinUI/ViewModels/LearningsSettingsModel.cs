@@ -63,9 +63,12 @@ internal interface ILearningsChat
     bool IsRunning { get; }
     /// <summary>Why a priced action can't run: the chat has nowhere durable for its receipt (#112). Null when it has.</summary>
     string? ReceiptRoomReason => null;
+    /// <summary>Why the chat can't write its project now, or null (r25 E1, E2): a priced request's receipt goes into that
+    /// project, so nothing is paid while it can't take it, such as while the project closes or switches.</summary>
+    string? WriteReason => null;
     bool RevealChange(string turnId, string changeId);
     /// <summary>Records a paid learning request on the project as it is sent, so a reopened editor counts it against the video's cap.</summary>
-    void RecordCharge(string turnId, string skill, decimal amount);
+    void RecordCharge(string projectId, string turnId, string skill, decimal amount);
     /// <summary>Holds a paid request's charge until it settles (r24 D3): if the chat closes first, a request that hasn't
     /// started going out is withdrawn and <paramref name="withdrawn"/> runs, and one already going out is captured then.
     /// Null once the chat closed: nothing may be sent for it.</summary>
@@ -342,6 +345,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     {
         if (Quote is not { } quote || quote.Id != learning.Id || quote.Prepared.MaximumUsd is not { } amount) return null;
         if (OpenChat(learning.ProjectId) is not { } chat) return OpenProjectReason;
+        if (chat.WriteReason is { } unwritable) return unwritable;
         if (!chat.KeyApproved(quote.Prepared.Binding)) return AgentSkillDraft.KeyApprovalReason;
         if (chat.ReceiptRoomReason is { } full) return full;
         if (chat.Cap?.Remaining is not { } left || left < amount) return "This request would exceed the video's cap.";
@@ -488,7 +492,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             {
                 if (Interlocked.Exchange(ref captured, 1) != 0) return;
                 hold.Capture(amount);
-                chat.RecordCharge(learning.TurnId, quote.Skill, amount);
+                chat.RecordCharge(learning.ProjectId, learning.TurnId, quote.Skill, amount);
             }
             var dispatch = new AgentSkillDraft.Dispatch(() =>
             {

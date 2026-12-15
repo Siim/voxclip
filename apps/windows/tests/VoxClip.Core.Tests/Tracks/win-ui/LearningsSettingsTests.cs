@@ -301,7 +301,7 @@ public sealed class LearningsSettingsTests
         Assert.Equal(["Line 9: Duck the bed.  ← learned, approved today"], editor.LearnedNotes(fixture.Model.Learnings).Select(note => note.Text));
     }
 
-    private sealed class PricedChat(Action<string, string, decimal>? record = null) : ILearningsChat
+    private sealed class PricedChat(Action<string, string, string, decimal>? record = null) : ILearningsChat
     {
         public MakeItBudget? Cap { get; set; } = new(5m);
         public List<decimal> Charges { get; } = [];
@@ -311,11 +311,11 @@ public sealed class LearningsSettingsTests
         public Task<JsonObject> SendEditAsync(AgentSkillDraft.Prepared prepared, AgentSkillDraft.Dispatch dispatch, CancellationToken ct) =>
             prepared.SendEditAsync(true, ct, dispatch, keyApproved: true);
         public bool RevealChange(string turnId, string changeId) => false;
-        public void RecordCharge(string turnId, string skill, decimal amount)
+        public void RecordCharge(string projectId, string turnId, string skill, decimal amount)
         {
             if (closed) return;
             Charges.Add(amount);
-            record?.Invoke(turnId, skill, amount);
+            record?.Invoke(projectId, turnId, skill, amount);
         }
 
         // The chat's charge hold, as AgentChatViewModel keeps it (r24 D3).
@@ -397,8 +397,49 @@ public sealed class LearningsSettingsTests
         Assert.True(idle.WasWithdrawn && !idle.BeginSend());
         Assert.Null(learnings.HoldCharge(new AgentSkillDraft.Dispatch(), () => settled.Add("late"), () => settled.Add("late")));
         var before = project;
-        learnings.RecordCharge("t1", "music-bed", 0.03m);
+        learnings.RecordCharge(project.Id, "t1", "music-bed", 0.03m);
         Assert.Same(before, project);
+    }
+
+    /// <summary>r25 E2 (JJ3): the main window switches from A to B while A's priced Approve is going out. The leave boundary
+    /// settles A's charge before A's last save, so A's saved file holds its receipt exactly once. Nothing written after it
+    /// reaches A again or B: a receipt only goes to the project it names, and never to a leaving one, and Approve for A
+    /// waits with the reason.</summary>
+    [Fact]
+    public async Task AProjectSwitchSettlesALearningsChargeIntoItsOwnFileOnce()
+    {
+        var a = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var b = a with { Id = a.Id + "-b" };
+        var editorA = new EditorViewModel(a);
+        var chatA = new AgentChatViewModel(() => editorA.Project, editorA.ReplaceChatProject) { WorkspaceEditor = editorA };
+        editorA.Chat = chatA;
+        ILearningsChat learnings = chatA;
+        static int Receipts(Project project) => (project.AgentThread?.Turns ?? []).SelectMany(turn => turn.Events).Count(item => item.Kind == AgentEventKind.Bought);
+        var before = Receipts(a);
+        // The handoff: the request is already going out; its sent mark is still on the way.
+        var going = new AgentSkillDraft.Dispatch();
+        Assert.True(going.BeginSend());
+        var captured = 0;
+        void Capture() { if (Interlocked.Exchange(ref captured, 1) == 0) learnings.RecordCharge(a.Id, "t1", "music-bed", 0.03m); }
+        Assert.NotNull(learnings.HoldCharge(going, Capture, () => { }));
+
+        Project? saved = null;
+        await new ProjectLeaveBoundary(editorA).BeginAsync(() => { saved = editorA.Project; return Task.CompletedTask; });
+        Assert.NotNull(saved);
+        Assert.Equal(before + 1, Receipts(saved));
+        Assert.Equal(EditorViewModel.ChatLeavingReason, learnings.WriteReason);
+
+        // B opens; A's request comes back late, and a stray write names B.
+        var editorB = new EditorViewModel(b);
+        var leftA = editorA.Project;
+        Capture();
+        learnings.RecordCharge(a.Id, "t1", "music-bed", 0.03m);
+        learnings.RecordCharge(b.Id, "t1", "music-bed", 0.03m);
+        Assert.Same(leftA, editorA.Project);
+        Assert.Same(b, editorB.Project);
+        Assert.Null(learnings.HoldCharge(new AgentSkillDraft.Dispatch(), () => { }, () => { }));
+        var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(saved));
+        Assert.Equal(before + 1, Receipts(reopened));
     }
 
     private static RawCompletion Edit(JsonNode edit, string model) => new(null, edit.DeepClone().AsObject(), model, new StopKind.Complete(), null, null);

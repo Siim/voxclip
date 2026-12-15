@@ -315,7 +315,35 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal IReadOnlySet<string> RunningTurnIds => session?.RunningTurnIds ?? new HashSet<string>();
     /// <summary>The saved rows of the requests the chat holds queued or held, in its order; null without a session (#112).</summary>
     internal IReadOnlyList<string>? QueuedTurnIds => session?.QueuedTurnIds;
-    internal string? SendReason => sendReason() ?? (session?.Status switch
+    /// <summary>Why the chat can't write its project now, or null (r25 E1): the editor's one predicate.</summary>
+    internal string? WriteReason => WorkspaceEditor?.ChatWriteReason;
+    /// <summary>Allow on the spending banner starts what it releases, so it waits while the project can't be written (r25
+    /// E1).</summary>
+    internal string? AllowReason => WriteReason;
+
+    internal const string StoppedRecordingMissing = "Stopped: the recording is missing.";
+    private string? lastWriteReason;
+
+    /// <summary>A project the chat can't write pauses the chat (r25 E1). With the recording missing, work in flight stops at
+    /// once, as Stop does, and waiting work goes behind Run on; a close or a relink holds new work and stops nothing at once.
+    /// Nothing starts again until the project can be written, when the stop line clears and Run on works. The × reasons
+    /// and controls refresh either way (E5).</summary>
+    internal void WritabilityChanged()
+    {
+        var reason = WriteReason;
+        if (reason != lastWriteReason && !sessionClosed)
+        {
+            lastWriteReason = reason;
+            if (reason == EditorViewModel.ChatRecordingMissingReason)
+            {
+                if (session?.PauseForUnwritable() == true) PostNotice(StoppedRecordingMissing);
+            }
+            else if (reason is null && Notice?.Text == StoppedRecordingMissing) ClearNotice();
+        }
+        Refresh();
+    }
+
+    internal string? SendReason => WriteReason ?? sendReason() ?? (session?.Status switch
     {
         Status.ApprovalRequired => "Approve this key for the thread to send.",
         // A check's Unavailable status counts only for the agent it checked, until a newer probe finds it ready (#112).
@@ -345,7 +373,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.BeforeStartAsync = null;
             if (!ReferenceEquals(session, next)) session.Close();
             session.MarkCut = null;
-            session.RunHeld = null;
+            session.WriteReason = null;
+            session.AdmitsRunningRow = null;
             session.PicturesCapped = null;
             session.PictureUnavailable = null;
         }
@@ -360,11 +389,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session.OnChange = SessionChanged;
         session.BeforeStartAsync = WaitToStartAsync;
         session.MarkCut = QueuedMarkCut;
-        session.RunHeld = reason =>
-        {
-            PostNotice(reason);
-            Refresh();
-        };
+        // The one predicate (r25 E1): nothing starts, and nothing goes out, while the chat can't write the project; and a
+        // request's first send goes out only once the editor holds its running row (r24 D8, II7).
+        session.WriteReason = () => WriteReason;
+        session.AdmitsRunningRow = id =>
+            project().AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Running) == true;
         session.PicturesCapped = PicturesCapped;
         session.PictureUnavailable = PictureUnavailable;
         session.Log ??= UiError.FailureLog;
@@ -751,6 +780,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         AgentChatNotice? sessionNotice = session?.Status switch
         {
             Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
+            // A Continue held because the chat couldn't write its project keeps its action (r25 E1, JJ6).
+            Status.Stopped when session?.ResumeHeldForWrite == true => new("Stopped. What's done is pending.", "Continue"),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
             // Try Again shows only while there is a request to resend; one the quote took back is resent from there (r21 A2).
             Status.Failed failure => new(failure.Message.Replace("claude-code", "Claude Code", StringComparison.Ordinal)
@@ -1006,22 +1037,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         (project().AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) == true);
 
     internal const string RelinkingQueueReason = "Finish locating the recording first.";
-    internal const string ReceiptRowNeedsRecordingReason = "Locate the recording to remove this request. Its receipt moves to the chat history.";
 
     /// <summary>Whether a relink waits for its confirmation (r24 D1): the page's answer. A queued row's × waits for it.</summary>
     internal Func<bool>? IsRelinking { get; set; }
 
     /// <summary>Why row <paramref name="id"/>'s × can't remove it now, or null; the × stays in sight, disabled, with it. A
-    /// relink waiting for its confirmation holds the queue (r24 D1). A waiting row that holds a receipt (an older
-    /// project's) needs the recording, as its receipt moves into the history, which only a full write can change (r24
-    /// D7).</summary>
-    internal string? RemoveQueuedReason(string id)
-    {
-        if (IsRelinking?.Invoke() == true) return RelinkingQueueReason;
-        if (editReason() is null) return null;
-        var row = (session?.Project ?? project()).AgentThread?.Turns.FirstOrDefault(turn => turn.Id == id && turn.State == AgentTurnState.Queued);
-        return row?.Events.Any(item => item.Kind == AgentEventKind.Bought) == true ? ReceiptRowNeedsRecordingReason : null;
-    }
+    /// relink waiting for its confirmation holds the queue (r24 D1). Otherwise × works without the recording, a row that
+    /// holds a receipt too: its receipt moves into the history through the chat's row merge (r25 E1).</summary>
+    internal string? RemoveQueuedReason(string id) => IsRelinking?.Invoke() == true ? RelinkingQueueReason : null;
 
     internal bool RemoveQueued(string id)
     {
@@ -1037,7 +1060,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (current.AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Queued) != true)
             return false;
         var updated = AgentTurns.RemoveQueued(current, id, PinnedTurnIds);
-        if (!replaceProject(updated, "Remove queued request")) return false;
+        if (!(WorkspaceEditor?.MergeChatRows(updated) ?? replaceProject(updated, "Remove queued request"))) return false;
         Refresh();
         return true;
     }
@@ -1276,7 +1299,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         // Allow carries the binding the banner showed: when the agent changed since, it is refused, the hold ends and the
         // reason shows on the composer line (#112).
-        if (session is not { } active) return;
+        if (session is not { } active || allow && AllowReason is not null) return;
         try
         {
             if (await active.RespondAsync(approval, allow, ct) is { } refusal) PostNotice(refusal);

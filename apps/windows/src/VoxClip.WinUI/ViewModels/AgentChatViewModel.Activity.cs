@@ -11,8 +11,10 @@ internal sealed record AgentWorkerRow(string Id, string Label, string State, str
 
 internal sealed record AgentWorkingTurnRow(string Id, string ScopeLabel, string Label, bool Stopping);
 
+/// <summary>A waiting request's row. It carries its ×'s reason (r25 E5), so a changed reason re-renders the row and the
+/// button on screen is never left with an old one.</summary>
 internal sealed record AgentQueuedBubble(string Id, string Text, string ScopeLabel, string StatusLabel,
-    string WorkingRowLabel, string? SkillName, string? StyleKitName);
+    string WorkingRowLabel, string? SkillName, string? StyleKitName, string? RemoveReason = null);
 
 internal sealed record AgentQuestionPresentation(string ScopeLabel, string HeaderText, string SpokenHeader,
     IReadOnlyList<(string Label, string SpokenName, string Answer)> Answers);
@@ -91,14 +93,14 @@ internal sealed partial class AgentChatViewModel
                 var (turn, scope) = item;
                 var scopeLabel = ScopeLabel(scope);
                 return new AgentQueuedBubble(turn.Id, turn.Request.Text, scopeLabel, "Queued",
-                    $"Queued · {scopeLabel}", turn.Request.Skill?.Name, turn.Request.StyleKit?.MentionName());
+                    $"Queued · {scopeLabel}", turn.Request.Skill?.Name, turn.Request.StyleKit?.MentionName(), RemoveQueuedReason(turn.Id));
             }).ToArray()
         : InClipTabOrder(Activity.QueuedTurns, item => item.Scope).Select(item =>
         {
             var scopeLabel = ScopeLabel(item.Scope);
             var statusLabel = item.Placement is AgentChatScheduler.QueuePlacement.UpNext ? "Up next" : "Queued";
             return new AgentQueuedBubble(item.Id, item.Request.Text, scopeLabel, statusLabel,
-                $"Queued · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName());
+                $"Queued · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName(), RemoveQueuedReason(item.Id));
         }).ToArray();
 
     /// <summary>The saved queue's header and its one action (#112). After Not Now or reopening, the queue waits for the

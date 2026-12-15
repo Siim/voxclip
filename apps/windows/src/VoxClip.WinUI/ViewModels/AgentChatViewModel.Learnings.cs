@@ -15,6 +15,7 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
     internal string? ReceiptRoomReason => AgentTurns.HasReceiptRoom(project()) ? null : AgentChatSession.ChatFullReason;
 
     string? ILearningsChat.ReceiptRoomReason => ReceiptRoomReason;
+    string? ILearningsChat.WriteReason => WriteReason;
     /// <summary>Opens Settings → Learnings at a rule.</summary>
     internal Action<string>? ReviewLearning { get; set; }
 
@@ -77,11 +78,13 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
     bool ILearningsChat.IsRunning => IsRunning;
 
     /// <summary>The record agent purchases use: a reopened editor rebuilds the video's spend from it.</summary>
-    void ILearningsChat.RecordCharge(string turnId, string skill, decimal amount)
+    void ILearningsChat.RecordCharge(string projectId, string turnId, string skill, decimal amount)
     {
-        // A closed chat's page may be gone; its charges were settled when it closed (r24 D3).
-        if (sessionClosed) return;
+        // A closed chat's page may be gone; its charges were settled when it closed (r24 D3). A leaving project settled its
+        // charges at the leave boundary, and a receipt only ever goes to the project it names (r25 E2).
+        if (sessionClosed || WorkspaceEditor?.IsLeaving == true) return;
         var live = project();
+        if (live.Id != projectId) return;
         var next = AgentOffers.RecordCharge(live, turnId, $"Learning for {skill}", amount, DateTimeOffset.UtcNow, Mode);
         if (!ReferenceEquals(live, next)) replaceProject(next, "Chat purchase");
     }
@@ -91,7 +94,7 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
 
     object? ILearningsChat.HoldCharge(AgentSkillDraft.Dispatch dispatch, Action capture, Action withdrawn)
     {
-        if (sessionClosed) return null;
+        if (sessionClosed || WorkspaceEditor?.IsLeaving == true) return null;
         var held = new object();
         pendingCharges[held] = (dispatch, capture, withdrawn);
         return held;
@@ -99,9 +102,11 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
 
     void ILearningsChat.ReleaseCharge(object held) => pendingCharges.Remove(held);
 
-    /// <summary>Settles every held charge while the page is still here: one that hasn't started going out is withdrawn and never
-    /// goes out, so nothing is charged; one already going out may be charged, so its receipt is recorded now.</summary>
-    private void SettleCharges()
+    /// <summary>Settles every held charge while the project can still take a receipt: at the leave boundary, before the last
+    /// save or a path change (r25 E2), and at the latest when the page closes (r24 D3). One that hasn't started going out
+    /// is withdrawn and never goes out, so nothing is charged; one already going out may be charged, so its receipt is
+    /// recorded now.</summary>
+    internal void SettleCharges()
     {
         var charges = pendingCharges.Values.ToArray();
         pendingCharges.Clear();

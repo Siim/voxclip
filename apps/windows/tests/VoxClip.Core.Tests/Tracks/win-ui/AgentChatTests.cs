@@ -6034,7 +6034,8 @@ public sealed class AgentChatTests
         var editor = new EditorViewModel(project);
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
             editReason: () => editor.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null)
-        { IsRelinking = () => editor.IsRelinking };
+        { IsRelinking = () => editor.IsRelinking, WorkspaceEditor = editor };
+        editor.Chat = chat;
         editor.Changed += (_, _) => chat.UpdateProject();
         var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, new ScriptedConnector(Array.Empty<JsonNode?>(), ConnectorId.ClaudeCode), "fixture");
         chat.AttachSession(session);
@@ -6120,11 +6121,29 @@ public sealed class AgentChatTests
         Assert.Equal(["Saved B"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
     }
 
-    /// <summary>r24 D8 (HH4): R runs and Q waits behind it on the same clip; the recording goes missing before Q is admitted.
-    /// The editor can't record Q running, so Q never goes out unrecorded: it waits behind Run on with its queued row, and the
-    /// line says why. A reopen with the recording back, then Run on, sends Q exactly once.</summary>
+    /// <summary>An editor and its chat wired as the page wires them (r25 E1): the chat reads the editor's one predicate, and
+    /// the editor tells the chat when it may have changed.</summary>
+    private static (EditorViewModel Editor, AgentChatViewModel Chat) OpenWired(Project project, ScriptedConnector connector, int stepBudget = 8)
+    {
+        var editor = new EditorViewModel(project);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            editReason: () => editor.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null)
+        { IsRelinking = () => editor.IsRelinking, WorkspaceEditor = editor };
+        editor.Chat = chat;
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: stepBudget));
+        return (editor, chat);
+    }
+
+    private const string RecordingMissingReason = "Locate the recording to chat. Your edits are all here.";
+    private const string StoppedRecordingMissing = "Stopped: the recording is missing.";
+
+    /// <summary>r25 E1 (MERGE1, ACCEPTANCE1; replaces r24 D8's admission undo): R runs and Q waits behind it when the
+    /// recording goes missing. The chat pauses at once: R stops, with "Stopped: the recording is missing.", and its stopped
+    /// row reaches the document; Q never goes out and waits behind Run on, which waits with the reason. A save keeps both.
+    /// Locate clears the line, and Run on sends Q once.</summary>
     [Fact]
-    public async Task ARequestAdmittedAfterTheRecordingWentMissingWaitsAndGoesOutOnce()
+    public async Task AMissingRecordingPausesTheChatUntilLocate()
     {
         var ct = TestContext.Current.CancellationToken;
         const string Q = "Then trim the ending";
@@ -6141,17 +6160,9 @@ public sealed class AgentChatTests
             }
             return Completion(model);
         }) { AuthMethod = "plan" };
-        (EditorViewModel, AgentChatViewModel) Open(Project project)
-        {
-            var editor = new EditorViewModel(project);
-            var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
-                editReason: () => editor.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null);
-            editor.Changed += (_, _) => chat.UpdateProject();
-            chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
-            return (editor, chat);
-        }
         int SentQ() { lock (calls) return calls.Count(call => call.Contains($"\"{Q}\"", StringComparison.Ordinal)); }
-        var (editor, chat) = Open(FiveQuestions());
+        AgentTurnState? First(Project project) => project.AgentThread?.Turns.Single(turn => turn.Request.Text == "Tighten Clip 1").State;
+        var (editor, chat) = OpenWired(FiveQuestions(), connector);
         chat.SetAim(AgentAim.Clip("fq-clip-1"));
         var first = chat.SendAsync("Tighten Clip 1", ct);
         try
@@ -6161,28 +6172,178 @@ public sealed class AgentChatTests
             await chat.SendAsync(Q, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.Equal([Q], chat.QueuedBubbles.Select(bubble => bubble.Text));
             editor.SetMediaUnavailable(true);
+            // It stops at once, as Stop does: the reply still on its way is never used.
+            Assert.Equal(StoppedRecordingMissing, chat.Notice?.Text);
         }
         finally { release.TrySetResult(); }
         await first.WaitAsync(TimeSpan.FromSeconds(5), ct);
         await chat.WaitUntilIdleAsync(ct);
         Assert.Equal(0, SentQ());
+        Assert.Equal(StoppedRecordingMissing, chat.Notice?.Text);
         Assert.Equal([Q], chat.QueuedBubbles.Select(bubble => bubble.Text));
         Assert.True(chat.NeedsResumeQueued);
-        Assert.Equal(AgentChatSession.RunNeedsRecordingReason, chat.Notice?.Text);
+        Assert.Equal(RecordingMissingReason, chat.SendReason);
+        Assert.Equal(AgentTurnState.Stopped, First(editor.Project));
         Assert.Equal([Q], QueuedTexts(editor.Project));
+        await chat.ResumeQueuedAsync(ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Equal(0, SentQ());
+        var file = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
+        Assert.Equal(AgentTurnState.Stopped, First(file));
+        Assert.Equal([Q], QueuedTexts(file));
 
-        var (_, reopened) = Open(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project)));
-        Assert.Equal([Q], reopened.QueuedBubbles.Select(bubble => bubble.Text));
-        await reopened.ResumeQueuedAsync(ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        await reopened.WaitUntilIdleAsync(ct);
+        editor.SetMediaUnavailable(false);
+        Assert.DoesNotContain(StoppedRecordingMissing, chat.Notice?.Text ?? "");
+        Assert.NotEqual(RecordingMissingReason, chat.SendReason);
+        await chat.ResumeQueuedAsync(ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
         Assert.Equal(1, SentQ());
+        Assert.Empty(chat.QueuedBubbles);
     }
 
-    /// <summary>r24 D7 (HH3): an older project's waiting row can hold a receipt. Its × moves the receipt into the history,
-    /// which needs the recording, so with the recording unavailable the × stays, disabled, with its reason, and the chat's
-    /// queue is as accepted. With the recording back the × works, and the file and a reopen count the receipt once.</summary>
+    /// <summary>r25 E1 (II8): a request still in its connector check when the recording goes missing goes back behind Run on
+    /// with its queued row. It isn't consumed, quoted or removed, and after Locate, Run on sends it once.</summary>
     [Fact]
-    public void AQueuedRowWithAReceiptWaitsForTheRecordingToLeave()
+    public async Task ACheckInFlightGoesBehindRunOnWhenTheRecordingGoesMissing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(Completion(model)))
+        {
+            AuthMethod = "plan",
+            StatusProbe = async (call, token) =>
+            {
+                if (call == 1)
+                {
+                    checking.TrySetResult();
+                    await checkedIn.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (editor, chat) = OpenWired(FiveQuestions(), connector);
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        var sending = chat.SendAsync("Tighten clip one", ct);
+        try
+        {
+            await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            editor.SetMediaUnavailable(true);
+        }
+        finally { checkedIn.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Empty(connector.Requests);
+        Assert.Equal(["Tighten clip one"], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        Assert.True(chat.NeedsResumeQueued);
+        Assert.Equal(["Tighten clip one"], QueuedTexts(editor.Project));
+        Assert.Empty(chat.QuoteRows);
+
+        editor.SetMediaUnavailable(false);
+        await chat.ResumeQueuedAsync(ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Single(connector.Requests);
+        Assert.Empty(chat.QueuedBubbles);
+    }
+
+    /// <summary>r25 JJ2: the first request of a project that never had a chat is held in its check when the recording goes
+    /// missing. Creating a thread that holds only that waiting row is a queue change, so the editor takes the row: a save
+    /// and a reopen with the recording back still hold the request, and Run on sends it once.</summary>
+    [Fact]
+    public async Task AHeldFirstCheckReachesTheFileThroughSaveAndReopen()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(Completion(model)))
+        {
+            AuthMethod = "plan",
+            StatusProbe = async (call, token) =>
+            {
+                if (call == 1)
+                {
+                    checking.TrySetResult();
+                    await checkedIn.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (editor, chat) = OpenWired(FiveQuestions() with { AgentThread = null }, connector);
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        var sending = chat.SendAsync("Tighten clip one", ct);
+        try
+        {
+            await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            editor.SetMediaUnavailable(true);
+        }
+        finally { checkedIn.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Empty(connector.Requests);
+        Assert.Equal(["Tighten clip one"], QueuedTexts(editor.Project));
+        var file = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
+        Assert.Equal(["Tighten clip one"], QueuedTexts(file));
+
+        var (_, reopened) = OpenWired(file, connector);
+        Assert.Equal(["Tighten clip one"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
+        await reopened.ResumeQueuedAsync(ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await reopened.WaitUntilIdleAsync(ct);
+        Assert.Single(connector.Requests);
+    }
+
+    /// <summary>r25 E1 (JJ6): a turn stops at its step limit and shows Continue. Continue's check is still out when the
+    /// recording goes missing. The chat doesn't call itself full and offers no Try Again: the turn keeps its checkpoint and
+    /// its Continue, which waits with the reason. After Locate, Continue in the same session sends once more.</summary>
+    [Fact]
+    public async Task ContinueAfterLocateResumesTheTurnInTheSameSession()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(Completion(model, done: false)))
+        {
+            AuthMethod = "plan",
+            StatusProbe = async (call, token) =>
+            {
+                if (call == 2)
+                {
+                    checking.TrySetResult();
+                    await checkedIn.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (editor, chat) = OpenWired(FiveQuestions(), connector, stepBudget: 1);
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        await chat.SendAsync("Tighten clip one", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Equal("Continue", chat.Notice?.Action);
+        Assert.Single(connector.Requests);
+
+        var resuming = chat.ContinueAsync(ct);
+        try
+        {
+            await checking.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            editor.SetMediaUnavailable(true);
+        }
+        finally { checkedIn.TrySetResult(); }
+        await resuming.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Single(connector.Requests);
+        Assert.NotEqual(AgentChatSession.ChatFullReason, chat.Notice?.Text);
+        Assert.Equal("Continue", chat.Notice?.Action);
+        Assert.Equal(RecordingMissingReason, chat.SendReason);
+
+        editor.SetMediaUnavailable(false);
+        await chat.ContinueAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Equal(2, connector.Requests.Count);
+    }
+
+    /// <summary>r25 E1 (MERGE2; replaces r24 D7's receipt-row hold): an older project's waiting row can hold a receipt. Its ×
+    /// works with the recording unavailable: the receipt moves into the history, and the file and a reopen count it once.</summary>
+    [Fact]
+    public void AQueuedRowWithAReceiptLeavesWithTheRecordingMissing()
     {
         var kept = new AgentTurn("h1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Add music", []), "claude-code", "fixture", "Added.", [],
             AgentTurnState.Kept, [], [], []);
@@ -6193,21 +6354,44 @@ public sealed class AgentChatTests
         });
         static int Receipts(Project project) => project.AgentThread!.Turns.SelectMany(turn => turn.Events).Count(item => item.Kind == AgentEventKind.Bought);
         editor.SetMediaUnavailable(true);
-        Assert.Equal(AgentChatViewModel.ReceiptRowNeedsRecordingReason, chat.RemoveQueuedReason("t1"));
-        Assert.Null(chat.RemoveQueuedReason("t2"));
-        Assert.False(chat.RemoveQueued("t1"));
-        Assert.Equal(["Saved A", "Saved B"], chat.QueuedBubbles.Select(bubble => bubble.Text));
-        Assert.Equal(["Saved A", "Saved B"], QueuedTexts(editor.Project));
-
-        editor.SetMediaUnavailable(false);
         Assert.Null(chat.RemoveQueuedReason("t1"));
         Assert.True(chat.RemoveQueued("t1"));
         Assert.Equal(["Saved B"], chat.QueuedBubbles.Select(bubble => bubble.Text));
+        Assert.Equal(["Saved B"], QueuedTexts(editor.Project));
+        Assert.Equal(1, Receipts(editor.Project));
         var file = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
         Assert.Equal(1, Receipts(file));
         Assert.Single(file.AgentThread!.Turns.Single(turn => turn.Id == "h1").Events);
         var (_, reopened, _) = OpenHeldQueue(file);
         Assert.Equal(["Saved B"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
+    }
+
+    /// <summary>r25 E5: a waiting row's × follows its reason while the row is shown. The row carries the reason, so a changed
+    /// reason is a changed row and the list replaces the button on screen; the keyed working list sets it on every update.
+    /// A missing recording doesn't hold the ×, a relink waiting for its confirmation does.</summary>
+    [Fact]
+    public async Task AQueuedRowsRemoveReasonFollowsTheRelinkAndTheRecording()
+    {
+        var (editor, chat, _) = OpenHeldQueue(FiveQuestions() with
+        {
+            AgentThread = new("held", AgentMode.Propose, [HeldRow("t1", "Saved A", 1)]),
+        });
+        var shown = Assert.Single(chat.QueuedBubbles);
+        Assert.Null(shown.RemoveReason);
+        editor.SetMediaUnavailable(true);
+        Assert.Equal(shown, Assert.Single(chat.QueuedBubbles));
+        AgentQueuedBubble? relinking = null;
+        var picks = new Queue<string?>(["chosen.mp4", null]);
+        await editor.RelinkAsync(new global::VoxClip.Ui.Tests.RelinkViewModelTests.Store(different: true), "project.voxclip",
+            () => Task.FromResult(picks.Dequeue()), selected => Task.FromResult(Located(selected, editor.Project)), () =>
+            {
+                relinking = Assert.Single(chat.QueuedBubbles);
+                return Task.FromResult(false);
+            }, TestContext.Current.CancellationToken);
+        Assert.NotNull(relinking);
+        Assert.NotEqual(shown, relinking);
+        Assert.Equal(AgentChatViewModel.RelinkingQueueReason, relinking.RemoveReason);
+        Assert.Equal(shown, Assert.Single(chat.QueuedBubbles));
     }
 
     /// <summary>r18 (WINFIXES3), r17 R1 in the chat: a promoted marked steer stopped while its frame is taken comes back in

@@ -189,6 +189,9 @@ public sealed partial class AgentChatView
         RefreshModeButtons();
 
         KeyApproval.Visibility = approval is null ? Visibility.Collapsed : Visibility.Visible;
+        // Allow stays in sight while the project can't be written, disabled, with the reason (r25 E1).
+        AllowKey.IsEnabled = model.AllowReason is null;
+        AutomationProperties.SetHelpText(AllowKey, model.AllowReason ?? "");
         if (approval is not null)
         {
             ApprovalDetails.Text = approval.EstimatedUSD is { } estimate

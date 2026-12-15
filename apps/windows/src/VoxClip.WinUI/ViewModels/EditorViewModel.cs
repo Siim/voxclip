@@ -84,9 +84,20 @@ public sealed partial class EditorViewModel : ObservableObject
         {
             if (isRelinking == value) return;
             isRelinking = value;
-            Chat?.Refresh();
+            Chat?.WritabilityChanged();
         }
     }
+
+    internal const string ChatRecordingMissingReason = "Locate the recording to chat. Your edits are all here.";
+    internal const string ChatLeavingReason = "This project is closing.";
+
+    /// <summary>Why the chat can't write this project now, or null: the one question every chat action asks (r25 E1). A
+    /// project closing or switching, a recording that is missing or can't be read, or a relink still choosing its file. Only
+    /// a missing recording pauses the chat; a close or a relink holds new work and stops nothing at once.</summary>
+    internal string? ChatWriteReason => isLeaving ? ChatLeavingReason
+        : IsReadOnly ? ChatRecordingMissingReason
+        : IsRelinking ? AgentChatViewModel.RelinkingQueueReason
+        : null;
     private bool isRelinking;
     private bool HasAdditionalSources => project.Media.AdditionalSources is { Count: > 0 };
 
@@ -96,6 +107,8 @@ public sealed partial class EditorViewModel : ObservableObject
         OnPropertyChanged(nameof(IsReadOnly));
         OnPropertyChanged(nameof(CanExport));
         NotifySpokenRetakeUndo();
+        // The chat asks the one predicate again, and its × reasons and controls refresh (r25 E1, E5).
+        Chat?.WritabilityChanged();
     }
 
     public async Task<bool> RelinkAsync(IProjectStore store, string projectPath, Func<Task<string?>> choose,
@@ -269,7 +282,11 @@ public sealed partial class EditorViewModel : ObservableObject
         CancelEffectRetrack();
         // Leaving takes the focus from an open correction: save its typed text before the project is saved (design §4.2).
         EndCorrection();
+        // The leave boundary (r25 E2): before the last save or a path change, while the project can still be written, the
+        // chat settles every priced request sent for it from outside, so the save carries any receipt.
+        Chat?.SettleCharges();
         isLeaving = true;
+        Chat?.WritabilityChanged();
         OnPropertyChanged(nameof(CanFindClips));
         NotifySpokenRetakeUndo();
         Notice = "Saving this project before leaving. Editing is paused.";
@@ -278,6 +295,7 @@ public sealed partial class EditorViewModel : ObservableObject
     internal void ResumeEditing()
     {
         isLeaving = false;
+        Chat?.WritabilityChanged();
         OnPropertyChanged(nameof(CanFindClips));
         NotifySpokenRetakeUndo();
         OnPropertyChanged(nameof(CanExport));

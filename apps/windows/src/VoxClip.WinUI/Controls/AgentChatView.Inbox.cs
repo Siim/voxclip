@@ -231,7 +231,12 @@ public sealed partial class AgentChatView
             {
                 if (title.Text != queued.WorkingRowLabel) title.Text = queued.WorkingRowLabel;
             }
-            if (holder.Action is { } remove) AutomationProperties.SetName(remove, $"Remove queued request: {queued.Text}");
+            if (holder.Action is { } remove)
+            {
+                AutomationProperties.SetName(remove, $"Remove queued request: {queued.Text}");
+                // The × on screen follows its reason on every update (r25 E5).
+                SetAvailable(remove, queued.RemoveReason);
+            }
             return;
         }
         if (item.RunOn is not null && holder.Action is { } action) SetAvailable(action, item.ActionReason);
@@ -291,7 +296,7 @@ public sealed partial class AgentChatView
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var title = DetailLine(item.WorkingRowLabel);
         title.VerticalAlignment = VerticalAlignment.Center;
-        var remove = ActionButton("×", model.RemoveQueuedReason(item.Id), () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.WorkingQueued.{item.Id}.remove");
+        var remove = ActionButton("×", item.RemoveReason, () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.WorkingQueued.{item.Id}.remove");
         Grid.SetColumn(remove, 1);
         grid.Children.Add(title);
         grid.Children.Add(remove);

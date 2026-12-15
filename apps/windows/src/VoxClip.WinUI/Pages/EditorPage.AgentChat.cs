@@ -204,7 +204,8 @@ public sealed partial class EditorPage
 
     private string? ChatSendReason()
     {
-        if (ViewModel.IsReadOnly) return "This project opened read-only, so the chat can't change it. Save a copy to edit.";
+        // The one predicate (r25 E1): a close, a missing recording or a relink still choosing its file.
+        if (ViewModel.ChatWriteReason is { } unwritable) return unwritable;
         // A busy chat holds the project's lease; when another AI job holds it, the draft is never taken (#112).
         if (agentChat?.HoldsChatLease != true && ViewModel.LlmRuns.IsBusy) return AgentChatViewModel.LeaseBusyReason;
         // While busy the pinned agent already passed these checks; they read the provider again once idle (#112).
