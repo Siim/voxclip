@@ -5737,6 +5737,42 @@ public sealed class AgentChatTests
         return (editor, chat);
     }
 
+    /// <summary>r24 D2 (HH2): the restore warning is visible whatever the right column shows. The page hands its transcript
+    /// pane to the right column, which hides it on every tab but Transcript and while the transcript body is hidden, so the
+    /// warning is its own bar beside the editor notice in the notice row above the column, with its own close, and the stage
+    /// is sized against that whole row.</summary>
+    [Fact]
+    public void TheRestoreWarningShowsOnEveryRightColumnTabWithTheTranscriptHidden()
+    {
+        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
+        System.Xml.Linq.XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var page = System.Xml.Linq.XDocument.Load(Path.Combine(app, "Pages/EditorPage.xaml"));
+        System.Xml.Linq.XElement Named(string name) => page.Descendants().Single(element => (string?)element.Attribute(xaml + "Name") == name);
+        var code = File.ReadAllText(Path.Combine(app, "Pages/EditorPage.xaml.cs"));
+        Assert.Contains("CaptionsHost.Children.Remove(TranscriptPane);", code);
+        Assert.Contains("rightContent = new(captions, timelineMusicSection, TranscriptPane,", code);
+        var warning = Named("RestoreWarning");
+        var hiddenWith = warning.Ancestors().Select(element => (string?)element.Attribute(xaml + "Name")).OfType<string>().ToHashSet();
+        var tabs = new RightColumnTabs();
+        tabs.SetAvailable("Picture", true);
+        tabs.SetAvailable("Voice", true);
+        foreach (var tab in tabs.Available.Append("Make It Postable"))
+        {
+            // The transcript pane shows only as the Transcript tab's body; with the transcript hidden, never.
+            Assert.NotEqual(RightColumnTabs.Transcript, RightColumnTabs.Pane(tab, transcriptBodyAllowed: false));
+            Assert.DoesNotContain("TranscriptPane", hiddenWith);
+        }
+        var row = Named("EditorNotices");
+        Assert.Same(row, warning.Parent);
+        Assert.Same(row, Named("EditorNotice").Parent);
+        Assert.Same(Named("CaptionsHost"), row.Parent);
+        Assert.Null(row.Attribute("Grid.Row"));
+        Assert.Equal("RestoreWarningClosed", (string?)warning.Attribute("CloseButtonClick"));
+        Assert.Equal("EditorNoticeClosed", (string?)Named("EditorNotice").Attribute("CloseButtonClick"));
+        Assert.Contains("EditorNotices.SizeChanged += (_, _) => SizeStageLayout();", code);
+        Assert.Contains("+ EditorNotices.ActualHeight +", File.ReadAllText(Path.Combine(app, "Pages/EditorPage.Integration.cs")));
+    }
+
     /// <summary>The editor's restore InfoBar as the page binds it (r23 C1): IsOpen follows ShowsRestoreWarning one way, so it
     /// changes only when that property is raised, and its close button closes the control and dismisses the warning.</summary>
     private sealed class RestoreInfoBar

@@ -210,7 +210,7 @@ public sealed partial class EditorPage : Page
         {
             if (workspaceVariant.TimelineInCanvas()) SelectCanvasTab(rightContent.IsTranscript ? WorkspaceCanvasTab.Transcript : WorkspaceCanvasTab.Viewer);
         };
-        EditorNotice.SizeChanged += (_, _) => SizeStageLayout();
+        EditorNotices.SizeChanged += (_, _) => SizeStageLayout();
         InitializeAgentChat();
         Grid.SetRow(rightContent, 1);
         CaptionsHost.Children.Add(rightContent);

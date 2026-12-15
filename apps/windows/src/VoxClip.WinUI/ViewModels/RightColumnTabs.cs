@@ -9,6 +9,12 @@ internal sealed class RightColumnTabs(bool hasMusic = true)
     private readonly List<string> available = hasMusic ? [Transcript, Captions, Music, "Rewrite"] : [Transcript, Captions, "Rewrite"];
 
     internal IReadOnlyList<string> Available => available;
+
+    /// <summary>The pane tab <paramref name="selected"/> shows, or null: the editor's transcript pane only on Transcript while
+    /// its body may show. Every other pane is the right column's own, and the column hides all but the one shown, so the
+    /// editor's notices sit outside it (r24 D2).</summary>
+    internal static string? Pane(string selected, bool transcriptBodyAllowed)
+        => selected == Transcript && !transcriptBodyAllowed ? null : selected;
     internal string Selected { get; private set; } = Transcript;
 
     internal bool Select(string tab)

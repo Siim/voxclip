@@ -11735,6 +11735,7 @@ member VoxClip.App.ViewModels.RightColumnTabs :: field internal Transcript
 member VoxClip.App.ViewModels.RightColumnTabs :: field private available
 member VoxClip.App.ViewModels.RightColumnTabs :: method internal Close(string)
 member VoxClip.App.ViewModels.RightColumnTabs :: method internal Open(string)
+member VoxClip.App.ViewModels.RightColumnTabs :: method internal Pane(string,bool)
 member VoxClip.App.ViewModels.RightColumnTabs :: method internal Select(string)
 member VoxClip.App.ViewModels.RightColumnTabs :: method internal SetAvailable(string,bool)
 member VoxClip.App.ViewModels.RightColumnTabs :: method internal get_Available()
