@@ -666,6 +666,8 @@ On Mac, a single editable source word shows **Edit word** first, then **✦ Rewr
 
 ## 5. Viewer, transport and timeline
 
+**Review playback.** Opening a change leaves the timeline's visibility and height alone. The timeline and transcript still follow the change’s scope, seek position, ghosts and underlines. The viewer reports what it is showing, not just which option is selected in Chat: for example, Provisional A, Preview B or Before. The controls for that single change live in its reply (§6.11).
+
 ### 5.1 Viewer
 
 **macOS v2 transport.** With the timeline hidden, the viewer's hover/focus transport uses `TimelineReadout` in its compact SF Mono style: current / length, for example `0:12 / 0:43`. Edited shows the open scope's output playhead and duration; Source follows the timeline's take time and source duration. The timeline toolbar keeps its SMPTE readout. At narrow widths the speed yields before the time and axis switch.
@@ -2463,7 +2465,7 @@ Keeping a timeline proposal applies its local edits without sending requests. On
 
 ### 6.11 Agent chat
 
-**Changes.** Chat and Changes share one column and the existing proposal bar. Changes shows Needs you, Safe · Applied, Working, and folded Done sections. The Changes badge counts judgment calls and waiting questions, not all edits. Select a row to reveal it on the timeline and transcript; use ↑ and ↓ to step. Keep all keeps safe rows only, and the open flagged row has inline Keep and Undo. Check with me uses the same preference here and in AI settings.
+**Changes.** Chat and Changes share one column and the existing proposal bar. Changes shows Needs you, Safe · Applied, Working, and folded Done sections. The Changes badge counts judgment calls and waiting questions, not all edits. Select a row, timeline mark or reply change to reveal Chat, expand the owning reply and focus its one change card. Use ↑ and ↓ to step and Esc to return. **Keep safe** applies only to safe rows. **Keep turn**, **Keep all turns** and export of pending turns are separate from the card. Check with me uses the same preference here and in AI settings.
 
 **Clip cards.** A proposal shows one card per clip, in proposal order. The card shows the clip's current number, title, edited length, aspect, parts, state and saved listen-through verdict. A story's part times and labels are under **Story outline**, collapsed by default. **Keep** and **Undo** use the same clip edits as the strip; **▶ Play** plays the edited clip from the start; **✦ Ask about this clip** attaches the clip and focuses Chat. The saved thread references clips by ID, so cards reflect later changes and remain as disabled entries when a clip is removed.
 
@@ -2483,7 +2485,7 @@ On Windows, keyboard and screen-reader focus stays on a suggestion while its lab
 
 **Composer.** “Tell VoxClip what to make…” The row shows **Propose**, “Claude Code · on your plan” and “$2.00 left” when applicable. Return sends; while a turn is running, the field reads “Queue a follow-up…”, Return queues, and ⌘Return steers. **Stop** ends the turn at the next safe point without discarding changes already proposed.
 
-**Thread and preview.** The newest reply names what changed. Tool calls fold under “▸ 6 steps · 14 s”. Failed steps, questions and offers never fold. **Before | Proposed** compares the same viewer and **▶ Play** plays the proposed cut. The card, proposal bar, dashed lane ghosts and transcript underlines show the same pending turn. **Keep** accepts it; **Undo** takes it back. **✕** undoes a single change such as “Warm look”; the row stays struck through with **Redo**. A hand trim on a proposal or the open clip appears as “You trimmed part 3's end by 1.2 s · Trim part” under the reducer's undo name.
+**Thread and preview.** The newest reply names what changed. Tool calls fold under “▸ 6 steps · 14 s”. Failed steps, questions and offers never fold. **Before | Proposed** compares the same viewer and **▶ Play** plays the proposed cut. The card, proposal bar, dashed lane ghosts and transcript underlines show the same pending turn. **Keep turn** accepts it; **Undo turn** takes it back. Inside the reply a single selector names each option and checks the selection. Revision v2 is separate from the provisional, kept or undone state. The selected option supplies both context and check reason. **Replay B** plays the selection; **Before / After** compares it with the original. Only **Keep B** commits that option. **✕** undoes a single change such as “Warm look”; the row stays struck through with **Redo**. A hand trim on a proposal or the open clip appears as “You trimmed part 3's end by 1.2 s · Trim part” under the reducer's undo name.
 
 **Offers.** “♪ Generate a track for 1:47 · $0.40 · $1.60 left”. The agent can't press it. A click opens the existing Music quote and spend ledger flow. If the cap is too low, show “$0.25 is left of this video's $2.00 cap. The free track stays.” and **Continue · $0.15**. The free track stays until the paid track arrives.
 

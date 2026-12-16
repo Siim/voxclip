@@ -82,6 +82,12 @@ public sealed partial class EditorPage
             ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id), RunQueueAsync);
         ChatHost.Content = chatView;
+        chatView.ChangeCardHost.PreviewKeyDown += ChangeCardPreviewKeyDown;
+        chat.ChangeClosed += (source, turn, change) =>
+        {
+            if (source == AgentChatViewModel.ChangeCardSource.Timeline) Timeline.Focus(FocusState.Programmatic);
+            else chatView?.ReturnFromChange(turn, change);
+        };
         UpdateViewerChat(preview?.Position.IsPlaying);
         Timeline.ChatTimeRequested += (_, seconds) => { if (RevealChat()) chatView?.InsertTime(seconds); };
         ViewModel.AskClaudeChanged += (_, _) => AimAtTimelineSelection();
@@ -95,13 +101,13 @@ public sealed partial class EditorPage
         };
         chat.ReviewRequested += (entry, play) =>
         {
-            if (chat.OpenChange is not null && !TimelineShown) ToggleShellTimeline();
+            if (chat.OpenChange is not null && !ChatOn) ShowChatColumn(true);
             _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
         };
         chat.ChangeComposerRequested += () => RevealChat();
         chat.ChangePreviewEnded += () => RefreshComparisonPreview(stopEarlier: true);
         chat.ChangePreviewRequested += entry => _ = RunAsync(() => PlayChangePreviewAsync(entry), "Preview");
-        Timeline.ReviewMarkerRequested += entry => chat.OpenTimelineChangeCard(entry.Change.Id);
+        Timeline.ReviewMarkerRequested += entry => chat.OpenChangeCard(entry, AgentChatViewModel.ChangeCardSource.Timeline);
         chat.ClipPlayRequested += id => _ = RunAsync(() => PlayChatClipAsync(id), "Preview");
         chat.EffectPlayRequested += card => _ = RunAsync(() => PlayChatEffectAsync(card), "Preview");
         chat.EffectAdjustRevealRequested += card => _ = RunAsync(() => RevealChatEffectAsync(card), "Preview");

@@ -1456,6 +1456,7 @@ public sealed partial class EditorPage : Page
         UpdateFixCutEdgesCommand();
         var active = ViewModel.Clips.FirstOrDefault(clip => clip.Id == ViewModel.State?.ActiveClipId);
         var label = ExportEntryLabel(active?.Id);
+        if (ViewModel.PendingExportLine is not null) label += " · Pending turns";
         var reason = ViewModel.PendingExportPublishReason ?? ViewModel.ExportBlocked(demo, MediaPath is null || media is null, active?.Id);
         if (reason is null && shellInitialized && !ShellJobAvailable(ShellJob.Export)) reason = "Finish the current task first.";
         ExportButton.Content = label;

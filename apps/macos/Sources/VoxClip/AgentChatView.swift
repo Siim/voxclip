@@ -21,12 +21,15 @@ import VoxClipCore
             AgentChatComposer(chat: chat)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: chat.reviewTab) { _, tab in
+            if tab == .changes, chat.changeCard != nil { chat.closeChangeCard() }
+        }
         .onDisappear { chat.endEffectAdjustment() }
         .task(id: chat.turns.flatMap(\.offers).map(\.id)) { await chat.refreshOfferPrerequisites() }
     }
 
     private var thread: some View {
-        Group {
+        ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
@@ -54,7 +57,15 @@ import VoxClipCore
                 .padding(12)
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            .defaultScrollAnchor(chat.openChange == nil ? .bottom : nil, for: .sizeChanges)
+            .task(id: chat.changeFocusRequest) {
+                await Task.yield()
+                guard !Task.isCancelled, let cursor = chat.changeCard?.cursor else { return }
+                proxy.scrollTo(cursor.turnID, anchor: .center)
+                await Task.yield()
+                guard !Task.isCancelled, chat.changeCard?.cursor == cursor else { return }
+                proxy.scrollTo(cursor, anchor: .center)
+            }
             .scrollBounceBehavior(.basedOnSize)
             .accessibilityLabel("Chat thread")
             .padding(.horizontal, 1)
@@ -272,6 +283,11 @@ import VoxClipCore
                 Text(state(turn)).font(.caption).padding(.horizontal, 6).padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
             }
+            if let row = chat.openChange, row.turnID == turn.id {
+                ChangeCardHost(card: AgentEditCard(chat: chat, row: row))
+                    .frame(maxHeight: 360)
+                    .id(row.cursor)
+            }
             let effectPaths = Set(chat.effectCards(for: turn).map(\.path))
             ForEach(turn.changes, id: \.id) { change in
                 if change.patch.isEmpty || change.patch.contains(where: { !effectPaths.contains($0.path) }) { changeRow(change) }
@@ -304,17 +320,17 @@ import VoxClipCore
     private var turnActions: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .top) {
-                ChatAction(title: "Keep", reason: chat.reviewEditReason ?? (turn.isPending ? nil : "This turn isn't pending.")) {
+                ChatAction(title: "Keep turn", reason: chat.reviewEditReason ?? (turn.isPending ? nil : "This turn isn't pending.")) {
                     chat.keep(turn.id)
                 }
-                ChatAction(title: chat.undoTitle(turn.id), reason: chat.undoReason(turn.id)) { chat.undo(turn.id) }
+                ChatAction(title: chat.undoTitle(turn.id) == "Undo" ? "Undo turn" : "Undo Both", reason: chat.undoReason(turn.id)) { chat.undo(turn.id) }
                 ChatAction(title: "▶ Play", reason: chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil) {
                     chat.play(turn.changes.first { $0.state == .applied }, in: shell)
                 }
             }
-            if chat.pendingCount > 1 { ChatAction(title: "Keep All", reason: chat.reviewEditReason) { chat.keepAll() } }
+            if chat.pendingCount > 1 { ChatAction(title: "Keep all turns", reason: chat.reviewEditReason) { chat.keepAll() } }
             if chat.exportTurn?.id == turn.id, let title = chat.editor.pendingExportTitle(AgentChatViewModel.proposalExportAspects) {
-                ChatAction(title: title, reason: chat.proposalExportReason) { chat.exportProposal() }
+                ChatAction(title: "\(title) · Pending turns", reason: chat.proposalExportReason) { chat.exportProposal() }
                 if let line = chat.editor.pendingExportLine { Text(line).font(.caption).foregroundStyle(.secondary) }
             }
             if let plan = chat.undoConfirmation, plan.turnId == turn.id, !chat.changeCardShowsUndo(plan) {
@@ -354,14 +370,21 @@ import VoxClipCore
         }
     }
 
+    @FocusState private var returnedRow: ProposalCursor?
+
     private func changeRow(_ change: AgentChange) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let cursor = ProposalCursor(turnID: turn.id, changeID: change.id)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 6) {
                 Text(change.state == .applied ? "✓" : "–").foregroundStyle(.secondary)
                 Button {
                     chat.openChangeCard(turnID: turn.id, changeID: change.id, from: .turn)
                 } label: { Text(change.label).strikethrough(change.state == .undone) }
                 .buttonStyle(.plain)
+                .focused($returnedRow, equals: cursor)
+                .onChange(of: chat.returnChange, initial: true) { _, target in
+                    if target == cursor { returnedRow = cursor }
+                }
                 .help("Review \(change.label)")
                 Spacer(minLength: 0)
                 ChatAction(title: "▶", reason: chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil) { chat.play(change, in: shell) }

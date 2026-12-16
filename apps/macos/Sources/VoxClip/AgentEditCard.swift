@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import VoxClipCore
 
@@ -61,9 +62,14 @@ extension AgentChatViewModel {
         editor.endChangePreview()
         if editor.agentPreviewMode == .before { editor.setAgentPreviewMode(.proposed) }
         if changeCard?.cursor != cursor { cancelUndo() }
+        if changeCard == nil { changeOrigin = NSApp?.keyWindow?.firstResponder }
+        returnChange = nil
         changeCard = (cursor, source)
         showingAlternateID = row.change.chosenAlternate ?? row.change.alternates?.first?.id
-        if !editor.app.shell.timelineShown { editor.app.shell.toggleTimeline() }
+        editor.app.shell.layout.chatVisible = true
+        editor.wantsTranscriptFocus = false
+        reviewTab = .chat
+        changeFocusRequest &+= 1
         revealProposal(turnID: row.turnID, change: row.change)
     }
 
@@ -73,7 +79,20 @@ extension AgentChatViewModel {
     }
 
     func closeChangeCard() {
+        let closing = changeCard
         changeCard = nil
+        if let closing {
+            switch closing.source {
+            case .needsYou, .changes:
+                returnChange = closing.cursor
+                if doneReviewRows.contains(where: { $0.cursor == closing.cursor }) { reviewDoneOpen = true }
+                reviewTab = .changes
+            case .turn: returnChange = closing.cursor
+            case .timeline:
+                if let changeOrigin { NSApp?.keyWindow?.makeFirstResponder(changeOrigin) }
+            }
+        }
+        changeOrigin = nil
         showingAlternateID = nil
         proposalCursor = nil
         proposalFocus = nil
@@ -170,6 +189,19 @@ extension AgentChatViewModel {
         editor.app.shell.focusChat(for: editor, includeSelection: false)
     }
 
+    func selectedContext(_ row: ReviewRow) -> AgentChangeContext {
+        var change = row.change
+        var project = editor.project
+        if let alternate = activeAlternate(for: row) {
+            change.patch = alternate.patch
+            if alternate.id != change.chosenAlternate,
+               let preview = try? AgentTurns.previewAlternate(project, turnId: row.turnID, changeId: change.id, alternateId: alternate.id) {
+                project = preview
+            }
+        }
+        return AgentChangeContext.build(change, in: project)
+    }
+
     func compareChangeCard(_ row: ReviewRow) {
         let altID = activeAlternateID(for: row)
         guard editor.changePreviewReason(for: row.cursor) == nil else { return }
@@ -179,7 +211,7 @@ extension AgentChatViewModel {
     func handleChangeKey(_ key: String, editingText: Bool = false, focusInCard: Bool = false, isRepeat: Bool = false) -> Bool {
         guard !editingText, let row = openChange else { return false }
         if key == "tab" {
-            guard focusInCard, row.change.hasAlternates else { return false }
+            guard focusInCard, row.change.hasAlternates, editor.changePreviewReason(for: row.cursor) == nil else { return false }
             return isRepeat ? true : cycleChangeAlternate(row)
         }
         if isRepeat && key != "up" && key != "down" { return false }
@@ -199,7 +231,7 @@ extension AgentChatViewModel {
 
 @MainActor struct AgentEditCard: View {
     private enum CardFocus: Hashable {
-        case pill(String), row(String), compare, nextVersion, revise, undo, keep, undoConfirmation
+        case row(String), replay, close, compare, nextVersion, revise, undo, keep, undoConfirmation
     }
 
     let chat: AgentChatViewModel
@@ -228,11 +260,10 @@ extension AgentChatViewModel {
                         }
                         if hasAlternates {
                             alternatesBody(alternates: alternates, activeID: activeID)
-                        } else {
-                            let context = AgentChangeContext.build(row.change, in: chat.editor.project)
-                            line("Before", context.before)
-                            line("After", context.after)
                         }
+                        let context = chat.selectedContext(row)
+                        line("Before", context.before)
+                        line(activeID.map { "After \($0)" } ?? "After", context.after)
                         if let reason = checkReason { Text("Review: \(reason)").foregroundStyle(.orange) }
                         // Why an action is unavailable, said once here rather than under each pinned button (#114 X9).
                         ForEach(reasons, id: \.self) { reason in Text(reason).foregroundStyle(.secondary) }
@@ -259,6 +290,11 @@ extension AgentChatViewModel {
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
         .padding(.horizontal, 6)
         .accessibilityIdentifier("agent-change-card")
+        .task(id: chat.changeFocusRequest) {
+            await Task.yield()
+            guard !Task.isCancelled, chat.changeCard?.cursor == row.cursor else { return }
+            focusedControl = activeID.map(CardFocus.row) ?? (compareReason == nil ? .compare : .close)
+        }
     }
 
     private static let undoConfirmationID = "agent-undo-confirmation"
@@ -286,37 +322,22 @@ extension AgentChatViewModel {
         return parts.joined(separator: " · ")
     }
 
-    private func headerView(alternates: [AgentChange.Alternate], activeID: String?) -> some View {
+    @ViewBuilder private func headerView(alternates: [AgentChange.Alternate], activeID: String?) -> some View {
         HStack {
             Text(cardTitle(alternatesCount: alternates.count)).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
             if row.change.reviewVersion > 1 { Text("v\(row.change.reviewVersion)").foregroundStyle(.secondary) }
             Spacer()
-            if alternates.count > 1 {
-                HStack(spacing: 4) {
-                    ForEach(Array(alternates.enumerated()), id: \.element.id) { index, alt in
-                        versionPill(alt, index: index, total: alternates.count, selected: alt.id == activeID)
-                    }
-                }
-            } else {
-                Text("↑ ↓ step · Esc closes").foregroundStyle(.secondary)
-            }
+            Button("Close") { chat.closeChangeCard() }
+                .focused($focusedControl, equals: .close)
+                .frame(minHeight: 24)
+                .help("Close change (Esc)")
         }
-    }
-
-    private func versionPill(_ alt: AgentChange.Alternate, index: Int, total: Int, selected: Bool) -> some View {
-        Button { chat.selectChangeAlternate(row, id: alt.id) } label: {
-            Text(alt.id)
-                .fontWeight(selected ? .semibold : .regular)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.05), in: Capsule())
+        if let stored = row.change.chosenAlternate {
+            let status = row.state == .undone ? "Undone" : row.state == .kept ? "Kept" : "Provisional"
+            Text("\(status) \(stored) · Selected \(activeID ?? stored)")
+        } else if row.state == .kept || row.state == .undone {
+            Text(row.state == .kept ? "Kept" : "Undone")
         }
-        .buttonStyle(.plain)
-        .focused($focusedControl, equals: .pill(alt.id))
-        .help(versionHelpText(alt: alt, total: total))
-        .accessibilityLabel(versionSpokenLabel(alt: alt, total: total))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("agent-change-version-\(alt.id)")
     }
 
     private func alternatesBody(alternates: [AgentChange.Alternate], activeID: String?) -> some View {
@@ -325,19 +346,22 @@ extension AgentChatViewModel {
                 let selected = alt.id == activeID
                 Button { chat.selectChangeAlternate(row, id: alt.id) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         Text(alt.id)
                             .fontWeight(.semibold)
                             .foregroundStyle(selected ? Color.primary : Color.secondary)
                             .frame(width: 14, alignment: .leading)
                         Text(alt.label)
                             .foregroundStyle(selected ? Color.primary : Color.secondary)
-                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                     }
+                    .frame(minHeight: 24)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .focused($focusedControl, equals: .row(alt.id))
+                .accessibilityIdentifier("agent-change-version-\(alt.id)")
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(versionSpokenLabel(alt: alt, total: alternates.count))
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -352,6 +376,12 @@ extension AgentChatViewModel {
         return ChangeCardActionsLayout(spacing: 8) {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 3) {
+                    if let active = chat.activeAlternateID(for: row) {
+                        Button("Replay \(active)") { chat.selectChangeAlternate(row, id: active) }
+                            .disabled(compareReason != nil)
+                            .focused($focusedControl, equals: .replay)
+                            .frame(minHeight: 24)
+                    }
                     Button { chat.compareChangeCard(row) } label: {
                         HStack(spacing: 4) {
                             side("Before", selected: mode == .before)
@@ -375,6 +405,7 @@ extension AgentChatViewModel {
                         }
                     }
                     .buttonStyle(.plain)
+                    .disabled(compareReason != nil)
                     .focused($focusedControl, equals: .nextVersion)
                     .help("Switch to the next version (Tab)")
                     .accessibilityLabel("Next version, Tab")
@@ -410,14 +441,6 @@ extension AgentChatViewModel {
         return text
     }
 
-    private func versionHelpText(alt: AgentChange.Alternate, total: Int) -> String {
-        var text = "Version "
-        text += alt.id
-        text += " of "
-        text += String(total)
-        return text
-    }
-
     private func compareAccessibilityLabel(mode: AgentPreviewMode) -> String {
         let selected = mode == .before ? "Before" : "After"
         return "Before and After, \(selected) selected, backslash"
@@ -441,8 +464,8 @@ extension AgentChatViewModel {
             segment.mark == .removed ? "removed \(segment.text)" : segment.mark == .added ? "added \(segment.text)" : segment.text
         }.joined(separator: " ")
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(label).foregroundStyle(.secondary).frame(width: 42, alignment: .leading)
-            Text(segments.isEmpty ? AttributedString("—") : styled).lineLimit(2)
+            Text(label).foregroundStyle(.secondary).fixedSize()
+            Text(segments.isEmpty ? AttributedString("—") : styled).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label): \(spoken)")

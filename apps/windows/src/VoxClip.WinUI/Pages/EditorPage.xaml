@@ -195,6 +195,8 @@
                                 <Button x:Name="MarkClear" Content="⌫" Click="MarkClearClicked" AutomationProperties.Name="Clear picture mark"
                                     AutomationProperties.AutomationId="Viewer.Mark.Clear" />
                             </StackPanel>
+                            <TextBlock x:Name="ChangePlayback" Visibility="Collapsed" Margin="6" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                IsHitTestVisible="False" TextWrapping="Wrap" />
                             <toolkit:Segmented x:Name="ProposalCompare" Visibility="Collapsed" Margin="6" HorizontalAlignment="Right" VerticalAlignment="Top" SelectionChanged="ProposalComparisonChanged" AutomationProperties.Name="Preview comparison">
                                 <toolkit:SegmentedItem Content="Before" Padding="6,2"/>
                                 <toolkit:SegmentedItem Content="Proposed" Padding="6,2"/>
@@ -319,8 +321,8 @@
                                 <Button x:Name="PreviousChange" Content="◀" MinWidth="26" Padding="4,1" Click="PreviousChangeClicked" AutomationProperties.Name="Previous change" AutomationProperties.AcceleratorKey="Alt+J"/>
                                 <TextBlock x:Name="ProposalPosition" VerticalAlignment="Center" FontSize="12"/>
                                 <Button x:Name="NextChange" Content="▶" MinWidth="26" Padding="4,1" Click="NextChangeClicked" AutomationProperties.Name="Next change" AutomationProperties.AcceleratorKey="Alt+K"/>
-                                <Button x:Name="ProposalKeep" Content="Keep All" Padding="8,1" Click="ProposalKeepClicked" AutomationProperties.AutomationId="Chat.ProposalKeep"/>
-                                <Button x:Name="ProposalUndo" Content="Undo" Padding="8,1" Click="ProposalUndoClicked" AutomationProperties.AutomationId="Chat.ProposalUndo"/>
+                                <Button x:Name="ProposalKeep" Content="Keep all turns" Padding="8,1" Click="ProposalKeepClicked" AutomationProperties.AutomationId="Chat.ProposalKeep"/>
+                                <Button x:Name="ProposalUndo" Content="Undo turn" Padding="8,1" Click="ProposalUndoClicked" AutomationProperties.AutomationId="Chat.ProposalUndo"/>
                             </StackPanel>
                         </Grid>
                         <StackPanel x:Name="Untranscribed" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="380" Spacing="{StaticResource VcSpacingGroupGap}" Padding="{StaticResource VcSpacing7Thickness}">
@@ -335,11 +337,7 @@
             <ContentControl x:Name="ClipStripHost" Grid.Row="1" Grid.ColumnSpan="3" IsTabStop="False" HorizontalContentAlignment="Stretch"
                 BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0"/>
             <Border x:Name="TimelineHost" Grid.Row="2" Grid.ColumnSpan="3" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
-                <Grid>
-                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                    <Border x:Name="ChangeCardHost" Visibility="Collapsed" Padding="8,4" Background="{ThemeResource VcBgSurfaceBrush}" AutomationProperties.AutomationId="Chat.ChangeCard"/>
-                    <controls:TimelineView x:Name="Timeline" Grid.Row="1"/>
-                </Grid>
+                <controls:TimelineView x:Name="Timeline"/>
             </Border>
         </Grid>
     </Grid>

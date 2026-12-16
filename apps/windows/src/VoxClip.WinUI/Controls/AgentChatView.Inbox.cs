@@ -19,6 +19,7 @@ public sealed partial class AgentChatView
 
     private void InboxTabClicked(object sender, RoutedEventArgs args)
     {
+        if (ReferenceEquals(sender, ChangesTab) && model.OpenChange is not null) model.CloseChangeCard();
         model.ShowChanges = ReferenceEquals(sender, ChangesTab);
         RefreshReviewInbox();
     }
@@ -72,7 +73,7 @@ public sealed partial class AgentChatView
         var safeHeader = new Grid();
         safeHeader.Children.Add(ReviewHeading("Safe · Applied", safe.Length));
         var keepReason = model.EditReason ?? (safe.Length == 0 ? "No safe changes to keep." : null);
-        var keep = ActionButton($"Keep all {safe.Length}", keepReason, model.KeepSafeReviewRows);
+        var keep = ActionButton($"Keep safe · {safe.Length}", keepReason, model.KeepSafeReviewRows);
         keep.HorizontalAlignment = HorizontalAlignment.Right;
         safeHeader.Children.Add(keep);
         ReviewPanel.Children.Add(safeHeader);
@@ -189,7 +190,6 @@ public sealed partial class AgentChatView
             if (current < 0 || next < 0 || next >= visible.Length) return;
             var target = visible[next];
             model.OpenReviewRow(target);
-            if (inboxButtons.TryGetValue($"{target.Entry.Turn.Id}/{target.Change.Id}", out var focus)) focus.Focus(FocusState.Keyboard);
             args.Handled = true;
         };
         AutomationProperties.SetName(button, row.AccessibilityName(time, marker));

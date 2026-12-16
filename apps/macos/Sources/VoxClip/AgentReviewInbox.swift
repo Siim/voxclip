@@ -131,6 +131,7 @@ extension AgentChatViewModel {
 @MainActor struct AgentReviewInbox: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var chat: AgentChatViewModel
+    @FocusState private var returnedRow: ProposalCursor?
 
     var body: some View {
         ScrollView {
@@ -147,7 +148,7 @@ extension AgentChatViewModel {
                 HStack {
                     heading("Safe · Applied", chat.safeReviewRows.count)
                     Spacer()
-                    ChatAction(title: "Keep all \(chat.safeReviewRows.count)",
+                    ChatAction(title: "Keep safe · \(chat.safeReviewRows.count)",
                                reason: chat.reviewEditReason ?? (chat.safeReviewRows.isEmpty ? "No safe changes to keep." : nil)) {
                         chat.keepSafeReviewRows()
                     }
@@ -227,6 +228,8 @@ extension AgentChatViewModel {
                 .padding(5).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focused($returnedRow, equals: row.cursor)
+            .onAppear { if chat.returnChange == row.cursor { returnedRow = row.cursor } }
             .accessibilityLabel(row.accessibilityLabel(time: time, marker: marker))
             .help(row.change.previousLabel.map { "v\(row.change.reviewVersion - 1) · \($0)" } ?? row.change.label)
         }

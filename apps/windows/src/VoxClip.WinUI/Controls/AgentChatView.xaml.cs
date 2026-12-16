@@ -19,6 +19,66 @@ namespace VoxClip.App.Controls;
 public sealed partial class AgentChatView : UserControl
 {
     private sealed record Starter(string Text);
+    internal Border ChangeCardHost { get; } = new() { Padding = new(8, 4, 8, 4) };
+    private StackPanel? changeOwner;
+    private int focusedRequest;
+
+    private void DetachChangeCard()
+    {
+        changeOwner?.Children.Remove(ChangeCardHost);
+        changeOwner = null;
+    }
+
+    private void AttachChangeCard(StackPanel panel)
+    {
+        if (ReferenceEquals(changeOwner, panel)) return;
+        DetachChangeCard();
+        changeOwner = panel;
+        panel.Children.Add(ChangeCardHost);
+    }
+
+    private int ReplyIndex(string turnId)
+    {
+        for (var index = 0; index < ThreadItems.Count; index++)
+            if (ThreadItems[index] is AgentChatTurnRow row && row.Turn.Id == turnId) return index;
+        return -1;
+    }
+
+    private void RevealDecision()
+    {
+        if (model.OpenChange is not { } row) { DetachChangeCard(); return; }
+        if (model.ShowChanges || focusedRequest == model.ChangeFocusRequest) return;
+        var request = focusedRequest = model.ChangeFocusRequest;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (model.ShowChanges || request != model.ChangeFocusRequest || model.OpenChange is null) return;
+            var index = ReplyIndex(row.Entry.Turn.Id);
+            if (index < 0 || ThreadRows.GetOrCreateElement(index) is not StackPanel panel) return;
+            AttachChangeCard(panel);
+            ThreadRows.UpdateLayout();
+            ChangeCardHost.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.5 });
+            if (ChangeCardHost.Child is StackPanel content)
+            {
+                var selector = content.Children.OfType<VersionSelectionPanel>().FirstOrDefault();
+                var selected = selector?.Children.OfType<VersionOptionButton>().FirstOrDefault(item => item.OptionId == model.ActiveAlternateId(row));
+                if (selected is not null) selected.Focus(FocusState.Programmatic);
+                else if (FocusManager.FindFirstFocusableElement(ChangeCardHost) is Control first) first.Focus(FocusState.Programmatic);
+            }
+        });
+    }
+
+    internal void ReturnFromChange(string turnId, string changeId)
+    {
+        if (model.ShowChanges)
+        {
+            if (inboxButtons.TryGetValue($"{turnId}/{changeId}", out var button)) button.Focus(FocusState.Programmatic);
+            return;
+        }
+        var index = ReplyIndex(turnId);
+        if (index < 0 || ThreadItems[index] is not AgentChatTurnRow row) return;
+        ThreadRows.GetOrCreateElement(index).StartBringIntoView();
+        RestoreActionFocus(index, row, $"Chat.{turnId}.change-review.{changeId}", FocusState.Programmatic);
+    }
 
     private readonly AgentChatViewModel model;
     private readonly CancellationToken lifetime;
@@ -49,6 +109,13 @@ public sealed partial class AgentChatView : UserControl
         this.runQueue = runQueue;
         this.respond = respond;
         InitializeComponent();
+        AutomationProperties.SetAutomationId(ChangeCardHost, "Chat.ChangeCard");
+        ThreadRows.ElementClearing += (_, args) => { if (ReferenceEquals(args.Element, changeOwner)) DetachChangeCard(); };
+        ThreadRows.ElementPrepared += (_, args) =>
+        {
+            if (args.Element is StackPanel panel && panel.DataContext is AgentChatTurnRow row &&
+                model.OpenChange?.Entry.Turn.Id == row.Turn.Id) AttachChangeCard(panel);
+        };
         InitializeComposer(fixes, chooseMode, chooseAgent);
         workingClock = DispatcherQueue.CreateTimer();
         workingClock.Interval = TimeSpan.FromSeconds(1);
@@ -70,6 +137,13 @@ public sealed partial class AgentChatView : UserControl
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
         HideStepsItem.IsChecked = model.Steps == AgentChatSteps.Hide;
         List<object> next = [.. model.Turns];
+        if (model.OpenChange is { } decision)
+        {
+            expanded.Add(decision.Entry.Turn.Id);
+            var index = next.FindIndex(item => item is AgentChatTurnRow row && row.Turn.Id == decision.Entry.Turn.Id);
+            if (index >= 0 && next[index] is AgentChatTurnRow { Collapsed: true } owner)
+                next[index] = owner with { Collapsed = false };
+        }
         if (next.Count == 0 && model.Notice is null && model.RestoreWarningLine is null && model.QuoteRows.Count == 0 && model.QueuedBubbles.Count == 0)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
         // Each open question sits under the turn that asked it, one card per question; the card carries its reason, so its row
@@ -105,8 +179,9 @@ public sealed partial class AgentChatView : UserControl
             }
         }
         if (cardFocus is { } held) RestoreCardFocus(held.Turn, held.ActionId, held.State);
-        if (stickToBottom && Visibility == Visibility.Visible)
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true));
+        RevealDecision();
+        if (stickToBottom && model.OpenChange is null && Visibility == Visibility.Visible)
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => { if (model.OpenChange is null) ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true); });
     }
 
     private void WorkingEffectsChanged(object? sender, EventArgs args) => RefreshWorkingActivity();
@@ -227,6 +302,7 @@ public sealed partial class AgentChatView : UserControl
     private void ThreadItemChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
         if (sender is not StackPanel panel) return;
+        if (ReferenceEquals(panel, changeOwner)) DetachChangeCard();
         panel.Children.Clear();
         switch (args.NewValue)
         {
@@ -235,6 +311,7 @@ public sealed partial class AgentChatView : UserControl
                 break;
             case AgentChatTurnRow row:
                 RenderTurn(panel, row);
+                if (model.OpenChange?.Entry.Turn.Id == row.Turn.Id) AttachChangeCard(panel);
                 break;
             case AgentQueuedBubble queued:
                 RenderQueuedBubble(panel, queued);
@@ -550,15 +627,15 @@ public sealed partial class AgentChatView : UserControl
             card.Children.Add(DetailLine($"{row.Agent} offered this. It runs only if you click it."));
         var actions = Ui.Stack(4);
         if (turn.Changes.Count > 0) actions.Children.Add(ActionRow("▶ Play", row.TurnPlaybackReason, () => model.PlayTurn(turn), actionId: IdFor("play")));
-        actions.Children.Add(ActionRow("Keep", row.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."),
+        actions.Children.Add(ActionRow("Keep turn", row.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."),
             () => model.Keep(turn.Id), actionId: IdFor("keep")));
         var undo = row.UndoActions[0];
-        actions.Children.Add(ActionRow(undo.Label, undo.Reason, () => { if (undo.Plan is { } plan) model.UndoReviewed(plan); }, undo.Explanation, IdFor("undo")));
+        actions.Children.Add(ActionRow(undo.Label == "Undo" ? "Undo turn" : undo.Label, undo.Reason, () => { if (undo.Plan is { } plan) model.UndoReviewed(plan); }, undo.Explanation, IdFor("undo")));
         card.Children.Add(actions);
         if (row.ShowBulkActions)
         {
-            card.Children.Add(ActionRow("Keep All", row.EditReason, model.KeepAll, actionId: IdFor("keep-all")));
-            card.Children.Add(ActionRow("Undo All", row.EditReason, model.UndoAll, actionId: IdFor("undo-all")));
+            card.Children.Add(ActionRow("Keep all turns", row.EditReason, model.KeepAll, actionId: IdFor("keep-all")));
+            card.Children.Add(ActionRow("Undo all turns", row.EditReason, model.UndoAll, actionId: IdFor("undo-all")));
         }
         return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
     }

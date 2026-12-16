@@ -190,7 +190,9 @@ enum ViewerTag: Equatable {
             if model.recordingNotesMode == nil {
                 VStack(alignment: .trailing, spacing: 0) {
                     askClaudeButton
-                    if model.hasAgentPreviewComparison { AgentPreviewComparison(model: model) }
+                    if let label = model.changePlaybackLabel {
+                        Text(label).font(.caption).accessibilityLabel("Viewer: \(label)")
+                    } else if model.hasAgentPreviewComparison { AgentPreviewComparison(model: model) }
                 }
             }
         }

@@ -84,6 +84,20 @@ public sealed partial class EditorPage
             }
             await File.WriteAllTextAsync(Path.Combine(output, "layout-geometry.json"), JsonSerializer.Serialize(observations, new JsonSerializerOptions { WriteIndented = true }));
             rightContent?.Select(RightColumnTabs.Transcript);
+            if (agentChat is { } reviewChat && chatView is { } thread && reviewChat.ReviewRows.FirstOrDefault() is { } review)
+            {
+                var bounds = (RightColumn.ActualWidth, TimelineHost.ActualHeight, TimelineShown);
+                reviewChat.OpenReviewRow(review);
+                await NativeWaitAsync(() => thread.ChangeCardHost.IsLoaded && thread.ChangeCardHost.ActualHeight > 0,
+                    "Change card did not reach its reply.");
+                NativeRequire(NativeDescendants(ChatHost).Count(item => AutomationProperties.GetAutomationId(item) == "Chat.ChangeCard") == 1
+                    && bounds == (RightColumn.ActualWidth, TimelineHost.ActualHeight, TimelineShown), "Review moved the stage or duplicated the card.");
+                NativeRequire(FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && InputState.DescendsFrom(focused, thread.ChangeCardHost),
+                    "Reply decision did not take focus.");
+                reviewChat.CloseChangeCard();
+                reviewChat.ShowChanges = false;
+                checks.Add("One focused reply decision preserves stage bounds");
+            }
             var chatFocus = chatView?.WorkspaceFocusTarget;
             NativeRequire(chatFocus?.Focus(FocusState.Programmatic) == true, "Chat must take focus before the layout change.");
             ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
