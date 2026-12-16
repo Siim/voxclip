@@ -352,6 +352,10 @@ public sealed class RecentProject(string path, string name) : ObservableObject
     public bool ShowsMeta => !ShowsWarning;
     /// <summary>Cancel sits on the meta line while this project transcribes (design §7 amendment).</summary>
     public bool ShowsCancel => loaded && Transcribing && !ShowsWarning;
+    private bool shelfWorking;
+    internal bool ShelfWorking { get => shelfWorking; set { if (SetProperty(ref shelfWorking, value)) Changed(); } }
+    public bool ShelfCancel => ShowsCancel || Export is not null || ShelfWorking;
+    public string ShelfCancelName => Transcribing ? CancelName : $"Cancel {(Export is null ? "Chat" : "export")} for {Title}";
     /// <summary>Sidebar Recent row's second line: "{duration} · {date}", the transcription stage, or a warning.</summary>
     public string Detail => unavailable ? "Project unavailable" : !loaded ? (stalled ? "Loading…" : "")
         : missing ? "⚠ Video not found" : unreadable ? "⚠ Can't read video"
@@ -423,9 +427,12 @@ public sealed class RecentProject(string path, string name) : ObservableObject
     /// <summary>"2:36 · Today · 3 clips", "Loading…" once the read stalls.</summary>
     public string ShelfMeta => !loaded ? (stalled && !unavailable ? "Loading…" : "") : ProjectShelf.Meta(Duration, IsOpen ? "Open now" : When(DisplayDate, now), clipCount);
     /// <summary>The row's one second line: a file warning, Needs review, Transcribing, or the meta (the Core's precedence).</summary>
-    public ShelfLine ShelfLine => ProjectShelf.Status(ShelfFile, NeedsReview,
+    private string? activityStatus;
+    internal string? ActivityStatus { get => activityStatus; set { if (SetProperty(ref activityStatus, value)) Changed(); } }
+    public ShelfLine ShelfLine => ActivityStatus is { } failure && ShelfFile == ShelfFileState.Available && !NeedsReview
+        ? new ShelfLine(ShelfLineKind.Warning, failure) : ProjectShelf.Status(ShelfFile, NeedsReview,
         Transcription is { } running ? new ShelfJob(ShelfJobKind.Transcribing, running.Fraction) : Export, ShelfMeta);
-    public string ShelfLineText => ShelfLine.Text;
+    public string ShelfLineText => ShelfWorking && ShelfLine.Kind == ShelfLineKind.Meta ? "Claude working" : ShelfLine.Text;
     public string ShelfGlyph => ShelfLine.Kind == ShelfLineKind.Review ? "\uE823" : "\uE7BA";
     /// <summary>Warnings and Needs review use status.warning with a glyph; job and meta stay secondary.</summary>
     public bool ShelfLineIsWarning => ShelfLine.Kind is ShelfLineKind.Warning or ShelfLineKind.Review;
@@ -456,6 +463,6 @@ public sealed class RecentProject(string path, string name) : ObservableObject
             nameof(Warning), nameof(ShowsWarning), nameof(ShowsMeta), nameof(ShowsCancel), nameof(DetailIsWarning), nameof(DetailIsPlain),
             nameof(OpenName), nameof(CancelName), nameof(AccessibleName), nameof(Description), nameof(ShelfAccessibleName), nameof(ShelfFile), nameof(ShelfMeta),
             nameof(ShelfLine), nameof(ShelfLineText), nameof(ShelfGlyph), nameof(ShelfLineIsWarning), nameof(ShelfLineIsPlain), nameof(ShowsFileGlyph), nameof(ShowsPoster),
-            nameof(ShelfAutomationId) }) OnPropertyChanged(name);
+            nameof(ShelfAutomationId), nameof(ShelfCancel), nameof(ShelfCancelName) }) OnPropertyChanged(name);
     }
 }

@@ -38,7 +38,7 @@ struct ShelfRowModel: Equatable {
     /// The reference as listed; `drag` carries its resolved path.
     let reference: ShelfReference
     let title: String
-    let line: ShelfLine
+    var line: ShelfLine
     /// The file a click opens; nil when the project can't be opened from this row.
     let url: URL?
     /// A group or import row checks the project ID before it opens (path repair).
@@ -48,6 +48,7 @@ struct ShelfRowModel: Equatable {
     /// The open project: a click selects its Full Take.
     var isOpen = false
     var file: ShelfFileState = .available
+    var openedAt: Date?
     var drag: ShelfReference { reference }
 
     /// "title, state", keeping the Recent rows' spoken video states.
@@ -65,7 +66,7 @@ struct ShelfRowModel: Equatable {
         return media.spokenState.map { "\(title), \($0)" } ?? title
     }
     /// "duration, opened day".
-    @MainActor var spokenValue: String { item.map { "\(durationLabel($0.duration)), opened \(RecentProjects.relativeDay($0.modified))" } ?? "" }
+    @MainActor var spokenValue: String { item.map { "\(durationLabel($0.duration)), opened \(RecentProjects.relativeDay(openedAt ?? $0.modified))" } ?? "" }
 }
 
 extension WorkspaceShell {
@@ -147,17 +148,18 @@ extension WorkspaceShell {
     func shelfRow(url: URL) -> ShelfRowModel {
         let url = url.standardizedFileURL
         let recents = app.recentProjects, item = recents.items[url]
-        let meta = item.map { ProjectShelf.meta(duration: durationLabel($0.duration), day: RecentProjects.relativeDay($0.modified), clips: $0.keptClips) } ?? ""
+        let summary = app.projectSummaries.projects[groupReference(for: url).id]
+        let meta = item.map { ProjectShelf.meta(duration: durationLabel($0.duration), day: RecentProjects.relativeDay(summary?.lastOpenedAt ?? $0.modified), clips: $0.keptClips) } ?? ""
         return ShelfRowModel(reference: groupReference(for: url), title: ProjectShelf.title(saved: item?.title, path: url.path),
-                             line: ProjectShelf.status(file: recents.fileState(url) ?? .available, needsReview: false, job: nil, meta: meta),
-                             url: url, item: item, media: recents.status(url), file: recents.fileState(url) ?? .available)
+                             line: ProjectShelf.status(file: recents.fileState(url) ?? .available, needsReview: (summary?.pendingDecisionCount ?? 0) > 0, job: nil, meta: meta),
+                             url: url, item: item, media: recents.status(url), file: recents.fileState(url) ?? .available, openedAt: summary?.lastOpenedAt)
     }
 
     /// A group or import member: its file is found by project ID; a missing or unsaved member says so and doesn't open.
     func shelfRow(_ reference: ShelfReference) -> ShelfRowModel {
         // The open project, matched by ID only: a stale path never stands for another project.
         if let current = currentGroupedProject, current.reference.id == reference.id {
-            let reviewing: Bool = (editor?.existingAgentChat?.needsYouCount ?? 0) > 0
+            let reviewing: Bool = (editor?.pendingDecisions ?? 0) > 0
             let line: ShelfLine = editor.map { Self.openProjectLine($0, needsReview: reviewing) } ?? ShelfLine(kind: .meta, text: "")
             let fileURL: URL? = document?.fileURL
             let item: RecentProject? = fileURL.flatMap { app.recentProjects.items[$0] }
@@ -174,7 +176,7 @@ extension WorkspaceShell {
         case .available(let path):
             let row = shelfRow(url: URL(fileURLWithPath: path))
             return ShelfRowModel(reference: ShelfReference(id: reference.id, path: path), title: row.title, line: row.line, url: row.url,
-                                 expectedProjectID: reference.id, item: row.item, media: row.media, file: row.file)
+                                 expectedProjectID: reference.id, item: row.item, media: row.media, file: row.file, openedAt: row.openedAt)
         case .unsaved:
             return ShelfRowModel(reference: reference, title: ProjectShelf.title(saved: nil, path: nil),
                                  line: ProjectShelf.status(file: .unsaved, needsReview: false, job: nil, meta: ""), url: nil, file: .unsaved)

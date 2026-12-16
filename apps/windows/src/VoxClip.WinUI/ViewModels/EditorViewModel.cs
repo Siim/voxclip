@@ -44,6 +44,9 @@ public sealed partial class EditorViewModel : ObservableObject
         return true;
     }
     private readonly Dictionary<string, ExportRowState> exportActivity = new(StringComparer.Ordinal);
+    internal Action? CancelShelfExport { get; set; }
+    internal ShelfJob? ShelfExport => exportActivity.Values.Where(value => value.State == ClipExportState.Exporting)
+        .Select(value => new ShelfJob(ShelfJobKind.Exporting, value.Progress)).FirstOrDefault();
     internal event EventHandler? ExportStatesChanged;
     internal void SetExportRecords(IReadOnlyList<ExportRecord> records)
     {

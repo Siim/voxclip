@@ -430,6 +430,7 @@ extension UTType {
             }
             if error == nil, saveOperation != .saveToOperation && saveOperation != .autosaveElsewhereOperation {
                 AppModel.sharedModel.noteRecent(url)
+                self.editorModel?.recordSummary()
             }
             self.syncWindowEditedState()
             if retitled { self.titleDidFollowName() }
@@ -441,6 +442,7 @@ extension UTType {
     /// The title followed the file's new name: the window, the sidebar, Home and Open
     /// Recent show it.
     @MainActor private func titleDidFollowName() {
+        editorModel?.recordSummary()
         for controller in windowControllers { controller.synchronizeWindowTitleWithDocumentName() }
         AppModel.sharedModel.shell.documentTitleDidChange(self)
         AppModel.sharedModel.recentProjects.refresh(AppModel.sharedModel.recent)

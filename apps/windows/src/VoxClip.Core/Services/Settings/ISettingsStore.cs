@@ -12,6 +12,7 @@ public sealed record AppSettings
 {
     internal const string DefaultJson = """
         {"schema":"voxclip-settings/1","general.appearance":"system","general.transcriptTextSize":null,"ui.rightColumnWidth":null,
+        "ui.explorer.view":"library","ui.explorer.activity.needsYou":true,"ui.explorer.activity.inProgress":true,"ui.explorer.activity.ready":true,
         "general.showLowConfidence":false,"general.showPlaceholderWords":true,"general.openLastProject":false,"general.recentProjects":[],"onboarding.completed":false,
         "editing.pauseBreath":"natural","captions.defaultStyleId":"vox-highlight","cache.limitGB":5,
         "transcription.engineMode":"local","transcription.language":"auto","transcription.recentLanguages":[],

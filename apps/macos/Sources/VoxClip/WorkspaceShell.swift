@@ -469,6 +469,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         windowController?.window?.makeKeyAndOrderFront(nil)
         if let open = document?.fileURL, open.standardizedFileURL == url.standardizedFileURL {
             app.noteRecent(url, opened: true)
+            editor?.recordSummary(opened: true)
             selection = .fullTake
             return true
         }
@@ -954,6 +955,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         document = next
         model.wantsTranscriptFocus = true
         editor = model
+        model.recordSummary(opened: true)
         if model.claudeModeOn { model.keepSpokenRetakes() }
         selection = next.project.edits.activeClipId.map(SidebarItem.clip) ?? .fullTake
         syncTabs()
@@ -972,6 +974,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     }
 
     private func detach(_ closing: VoxClipDocument, _ model: EditorModel) {
+        model.recordSummary()
         groupSuggestionObservation = nil
         groupSuggestionTask?.cancel()
         groupSuggestionTask = nil

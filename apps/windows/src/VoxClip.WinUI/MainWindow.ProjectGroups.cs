@@ -11,6 +11,7 @@ using VoxClip.App.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Captions;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using Windows.ApplicationModel.DataTransfer;
@@ -268,7 +269,8 @@ public sealed partial class MainWindow
     private void RenderRecentRepair(RecentProject row, StackPanel panel)
     {
         panel.Children.Clear();
-        if (repairKey == row.ShelfAutomationId) panel.Children.Add(RepairActions(TrustedReference(row), "recent", repairKey, row.Title));
+        var key = Shell.ProjectRows.FirstOrDefault(item => item.Recent == row)?.ShelfId ?? row.ShelfAutomationId;
+        if (repairKey == key) panel.Children.Add(RepairActions(TrustedReference(row), ActivitySource(row), key, row.Title));
     }
     private void RefreshRepairs()
     {
@@ -389,6 +391,7 @@ public sealed partial class MainWindow
     private void StartProjectGroupCalendar()
     {
         Nav.SetRecentExpanded = expanded => SetShelfExpanded(ShelfExpansion.RecentKey, expanded);
+        Nav.SetActivityExpanded = SetShelfExpanded;
         groupSidebar.OfferChanged += RefreshProjectGroupOffer;
         ProjectGroupsHost.ActualThemeChanged += FooterThemeChanged;
         footerHighContrast = Ui.HighContrast;
@@ -586,6 +589,43 @@ public sealed partial class MainWindow
         catch (Exception exception) { ShowError(exception, "Project groups"); }
     }
 
+    private ProjectSummary Summary(EditorViewModel model, ProjectJobState? export = null, ProjectJobState? transcription = null)
+    {
+        var project = model.Project;
+        var prior = App.Services.ProjectSummaries.Projects.GetValueOrDefault(project.Id);
+        var pending = model.Chat?.NeedsYouCount ?? (project.AgentThread?.Turns ?? []).Sum(turn => turn.Changes.Count(change => turn.ReviewState(change) == AgentReviewState.NeedsYou));
+        return new(project.Id, model.Title, model.FullTakeDuration, project.Media.Source.DurationSeconds,
+            project.Edits.Clips.Count(clip => clip.Origin != ClipOrigin.Ai || clip.Selected), pending, project.ModifiedAt,
+            export ?? prior?.LastExportState ?? ProjectJobState.None,
+            transcription ?? prior?.LastTranscriptionState ?? (project.Transcript is null ? ProjectJobState.None : ProjectJobState.Succeeded),
+            model.ContainsAiSpeech(), prior?.LastOpenedAt);
+    }
+
+    internal void RecordSummary(EditorViewModel model, bool opened = false, ProjectJobState? export = null, ProjectJobState? transcription = null)
+    {
+        if (editor is not { IsDemo: false } page || page.ViewModel != model || ProjectPath is null) return;
+        App.Services.RecordSummary(Summary(model, export, transcription), opened);
+        foreach (var window in App.Windows)
+            if (window != this || export is not null || transcription is not null) window.SyncProjectGroups();
+    }
+
+    private string ActivitySource(RecentProject row)
+    {
+        if (home.ViewModel.RecentProjects.Contains(row)) return "recent";
+        var group = ProjectGroups.Read(App.Services.Settings).Entries.FirstOrDefault(group => group.Projects.Any(file => file.Path == row.Path));
+        return group is null ? "imports" : "group." + group.Id;
+    }
+
+    private async Task InvokeActivityAsync(RecentProject row, string key)
+    {
+        var reference = TrustedReference(row);
+        var review = row.NeedsReview && row.ShelfFile == ShelfFileState.Available;
+        if (editor?.ViewModel.Project.Id == reference.Id && !row.ShowsFileGlyph) ShowScope(null, via: ShellPath.EditorShortcut);
+        else await InvokeShelfAsync(reference, ActivitySource(row), key, row, ShellPath.RecentRow);
+        if (review && App.Windows.FirstOrDefault(window => string.Equals(window.ProjectPath, row.Path, StringComparison.OrdinalIgnoreCase)) is { ShowingHome: false } target
+            && target.editor?.ViewModel.Project.Id == reference.Id) target.editor.ReviewWaiting();
+    }
+
     private void SyncProjectGroups()
     {
         var recent = home.ViewModel.RecentProjects;
@@ -611,13 +651,31 @@ public sealed partial class MainWindow
         SyncProjectGroupOffer(groups);
         var settings = App.Services.Settings;
         foreach (var (key, expanded) in pendingDisclosures) settings = settings.With(key, JsonSerializer.SerializeToElement(expanded));
-        // Needs review and the export are the open project's live state only (#150 package 1); closed projects wait for package 4.
         var reviewing = editor?.ViewModel.Chat?.NeedsYouCount > 0;
-        var exporting = editor?.ViewModel.ExportStatus(null) is { State: ClipExportState.Exporting } export ? new ShelfJob(ShelfJobKind.Exporting, export.Progress) : null;
-        foreach (var item in recent) MarkOpenProject(item, reviewing, exporting);
+        var exporting = editor?.ViewModel.ShelfExport;
+        var models = recent.Concat(groups.Entries.SelectMany(group => group.Projects).Concat(imports.Select(item => item.Reference))
+            .Select(file => home.Snapshot(file.Path)).OfType<RecentProject>()).Distinct().ToList();
+        var live = editor is { IsDemo: false } page ? new ProjectActivityLive(Summary(page.ViewModel),
+            ProjectPath is { } path && TranscriptionActivity.Status(path) is not null, exporting is not null, page.ViewModel.Chat?.IsRunning == true) : null;
+        if (ProjectPath is { } currentPath) models = models.OrderByDescending(row => row.Path.Equals(currentPath, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (live is not null && ProjectPath is { } openPath && !models.Any(row => row.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            var open = new RecentProject(openPath, live.Summary.Title) { IsOpen = true };
+            open.Load(editor!.ViewModel.Project, editor.ViewModel.IsReadOnly, DateTimeOffset.Now);
+            open.Transcription = TranscriptionActivity.Status(openPath);
+            models.Insert(0, open);
+        }
+        foreach (var item in models)
+        {
+            item.Transcription = TranscriptionActivity.Status(item.Path);
+            MarkOpenProject(item, reviewing, exporting);
+        }
+        Shell.UpdateProjects(settings, ShowingHome, models, App.Services.ProjectSummaries, live, ShelfFilter.Text,
+            groups.Entries.Select(group => new ShelfMembership(group.Id, group.Name, group.Projects.Select(file => file.Id).ToArray())));
         var shelf = Shelf.Project(settings, groups, automatic, recent, current?.Reference, ShowingHome);
         Shell.RecentExpanded = ShelfExpansion.Recent(settings);
         Shell.FilteringProjects = !string.IsNullOrWhiteSpace(ShelfFilter.Text);
+        RefreshActivityChrome();
         Shell.Update(editor?.ViewModel, ShowingHome, recent, ProjectPath, shelf);
         if (renamingGroupId is not null && groups.Entries.All(group => group.Id != renamingGroupId)) renamingGroupId = null;
         var visibleNotice = groupNotice is { } notice && groupFeedback is not null ? notice with { Text = notice.Text + " " + groupFeedback } : groupNotice;
@@ -628,6 +686,11 @@ public sealed partial class MainWindow
             FilterStatus.Text = entries.Count switch { 0 => "No matching projects", 1 => "1 matching project", _ => $"{entries.Count} matching projects" };
         }
         var members = ShelfMembers(entries, recent, known, current, reviewing, exporting);
+        if (Shell.ActivityVisible)
+        {
+            entries = [];
+            FilterStatus.Text = Shell.ActivityCount == 0 ? $"No projects match “{ShelfFilter.Text}”." : $"{Shell.ActivityCount} matching projects";
+        }
         validateGroupDraft?.Invoke();
         var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), entries, current, creatingProjectGroup, groupEditGeneration,
             recents = recent.Select(item => item.Path), locations = members.Values.Select(member => new { member.Path, loaded = member.Model?.IsLoaded, file = member.Model?.ShelfFile }), repairKey });
@@ -643,7 +706,10 @@ public sealed partial class MainWindow
     private void MarkOpenProject(RecentProject item, bool reviewing, ShelfJob? exporting)
     {
         var open = ProjectPath is { } openPath && item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase);
-        item.NeedsReview = reviewing && open;
+        var saved = App.Services.ProjectSummaries.Projects.GetValueOrDefault(item.GroupReference.Id);
+        item.NeedsReview = open ? reviewing : saved?.PendingDecisionCount > 0;
+        if (saved?.LastOpenedAt is { } opened) item.LastOpenedAt = opened;
+        item.ShelfWorking = open && editor?.ViewModel.Chat?.IsRunning == true;
         item.Export = open ? exporting : null;
     }
 

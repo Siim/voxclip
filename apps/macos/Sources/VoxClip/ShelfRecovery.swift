@@ -39,7 +39,7 @@ struct ShelfBookmark {
 }
 
 struct ShelfOccurrence: Identifiable {
-    let row: ShelfRowModel
+    var row: ShelfRowModel
     let source: String
     var id: String
     var memberships: String?
@@ -109,7 +109,7 @@ extension WorkspaceShell {
         switch item {
         case .recent(let url): invokeShelf(shelfRow(url: url), id: recentIdentifier(url))
         case .shelf(let key):
-            let rows = shelfFilter.query.isEmpty ? shelfOccurrences : filteredShelf
+            let rows = projectsView == .activity ? activityLanes.flatMap(\.rows) : (shelfFilter.query.isEmpty ? shelfOccurrences : filteredShelf)
             if let row = rows.first(where: { $0.id == key }) { invokeShelf(row.row, id: key) }
         default: return false
         }
@@ -117,6 +117,10 @@ extension WorkspaceShell {
     }
 
     func invokeShelf(_ row: ShelfRowModel, id: String) {
+        if id.hasPrefix("explorer.row.activity."), row.line.kind == .review {
+            Task { await jumpToWaitingReview(row) }
+            return
+        }
         if row.isOpen {
             choose(.fullTake)
             if row.file == .videoMissing || row.file == .videoUnreadable, let url = row.url { Task { await locateMedia(for: url) } }

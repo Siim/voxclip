@@ -250,7 +250,7 @@ internal sealed class ProjectGroups
     /// Full take rows.</summary>
     public static ProjectGroupReference? MembershipTarget(SidebarRow row, ProjectGroupReference? open) => row.Kind switch
     {
-        SidebarKind.Recent => row.Recent?.GroupReference,
+        SidebarKind.Recent or SidebarKind.ActivityRow => row.Recent?.GroupReference,
         SidebarKind.Project or SidebarKind.FullTake => open,
         _ => null,
     };
@@ -320,6 +320,14 @@ internal sealed class ProjectGroups
 /// <summary>The Library view's expansion state (design.md §3.4): a local view preference per stable ID, shared by every window,
 /// never keyed by a display name. Recent and Groups start open, Import history and manual groups closed, and the sections inside
 /// Import history open.</summary>
+internal static class ShelfView
+{
+    internal const string Key = "ui.explorer.view";
+    internal static ProjectsPanelViewMode Read(AppSettings settings) =>
+        settings.Values.TryGetValue(Key, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() == "activity"
+            ? ProjectsPanelViewMode.Activity : ProjectsPanelViewMode.Library;
+}
+
 internal static class ShelfExpansion
 {
     public const string RecentKey = "ui.explorer.recent";
@@ -333,7 +341,7 @@ internal static class ShelfExpansion
     public static bool Group(AppSettings settings, string id) => Read(settings, GroupKey(id), false);
     public static bool HistorySection(AppSettings settings, string id) => Read(settings, HistorySectionKey(id), true);
 
-    private static bool Read(AppSettings settings, string key, bool fallback) =>
+    internal static bool Read(AppSettings settings, string key, bool fallback) =>
         settings.Values.TryGetValue(key, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : fallback;
 }
 

@@ -190,7 +190,7 @@
             <!-- One header system (design.md §3.4): a quiet uppercase 11 pt label in text.secondary, a chevron that turns, the count. -->
             <DataTemplate x:Key="RecentHeaderRow" x:DataType="vm:SidebarRow">
                 <Grid ColumnSpacing="6" Margin="0,12,0,0" MinHeight="{StaticResource VcSizeShelfNavRow}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}"
-                    AutomationProperties.ItemStatus="{x:Bind ExpandState, Mode=OneWay}" AutomationProperties.AutomationId="voxclip.explorer.recent">
+                    AutomationProperties.ItemStatus="{x:Bind ExpandState, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind ShelfId}">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <FontIcon Glyph="&#xE76C;" FontSize="9" Foreground="{ThemeResource TextFillColorSecondaryBrush}" RenderTransformOrigin="0.5,0.5" VerticalAlignment="Center">
                         <FontIcon.RenderTransform><RotateTransform Angle="{x:Bind ChevronAngle, Mode=OneWay}"/></FontIcon.RenderTransform>
@@ -204,7 +204,7 @@
                  second line with the status or "duration · day · N clips". 40 epx whatever the title's length. -->
             <DataTemplate x:Key="RecentRow" x:DataType="vm:SidebarRow">
                 <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="{StaticResource VcSizeShelfProjectRow}" AutomationProperties.Name="{x:Bind Recent.ShelfAccessibleName, Mode=OneWay}"
-                    AutomationProperties.AutomationId="{x:Bind Recent.ShelfAutomationId, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Recent.Path}"
+                    AutomationProperties.AutomationId="{x:Bind ShelfId}" ToolTipService.ToolTip="{x:Bind Recent.Path}"
                     Tag="{x:Bind Recent}" CanDrag="True" DragStarting="RecentGroupDragStarting" DropCompleted="RecentGroupDropCompleted">
                     <StackPanel>
                     <Grid ColumnSpacing="8">
@@ -226,7 +226,7 @@
                             </StackPanel>
                         </StackPanel>
                         <HyperlinkButton Grid.Column="2" Content="Cancel" Height="32" Padding="6,0" VerticalAlignment="Center" Tag="{x:Bind Recent.Path}" Click="CancelRecentTranscriptionClicked" Tapped="RowButtonTapped"
-                            Visibility="{x:Bind Recent.ShowsCancel, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind Recent.CancelAutomationId, Mode=OneWay}" AutomationProperties.Name="{x:Bind Recent.CancelName, Mode=OneWay}"/>
+                            Visibility="{x:Bind Recent.ShelfCancel, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind ShelfCancelId}" AutomationProperties.Name="{x:Bind Recent.ShelfCancelName, Mode=OneWay}"/>
                     </Grid>
                     <StackPanel Tag="{x:Bind Recent}" Loaded="RecentRepairLoaded" Unloaded="RecentRepairUnloaded"/>
                     </StackPanel>
@@ -348,6 +348,14 @@
                     </Button>
                 </Grid>
                 <StackPanel x:Name="ShelfTools" Grid.Row="1" Padding="12,0,12,4">
+                    <Grid x:Name="ProjectsViewSwitch" Height="28" Margin="0,0,0,8" Padding="1" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource VcLineDefaultBrush}"
+                        AutomationProperties.Name="Projects view" AutomationProperties.AutomationId="voxclip.explorer.viewSwitch" KeyDown="ProjectsViewKeyDown">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <ToggleButton x:Name="LibraryViewButton" Content="Library" Click="ProjectsViewClicked" MinHeight="0" MinWidth="0" Padding="0" CornerRadius="4" HorizontalAlignment="Stretch"
+                            FontSize="{StaticResource VcSizeShelfLabelText}" AutomationProperties.Name="Library" AutomationProperties.AutomationId="voxclip.explorer.view.library"/>
+                        <ToggleButton x:Name="ActivityViewButton" Grid.Column="1" Content="Activity" Click="ProjectsViewClicked" MinHeight="0" MinWidth="0" Padding="0" CornerRadius="4" HorizontalAlignment="Stretch"
+                            FontSize="{StaticResource VcSizeShelfLabelText}" AutomationProperties.Name="Activity" AutomationProperties.AutomationId="voxclip.explorer.view.activity"/>
+                    </Grid>
                     <Grid Height="28">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <TextBox x:Name="ShelfFilter" PlaceholderText="Filter projects" MinHeight="0" Height="28" Padding="6,2" FontSize="13" TextChanged="FilterProjectsChanged" KeyDown="FilterProjectsKeyDown" AutomationProperties.Name="Filter projects" AutomationProperties.AutomationId="voxclip.explorer.filter"/>
@@ -368,6 +376,8 @@
                     <ListView.Footer>
                         <StackPanel Spacing="4" Padding="12,4,12,8">
                             <StackPanel x:Name="ProjectGroupsHost" Spacing="4"/>
+                            <TextBlock x:Name="ActivityCount" Visibility="Collapsed" TextWrapping="Wrap" FontSize="{StaticResource VcSizeShelfLabelText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="voxclip.explorer.activity.count"/>
+                            <Button x:Name="ActivityClear" Content="Clear" Visibility="Collapsed" Click="ClearFilterClicked" AutomationProperties.AutomationId="voxclip.explorer.filterClear"/>
                         </StackPanel>
                     </ListView.Footer>
                 </controls:ExplorerPane>
@@ -383,7 +393,12 @@
                     </Button>
                 </StackPanel>
                 <!-- Import video (design.md §3.4): one quiet line pinned under the list in the editor; Windows Home has none. -->
-                <Grid x:Name="ProjectsFooter" Grid.Row="5" Visibility="Collapsed" Padding="8,12" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}">
+                <StackPanel Grid.Row="5">
+                <Button x:Name="ReviewWaitingButton" Height="32" Padding="16,0" HorizontalAlignment="Stretch" Visibility="Collapsed" Click="ReviewWaitingClicked"
+                    Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="Review waiting" AutomationProperties.AutomationId="voxclip.explorer.reviewWaiting" AutomationProperties.HelpText="Open the next project waiting for review">
+                    <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE823;" FontSize="14" Foreground="{ThemeResource VcStatusWarningBrush}"/><TextBlock Text="Review waiting"/><TextBlock x:Name="ReviewWaitingCount"/><FontIcon Glyph="&#xE76C;" FontSize="10"/></StackPanel>
+                </Button>
+                <Grid x:Name="ProjectsFooter" Visibility="Collapsed" Padding="8,12" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}">
                     <Button x:Name="ProjectsDropTarget" AutomationProperties.Name="Import video" AutomationProperties.AutomationId="voxclip.explorer.import" Click="ProjectsDropTargetClicked"
                         AllowDrop="True" DragEnter="ProjectsVideoDragOver" DragOver="ProjectsVideoDragOver" Drop="ProjectsVideoDropped" ToolTipService.ToolTip="Import a video to start a project"
                         Style="{ThemeResource SubtleButtonStyle}" MinHeight="{StaticResource VcSizeShelfImportRow}" Padding="8,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
@@ -394,6 +409,7 @@
                         </StackPanel>
                     </Button>
                 </Grid>
+                </StackPanel>
                 <controls:ExplorerGrip x:Name="ExplorerSplitter" Grid.RowSpan="6" Width="6" HorizontalAlignment="Right" Background="Transparent" IsTabStop="True"
                     VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch" KeyDown="ExplorerGripKeyDown" KeyUp="ExplorerGripKeyUp"
                     AutomationProperties.Name="Projects sidebar width" AutomationProperties.AutomationId="voxclip.explorer.splitter">

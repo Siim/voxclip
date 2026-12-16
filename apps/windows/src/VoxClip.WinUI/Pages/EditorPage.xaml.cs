@@ -603,7 +603,11 @@ public sealed partial class EditorPage : Page
         {
             var path = owner.ProjectPath;
             if (projectWrites.HasChanges && !ViewModel.IsReadOnly) projectWrites.Mark(ViewModel.Project);
-            if (path is not null) await projectWrites.FlushAsync((project, token) => App.Services.Projects.SaveAsync(project, path, token), ct);
+            if (path is not null)
+            {
+                await projectWrites.FlushAsync((project, token) => App.Services.Projects.SaveAsync(project, path, token), ct);
+                owner.RecordSummary(ViewModel);
+            }
         }
         finally { saves.Release(); }
     }

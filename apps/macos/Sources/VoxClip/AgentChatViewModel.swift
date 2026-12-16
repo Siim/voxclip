@@ -658,6 +658,7 @@ import VoxClipMedia
     private func refreshActivity() {
         let snapshot = session?.activity(withWorkers: workerActivity) ?? .idle(workers: workerActivity)
         if activity != snapshot { activity = snapshot }
+        editor.recordDecisionChange()
         let aims = session?.workingAims ?? []
         if workingAims != aims { workingAims = aims }
         let nowBusy = session?.isBusy ?? false

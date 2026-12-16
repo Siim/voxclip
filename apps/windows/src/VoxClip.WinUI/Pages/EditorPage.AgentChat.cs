@@ -97,8 +97,17 @@ public sealed partial class EditorPage
         UpdateViewerChat(preview?.Position.IsPlaying);
         Timeline.ChatTimeRequested += (_, seconds) => { if (RevealChat()) chatView?.InsertTime(seconds); };
         ViewModel.AskClaudeChanged += (_, _) => AimAtTimelineSelection();
+        var lastNeedsYou = chat.NeedsYouCount;
+        var lastRunning = chat.IsRunning;
         chat.Changed += (_, _) =>
         {
+            if (lastNeedsYou != chat.NeedsYouCount || lastRunning != chat.IsRunning)
+            {
+                lastNeedsYou = chat.NeedsYouCount;
+                lastRunning = chat.IsRunning;
+                owner.RecordSummary(ViewModel);
+                owner.ShelfProbeFinished();
+            }
             Timeline.SetChatAim(chat.CurrentAim);
             UpdateMarkTools(preview?.Position.IsPlaying);
             Timeline.SetWorkingClips(chat.ActiveWorkerClipIds);
@@ -467,6 +476,13 @@ public sealed partial class EditorPage
     }
 
     private void ChatExportStatesChanged(object? sender, EventArgs args) => agentChat?.Refresh();
+
+    internal void ReviewWaiting()
+    {
+        if (agentChat is not { NeedsYouCount: > 0 } chat || !RevealChat()) return;
+        chat.ShowChanges = true;
+        if (chat.ReviewRows.FirstOrDefault(row => row.State == AgentReviewState.NeedsYou) is { } first) chat.OpenReviewRow(first);
+    }
 
     private bool RevealChat(bool mode = false)
     {

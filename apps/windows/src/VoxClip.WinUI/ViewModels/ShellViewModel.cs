@@ -4,10 +4,11 @@ using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
+using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.App.ViewModels;
 
-public enum SidebarKind { Home, Separator, Project, FullTake, Clip, SuggestedHeader, Suggestion, Action, RecentHeader, Recent, Empty, Finding, Callout, NoneFound, ClipsHeader, OutlineHeader, Outline, OmittedRecordingLine }
+public enum SidebarKind { Home, Separator, Project, FullTake, Clip, SuggestedHeader, Suggestion, Action, RecentHeader, Recent, Empty, Finding, Callout, NoneFound, ClipsHeader, OutlineHeader, Outline, OmittedRecordingLine, ActivityHeader, ActivityRow }
 /// <summary>The connector's group suggestion for the open project: its group name, and whether the project is already in it.</summary>
 public sealed record ShelfGroupOffer(string Name, bool IsMember);
 public enum ClipStripState { Pending, Kept, Exported, NotHoldingTogether }
@@ -83,6 +84,14 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     public string ExpandState => IsExpanded ? "Expanded" : "Collapsed";
     public SidebarKind Kind { get; } = kind;
     public string Key { get; } = key;
+    public string ShelfId => Kind switch
+    {
+        SidebarKind.ActivityRow => Key,
+        SidebarKind.ActivityHeader => "voxclip." + Key[3..],
+        SidebarKind.RecentHeader => "voxclip.explorer.recent",
+        _ => Recent?.ShelfAutomationId ?? Key
+    };
+    public string ShelfCancelId => ShelfId + ".cancel";
     public int WordIndex { get; set; } = -1;
     internal string? PartId { get; set; }
     public string Badge { get => badge; set { if (SetProperty(ref badge, value)) { OnPropertyChanged(nameof(HasBadge)); OnPropertyChanged(nameof(ShowsDuration)); OnPropertyChanged(nameof(ActionsColumn)); OnPropertyChanged(nameof(ShowsRewrite)); } } }
@@ -230,8 +239,78 @@ public sealed class ShellViewModel
         return row;
     }
     private string? activePath;
+    internal IReadOnlyList<RecentProject> ReviewWaiting { get; private set; } = [];
+    internal int ActivityCount { get; private set; }
+    internal bool ActivityVisible { get; private set; }
+
+    internal void UpdateProjects(AppSettings settings, bool showingHome, IEnumerable<RecentProject> projects,
+        ProjectSummaryStore store, ProjectActivityLive? live, string query, IEnumerable<ShelfMembership> groups)
+    {
+        ActivityVisible = ShelfView.Read(settings) == ProjectsPanelViewMode.Activity;
+        var all = projects.ToArray();
+        foreach (var item in all)
+        {
+            var id = item.GroupReference.Id;
+            var summary = live?.Summary.ProjectId == id ? live.Summary : store.Projects.GetValueOrDefault(id);
+            if (summary?.LastOpenedAt is { } opened) item.LastOpenedAt = opened;
+            item.NeedsReview = summary?.PendingDecisionCount > 0;
+            item.ActivityStatus = !ActivityVisible ? null : summary?.LastExportState == ProjectJobState.Failed ? "Export failed"
+                : summary?.LastTranscriptionState == ProjectJobState.Failed ? "Transcription failed" : null;
+        }
+        ReviewWaiting = !showingHome || ActivityVisible ? [] : all.Where(item => item.NeedsReview && item.ShelfFile == ShelfFileState.Available && item.IsLoaded)
+            .DistinctBy(item => item.GroupReference.Id, StringComparer.Ordinal)
+            .OrderByDescending(item => item.GroupReference.Id == live?.Summary.ProjectId)
+            .ThenByDescending(item => item.LastOpenedAt ?? store.Projects.GetValueOrDefault(item.GroupReference.Id)?.LastModifiedAt).ToArray();
+        if (!ActivityVisible) return;
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            var candidates = all.Select(item => new ShelfCandidate(item.GroupReference.Id, item.Path, item.Title)).ToArray();
+            all = ShelfSearch.Match(query, candidates, groups).Select(hit => all[hit.Index]).ToArray();
+        }
+        all = all.DistinctBy(item => item.GroupReference.Id, StringComparer.Ordinal).ToArray();
+        var models = all.ToDictionary(item => item.GroupReference.Id, StringComparer.Ordinal);
+        var references = all.Select(item => new ShelfReference(item.GroupReference.Id, item.Path)).ToArray();
+        var input = new ShelfInput(references.FirstOrDefault(item => item.Id == live?.Summary.ProjectId), references, null, [], [], true);
+        var snapshots = store.Projects.Values.ToList();
+        foreach (var item in all.Where(item => item.Transcribing && item.GroupReference.Id != live?.Summary.ProjectId))
+        {
+            var id = item.GroupReference.Id;
+            var saved = store.Projects.GetValueOrDefault(id) ?? new ProjectSummary(id, item.Title, 0, 0, 0, 0,
+                DateTimeOffset.MinValue, ProjectJobState.None, ProjectJobState.None, false, item.LastOpenedAt);
+            snapshots.Add(saved with { LastTranscriptionState = ProjectJobState.Unfinished });
+        }
+        var lanes = ProjectActivityProjection.Project(input, snapshots, live, models.ToDictionary(pair => pair.Key, pair => pair.Value.ShelfFile));
+        ActivityCount = references.Length;
+        var next = new List<SidebarRow> { Home };
+        foreach (var lane in lanes)
+        {
+            var (key, title) = lane.Kind switch
+            {
+                ProjectActivityKind.NeedsYou => ("needsYou", "Needs you"),
+                ProjectActivityKind.InProgress => ("inProgress", "In progress"),
+                _ => ("ready", "Ready")
+            };
+            var header = Row(SidebarKind.ActivityHeader, "ui.explorer.activity." + key);
+            header.Title = title.ToUpperInvariant();
+            header.Detail = lane.Rows.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            header.AccessibleName = $"{title}, {header.Detail}";
+            header.IsExpanded = ShelfExpansion.Read(settings, header.Key, true);
+            next.Add(header);
+            if (!header.IsExpanded) continue;
+            foreach (var reference in lane.Rows)
+            {
+                var model = models[reference.Id];
+                var row = Row(SidebarKind.ActivityRow, $"explorer.row.activity.{key}.{reference.Id}", recent: model);
+                row.Title = model.Title;
+                row.AccessibleName = model.ShelfAccessibleName;
+                next.Add(row);
+            }
+        }
+        ReconcileRows(ProjectRows, next);
+    }
     public SidebarRow? PaneRow(bool showingHome, string? openProjectId, string? path = null) => showingHome ? Home
         : openProjectId is null ? null
+        : ActivityVisible ? ProjectRows.FirstOrDefault(row => row.Kind == SidebarKind.ActivityRow && row.Recent?.GroupReference.Id == openProjectId)
         : ProjectRows.FirstOrDefault(row => row.Kind == SidebarKind.Recent && row.Recent is { } recent
             && recent.Import?.Reference.Id == openProjectId && recent.Path.Equals(path ?? activePath, StringComparison.OrdinalIgnoreCase));
     /// <summary>The open take's thumbnail for the Full take row; the window sets it as the frame and card arrive.</summary>
@@ -533,7 +612,7 @@ public sealed class ShellViewModel
             if (!offered && OfferRow() is { } fallback) next.Insert(next.IndexOf(header) + 1, fallback);
         }
         Reconcile(next);
-        ReconcileRows(ProjectRows, FilteringProjects ? [] : next.Where(row => row.Kind is SidebarKind.Home or SidebarKind.RecentHeader or SidebarKind.Recent || row.Key == GroupOfferKey
+        if (!ActivityVisible) ReconcileRows(ProjectRows, FilteringProjects ? [] : next.Where(row => row.Kind is SidebarKind.Home or SidebarKind.RecentHeader or SidebarKind.Recent || row.Key == GroupOfferKey
             || showingHome && row.Kind is SidebarKind.Project or SidebarKind.FullTake).ToArray());
         ReconcileRows(ClipStripRows, next.Where(row => row.Kind is SidebarKind.Clip or SidebarKind.Suggestion).ToArray());
         ReconcileRows(ClipToolRows, next.Where(row => row.Key != GroupOfferKey && row.Kind is SidebarKind.FullTake or SidebarKind.OutlineHeader or SidebarKind.Outline or SidebarKind.OmittedRecordingLine or SidebarKind.Action
@@ -595,6 +674,7 @@ public sealed class ShellViewModel
     private void Reconcile(List<SidebarRow> next)
     {
         var wanted = next.ToHashSet();
+        if (ActivityVisible) wanted.UnionWith(ProjectRows);
         ReconcileRows(Rows, next);
         foreach (var key in known.Keys.Where(key => !wanted.Contains(known[key])).ToArray()) known.Remove(key);
     }

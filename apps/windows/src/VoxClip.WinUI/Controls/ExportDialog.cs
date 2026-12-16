@@ -320,6 +320,7 @@ internal sealed class ExportDialog : InlineEditorJob
             activeSnapshot = new(model);
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             exporting = cancellation;
+            model.CancelShelfExport = cancellation.Cancel;
             var token = cancellation.Token;
             running = true; model.Busy = true; App.Services.BusyOperations++; IsPrimaryButtonEnabled = false; progress.Visibility = Visibility.Visible;
             PrimaryButtonText = "Export";
@@ -379,6 +380,7 @@ internal sealed class ExportDialog : InlineEditorJob
                     fileRow.Click += (_, _) => SelectExport(); SelectExport();
                 }
                 share.Visibility = Visibility.Visible; CloseButtonText = "Done"; Ui.Show(notice, $"Saved {jobs.Count} {(jobs.Count == 1 ? "video" : "videos")} to {output.Folder}");
+                owner.RecordSummary(model, export: ProjectJobState.Succeeded);
                 if (App.Services.Get("export.openFolderAfter", false) && exported is not null) ShareHelpers.Reveal(exported);
             }
             catch (OperationCanceledException)
@@ -389,12 +391,15 @@ internal sealed class ExportDialog : InlineEditorJob
             catch (Exception exception)
             {
                 if (currentTarget is not null) model.SetExportActivity(currentTarget, ClipExportState.Failed);
+                owner.RecordSummary(model, export: ProjectJobState.Failed);
                 Ui.Show(notice, UiError.ExportMessage(exception, folder.Text), InfoBarSeverity.Error);
                 PrimaryButtonText = "Try again";
             }
             finally
             {
                 running = false; activeSnapshot = null; exporting = null; model.Busy = false; App.Services.BusyOperations--;
+                model.CancelShelfExport = null;
+                owner.ShelfProbeFinished();
                 UpdateTargetAvailability(); progress.Visibility = Visibility.Collapsed;
                 if (share.Visibility != Visibility.Visible) form.Visibility = Visibility.Visible;
                 if (closed) lifetime.Dispose();

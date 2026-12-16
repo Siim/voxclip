@@ -31,11 +31,14 @@ extension SettingsDocument {
     ]
     /// The Mac editor's layout choices (impl-plan §3.4): the timeline's track height (S, M or L, V9). No shared
     /// default: missing is medium.
-    public static let layoutChoices: [String: [String]] = ["ui.layout.trackHeight": ["small", "medium", "large"]]
+    public static let layoutChoices: [String: [String]] = ["ui.layout.trackHeight": ["small", "medium", "large"],
+                                                           "ui.explorer.view": ["library", "activity"]]
 
     /// `llm.clips.snapToLines` stays (the shared schema and Windows still list it) so old files keep their bool check, but
     /// nothing reads it: Find Clips replies in whole lines, so its edges are always on sentence boundaries.
     public static let defaults: [String: JSONValue] = [
+        "ui.explorer.view": .string("library"), "ui.explorer.activity.needsYou": .bool(true),
+        "ui.explorer.activity.inProgress": .bool(true), "ui.explorer.activity.ready": .bool(true),
         "general.appearance": .string("system"), "general.transcriptTextSize": .null, "ui.rightColumnWidth": .null,
         "general.showLowConfidence": .bool(false), "general.showPlaceholderWords": .bool(true), "general.openLastProject": .bool(false), "general.recentProjects": .array([]),
         "onboarding.completed": .bool(false), "editing.pauseBreath": .string("natural"), "captions.defaultStyleId": .string("vox-highlight"),

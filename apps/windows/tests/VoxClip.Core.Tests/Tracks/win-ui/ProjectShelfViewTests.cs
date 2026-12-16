@@ -14,6 +14,54 @@ namespace VoxClip.Ui.Tests;
 public sealed class ProjectShelfViewTests
 {
     [Fact]
+    public void ActivityUsesTheLiveProjectAndKeepsReviewInLibrary()
+    {
+        var settings = new AppSettings("voxclip-settings/1");
+        Assert.Equal(ProjectsPanelViewMode.Library, ShelfView.Read(settings));
+        var project = HomeViewModelTests.Fixture("interview-take.voxclip");
+        var open = Recent("open");
+        var waiting = Recent("waiting");
+        open.Load(project with { Id = "open" }, false, DateTimeOffset.Now);
+        waiting.Load(project with { Id = "waiting" }, false, DateTimeOffset.Now);
+        var summary = new ProjectSummary("waiting", "Waiting", 4, 5, 1, 2, DateTimeOffset.UtcNow,
+            ProjectJobState.None, ProjectJobState.None, false, DateTimeOffset.UtcNow.AddDays(-1));
+        var store = new ProjectSummaryStore();
+        store.RecordSave(summary);
+        store.RecordSave(summary with { ProjectId = "open" });
+        var live = new ProjectActivityLive(summary with { ProjectId = "open", PendingDecisionCount = 0 }, IsExporting: true);
+        var shell = new ShellViewModel();
+        shell.UpdateProjects(settings, true, [open, waiting], store, live, "", []);
+        Assert.Equal(ShelfLineKind.Review, waiting.ShelfLine.Kind);
+        Assert.Equal(summary.LastOpenedAt, waiting.LastOpenedAt);
+        Assert.Same(waiting, shell.ReviewWaiting.Single());
+        settings.Set(ShelfView.Key, JsonSerializer.SerializeToElement("activity"));
+        shell.UpdateProjects(settings, true, [open, waiting], store, live, "", []);
+        Assert.Empty(shell.ReviewWaiting);
+        Assert.Equal(new[] { "NEEDS YOU", "IN PROGRESS" }, shell.ProjectRows.Where(row => row.Kind == SidebarKind.ActivityHeader).Select(row => row.Title));
+        var selected = Assert.IsType<SidebarRow>(shell.PaneRow(false, "open"));
+        Assert.Equal(SidebarKind.ActivityRow, selected.Kind);
+        Assert.Equal("open", ProjectGroups.MembershipTarget(selected, null)?.Id);
+        shell.UpdateProjects(settings, true, [open, waiting], store, live, "absent", []);
+        Assert.Single(shell.ProjectRows);
+        Assert.Equal(SidebarKind.Home, shell.ProjectRows[0].Kind);
+        open.Transcription = new(MediaTranscriptionStage.Transcribing, 0.29);
+        shell.UpdateProjects(settings, true, [open], new(), null, "", []);
+        Assert.Equal("IN PROGRESS", shell.ProjectRows[1].Title);
+        settings.Set("ui.explorer.activity.inProgress", JsonSerializer.SerializeToElement(false));
+        shell.UpdateProjects(settings, true, [open], new(), null, "", []);
+        Assert.Equal(2, shell.ProjectRows.Count);
+        Assert.False(shell.ProjectRows[1].IsExpanded);
+    }
+
+    [Fact]
+    public void ActivityHasNamedNativeControls()
+    {
+        var markup = Source("MainWindow.xaml");
+        foreach (var id in new[] { "voxclip.explorer.viewSwitch", "voxclip.explorer.view.library", "voxclip.explorer.view.activity", "voxclip.explorer.reviewWaiting", "controls:ExplorerPane" })
+            Assert.Contains(id, markup, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ShelfHasIndependentFilterRepairAndAccessibleGrip()
     {
         var shell = Source("MainWindow.xaml") + Source("MainWindow.Shell.cs") + Source("MainWindow.ProjectGroups.cs");
@@ -421,7 +469,10 @@ public sealed class ProjectShelfViewTests
         Assert.Contains("IsDestination(row) || row.Kind == SidebarKind.Project", Source("Controls/ExplorerPane.cs"), StringComparison.Ordinal);
         var xaml = Source("MainWindow.xaml");
         Assert.Equal(2, xaml.Split("DragStarting=\"OpenProjectDragStarting\"", StringSplitOptions.None).Length - 1);
-        Assert.Contains("Recent.CancelAutomationId", xaml, StringComparison.Ordinal);
+        Assert.Contains("{x:Bind ShelfCancelId}", xaml, StringComparison.Ordinal);
+        var recent = Recent("take");
+        Assert.Equal(recent.CancelAutomationId, new SidebarRow(SidebarKind.Recent, "recent") { Recent = recent }.ShelfCancelId);
+        Assert.Equal("explorer.row.activity.inProgress.take.cancel", new SidebarRow(SidebarKind.ActivityRow, "explorer.row.activity.inProgress.take") { Recent = recent }.ShelfCancelId);
         var footer = Source("MainWindow.ProjectGroups.cs");
         Assert.Contains("member.AutomationId + \".cancel\"", footer, StringComparison.Ordinal);
         Assert.Contains("VcTintOnBrush", footer, StringComparison.Ordinal);

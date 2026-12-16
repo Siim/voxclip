@@ -443,6 +443,9 @@ extension ProviderChoice {
     let falLipsyncCleanupNotice = FalLipsyncCleanupNotice()
     @ObservationIgnored lazy var captions = CaptionHandoff(shared: shared)
     @ObservationIgnored lazy var exportLedger = ExportLedger(file: locations.root.appendingPathComponent("exports.json"))
+    var projectSummaries = ProjectSummaryStore()
+    let summaryFile: ProjectSummaryFile?
+    @ObservationIgnored var summaryWrite: Task<Void, Never>?
     @ObservationIgnored lazy var postingHelpArchive = PostingHelpArchive(root: locations.root.appendingPathComponent("PostingHelp", isDirectory: true))
     @ObservationIgnored lazy var voxConvo = VoxConvoConnection(secrets: secrets)
     @ObservationIgnored lazy var appleSpeechAssets = AppleSpeechAssetLibrary(app: self)
@@ -452,6 +455,7 @@ extension ProviderChoice {
                 developmentDefaults: Bool = false, locations: DataLocations? = nil) {
         let data = locations ?? DataLocations()
         self.locations = data
+        summaryFile = settingsStore != nil && locations == nil ? nil : ProjectSummaryFile(dataDirectory: data.root)
         let directory = data.logs
         let logger = RedactingLogger(homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path, directory: directory) { entry in
             let logger = os.Logger(subsystem: "com.voxconvo.voxclip", category: entry.category)
@@ -488,6 +492,10 @@ extension ProviderChoice {
         await startupTask?.value
     }
     private func loadStartup() async {
+        if var saved = try? await summaryFile?.load() {
+            for summary in projectSummaries.projects.values { saved.recordSave(summary); if let date = summary.lastOpenedAt { saved.recordOpen(summary, at: date) } }
+            projectSummaries = saved
+        }
         let paidRoot = locations.root.appendingPathComponent("VoiceLab", isDirectory: true)
         let scratchRoot = locations.root.appendingPathComponent("VoiceLabScratch", isDirectory: true)
         do {
@@ -638,6 +646,7 @@ extension ProviderChoice {
     func flushSettings() async {
         stopVoiceRecovery()
         await startupTask?.value
+        await summaryWrite?.value
         let pending = settingsTask
         settingsTask?.cancel()
         await pending?.value
