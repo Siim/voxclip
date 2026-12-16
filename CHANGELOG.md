@@ -5,6 +5,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 
 - On Windows, double-clicking a closed cut's seam in Edited mode restores that cut.
+- Review changes and replay alternate versions directly in the chat reply without opening or resizing the timeline on Mac and Windows (#135).
 - Agent chat keeps a turn's original aim when a picture-mark steer is stopped or dropped behind a question (#141).
 - The Windows launch check no longer misses a ready Editor when it reads the previous startup report during an update (#131).
 - On Mac, export controls wait with “Wait for the VoxConvo post to finish.” while a VoxConvo post is running (and **Centre captions and re-export** no longer moves captions without re-exporting), and **Clip › Remove Clip** stays disabled when opening menus from the keyboard while a chat turn is running.
