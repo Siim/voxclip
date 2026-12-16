@@ -123,6 +123,7 @@ import Testing
     }
     #endif
 
+    #if DEBUG
     @Test func twoRecentFilesWithOneProjectIDBothShow() async throws {
         // Duplicate and Save As keep the project ID: Recent is keyed by file, and only the open file leaves it.
         let app = makeApp()
@@ -144,6 +145,7 @@ import Testing
         defer { app.shell.editor?.close() }
         #expect(app.shell.shelfRecentRowURLs(app.shell.shelfProjection()) == [original])
     }
+    #endif
 
     @Test func aFailedRecentKeepsItsProjectIDAndIsRechecked() async throws {
         let app = makeApp()
