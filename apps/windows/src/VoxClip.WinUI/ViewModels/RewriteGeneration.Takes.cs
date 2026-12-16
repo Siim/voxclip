@@ -35,6 +35,7 @@ internal sealed partial class RewriteGeneration
     internal Guid? BestTakeId { get; private set; }
     internal VoiceLabTakeRow? Selected => Rows.FirstOrDefault(row => row.Id == SelectedTakeId);
     internal VoiceLabVideoMode? VideoChoice { get; private set; }
+    internal void SetVideoChoice(VoiceLabVideoMode? choice) => VideoChoice = choice;
     internal bool ReadyToAccept => !closed && !accepting && !IsRunning && current() && ReviewedInputsCurrent &&
         reviewEnd is VoiceLabTakeRunEnd.Completed or VoiceLabTakeRunEnd.EarlyStop &&
         Phase == RewriteGenerationPhase.ReadyToAccept && Selected is { Selectable: true, RequiresJoinAdvisoryAcceptance: false } selected && ScratchFor(selected.Id)?.IsValid == true;
@@ -298,12 +299,7 @@ internal sealed partial class RewriteGeneration
             .Where(mode => mode is not null).Select(mode => mode!.Value).ToArray();
     /// <summary>Mac <c>autoChooseVideo</c>: a selected passing take gets the first valid video duration (cut, then match) at
     /// once; the panel shows it as one line with [Change].</summary>
-    private void AutoChooseVideo()
-    {
-        if (VideoChoice is not null || Selected is not { Selectable: true, Fits: false }) return;
-        var valid = ValidVideoChoices;
-        VideoChoice = valid.Count > 0 ? valid[0] : null;
-    }
+    private void AutoChooseVideo() => VoiceTakeService.AutoSelect(this);
     /// <summary>The chosen duration in a few words, for the card's one line.</summary>
     internal string VideoChoiceLine => VideoChoice switch
     {

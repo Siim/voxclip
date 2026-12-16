@@ -638,24 +638,16 @@ public sealed partial class EditorViewModel : ObservableObject
                             throw new VoiceLabProjectException(VoiceLabProjectErrorCode.InvalidAsset);
                 var modifiedAt = now();
                 if (modifiedAt <= snapshot.ModifiedAt) modifiedAt = snapshot.ModifiedAt.AddTicks(1);
-                var nextState = state;
-                foreach (var operation in localOperations ?? []) nextState = reduce(nextState, operation);
-                var combined = nextState == state ? snapshot : EditingEngine.ApplyToProject(snapshot, nextState);
-                // Speaking-rate calibration measured while reviewing takes is saved with the accepted takes.
-                if (speakingRateSamples is not null && command is VoiceLabEditCommand.AcceptAll)
-                    combined = combined with { VoiceLab = combined.VoiceLab with { SpeakingRateSamples = speakingRateSamples } };
-                var history = new VoiceLabEditHistory(combined, IsDirty);
-                var change = command is VoiceLabEditCommand.AcceptAll all
-                    ? history.Apply(all.Segments, all.Assets, all.Voice, scope, actionName!, modifiedAt)
-                    : history.Apply(command, modifiedAt, scope);
-                if (ReferenceEquals(change.Present, combined) && nextState == state) return false;
+                var placed = VoiceLabPlacement.Place(snapshot, state, command, scope, actionName, modifiedAt, IsDirty,
+                    localOperations, speakingRateSamples, reduce, (_, after) => after);
+                if (placed is null) return false;
                 CaptionDrag.Cancel();
                 if (!ReferenceEquals(project, snapshot) || isLeaving || IsReadOnly || Busy) return false;
                 PushHistory(actionName ?? command.ActionName);
                 // A local cut accepted with the takes is seated in the same step; the new segments' ranges are frozen.
-                var present = CommittingCutEdges(snapshot, change.Present);
-                state = ReferenceEquals(present, change.Present) ? nextState
-                    : nextState with { CutEdges = present.Edits.CutEdges ?? System.Collections.ObjectModel.ReadOnlyDictionary<string, double>.Empty };
+                var present = CommittingCutEdges(snapshot, placed.Present);
+                state = ReferenceEquals(present, placed.Present) ? placed.State
+                    : placed.State with { CutEdges = present.Edits.CutEdges ?? System.Collections.ObjectModel.ReadOnlyDictionary<string, double>.Empty };
                 project = present;
                 Refresh();
                 Announcement?.Invoke(this, actionName ?? command.ActionName);

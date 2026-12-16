@@ -60,6 +60,12 @@ public sealed partial class EditorPage
             ? level : AgentReviewLevel.Balanced;
         chat.WriteReviewLevel = level => _ = RunAsync(() => App.Services.SetAsync("llm.reviewLevel", level.ToString().ToLowerInvariant(), lifetime.Token), "Save settings");
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
+        chat.PaidVersions.HasElevenKey = () => Directory.Exists(App.Services.Data.Root) &&
+            Directory.EnumerateFiles(App.Services.Data.Root, "elevenlabs-api-key.bin", SearchOption.AllDirectories).Any();
+        chat.PaidVersions.VoiceLabRewriteEnabled = () => App.Services.VoiceLabEnabled;
+        chat.PaidVersions.HasVerifiedVoice = () => ViewModel.Project.VoiceLab.Voices is { Count: > 0 } ||
+            !string.IsNullOrEmpty(App.Services.Settings.GetString(VoxClip.Core.Domain.VoiceLab.VoiceRebuild.RewriteVoiceKey));
+        chat.PaidVersions.SharedRoot = App.Services.SharedRoot;
         chat.IsRelinking = () => ViewModel.IsRelinking;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
         chat.CurrentBinding = () => ResolveChatBinding().Bound is { } bound ? (bound.Binding, bound.Provider.ShortName) : null;

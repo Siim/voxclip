@@ -1004,7 +1004,7 @@ public sealed partial class EditorPage : Page
         var consenting = false;
         bool Current() => session.GenerationIsCurrent && App.Services.VoiceLabEnabled &&
             ElevenLabsRegions.FromSettings(App.Services.Settings, App.Services.Log) == region;
-        var backend = new RewriteGenerationBackend(App.Services.Data, App.Services.Keys, App.Services.Log,
+        var backend = VoiceTakeService.OpenBackend(App.Services.Data, App.Services.Keys, App.Services.Log,
             VoiceLabPrices.Load(), region, session.Project.Id, Current, OnUi, App.Services.LocalTiming);
         backend.Runner.PaidAudioSaved = (request, record, usd) => OnUi(() => session.PaidTakeSaved(request, record, usd));
         if (session.HasChatOffer)

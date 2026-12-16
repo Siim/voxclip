@@ -436,7 +436,7 @@ internal sealed partial class RewriteSession
                     continue;
                 }
                 started = index;
-                await windows[index].GenerateAsync(async (changedCost, token) =>
+                await VoiceTakeService.ExecuteWindowAsync(windows[index], async (changedCost, token) =>
                 {
                     var cap = await readCap(token);
                     if (!Current()) return false;
@@ -444,7 +444,7 @@ internal sealed partial class RewriteSession
                     if (!await confirm(run, changedCost, Current, token) || !Current()) return false;
                     approvedCap = cap;
                     return true;
-                }, quotes[index], autoplay: false);
+                }, quotes[index]);
                 if (!Current() || windows[index].LastRunResult is not { } result) return;
                 progress.Finish(index % VoiceLabTakeBatch.MaximumWindows, result);
                 // The guard settled this phrase before anything was sent for it; the other phrases go on (voice-lab.md §6.9).

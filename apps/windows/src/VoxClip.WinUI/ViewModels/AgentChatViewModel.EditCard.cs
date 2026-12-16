@@ -1,3 +1,4 @@
+using System.Globalization;
 using VoxClip.App.Controls;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.VoiceLab;
@@ -22,6 +23,8 @@ internal sealed partial class AgentChatViewModel
     internal int ChangeFocusRequest { get; private set; }
     internal event Action? ChangePreviewEnded;
     internal event Action<AgentProposalChange>? ChangePreviewRequested;
+    private PaidVersionService? paidVersions;
+    internal PaidVersionService PaidVersions => paidVersions ??= new(this);
 
     /// <summary>The changes a Revise is working on: the aims of the requests the session is checking or running, on any clip,
     /// never a previous turn's (#114 Z11, R8; #112).</summary>
@@ -170,6 +173,7 @@ internal sealed partial class AgentChatViewModel
     {
         if (CardEditReason(row.Entry.Turn.Id, row.Change.Id) is { } reason) return reason;
         if (row.State == AgentReviewState.Undone) return "This change is undone.";
+        if (UnboundKeepReason(row) is { } generateFirst) return generateFirst;
         if (row.Change.HasAlternates)
         {
             if (ActiveAlternateId(row) is { } altId && altId != row.Change.ChosenAlternate)
@@ -265,7 +269,13 @@ internal sealed partial class AgentChatViewModel
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    internal string? ChangeCompareReason(ReviewRow row)
+    internal string? UnboundPreviewReason(ReviewRow row) =>
+        ActiveAlternate(row) is { OfferId: not null, HasBoundPatch: false } ? ChangeCardPresentation.GenerateFirstReason : null;
+
+    internal string? UnboundKeepReason(ReviewRow row) =>
+        ActiveAlternate(row) is { OfferId: not null, HasBoundPatch: false } ? ChangeCardPresentation.KeepFirstReason : null;
+
+    internal string? ChangeCycleReason(ReviewRow row)
     {
         if (PlaybackReason() is { } reason) return reason;
         try
@@ -275,6 +285,8 @@ internal sealed partial class AgentChatViewModel
         }
         catch (AgentTurnException) { return "This change can't be compared on its own."; }
     }
+
+    internal string? ChangeCompareReason(ReviewRow row) => UnboundPreviewReason(row) ?? ChangeCycleReason(row);
 
     internal void CompareChangeCard(ReviewRow row)
     {
@@ -311,7 +323,7 @@ internal sealed partial class AgentChatViewModel
         if (InputState.IsTextFocus(focusedElement) || OpenChange is not { } row) return false;
         if (key == "tab")
         {
-            if (!focusInCard || !row.Change.HasAlternates || ChangeCompareReason(row) is not null) return false;
+            if (!focusInCard || !row.Change.HasAlternates || ChangeCycleReason(row) is not null) return false;
             return isRepeat || CycleChangeAlternate(row);
         }
         if (isRepeat && key is not ("up" or "down"))
@@ -328,5 +340,44 @@ internal sealed partial class AgentChatViewModel
             default: return false;
         }
         return true;
+    }
+
+    internal string VersionRowText(ReviewRow row, AgentChangeAlternate alt)
+    {
+        if (alt.HasBoundPatch || alt.OfferId is null) return alt.Label;
+        var offer = row.Entry.Turn.Offers.FirstOrDefault(item => item.Id == alt.OfferId);
+        if (offer is null || !decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var usd))
+            return alt.Label;
+        return alt.Label + " · " + ChangeCardPresentation.VersionPriceSuffix(offer.Kind == AgentOfferKind.Revoice, usd);
+    }
+
+    internal string? OfferBlockedReason(string turnId, string changeId, AgentOffer offer)
+    {
+        if (WorkspaceEditor is { IsReadOnly: true }) return "This video is read-only.";
+        if (CardEditReason(turnId, changeId) is { } busy) return busy;
+        if (ReceiptRoomReason is { } full) return full;
+        if (offer.Kind is AgentOfferKind.Revoice or AgentOfferKind.GenerateMusic && !PaidVersions.HasElevenKey())
+            return "Add an ElevenLabs key to generate this version.";
+        if (offer.Kind == AgentOfferKind.Revoice && !PaidVersions.VoiceLabRewriteEnabled())
+            return "Turn on Voice Lab Rewrite to generate this version.";
+        if (offer.Kind == AgentOfferKind.Revoice && !PaidVersions.HasVerifiedVoice())
+            return "Verify a voice before generating this version.";
+        return null;
+    }
+
+    internal ChangeCardPresentation.CardOfferAction? CardOffer(ReviewRow row)
+    {
+        if (ActiveAlternate(row) is not { OfferId: { } offerId, HasBoundPatch: false }) return null;
+        var offer = row.Entry.Turn.Offers.FirstOrDefault(item => item.Id == offerId);
+        if (offer is null || !decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var price))
+            return null;
+        var budget = VideoBudget;
+        var bought = offer.State == AgentOfferState.Bought;
+        var blocked = bought ? null : OfferBlockedReason(row.Entry.Turn.Id, row.Change.Id, offer);
+        var assetReady = offer.AssetId is { Length: > 0 } asset && (offer.Kind == AgentOfferKind.Revoice
+            ? PaidVersions.Takes.Saved(asset) is not null
+            : PaidVersions.Music.TryPending(asset, out _));
+        return ChangeCardPresentation.OfferAction(true, bought, PaidVersions.IsGenerating(offerId), offer.Kind == AgentOfferKind.Revoice,
+            price, blocked, budget?.Remaining, budget is null ? null : budget.Cap, CanRaiseCap, assetReady, PaidVersions.Notice);
     }
 }
