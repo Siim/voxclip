@@ -263,6 +263,8 @@ Main window (macOS: exactly one. Windows: one per process window; Ctrl+N opens a
 
 ### 3.1 Regions and sizes
 
+**Projects width.** On Windows the dock starts at 224 epx. Clamp `ui.layout.explorerWidth` to 220–320 epx. A drag or keyboard adjustment of `voxclip.explorer.splitter` commits the dock width; resizing the window never does. Use total client width before subtracting the dock. Below 1200 epx the editor uses a temporary 48 epx rail; opening Projects over it doesn't change the saved width. Home closes Projects on startup below 1000 epx or when crossing down through 1000, not on every resize. On Mac the compact overlay threshold remains 1128 pt.
+
 L1 **Chat centre** is the default project workspace on Mac and Windows (ADR-R56). Projects, Chat and Stage are independent regions. In L1, the clip strip and timeline span Chat and Stage, not Projects. See [View layouts and narrow widths](#37-view-layouts-and-narrow-widths) for L2 and L4.
 
 On Mac, opening another project uses the same leave check as Close Project. A running Chat turn, pending key approval or paid job keeps the current project open. An inline notice explains what to finish or stop. Once a switch starts, edits and new jobs stay locked until it completes or fails.
@@ -348,6 +350,12 @@ How it is built:
 - **Shortcuts.** A `KeyboardAccelerator` on every command. Tooltips show the shortcut.
 
 ### 3.4 Sidebar rows
+
+**Filter projects (Mac and Windows).** A fixed 28 pt/epx field below Projects stays above the scrolling list, including in the overlay. It belongs to this window, separate from Home search. Trim the query and match literal text without case or accent distinctions in the title, filename including extension or a manual group name. Scan all Recent files (including the open one), manual members and import history in order, even when collapsed. Keep the first matching occurrence per project ID, or per normalized path when the ID is unknown. Show manual group names once in group order, separated by “ · ”. Keep normal metadata when there are none. Warnings and jobs take precedence; include memberships in help and spoken detail.
+
+**Keyboard.** Announce the result count. With no hits show “No matching projects” and **Clear**. Clear or an empty query restores disclosures, selection, focus and scroll position without moving focus back from another region. Escape dismisses an inline edit or repair before clearing the filter and finally closing the overlay. Arrows move between occurrences, including the Windows groups footer. Return invokes the focused row without changing editor selection as the highlight moves. Mac uses one native list and a separate 2 pt `focus.ring`. Windows announces disclosure state and changes to status on the row container.
+
+**Recovery.** Home and Projects check the same uncapped references off the UI thread, once per normalized path per refresh. Pending checks aren't failures. Show first-run guidance only without references; stale files still have rows. Invoking a missing or unreadable project expands repair in place. **Locate…** verifies the saved project ID before updating memberships, matching import records and stale Recent paths in place. An unknown ID disables Locate. A different ID or unreadable choice leaves settings unchanged and explains why inline. Keep healthy copies. **Show in Finder** or **Show in File Explorer** opens the closest reachable parent; explain when none is reachable. **Remove from list** affects only the originating list and **Remove from <group>** only that group. Locate and removal offer inline **Undo** for eight seconds. Neither changes project or media files. A readable project with unavailable video opens the editor's media relink flow instead.
 
 On Mac, the Clips, Outline and Suggested navigation described here is available from the clip strip, its Outline and Clip actions buttons, and clip context menus. The Projects sidebar is for project navigation and import.
 
