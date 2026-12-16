@@ -39,8 +39,22 @@ internal sealed record StartupCheck(string Status, string Screen, bool RootLoade
             writer.WriteNumber("rasterizationScale", RasterizationScale);
             writer.WriteEndObject();
         }
-        var temporary = path + ".tmp";
-        File.WriteAllBytes(temporary, stream.ToArray());
-        File.Move(temporary, path, true);
+        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllBytes(temporary, stream.ToArray());
+            File.Move(temporary, path, true);
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(temporary)) File.Delete(temporary);
+            }
+            catch
+            {
+            }
+            throw;
+        }
     }
 }

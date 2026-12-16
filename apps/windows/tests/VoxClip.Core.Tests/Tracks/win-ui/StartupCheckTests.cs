@@ -339,6 +339,8 @@ public sealed class StartupCheckTests
         Assert.NotNull(root);
         var script = File.ReadAllText(Path.Combine(root.FullName, "apps/windows/tests/VoxClip.Core.Tests/Tracks/win-ui/launch-smoke.ps1"));
         Assert.Contains("stale reports are not accepted", script);
+        Assert.Contains("[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete", script);
+        Assert.DoesNotContain("Get-Content -LiteralPath $raw", script);
         Assert.Contains("$check.status -ne 'ready'", script);
         Assert.Contains("-not $check.rootLoaded -or -not $check.rendered", script);
         Assert.Contains("$check.processId -ne $app.Id", script);
@@ -379,6 +381,50 @@ public sealed class StartupCheckTests
         var pixels = Enumerable.Repeat((byte)255, 400).ToArray();
         for (var offset = 80; offset < 120; offset += 4) { pixels[offset] = 0; pixels[offset + 1] = 0; pixels[offset + 2] = 0; }
         Assert.True(StartupCheck.HasContent(pixels));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReadyReportRetriesBlockedReplacementAndLogsOnlyOnExhaustion(bool releaseDuringRetry)
+    {
+        var directory = Directory.CreateTempSubdirectory("voxclip-startup-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "check.json");
+            var messages = new List<string>();
+            var delays = new List<int>();
+            if (OperatingSystem.IsWindows()) new StartupCheck("starting", "home", false, false, 0, 0).Save(path);
+            else Directory.CreateDirectory(path);
+            using var reader = OperatingSystem.IsWindows() ? File.OpenRead(path) : null;
+
+            StartupDiagnostics.Write(new("ready", "editor", true, true, 640, 400), path, messages.Add, milliseconds =>
+            {
+                delays.Add(milliseconds);
+                if (!releaseDuringRetry || delays.Count != 2) return;
+                if (reader is not null) reader.Dispose();
+                else Directory.Delete(path);
+            });
+
+            Assert.Single(directory.GetFileSystemInfos());
+            Assert.Equal(Enumerable.Repeat(100, releaseDuringRetry ? 2 : 5), delays);
+            if (releaseDuringRetry)
+            {
+                using var report = JsonDocument.Parse(File.ReadAllText(path));
+                Assert.Equal("ready", report.RootElement.GetProperty("status").GetString());
+                Assert.Empty(messages);
+            }
+            else
+            {
+                Assert.Matches("^self-check report unavailable type=(UnauthorizedAccessException|IOException)$", Assert.Single(messages));
+                if (reader is not null)
+                {
+                    using var report = JsonDocument.Parse(reader);
+                    Assert.Equal("starting", report.RootElement.GetProperty("status").GetString());
+                }
+            }
+        }
+        finally { directory.Delete(true); }
     }
 
     [Fact]
