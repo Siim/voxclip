@@ -16,31 +16,176 @@ private actor PrecisionTestSettings: SettingsStore {
 /// A preview whose playback times the test reports. `whileSeeking` are times from playback before
 /// the seek: one arrives as the seek starts and the rest just before it lands.
 @MainActor private final class ReportingPreview: PreviewEngine {
+    /// Drives `events` so the test can wait until `EditorModel`'s event loop has processed every event sent so far.
+    @MainActor private final class EventPump {
+        private var queued: [PreviewEvent] = []
+        private var consumer: CheckedContinuation<PreviewEvent?, Never>?
+        private var drainWaiters: [(id: UUID, resume: (Bool) -> Void)] = []
+        private var closed = false
+
+        var isDrained: Bool { closed || (consumer != nil && queued.isEmpty) }
+
+        func send(_ event: PreviewEvent) {
+            guard !closed else { return }
+            if let consumer {
+                self.consumer = nil
+                consumer.resume(returning: event)
+            } else {
+                queued.append(event)
+            }
+        }
+
+        func next() async -> PreviewEvent? {
+            if Task.isCancelled {
+                finish()
+                return nil
+            }
+            if !queued.isEmpty { return queued.removeFirst() }
+            if closed {
+                resumeDrainWaiters(true)
+                return nil
+            }
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if closed {
+                        continuation.resume(returning: nil)
+                    } else if !queued.isEmpty {
+                        continuation.resume(returning: queued.removeFirst())
+                    } else {
+                        consumer = continuation
+                        resumeDrainWaiters(true)
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.finish() }
+            }
+        }
+
+        func waitUntilDrained(timeout: Duration = .seconds(5)) async -> Bool {
+            if isDrained { return true }
+            let id = UUID()
+            let timer = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                self?.finishDrainWaiter(id: id, drained: false)
+            }
+            defer { timer.cancel() }
+            return await withCheckedContinuation { continuation in
+                if isDrained {
+                    continuation.resume(returning: true)
+                    return
+                }
+                drainWaiters.append((id, { continuation.resume(returning: $0) }))
+            }
+        }
+
+        func finish() {
+            guard !closed else { return }
+            closed = true
+            queued.removeAll()
+            let consumer = self.consumer
+            self.consumer = nil
+            consumer?.resume(returning: nil)
+            resumeDrainWaiters(true)
+        }
+
+        private func resumeDrainWaiters(_ drained: Bool) {
+            guard !drainWaiters.isEmpty else { return }
+            let waiters = drainWaiters
+            drainWaiters.removeAll()
+            for waiter in waiters { waiter.resume(drained) }
+        }
+
+        private func finishDrainWaiter(id: UUID, drained: Bool) {
+            guard let index = drainWaiters.firstIndex(where: { $0.id == id }) else { return }
+            let waiter = drainWaiters.remove(at: index)
+            waiter.resume(drained)
+        }
+    }
+
     let events: AsyncStream<PreviewEvent>
-    private let continuation: AsyncStream<PreviewEvent>.Continuation
+    private let pump: EventPump
     private(set) var isPlaying = false
     private(set) var editedTime = 0.0
     private(set) var pauses = 0
+    private(set) var seeks = 0
+    private(set) var completedSeeks = 0
+    private var seekWaiters: [(id: UUID, target: Int, resume: (Bool) -> Void)] = []
     var whileSeeking: [Double] = []
     var timeline: RenderTimeline?
-    init() { (events, continuation) = AsyncStream.makeStream() }
+
+    init() {
+        let pump = EventPump()
+        self.pump = pump
+        self.events = AsyncStream(unfolding: { await pump.next() })
+    }
+
     func load(_ request: RenderRequest) async throws {}
     func update(_ request: RenderRequest) async throws {}
+
     func seek(to editedTime: Double, exact: Bool) async throws {
+        seeks += 1
         let stale = whileSeeking
-        if let first = stale.first { report(first) }
+        if let first = stale.first {
+            report(first)
+            _ = await pump.waitUntilDrained()
+        }
         for _ in 0..<50 { await Task.yield() }
         for time in stale.dropFirst() { report(time) }
         self.editedTime = editedTime
-        continuation.yield(.time(edited: editedTime, source: timeline?.sourceTime(editedTime) ?? editedTime))
+        completedSeeks += 1
+        pump.send(.time(edited: editedTime, source: timeline?.sourceTime(editedTime) ?? editedTime))
+        resumeSeekWaiters()
     }
+
+    func waitForSeek(_ target: Int, timeout: Duration = .seconds(5)) async -> Bool {
+        if completedSeeks >= target && seeks == completedSeeks { return true }
+        let id = UUID()
+        let timer = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            self?.finishSeekWaiter(id: id, completed: false)
+        }
+        defer { timer.cancel() }
+        return await withCheckedContinuation { continuation in
+            if completedSeeks >= target && seeks == completedSeeks {
+                continuation.resume(returning: true)
+                return
+            }
+            seekWaiters.append((id, target, { continuation.resume(returning: $0) }))
+        }
+    }
+
+    func waitForEvents(timeout: Duration = .seconds(5)) async -> Bool {
+        await pump.waitUntilDrained(timeout: timeout)
+    }
+
     /// Playback reached `source`.
-    func report(_ source: Double) { continuation.yield(.time(edited: timeline?.mapTime(source) ?? source, source: source)) }
+    func report(_ source: Double) { pump.send(.time(edited: timeline?.mapTime(source) ?? source, source: source)) }
     /// Playback reached `edited` on the output clock, the take time the plan plays there.
-    func reportEdited(_ edited: Double) { continuation.yield(.time(edited: edited, source: timeline?.sourceTime(edited) ?? edited)) }
-    func play() { isPlaying = true; continuation.yield(.playing(true)) }
-    func pause() { pauses += 1; isPlaying = false; continuation.yield(.playing(false)) }
-    func close() { continuation.finish() }
+    func reportEdited(_ edited: Double) { pump.send(.time(edited: edited, source: timeline?.sourceTime(edited) ?? edited)) }
+    func play() { isPlaying = true; pump.send(.playing(true)) }
+    func pause() { pauses += 1; isPlaying = false; pump.send(.playing(false)) }
+    func close() {
+        pump.finish()
+        let waiters = seekWaiters
+        seekWaiters.removeAll()
+        for waiter in waiters { waiter.resume(false) }
+    }
+
+    private func resumeSeekWaiters() {
+        guard seeks == completedSeeks, !seekWaiters.isEmpty else { return }
+        var remaining: [(id: UUID, target: Int, resume: (Bool) -> Void)] = []
+        for waiter in seekWaiters {
+            if completedSeeks >= waiter.target { waiter.resume(true) }
+            else { remaining.append(waiter) }
+        }
+        seekWaiters = remaining
+    }
+
+    private func finishSeekWaiter(id: UUID, completed: Bool) {
+        guard let index = seekWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = seekWaiters.remove(at: index)
+        waiter.resume(completed)
+    }
 }
 
 /// Exact timeline positions and ranges (issue #41, step 1): frame and word-boundary steps of the
@@ -669,34 +814,37 @@ private actor PrecisionTestSettings: SettingsStore {
         engine.timeline = try #require(model.renderTimeline)
         let out = 512.0 / 30
         // Playback is past Out when Play range is pressed; times from before the seek keep coming in during it and after it.
-        engine.report(20); engine.play(); await settle()
+        engine.report(20); engine.play(); try await drainEvents("playing past Out", on: engine)
         engine.whileSeeking = [20.5, 20.6]
         _ = model.setTimelineRange(from: 12.4, to: 17.06, on: .source)
-        model.playTimelineRange(); await settle(); await settle()
+        try await playTimelineRangeAndWait("play range from past Out", on: model, engine: engine)
         #expect(engine.pauses == 0 && model.previewStop == engine.timeline?.mapEndTime(out) && engine.isPlaying, "Old times past Out don't end the range")
         #expect(abs(model.sourceTime - 12.4) < 1e-6)
         engine.whileSeeking = []
-        engine.report(16.9); await settle()
+        engine.report(16.9); try await drainEvents("before Out", on: engine)
         #expect(engine.isPlaying)
-        engine.report(17.1); await settle()
+        engine.report(17.1); try await drainEvents("past Out", on: engine)
         #expect(engine.pauses == 1 && !engine.isPlaying && model.previewStop == nil, "Playback stops at Out")
         // Space pauses and ends the stop: after a click past Out, Space plays on.
-        model.playTimelineRange(); await settle(); await settle()
-        engine.report(13); await settle()
-        model.transport(" "); await settle()
+        try await playTimelineRangeAndWait("play range before Space pause", on: model, engine: engine)
+        engine.report(13); try await drainEvents("at 13 s", on: engine)
+        model.transport(" "); try await drainEvents("Space pauses", on: engine)
         #expect(!engine.isPlaying && model.previewStop == nil)
-        model.seek(source: 20); await settle()
-        model.transport(" "); engine.report(20.1); engine.report(20.2); await settle()
+        try await waitForSeek("seek to 20 s", on: engine) { model.seek(source: 20) }
+        model.transport(" "); engine.report(20.1); engine.report(20.2); try await drainEvents("Space plays past Out", on: engine)
         #expect(engine.isPlaying, "No stop left from the range")
-        model.transport(" ")
+        model.transport(" "); try await drainEvents("Space pauses after Out", on: engine)
         // From before In, Space plays on past the old Out.
-        model.playTimelineRange(); await settle(); await settle()
-        model.transport(" "); model.seek(source: 10); await settle()
-        model.transport(" "); engine.report(10.5); engine.report(17.2); await settle()
+        try await playTimelineRangeAndWait("play range before In", on: model, engine: engine)
+        model.transport(" ")
+        try await waitForSeek("seek to 10 s", on: engine) { model.seek(source: 10) }
+        model.transport(" "); engine.report(10.5); engine.report(17.2); try await drainEvents("Space plays past old Out", on: engine)
         #expect(engine.isPlaying)
         // A seek while the range plays ends the stop too.
-        model.playTimelineRange(); await settle(); await settle()
-        model.seek(source: 14); engine.report(14.1); engine.report(17.3); await settle()
+        try await playTimelineRangeAndWait("play range before seek", on: model, engine: engine)
+        try await waitForSeek("seek to 14 s while playing", on: engine) {
+            model.seek(source: 14); engine.report(14.1); engine.report(17.3)
+        }
         #expect(engine.isPlaying && model.previewStop == nil)
     }
 
@@ -718,11 +866,11 @@ private actor PrecisionTestSettings: SettingsStore {
         engine.timeline = timeline
         #expect(model.storyTimeline != nil && abs(timeline.duration - 14) < 1e-6 && abs(timeline.mapTime(28) - 8.1) < 1e-6)
         model.setTimelineRange(source: 28...29.9, anchor: 28.5)
-        model.playTimelineRange(); await settle(); await settle()
+        try await playTimelineRangeAndWait("reordered story parts", on: model, engine: engine)
         #expect(engine.isPlaying && abs(model.sourceTime - 28) < 1e-6)
-        engine.reportEdited(9.9); await settle()
+        engine.reportEdited(9.9); try await drainEvents("before part end", on: engine)
         #expect(engine.isPlaying)
-        engine.reportEdited(10.05); await settle()
+        engine.reportEdited(10.05); try await drainEvents("past part end", on: engine)
         #expect(engine.pauses == 1 && !engine.isPlaying && model.previewStop == nil, "Playback stops at the end of the part, not in the next one")
     }
 
@@ -748,14 +896,14 @@ private actor PrecisionTestSettings: SettingsStore {
             #expect(first.source.lowerBound > range.lowerBound + 0.5 && first.source.lowerBound < range.upperBound, "\(name): In lies in a cut: \(first)")
             model.setTimelineRange(source: range, anchor: (range.lowerBound + range.upperBound) / 2)
             #expect(model.timelinePlayRangeReason == nil, "\(name)")
-            model.playTimelineRange(); await settle(); await settle()
+            try await playTimelineRangeAndWait(name, on: model, engine: engine)
             let end = timeline.mapEndTime(range.upperBound)
             #expect(abs(engine.editedTime - first.edited.lowerBound) < 1e-6 && engine.editedTime < end, "\(name): from the first kept sample: \(engine.editedTime)")
             #expect(abs(model.sourceTime - first.source.lowerBound) < 1e-6, "\(name): \(model.sourceTime)")
             #expect(model.previewStop == end && engine.isPlaying, "\(name)")
-            engine.reportEdited(end - 0.1); await settle()
+            engine.reportEdited(end - 0.1); try await drainEvents("\(name): before Out", on: engine)
             #expect(engine.isPlaying, "\(name)")
-            engine.reportEdited(end + 0.05); await settle()
+            engine.reportEdited(end + 0.05); try await drainEvents("\(name): past Out", on: engine)
             #expect(!engine.isPlaying && model.previewStop == nil, "\(name): stops at Out")
         }
     }
@@ -774,15 +922,31 @@ private actor PrecisionTestSettings: SettingsStore {
         ])
         fixture.edits.clips = [story]; fixture.edits.activeClipId = story.id
         let frame = 1.0 / 30
-        let cases: [(name: String, part: Int, expected: ClosedRange<Double>, mark: (EditorModel) async -> Void)] = [
-            ("O in the first part", 0, 0...3, { model in
-                model.seekTimeline(3, on: .edited, exact: true); await settle(); model.setTimelineRangeEdge(start: false)
+        let cases: [(name: String, part: Int, expected: ClosedRange<Double>, mark: (EditorModel, ReportingPreview) async throws -> Void)] = [
+            ("O in the first part", 0, 0...3, { model, engine in
+                try await waitForSeek("O in the first part: seek", on: engine) {
+                    model.seekTimeline(3, on: .edited, exact: true)
+                }
+                try await waitUntil("O in the first part: playhead at 3 s") {
+                    abs(model.timelinePlayhead(on: .edited) - 3) < 1e-6
+                }
+                model.setTimelineRangeEdge(start: false)
             }),
-            ("A drag from the first part's start", 0, 0...3, { model in model.setTimelineRange(from: 0, to: 3, on: .edited) }),
-            ("I in the second part", 1, 8...10, { model in
-                model.seekTimeline(8, on: .edited, exact: true); await settle(); model.setTimelineRangeEdge(start: true)
+            ("A drag from the first part's start", 0, 0...3, { model, _ in
+                model.setTimelineRange(from: 0, to: 3, on: .edited)
             }),
-            ("A drag to the second part's end", 1, 8...10, { model in model.setTimelineRange(from: 8, to: 10, on: .edited) })
+            ("I in the second part", 1, 8...10, { model, engine in
+                try await waitForSeek("I in the second part: seek", on: engine) {
+                    model.seekTimeline(8, on: .edited, exact: true)
+                }
+                try await waitUntil("I in the second part: playhead at 8 s") {
+                    abs(model.timelinePlayhead(on: .edited) - 8) < 1e-6
+                }
+                model.setTimelineRangeEdge(start: true)
+            }),
+            ("A drag to the second part's end", 1, 8...10, { model, _ in
+                model.setTimelineRange(from: 8, to: 10, on: .edited)
+            })
         ]
         for (name, index, expected, mark) in cases {
             let engine = ReportingPreview(), app = try app()
@@ -794,13 +958,13 @@ private actor PrecisionTestSettings: SettingsStore {
             engine.timeline = timeline
             let parts = try #require(model.storyTimeline?.parts)
             #expect(parts.count == 2 && abs(parts[1].take.upperBound - parts[0].take.lowerBound) < 1e-6 && abs(timeline.duration - 10) < 1e-6, "\(parts)")
-            await mark(model)
+            try await mark(model, engine)
             let range = try #require(model.timelineRangeSource, "\(name)")
             let part = parts[index].take
             #expect(range.lowerBound >= part.lowerBound - 1e-6 && range.upperBound <= part.upperBound + 1e-6, "\(name): \(range) in \(part)")
             let band = try #require(model.timelineSelection(on: .edited), "\(name)")
             #expect(abs(band.lowerBound - expected.lowerBound) < frame && abs(band.upperBound - expected.upperBound) < frame, "\(name): band \(band)")
-            model.playTimelineRange(); await settle(); await settle()
+            try await playTimelineRangeAndWait(name, on: model, engine: engine)
             let stop = try #require(model.previewStop, "\(name)")
             #expect(abs(engine.editedTime - expected.lowerBound) < frame && abs(stop - expected.upperBound) < frame, "\(name): \(engine.editedTime)–\(stop)")
         }
@@ -872,9 +1036,9 @@ private actor PrecisionTestSettings: SettingsStore {
         await model.start()
         engine.timeline = try #require(model.renderTimeline)
         #expect(abs(model.duration - 15) < 1e-6)
-        model.select("t12")
-        model.select("t21", extend: true); await settle()
-        model.playTimelineRange(); await settle(); await settle()
+        try await waitForSeek("select t12", on: engine) { model.select("t12") }
+        try await waitForSeek("extend to t21", on: engine) { model.select("t21", extend: true) }
+        try await playTimelineRangeAndWait("reordered word selection", on: model, engine: engine)
         let stop = try #require(model.previewStop)
         #expect(abs(engine.editedTime) < 1e-6 && abs(stop - 11.9) < 1e-6, "\(engine.editedTime)–\(stop)")
         #expect(abs(model.sourceTime - 14.9) < 1e-6, "\(model.sourceTime)")
@@ -964,6 +1128,35 @@ private actor PrecisionTestSettings: SettingsStore {
     // MARK: Helpers
 
     private func settle() async { for _ in 0..<100 { await Task.yield() } }
+
+    private func waitUntil(_ label: String, timeout: Duration = .seconds(5), condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(condition(), "\(label)")
+    }
+
+    private func drainEvents(_ label: String, on engine: ReportingPreview, timeout: Duration = .seconds(5)) async throws {
+        try #require(await engine.waitForEvents(timeout: timeout), "\(label): preview events did not drain")
+    }
+
+    private func waitForSeek(_ label: String, on engine: ReportingPreview, timeout: Duration = .seconds(5),
+                             after action: () -> Void) async throws {
+        let target = engine.completedSeeks + 1
+        action()
+        try #require(await engine.waitForSeek(target, timeout: timeout), "\(label): seek did not complete")
+        try await drainEvents(label, on: engine, timeout: timeout)
+    }
+
+    private func playTimelineRangeAndWait(_ label: String, on model: EditorModel, engine: ReportingPreview,
+                                          timeout: Duration = .seconds(5)) async throws {
+        try await waitForSeek(label, on: engine, timeout: timeout) { model.playTimelineRange() }
+        try await waitUntil("\(label): playback did not start", timeout: timeout) {
+            model.previewStop != nil && engine.isPlaying && model.isPlaying
+        }
+        try await drainEvents(label, on: engine, timeout: timeout)
+    }
 
     private func app() throws -> AppModel {
         let parent = ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
