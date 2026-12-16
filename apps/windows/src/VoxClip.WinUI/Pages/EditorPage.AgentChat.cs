@@ -91,6 +91,7 @@ public sealed partial class EditorPage
             UpdateMarkTools(preview?.Position.IsPlaying);
             Timeline.SetWorkingClips(chat.ActiveWorkerClipIds);
             RefreshProposalBar();
+            UpdateExport();
         };
         chat.ReviewRequested += (entry, play) =>
         {

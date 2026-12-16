@@ -504,17 +504,21 @@ import VoxClipCore
         }
     }
     @ViewBuilder private var note: some View {
+        let effectiveDetail = detail ?? (!asks ? (footer.primary?.disabledReason ?? footer.link?.disabledReason) : nil)
         if let text = footer.note {
             VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
                 Text(text).font(asks ? VCType.callout.font(.medium) : VCType.small.font()).lineSpacing(2)
                     .foregroundStyle(DesignValues.color(asks ? "text.primary" : "text.tertiary"))
                     .fixedSize(horizontal: false, vertical: true)
                     .columnLayoutEvidence(asks ? "director.question" : "director.note", text: text)
-                if let detail {
-                    Text(detail).font(VCType.small.font()).foregroundStyle(DesignValues.color("text.tertiary"))
+                if let effectiveDetail {
+                    Text(effectiveDetail).font(VCType.small.font()).foregroundStyle(DesignValues.color("text.tertiary"))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        } else if let effectiveDetail {
+            Text(effectiveDetail).font(VCType.small.font()).foregroundStyle(DesignValues.color("text.tertiary"))
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
     @ViewBuilder private var buttons: some View {
@@ -539,7 +543,9 @@ import VoxClipCore
     let kind: Kind
     @State private var appeared = Date()
     var body: some View {
+        let disabledReason = action.disabledReason
         Button(action.title) {
+            guard action.disabledReason == nil else { return }
             let event = NSApp.currentEvent
             let now = Date()
             if action.priced, event?.type == .keyDown {
@@ -551,6 +557,9 @@ import VoxClipCore
             action.perform()
         }
             .buttonStyle(PanelButtonStyle(kind: kind, action: action))
+            .disabled(disabledReason != nil)
+            .help(disabledReason ?? "")
+            .accessibilityHint(disabledReason ?? "")
             .accessibilityIdentifier("voxclip.director.\(action.id)")
             .onAppear { appeared = Date() }
             .onChange(of: action) { _, _ in appeared = Date() }

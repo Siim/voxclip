@@ -241,9 +241,12 @@ import VoxClipMedia
                 Button("Cancel") { model.finishExportJob() }
             } else if !model.exporting {
                 if model.exportError != nil, job.timelineFiles.isEmpty {
-                    let retryReason = model.exportStartReason(targets: targets)
-                    Button("Try again") { model.beginExport(targets: targets, folder: folder) }
-                        .disabled(retryReason != nil).help(retryReason ?? "").accessibilityHint(retryReason ?? "")
+                    ForEach(Array(blockers.enumerated()), id: \.offset) { _, blocker in
+                        Text(blocker.reason).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Button("Try again") { model.beginExport(targets: targets, folder: folder, aspects: aspects) }
+                        .disabled(startReason != nil)
+                        .help(startReason ?? "").accessibilityHint(startReason ?? "")
                 }
                 Button("Done") { model.finishExportJob() }.accessibilityIdentifier("voxclip.export.done").disabled(job.voxConvo.running)
             }

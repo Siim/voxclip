@@ -72,8 +72,8 @@
                     <AppBarToggleButton x:Name="ShowCuts" Label="Show cuts" KeyboardAcceleratorTextOverride="Ctrl+Alt+C" IsChecked="False" Click="DisplayChanged"/>
                     <AppBarToggleButton x:Name="ShowPauses" Label="Show pauses" IsChecked="False" Click="DisplayChanged"/>
                     <AppBarButton Label="Find" KeyboardAcceleratorTextOverride="Ctrl+F" Click="FindClicked"/>
-                    <AppBarButton Label="Undo" KeyboardAcceleratorTextOverride="Ctrl+Z" Click="UndoClicked"/>
-                    <AppBarButton Label="Redo" KeyboardAcceleratorTextOverride="Ctrl+Y" Click="RedoClicked"/>
+                    <AppBarButton x:Name="UndoCommand" Label="Undo" KeyboardAcceleratorTextOverride="Ctrl+Z" Click="UndoClicked"/>
+                    <AppBarButton x:Name="RedoCommand" Label="Redo" KeyboardAcceleratorTextOverride="Ctrl+Y" Click="RedoClicked"/>
                     <AppBarSeparator/>
                     <AppBarButton Label="Save project as…" Click="SaveAsClicked"/>
                     <AppBarButton Label="Show project file" Click="ShowProjectClicked"/>

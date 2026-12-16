@@ -551,6 +551,7 @@ extension EditorModel {
     /// the changes' words as an edit left them stay.
     private func registerProposalUndo(id: UUID, focused: Int?, reviews: [Int: ProposalReview]) {
         undoManager?.registerUndo(withTarget: self) { model in
+            guard !model.agentChat.turnCanPublish else { return }
             guard var proposal = model.proposal, proposal.id == id else { return }
             var undone: [Int: ProposalReview] = [:]
             for index in proposal.changes.indices {

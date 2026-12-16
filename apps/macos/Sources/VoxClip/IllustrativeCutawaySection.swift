@@ -58,8 +58,14 @@ import SwiftUI
                     Image(decorative: draft.image, scale: 1).resizable().scaledToFit().frame(maxHeight: 180)
                         .accessibilityLabel("Generated illustration preview")
                     HStack {
-                        Button("Place over phrase") { session.apply() }.disabled(!session.canApply)
+                        Button("Place over phrase") { session.apply() }
+                            .disabled(!session.canApply)
+                            .help(session.offerBlockReason ?? "")
+                            .accessibilityHint(session.offerBlockReason ?? "")
                         Button("Discard") { session.reset() }
+                    }
+                    if let reason = session.offerBlockReason {
+                        Text(reason).font(.caption).foregroundStyle(DesignValues.color("text.secondary"))
                     }
                 } else if session.preparation != nil {
                     ProgressView("Preparing illustration…").controlSize(.small)
@@ -75,6 +81,9 @@ import SwiftUI
                     ViewThatFits(in: .horizontal) {
                         HStack { reviewButtons(session) }
                         VStack(alignment: .leading, spacing: 6) { reviewButtons(session) }
+                    }
+                    if let reason = session.offerBlockReason {
+                        Text(reason).font(.caption).foregroundStyle(DesignValues.color("text.secondary"))
                     }
                 }
             } else {
@@ -110,6 +119,8 @@ import SwiftUI
     @ViewBuilder private func reviewButtons(_ session: IllustrativeCutawaySession) -> some View {
         Button("Create in Image Playground…") { session.openSheet(supported: supportsImagePlayground) }
             .disabled(!session.canOpenSheet)
+            .help(session.offerBlockReason ?? "")
+            .accessibilityHint(session.offerBlockReason ?? "")
         Button("Discard") { session.reset() }.disabled(session.busy)
     }
 

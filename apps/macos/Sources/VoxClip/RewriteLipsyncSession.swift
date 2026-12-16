@@ -129,6 +129,8 @@ import VoxClipMedia
     /// The last offers refresh failed for a reason other than a change in the takes: the row offers Prepare Lip Sync Again.
     private(set) var offersFailed = false
     @ObservationIgnored var backend: Backend?
+    @ObservationIgnored var chatOfferBlockReason: (@MainActor () -> String?)?
+    var chatOfferDisabledReason: String? { chatOfferBlockReason?() }
     @ObservationIgnored var reserveChatPurchase: (@MainActor (Decimal) throws -> MakeItBudget.Purchase)?
     @ObservationIgnored var onPaidResult: (@MainActor (String?, Decimal, Decimal) -> Void)?
     @ObservationIgnored var onPaidAsset: (@MainActor (String) -> Void)?
@@ -436,6 +438,7 @@ import VoxClipMedia
         // A free Try Again re-imports the paid attempt's kept result and never pays (design.md, Stopped); so does a window
         // this session already got back paid. Each window's run decides its own (`drain`): Lip Sync All pays for the rest.
         offer.mayPay = offer.mayPay && !offer.free
+        if offer.mayPay, let reason = chatOfferDisabledReason { throw ClipTakePlan.Failure.chatTurnRunning(reason) }
         backend.acceptConsent(); consentAccepted = true
         receipts.append(Receipt(id: offer.id, phraseIDs: offer.phraseIDs, estimate: offer.estimate))
         problem = ""
@@ -517,13 +520,22 @@ import VoxClipMedia
                 }
             } catch {
                 let refusal = error as? ClipTakePlan.Failure
-                let capRefused = refusal == .chatSpendingCap || refusal == .spendingCap || refusal == .unknownSpend
-                if capRefused { receipts.removeAll { $0.id == offer.id } }
-                // Phrases of windows that never ran were never sent: they go back to their offers, with no charge.
-                for phrase in offer.phraseIDs where !ran.contains(phrase) && applied[phrase] == nil {
-                    states[phrase] = capRefused ? .failed(reason: "The price or remaining cap changed. Nothing was bought.",
-                                                         price: offer.price, mayBill: false) : nil
-                    errors[phrase] = capRefused ? error : nil
+                if case .chatTurnRunning(let reason) = refusal {
+                    receipts.removeAll { $0.id == offer.id }
+                    problem = reason
+                    for phrase in offer.phraseIDs where !ran.contains(phrase) && applied[phrase] == nil {
+                        states[phrase] = nil
+                        errors[phrase] = nil
+                    }
+                } else {
+                    let capRefused = refusal == .chatSpendingCap || refusal == .spendingCap || refusal == .unknownSpend
+                    if capRefused { receipts.removeAll { $0.id == offer.id } }
+                    // Phrases of windows that never ran were never sent: they go back to their offers, with no charge.
+                    for phrase in offer.phraseIDs where !ran.contains(phrase) && applied[phrase] == nil {
+                        states[phrase] = capRefused ? .failed(reason: "The price or remaining cap changed. Nothing was bought.",
+                                                             price: offer.price, mayBill: false) : nil
+                        errors[phrase] = capRefused ? error : nil
+                    }
                 }
             }
             await backend.changed()

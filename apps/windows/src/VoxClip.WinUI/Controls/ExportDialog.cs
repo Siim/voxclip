@@ -159,7 +159,8 @@ internal sealed class ExportDialog : InlineEditorJob
     {
         if (model.IsLeaving || model.IsReadOnly || activeSnapshot is { IsCurrent: false }) exporting?.Cancel();
         if (args.PropertyName == nameof(EditorViewModel.RecordingMediaRevision) ||
-            (args.PropertyName == nameof(EditorViewModel.Busy) && model.PendingExportLine is not null)) UpdateTargetAvailability();
+            (args.PropertyName is nameof(EditorViewModel.Busy) or nameof(EditorViewModel.PendingExportPublishReason) &&
+             model.PendingExportLine is not null)) UpdateTargetAvailability();
     }
     private IReadOnlyList<ExportTarget> Targets() => target.SelectedIndex < 0 ? [] : ExportDialogRouting.SelectedTargets(model, onlyClip, target.SelectedIndex);
     private IReadOnlyList<ExportAspect> Shapes => aspect.SelectedIndex == EditorLayout.Frames.Count ? ExportDialogRouting.PendingAspects :

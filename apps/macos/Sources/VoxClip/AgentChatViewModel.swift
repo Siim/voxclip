@@ -1997,7 +1997,18 @@ import VoxClipMedia
     }
 
     func cancelUndo() { undoConfirmation = nil }
+
+    /// Why an open Undo Both confirmation waits while a turn can still publish (#138); nil when it can commit.
+    func undoConfirmReason(_ plan: AgentTurns.UndoPlan) -> String? {
+        let only = plan.requiresConfirmation ? nil : plan.changeId.map { ProposalCursor(turnID: plan.turnId, changeID: $0) }
+        if let reason = publishReason(to: "undo a change", over: only) { return reason }
+        guard editor.capabilities.edit else { return "This project can't be edited." }
+        return nil
+    }
+
     func applyUndo(_ plan: AgentTurns.UndoPlan) {
+        // Final commit check (#138): keep an open Undo Both confirmation intact while a turn can publish.
+        guard undoConfirmReason(plan) == nil else { return }
         // Every confirm checks the conflict again, whatever the shown plan said, and reopens with the new values.
         if let refreshed = try? AgentTurns.planUndo(editor.project, turnId: plan.turnId, changeId: plan.changeId),
            refreshed != plan {
@@ -2007,7 +2018,7 @@ import VoxClipMedia
         undoConfirmation = nil
         let turn = turns.first { $0.id == plan.turnId }
         let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"
-        let only = plan.changeId.map { ProposalCursor(turnID: plan.turnId, changeID: $0) }
+        let only = plan.requiresConfirmation ? nil : plan.changeId.map { ProposalCursor(turnID: plan.turnId, changeID: $0) }
         if change("Undo chat change", resolvesProposal: plan.changeId == nil, only: only, { try AgentTurns.undo($0, plan: plan, confirmed: true, pinned: pinnedTurnIDs) }) {
             editor.announce("You undid \(label).")
         }
@@ -2331,7 +2342,9 @@ import VoxClipMedia
         let reply = offer.brief ?? session.source.filter { $0.kind == .word }.map(\.text).joined(separator: " ")
         guard (try? session.receivePassage(reply)) != nil, editor.closeRewrite(returnFocus: false) else { return }
         editor.selectedWordIDs = wordIDs
+        session.chatOfferBlockReason = { [weak self] in self?.openOfferReason }
         session.reserveChatPurchase = { [weak self] amount in
+            if let reason = self?.openOfferReason { throw ClipTakePlan.Failure.chatTurnRunning(reason) }
             guard let purchase = self?.reservePurchase(offer.id, amount: amount) else { throw ClipTakePlan.Failure.chatSpendingCap }
             return purchase
         }
@@ -2347,8 +2360,12 @@ import VoxClipMedia
         editor.transcriptRevision += 1
     }
 
+    /// Why an already-opened priced offer cannot be approved or reserve spend while a turn can publish (#138).
+    var openOfferReason: String? { publishReason(to: "approve this offer") }
+
     func musicQuoteReason(_ candidate: MusicCandidate) -> String? {
         guard let offer = matchingMusicOffer, candidate.source == .generated else { return nil }
+        if let reason = openOfferReason { return reason }
         guard let quote = Decimal(string: offer.quoteUSD), let price = candidate.estimate?.usd, price <= quote,
               price <= editor.videoSpendBudget.remaining + (allowedTopUps[offer.id] ?? 0) else {
             return "The price changed. The free track stays. Ask Chat for a new offer."
@@ -2363,7 +2380,9 @@ import VoxClipMedia
     }
 
     func reservePurchase(_ offerID: String, amount: Decimal) -> MakeItBudget.Purchase? {
-        editor.videoSpendBudget.reservePurchase(amount, extra: allowedTopUps[offerID] ?? 0)
+        // Final commit check (#138): an already-opened offer never reserves spend while a turn can publish.
+        guard !turnCanPublish else { return nil }
+        return editor.videoSpendBudget.reservePurchase(amount, extra: allowedTopUps[offerID] ?? 0)
     }
 
     func recordMusicPurchase(_ offer: AgentTurn.Offer, assetID: String?, title: String, price: Decimal, usedExtra: Decimal) {

@@ -22,6 +22,8 @@ public sealed partial class EditorViewModel
         int count => $"Keeps the {count} pending turns, then exports what you hear.",
     };
 
+    internal string? PendingExportPublishReason => PendingExportLine is null ? null : Chat?.PublishReason("export");
+
     internal string? PendingExportTitle(IReadOnlyList<ExportAspect> aspects) => PendingExportLine is null ? null :
         "Keep All and Export · " + string.Join(" + ", aspects.Select(aspect => aspect == ExportAspect.Source ? "Original" : ShapeName(aspect)));
 
@@ -31,7 +33,7 @@ public sealed partial class EditorViewModel
         if (targets.Count == 0 || Busy || IsLeaving || IsReadOnly) return false;
         if (PendingExportLine is not null)
         {
-            if (VideoExportBlockers(targets, aspects, styles, primaryMissing).Count != 0) return false;
+            if (PendingExportPublishReason is not null || VideoExportBlockers(targets, aspects, styles, primaryMissing).Count != 0) return false;
             // Keeping the turns is a chat decision: the chat's passing line from before it goes (#114 I5). Running rows stay
             // whole (#112).
             var kept = AgentTurns.KeepAll(project, pinned: AgentChatPinnedTurns);
@@ -46,6 +48,9 @@ public sealed partial class EditorViewModel
         CaptionStyleLibrary? styles = null, bool primaryMissing = false)
     {
         if (PendingExportLine is null) return [];
+        // Keeping the pending turns is the chat's decision, so it waits while a turn can publish (#138).
+        if (Chat?.PublishReason("export") is { } publishReason)
+            return [new ExportBlocker(publishReason, null, "chat_running")];
         var clock = ProjectClock.Build(project);
         var words = clock.Words.ToDictionary(word => word.Id);
         var sources = new[] { project.Media.Source }.Concat(project.Media.AdditionalSources ?? []);
@@ -109,7 +114,7 @@ public sealed partial class EditorViewModel
 
     internal bool FixVideoExportBlocker(ExportBlocker blocker)
     {
-        if (Busy || PendingExportLine is null || blocker.Fix is null) return false;
+        if (Busy || PendingExportLine is null || PendingExportPublishReason is not null || blocker.Fix is null) return false;
         if (blocker.Rule == "caption_band" && blocker.Aspects is { Count: > 0 } shapes)
         {
             var captions = project.Captions;

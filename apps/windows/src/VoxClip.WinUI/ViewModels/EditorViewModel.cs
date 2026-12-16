@@ -249,7 +249,16 @@ public sealed partial class EditorViewModel : ObservableObject
     }
     private AgentChatViewModel? chat;
     // The restore warning's InfoBar follows the chat's warning and where the transcript is (r23 C1).
-    private void ChatChanged(object? sender, EventArgs args) => OnPropertyChanged(nameof(ShowsRestoreWarning));
+    // Running-turn state also gates Undo, Redo and Keep All and Export (#138).
+    private void ChatChanged(object? sender, EventArgs args)
+    {
+        OnPropertyChanged(nameof(ShowsRestoreWarning));
+        OnPropertyChanged(nameof(UndoReason));
+        OnPropertyChanged(nameof(RedoReason));
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+        OnPropertyChanged(nameof(PendingExportPublishReason));
+    }
     private void TranscriptToggled(object? sender, EventArgs args) => OnPropertyChanged(nameof(ShowsRestoreWarning));
     internal Task SaveProjectWorkAsync() => SaveProjectWork?.Invoke() ?? Task.CompletedTask;
 
@@ -368,8 +377,10 @@ public sealed partial class EditorViewModel : ObservableObject
     }
     public string? UndoActionName => undo.TryPeek(out var entry) ? entry.ActionName : null;
     public string? RedoActionName => redo.TryPeek(out var entry) ? entry.ActionName : null;
-    public bool CanUndo => undo.Count > 0;
-    public bool CanRedo => redo.Count > 0;
+    public string? UndoReason => Chat?.PublishReason("undo");
+    public string? RedoReason => Chat?.PublishReason("redo");
+    public bool CanUndo => undo.Count > 0 && UndoReason is null;
+    public bool CanRedo => redo.Count > 0 && RedoReason is null;
     public int SelectionStart => Math.Min(selectionAnchor, selectionEnd);
     public int SelectionEnd => Math.Max(selectionAnchor, selectionEnd);
     /// <summary>The selection's moving end: the word the last arrow key or drag reached, which Shift+arrows extend from.</summary>
@@ -1044,6 +1055,8 @@ public sealed partial class EditorViewModel : ObservableObject
 
     private void MoveHistory(Stack<History> from, Stack<History> to)
     {
+        // Final commit check (#138): never restore an earlier project or chat Keep state while a turn can publish.
+        if ((ReferenceEquals(from, undo) ? UndoReason : RedoReason) is not null) return;
         if (isLeaving || from.Count == 0 || IsReadOnly && (!ReferenceEquals(from.Peek().State, state) ||
             !ReferenceEquals(from.Peek().Project.VoiceLab, project.VoiceLab))) return;
         var next = from.Peek();
@@ -1068,6 +1081,22 @@ public sealed partial class EditorViewModel : ObservableObject
                 var rows = queued.Select(id => current.FirstOrDefault(turn => turn.Id == id)).OfType<AgentTurn>().ToArray();
                 if (!thread.Turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Id).SequenceEqual(rows.Select(row => row.Id)))
                     thread = AgentTurns.ReplacingQueuedRows(project with { AgentThread = thread }, rows, project.AgentThread).AgentThread;
+            }
+        }
+        // Receipts for charges that were already made are never discarded (#138).
+        if (project.AgentThread is not null)
+        {
+            var owed = Receipts(project);
+            foreach (var item in Receipts(project with { AgentThread = thread })) owed.Remove(item);
+            if (owed.Count > 0)
+            {
+                var withReceipts = project with { AgentThread = thread };
+                foreach (var item in owed)
+                {
+                    var sourceTurnId = project.AgentThread.Turns.FirstOrDefault(turn => turn.Events.Contains(item))?.Id;
+                    withReceipts = AgentTurns.RecordCharge(withReceipts, item, sourceTurnId, Chat?.Mode ?? project.AgentThread.Mode);
+                }
+                thread = withReceipts.AgentThread;
             }
         }
         // The snapshot's rows with the chat's queued rows can pass 200 turns or 2 MiB, so they go through the save's retention
@@ -1452,7 +1481,7 @@ public sealed partial class EditorViewModel : ObservableObject
         }
         else { FullTakeDuration = project.Media.Source.DurationSeconds; SummaryLine = ""; SummaryTooltip = ""; }
         RefreshExportRows();
-        foreach (var name in new[] { nameof(Project), nameof(State), nameof(IsDirty), nameof(Summary), nameof(SummaryLine), nameof(SummaryTooltip), nameof(KeptClips), nameof(SuggestedClips), nameof(FillerLabel), nameof(CanExport), nameof(CanFindClips), nameof(CanUndo), nameof(CanRedo), nameof(UndoActionName), nameof(RedoActionName), nameof(HasTranscript), nameof(FullTakeDuration) }) OnPropertyChanged(name);
+        foreach (var name in new[] { nameof(Project), nameof(State), nameof(IsDirty), nameof(Summary), nameof(SummaryLine), nameof(SummaryTooltip), nameof(KeptClips), nameof(SuggestedClips), nameof(FillerLabel), nameof(CanExport), nameof(CanFindClips), nameof(CanUndo), nameof(CanRedo), nameof(UndoReason), nameof(RedoReason), nameof(PendingExportPublishReason), nameof(UndoActionName), nameof(RedoActionName), nameof(HasTranscript), nameof(FullTakeDuration) }) OnPropertyChanged(name);
         NotifySpokenRetakeUndo();
         Changed?.Invoke(this, EventArgs.Empty);
     }

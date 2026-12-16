@@ -255,7 +255,8 @@ public sealed partial class EditorPage
     }
 
     private bool CanOpenExport(string? clipId) => ViewModel.PendingExportLine is not null
-        ? !demo && !ViewModel.Busy && !ViewModel.IsLeaving && ViewModel.Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested != true
+        ? !demo && !ViewModel.Busy && !ViewModel.IsLeaving && ViewModel.PendingExportPublishReason is null &&
+            ViewModel.Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested != true
         : ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) is null;
 
     private string ExportEntryLabel(string? clipId) => ViewModel.PendingExportTitle(ExportDialogRouting.PendingAspects) ??
@@ -266,7 +267,7 @@ public sealed partial class EditorPage
         if (!ShellReady) return;
         if (!CanOpenExport(clipId))
         {
-            var reason = ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) ?? "Finish the current task first.";
+            var reason = ViewModel.PendingExportPublishReason ?? ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) ?? "Finish the current task first.";
             if (ViewModel.Notice.Length == 0) ViewModel.Notice = reason;
             Transcript.Announce(reason);
             return;
@@ -302,8 +303,8 @@ public sealed partial class EditorPage
             Command("scope.full", "Open Full take", "Ctrl+2", () => true, () => owner.ShowScope(null)),
             Command("clip.make", "Make clip from selection", "Ctrl+Alt+K", () => ShellEditable && ViewModel.TimelineMakeClipReason is null, MakeClipAndReveal,
                 ShellEditable && ViewModel.ExactRange is not null ? ViewModel.TimelineMakeClipReason : "Select transcript words in an editable project first."),
-            Command("edit.undo", "Undo", "Ctrl+Z", () => ShellEditable && ViewModel.CanUndo, ViewModel.Undo),
-            Command("edit.redo", "Redo", "Ctrl+Y", () => ShellEditable && CanRedoWithChat, RedoWithChat),
+            Command("edit.undo", "Undo", "Ctrl+Z", () => ShellEditable && ViewModel.CanUndo, ViewModel.Undo, ViewModel.UndoReason),
+            Command("edit.redo", "Redo", "Ctrl+Y", () => ShellEditable && CanRedoWithChat, RedoWithChat, ViewModel.RedoReason),
             Command("edit.tighten", "Tighten scope (local)", ShortcutPolicy.TightenScopeGesture, () => ShellEditable && ViewModel.WorkspaceEditReason(AgentSuggestions.TightenScope) is null, TightenScope),
             Command("edit.fillers", "Cut fillers", "Ctrl+Shift+U", () => ShellEditable && ViewModel.Summary.CanCutFillers, () => FillersClicked(this, new())),
             Command("edit.pauses", "Tighten pauses", "Ctrl+Shift+P", () => ShellEditable && ViewModel.Summary.CanTighten, () => PausesClicked(this, new())),
@@ -327,7 +328,8 @@ public sealed partial class EditorPage
             Command("recording.versions", "Show Other Versions of This Line", ShortcutPolicy.RecordingVersionsGesture,
                 () => Transcript.OtherRecordingVersionsAvailable(TimelineHasFocus), () => Transcript.ShowOtherRecordingVersions(TimelineHasFocus), "Choose a line with other versions in the clip."),
             Command("job.export", ExportEntryLabel(ViewModel.State?.ActiveClipId), "Ctrl+E", () => ShellJobAvailable(ShellJob.Export),
-                () => _ = OpenExportTargetAsync(ViewModel.State?.ActiveClipId, startPending: true), ViewModel.ExportBlocked(demo, MediaPath is null || media is null, ViewModel.State?.ActiveClipId)),
+                () => _ = OpenExportTargetAsync(ViewModel.State?.ActiveClipId, startPending: true),
+                ViewModel.PendingExportPublishReason ?? ViewModel.ExportBlocked(demo, MediaPath is null || media is null, ViewModel.State?.ActiveClipId)),
             Command("view.cuts", ShowCuts.IsChecked == true ? "Hide cuts" : "Show cuts", "Ctrl+Alt+C", () => ViewModel.HasTranscript, ToggleShellCuts),
             Command("view.timeline", TimelineShown ? "Hide timeline" : "Show timeline", "Ctrl+J",
                 () => CanToggleShellTimeline, ToggleShellTimeline, "Notes mode shows the recording's own timeline"),

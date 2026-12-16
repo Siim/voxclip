@@ -81,6 +81,51 @@ import VoxClipTestSupport
         #expect(await !exporter.jobs.isEmpty)
     }
 
+    /// #138: an Export dialog opened before a turn starts disables Keep All and Export (and Try again) with the running-turn
+    /// reason while the turn runs, refuses final commit during the run, and works again once the turn ends.
+    @Test func openExportDialogBlocksKeepAllAndExportWhileATurnRuns() async throws {
+        let (connector, running, finishRun) = heldTurn()
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: 1, connector: connector)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        // Open the ordinary Export dialog BEFORE the turn starts.
+        editor.presentExport(clipIDs: [], folder: folder)
+        #expect(editor.exportJob.isOpen)
+        let targets = editor.exportEntryTargets
+        let aspects = editor.exportEntryAspects
+        #expect(editor.exportBlockers(targets, aspects: aspects).isEmpty)
+
+        // Start a chat turn while the Export dialog is already open.
+        let sending = Task { await editor.agentChat.send("Read the clips") }
+        for await _ in running { break }
+
+        #expect(editor.agentChat.turnCanPublish)
+        #expect(editor.exportBlockers(targets, aspects: aspects).first?.reason == "Stop the running turn to export.")
+        editor.beginExport(targets: targets, folder: folder, aspects: aspects)
+        await editor.exportTask?.value
+        #expect(editor.pendingExportLine != nil)
+        #expect(await exporter.jobs.isEmpty)
+
+        // The Export panel's Try again button must also check blockers and show the reason.
+        let exportSource = try source("ExportJob.swift")
+        #expect(exportSource.contains("Button(\"Try again\") { model.beginExport(targets: targets, folder: folder, aspects: aspects) }"))
+
+        finishRun.yield(())
+        finishRun.finish()
+        await sending.value
+
+        #expect(!editor.agentChat.turnCanPublish)
+        #expect(editor.exportBlockers(targets, aspects: aspects).isEmpty)
+        editor.beginExport(targets: targets, folder: folder, aspects: aspects)
+        await editor.exportTask?.value
+        #expect(editor.pendingExportLine == nil)
+        #expect(await !exporter.jobs.isEmpty)
+    }
+
     /// #114 RM1: Make it postable's Export would keep the pending turn, so while a chat turn runs it is disabled with the
     /// reason, and a click copies nothing and renders nothing. Once the turn ends it exports, then copies the post text.
     @Test func makeItPostableExportWaitsForTheChatTurn() async throws {

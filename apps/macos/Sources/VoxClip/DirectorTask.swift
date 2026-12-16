@@ -105,10 +105,15 @@ struct PanelAction: Identifiable {
     let id: String
     let title: String
     var priced = false
+    /// Live disabled reason read each time the action renders or runs, e.g. while a chat turn can publish (#138).
+    var liveDisabledReason: (@MainActor () -> String?)? = nil
+    @MainActor var disabledReason: String? { liveDisabledReason?() }
     let perform: @MainActor () -> Void
 }
 extension PanelAction: Equatable {
-    static func == (lhs: PanelAction, rhs: PanelAction) -> Bool { lhs.id == rhs.id && lhs.title == rhs.title && lhs.priced == rhs.priced }
+    static func == (lhs: PanelAction, rhs: PanelAction) -> Bool {
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.priced == rhs.priced && (lhs.liveDisabledReason == nil) == (rhs.liveDisabledReason == nil)
+    }
 }
 
 /// The headline, with its optional sub-line and tag. While the task runs it carries the spinner, the

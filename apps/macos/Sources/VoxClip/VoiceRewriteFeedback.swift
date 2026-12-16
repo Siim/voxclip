@@ -39,7 +39,7 @@ extension EditorModel {
         return feedback
     }
     var canUndoVoiceRewrite: Bool {
-        guard let feedback = currentVoiceFeedback, let undoManager else { return false }
+        guard let feedback = currentVoiceFeedback, undoReason == nil, let undoManager else { return false }
         return capabilities.edit && undoManager.canUndo && undoManager.undoActionName == feedback.undoName
     }
     func finishVoiceRewrite(phrases: [ClipTakePlan.Phrase], segments: [VoiceLabSegment], voice: VoiceLabVoiceReference?,
@@ -74,7 +74,7 @@ extension EditorModel {
         voiceRewriteToastTask?.cancel()
         voiceRewriteToastVisible = false
         voiceRewriteFeedback = nil
-        undoManager?.undo()
+        undoEdit()
         announce("Voice rewrite undone. Provider spend is not refunded.")
         return true
     }

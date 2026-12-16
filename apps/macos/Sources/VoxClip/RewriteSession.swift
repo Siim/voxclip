@@ -121,6 +121,9 @@ struct RewriteChange: Equatable, Sendable {
     private(set) var review: RewriteReview?
     private(set) var revision = 0
     private(set) var generation: RewriteGenerationSession?
+    @ObservationIgnored var chatOfferBlockReason: (@MainActor () -> String?)?
+    /// Why an already-opened Rewrite offer's priced actions wait while a chat turn can publish (#138).
+    var chatOfferDisabledReason: String? { chatOfferBlockReason?() }
     @ObservationIgnored var reserveChatPurchase: (@MainActor (Decimal) throws -> MakeItBudget.Purchase)?
     @ObservationIgnored var onChatPurchase: (@MainActor (String?, Decimal, Decimal) -> Void)?
     @ObservationIgnored var onChatPurchaseAsset: (@MainActor (String) -> Void)?
@@ -1309,7 +1312,7 @@ struct RewriteChange: Equatable, Sendable {
     }
 
     private var textFixesUndoManager: UndoManager? {
-        guard let proposal = ownProposal, appliedTextFixCount > 0, editor.project == textFixApplication?.project,
+        guard editor.undoReason == nil, let proposal = ownProposal, appliedTextFixCount > 0, editor.project == textFixApplication?.project,
               let undo = editor.undoManager, undo.canUndo, undo.undoActionName == proposal.title else { return nil }
         return undo
     }
