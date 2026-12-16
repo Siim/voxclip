@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
 
 namespace VoxClip.Core.Domain.Editing;
@@ -90,7 +91,12 @@ public sealed record AgentStep(string Tool, bool Ok, string Digest, int Ms);
 public sealed record AgentLink(string Panel, string Label,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Target = null);
 public sealed record AgentChangeAlternate(string Id, string Label, IReadOnlyList<AgentPatch> Patch,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Check = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Check = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OfferId = null)
+{
+    [JsonIgnore]
+    public bool HasBoundPatch => Patch.Count > 0;
+}
 public sealed record AgentChange(string Id, string Label, string UndoName, AgentChangeState State, IReadOnlyList<AgentPatch> Patch,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Check = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentReviewState? Review = null,
@@ -123,7 +129,8 @@ public sealed record AgentOffer(string Id, AgentOfferKind Kind, string Label,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AssetId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Target = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Brief = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Words = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Words = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClipPlanMusicShape? MusicShape = null);
 public sealed record AgentCheck(bool Ok, IReadOnlyList<string> Lines);
 public sealed record AgentEvent(AgentEventKind Kind, string UndoName, string Target, DateTimeOffset At,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<AgentPatch>? Patch = null);

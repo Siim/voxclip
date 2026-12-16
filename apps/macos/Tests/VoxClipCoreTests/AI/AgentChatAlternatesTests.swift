@@ -10,6 +10,10 @@ import VoxClipTestSupport
             let valid: Bool
             let count: Int?
             let labels: [String]?
+            let offerKinds: [String?]?
+            let emptyPatches: [Bool]?
+            let musicQuoteUSD: String?
+            let musicShapeDuckDb: Double?
             let refusal: String?
             let args: JSONValue
         }
@@ -66,6 +70,14 @@ import VoxClipTestSupport
         let steerNotSent: JSONValue
         let answerAfterChange: JSONValue
         let reviseIntoPaidVersions: JSONValue
+        let paidVoiceLifecycle: JSONValue
+        let paidVoiceABSameSlot: JSONValue
+        let paidVoiceCrossClipEditDuringGen: JSONValue
+        let paidMusicLifecycle: JSONValue
+        let paidMusicABSameSlot: JSONValue
+        let revisePaidItemRule: JSONValue
+        let reviseReusingLettersAndLateBind: JSONValue
+        let claudeModePaidVersions: JSONValue
         let parkedVersions: JSONValue
         let proposeHooks: ProposeHooks
         let claudePicksFirst: ClaudeFirst
@@ -130,6 +142,26 @@ import VoxClipTestSupport
                 #expect(alternates.count == entry.count)
                 #expect(alternates.map(\.label) == entry.labels)
                 #expect(change.chosenAlternate == "A")
+                if let expectedKinds = entry.offerKinds {
+                    let actualKinds: [String?] = alternates.map { alt in
+                        guard let offerID = alt.offerId,
+                              let offer = turn.offers.first(where: { $0.id == offerID }) else { return nil }
+                        return offer.kind.rawValue
+                    }
+                    #expect(actualKinds == expectedKinds)
+                }
+                if let expectedEmpty = entry.emptyPatches {
+                    let actualEmpty = alternates.map(\.patch.isEmpty)
+                    #expect(actualEmpty == expectedEmpty)
+                }
+                if let expectedQuote = entry.musicQuoteUSD {
+                    let musicOffer = try #require(turn.offers.first(where: { $0.kind == .generateMusic }))
+                    #expect(musicOffer.quoteUSD == expectedQuote)
+                }
+                if let expectedDuck = entry.musicShapeDuckDb {
+                    let musicOffer = try #require(turn.offers.first(where: { $0.kind == .generateMusic }))
+                    #expect(musicOffer.musicShape?.duckDb == expectedDuck)
+                }
             } else {
                 var refusal: String?
                 do {
@@ -1966,6 +1998,529 @@ import VoxClipTestSupport
         #expect(requests.count == 2)
         #expect(requests.last?.instruction.contains("Add a title.") == true)
         #expect(requests.contains { $0.instruction.contains("Make it shorter.") } == false)
+    }
+
+    private func placeVoiceTake(on basis: Project, from node: JSONValue) throws -> Project {
+        let asset = try ProjectJSON.decoder().decode(VoiceLabAsset.self, from: JSONEncoder().encode(node[ai: "asset"]))
+        let segment = try ProjectJSON.decoder().decode(VoiceLabSegment.self, from: JSONEncoder().encode(node[ai: "segment"]))
+        var next = basis
+        var assets = next.voiceLab.assets ?? []
+        if !assets.contains(where: { $0.id == asset.id }) { assets.append(asset) }
+        next.voiceLab.assets = assets
+        next.voiceLab.segments = next.voiceLab.segments.filter { $0.id != segment.id } + [segment]
+        return next
+    }
+
+    private func placeMusicTrack(on basis: Project, from node: JSONValue) throws -> Project {
+        let track = try ProjectJSON.decoder().decode(ProjectMusic.self, from: JSONEncoder().encode(node))
+        var next = basis
+        next.music = next.music.filter { $0.clipId != track.clipId } + [track]
+        return next
+    }
+
+    private func recordReceipt(on project: Project, offer: AgentTurn.Offer, from node: JSONValue, at time: Date) throws -> Project {
+        let assetID = try #require(node[ai: "assetId"].aiString)
+        let usdText = try #require(node[ai: "usd"].aiString)
+        let usd = try #require(Decimal(string: usdText, locale: Locale(identifier: "en_US_POSIX")))
+        return try #require(AgentOffers.recordPurchase(project, offerID: offer.id, assetID: assetID, title: offer.label, usd: usd, at: time))
+    }
+
+    /// #129 §5.3 paidVoiceLifecycle: quote two paid voice versions, refuse preview/choose/keep before bind (even after receipt),
+    /// bind B via alternateBasis + bindAlternateByOffer, preview B, choose B (declines A), round-trip v10, and undo cleanly.
+    @Test func paidVoiceLifecycle() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.paidVoiceLifecycle
+        let shared = try SharedResources.locate()
+        let session = try AgentChatSession(project: basis, shared: shared,
+                                           connector: ScriptedConnector(replies: section[ai: "replies"].aiArray), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(saved.schemaVersion == 10)
+        let turn = try #require(saved.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        let alternates = try #require(change.alternates)
+        #expect(turn.reviewState(for: change) == .needsYou)
+        #expect(change.chosenAlternate == "A")
+        #expect(change.patch.isEmpty)
+        let expectedLabels = section[ai: "expectedLabels"].aiArray.compactMap(\.aiString)
+        #expect(alternates.map(\.label) == expectedLabels)
+        for alt in alternates {
+            #expect(alt.offerId != nil)
+            #expect(alt.patch.isEmpty)
+            #expect(!alt.hasBoundPatch)
+        }
+        #expect(turn.offers.count == 2)
+        for offer in turn.offers {
+            #expect(offer.kind == .revoice)
+            #expect(offer.state == .offered)
+            let quote = try #require(Decimal(string: offer.quoteUSD, locale: Locale(identifier: "en_US_POSIX")))
+            #expect(quote >= Decimal(string: "0.05", locale: Locale(identifier: "en_US_POSIX"))!)
+        }
+
+        // Invariant 3: unbought versions cannot be previewed, chosen, or kept.
+        #expect(throws: AgentTurns.Refusal.self) { _ = try AgentTurns.previewAlternate(saved, turnId: turn.id, changeId: change.id, alternateId: "A") }
+        #expect(throws: AgentTurns.Refusal.self) { _ = try AgentTurns.previewAlternate(saved, turnId: turn.id, changeId: change.id, alternateId: "B") }
+        #expect(throws: AgentTurns.Refusal.self) { _ = try AgentTurns.chooseAlternate(saved, turnId: turn.id, changeId: change.id, alternateId: "B") }
+        #expect(throws: AgentTurns.Refusal.self) { _ = try AgentTurns.keep(saved, turnId: turn.id) }
+
+        // Receipt alone (without bound patch) STILL refuses preview, choose, and keep (Invariant 3).
+        let offerBID = try #require(alternates[1].offerId)
+        let offerB = try #require(turn.offers.first(where: { $0.id == offerBID }))
+        let boughtB = try recordReceipt(on: saved, offer: offerB, from: section[ai: "receiptB"], at: Date(timeIntervalSince1970: 0))
+        #expect(throws: AgentTurns.Refusal.self) { _ = try AgentTurns.previewAlternate(boughtB, turnId: turn.id, changeId: change.id, alternateId: "B") }
+        #expect(throws: AgentTurns.Refusal.self) { _ = try AgentTurns.chooseAlternate(boughtB, turnId: turn.id, changeId: change.id, alternateId: "B") }
+        #expect(throws: AgentTurns.Refusal.self) { _ = try AgentTurns.keep(boughtB, turnId: turn.id) }
+
+        // Bind B on its own basis.
+        let basisB = try AgentTurns.alternateBasis(boughtB, offerId: offerB.id)
+        #expect(basisB.turnId == turn.id)
+        #expect(basisB.changeId == change.id)
+        #expect(basisB.alternateId == "B")
+        #expect(basisB.basis.voiceLab.segments.isEmpty)
+
+        let placedB = try placeVoiceTake(on: basisB.basis, from: section[ai: "placedTakeB"])
+        let boundB = try AgentTurns.bindAlternateByOffer(boughtB, basis: basisB.basis, placed: placedB, offerId: offerB.id)
+        let boundRow = try #require(boundB.agentThread?.turns.first?.changes.first)
+        let boundAlts = try #require(boundRow.alternates)
+        #expect(boundRow.patch.isEmpty)
+        #expect(boundB.voiceLab.segments.isEmpty)
+        let assetIDs = (boundB.voiceLab.assets ?? []).map(\.id)
+        #expect(assetIDs.contains("asset-alt-b"))
+        #expect(!boundAlts[0].hasBoundPatch)
+        #expect(boundAlts[1].hasBoundPatch)
+
+        // Preview B shows vl-alt-b without mutating saved project.
+        let previewB = try AgentTurns.previewAlternate(boundB, turnId: turn.id, changeId: change.id, alternateId: "B")
+        #expect(previewB.voiceLab.segments.map(\.id) == ["vl-alt-b"])
+        #expect(boundB.voiceLab.segments.isEmpty)
+
+        // Choose B applies B, declines A's offer, keeps B's bought offer, and round-trips v10.
+        let chosenB = try AgentTurns.chooseAlternate(boundB, turnId: turn.id, changeId: change.id, alternateId: "B")
+        let keptB = try ProjectJSON.decode(ProjectJSON.encode(chosenB))
+        #expect(keptB.voiceLab.segments.map(\.id) == ["vl-alt-b"])
+        let keptTurn = try #require(keptB.agentThread?.turns.first)
+        let keptRow = try #require(keptTurn.changes.first)
+        #expect(keptTurn.reviewState(for: keptRow) == .kept)
+        #expect(keptRow.alternates == nil)
+        let offerAID = try #require(alternates[0].offerId)
+        #expect(keptTurn.offers.first(where: { $0.id == offerAID })?.state == .declined)
+        #expect(keptTurn.offers.first(where: { $0.id == offerB.id })?.state == .bought)
+
+        // Undo removes vl-alt-b cleanly.
+        let undoPlan = try AgentTurns.planUndo(keptB, turnId: turn.id, changeId: keptRow.id)
+        #expect(!undoPlan.requiresConfirmation)
+        let undone = try AgentTurns.undo(keptB, plan: undoPlan)
+        #expect(undone.voiceLab.segments.isEmpty)
+    }
+
+    /// #129 §5.3 paidVoiceABSameSlot: buy and bind A (goes live), then buy and bind B on clean basis without A's segment;
+    /// pool merge keeps both assets, B.patch never mentions A, Preview/Choose switch cleanly without declining A's bought offer.
+    @Test func paidVoiceABSameSlot() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.paidVoiceABSameSlot
+        let shared = try SharedResources.locate()
+        let session = try AgentChatSession(project: basis, shared: shared,
+                                           connector: ScriptedConnector(replies: section[ai: "replies"].aiArray), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+
+        var live = session.project
+        let turn = try #require(live.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        let alternates = try #require(change.alternates)
+        let offerA = try #require(turn.offers.first(where: { $0.id == alternates[0].offerId }))
+        let offerB = try #require(turn.offers.first(where: { $0.id == alternates[1].offerId }))
+
+        // Buy & bind A (currently chosenAlternate -> goes live immediately).
+        live = try recordReceipt(on: live, offer: offerA, from: section[ai: "receiptA"], at: Date(timeIntervalSince1970: 0))
+        let basisA = try AgentTurns.alternateBasis(live, offerId: offerA.id)
+        let placedA = try placeVoiceTake(on: basisA.basis, from: section[ai: "placedTakeA"])
+        live = try AgentTurns.bindAlternateByOffer(live, basis: basisA.basis, placed: placedA, offerId: offerA.id)
+        #expect(live.voiceLab.segments.map(\.id) == ["vl-alt-a"])
+        let patchA = try #require(live.agentThread?.turns.first?.changes.first?.patch)
+        #expect(!patchA.isEmpty)
+
+        // Invariant 2: alternateBasis for B must NOT contain A's segment.
+        live = try recordReceipt(on: live, offer: offerB, from: section[ai: "receiptB"], at: Date(timeIntervalSince1970: 1))
+        let basisB = try AgentTurns.alternateBasis(live, offerId: offerB.id)
+        #expect(basisB.basis.voiceLab.segments.isEmpty)
+
+        let placedB = try placeVoiceTake(on: basisB.basis, from: section[ai: "placedTakeB"])
+        live = try AgentTurns.bindAlternateByOffer(live, basis: basisB.basis, placed: placedB, offerId: offerB.id)
+        #expect(live.voiceLab.segments.map(\.id) == ["vl-alt-a"])
+        let assetIDs = Set((live.voiceLab.assets ?? []).map(\.id))
+        #expect(assetIDs.contains("asset-alt-a"))
+        #expect(assetIDs.contains("asset-alt-b"))
+        let altB = try #require(live.agentThread?.turns.first?.changes.first?.alternates?[1])
+        #expect(!altB.patch.isEmpty)
+        let mentionsA = altB.patch.contains { $0.path.contains("vl-alt-a") }
+        #expect(!mentionsA)
+
+        // Preview B swaps cleanly to vl-alt-b only.
+        let previewB = try AgentTurns.previewAlternate(live, turnId: turn.id, changeId: change.id, alternateId: "B")
+        #expect(previewB.voiceLab.segments.map(\.id) == ["vl-alt-b"])
+
+        // Choose B switches live to vl-alt-b and keeps BOTH bought offers + total spend.
+        let keptB = try AgentTurns.chooseAlternate(live, turnId: turn.id, changeId: change.id, alternateId: "B")
+        #expect(keptB.voiceLab.segments.map(\.id) == ["vl-alt-b"])
+        let keptOffers = try #require(keptB.agentThread?.turns.first?.offers)
+        #expect(keptOffers.first(where: { $0.id == offerA.id })?.state == .bought)
+        #expect(keptOffers.first(where: { $0.id == offerB.id })?.state == .bought)
+        let spent = AgentTurns.spentUSD(in: keptB)
+        #expect(spent == Decimal(string: "0.12", locale: Locale(identifier: "en_US_POSIX"))!)
+
+        let undone = try AgentTurns.undo(keptB, plan: try AgentTurns.planUndo(keptB, turnId: turn.id, changeId: change.id))
+        #expect(undone.voiceLab.segments.isEmpty)
+    }
+
+    /// #129 §5.3 paidVoiceCrossClipEditDuringGen: a concurrent non-overlapping edit on another clip while B generates
+    /// never leaks into B's patch and survives both Choose B and Undo.
+    @Test func paidVoiceCrossClipEditDuringGen() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.paidVoiceCrossClipEditDuringGen
+        let shared = try SharedResources.locate()
+        let session = try AgentChatSession(project: basis, shared: shared,
+                                           connector: ScriptedConnector(replies: section[ai: "replies"].aiArray), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+
+        let initial = session.project
+        let turn = try #require(initial.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        let offerBID = try #require(change.alternates?[1].offerId)
+        let offerB = try #require(turn.offers.first(where: { $0.id == offerBID }))
+        let basisB = try AgentTurns.alternateBasis(initial, offerId: offerB.id)
+        let placedB = try placeVoiceTake(on: basisB.basis, from: section[ai: "placedTakeB"])
+
+        // Concurrent non-overlapping edit lands on another clip before B finishes.
+        let otherCut = try #require(section[ai: "otherCutWordId"].aiString)
+        var editedLive = initial
+        editedLive.edits.cutWordIds.append(otherCut)
+        editedLive = try recordReceipt(on: editedLive, offer: offerB, from: section[ai: "receiptB"], at: Date(timeIntervalSince1970: 0))
+
+        let bound = try AgentTurns.bindAlternateByOffer(editedLive, basis: basisB.basis, placed: placedB, offerId: offerB.id)
+        let altB = try #require(bound.agentThread?.turns.first?.changes.first?.alternates?[1])
+        let leaksCut = altB.patch.contains { $0.path.contains("cutWordIds") }
+        #expect(!leaksCut)
+        #expect(bound.edits.cutWordIds.contains(otherCut))
+
+        let previewB = try AgentTurns.previewAlternate(bound, turnId: turn.id, changeId: change.id, alternateId: "B")
+        #expect(previewB.voiceLab.segments.map(\.id) == ["vl-alt-b"])
+        #expect(previewB.edits.cutWordIds.contains(otherCut))
+
+        let keptB = try AgentTurns.chooseAlternate(bound, turnId: turn.id, changeId: change.id, alternateId: "B")
+        #expect(keptB.voiceLab.segments.map(\.id) == ["vl-alt-b"])
+        #expect(keptB.edits.cutWordIds.contains(otherCut))
+
+        let undone = try AgentTurns.undo(keptB, plan: try AgentTurns.planUndo(keptB, turnId: turn.id, changeId: change.id))
+        #expect(undone.voiceLab.segments.isEmpty)
+        #expect(undone.edits.cutWordIds.contains(otherCut))
+    }
+
+    /// #129 §5.3 paidMusicLifecycle: library A + generated bed B (with quote & musicShape), bind B on clean basis without A,
+    /// preview B, choose B, and reject cross-clip patches.
+    @Test func paidMusicLifecycle() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.paidMusicLifecycle
+        let shared = try SharedResources.locate()
+        let session = try AgentChatSession(project: basis, shared: shared,
+                                           connector: ScriptedConnector(replies: section[ai: "replies"].aiArray), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turn = try #require(saved.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        let alternates = try #require(change.alternates)
+        #expect(change.chosenAlternate == "A")
+        #expect(MusicProject.entry(for: "clip-main", in: saved)?.title == "Warm acoustic")
+        #expect(alternates[0].hasBoundPatch)
+        #expect(!alternates[1].hasBoundPatch)
+
+        let offerB = try #require(turn.offers.first)
+        #expect(turn.offers.count == 1)
+        #expect(offerB.kind == .generateMusic)
+        #expect(offerB.quoteUSD == section[ai: "expectedQuoteUSD"].aiString)
+        #expect(offerB.musicShape?.duckDb == section[ai: "expectedDuckDb"].aiDouble)
+
+        // Receipt alone refuses preview/choose on B.
+        let boughtB = try recordReceipt(on: saved, offer: offerB, from: section[ai: "receiptB"], at: Date(timeIntervalSince1970: 0))
+        #expect(throws: AgentTurns.Refusal.self) { _ = try AgentTurns.previewAlternate(boughtB, turnId: turn.id, changeId: change.id, alternateId: "B") }
+        #expect(throws: AgentTurns.Refusal.self) { _ = try AgentTurns.chooseAlternate(boughtB, turnId: turn.id, changeId: change.id, alternateId: "B") }
+
+        // Invariant 2 & 5: basisB has no Warm acoustic track on clip-main.
+        let basisB = try AgentTurns.alternateBasis(boughtB, offerId: offerB.id)
+        #expect(MusicProject.entry(for: "clip-main", in: basisB.basis) == nil)
+
+        // Cross-clip music patch is refused by bindAlternateByOffer.
+        var wrongClipFields = try #require(section[ai: "placedTrackB"].aiObject)
+        wrongClipFields["clipId"] = .string("clip-other")
+        let wrongClipPlaced = try placeMusicTrack(on: basisB.basis, from: .object(wrongClipFields))
+        do {
+            _ = try AgentTurns.bindAlternateByOffer(boughtB, basis: basisB.basis, placed: wrongClipPlaced, offerId: offerB.id)
+            Issue.record("Expected cross-clip music bind to be refused")
+        } catch AgentTurns.Refusal.invalidPatch {
+            // Expected.
+        }
+
+        // Valid music track binds cleanly.
+        let placedB = try placeMusicTrack(on: basisB.basis, from: section[ai: "placedTrackB"])
+        let boundB = try AgentTurns.bindAlternateByOffer(boughtB, basis: basisB.basis, placed: placedB, offerId: offerB.id)
+        #expect(MusicProject.entry(for: "clip-main", in: boundB)?.title == "Warm acoustic")
+        let previewB = try AgentTurns.previewAlternate(boundB, turnId: turn.id, changeId: change.id, alternateId: "B")
+        let previewTrack = MusicProject.entry(for: "clip-main", in: previewB)
+        #expect(previewTrack?.id == "gen-piano")
+        #expect(previewTrack?.duckDb == -12)
+
+        let chosenB = try AgentTurns.chooseAlternate(boundB, turnId: turn.id, changeId: change.id, alternateId: "B")
+        let keptB = try ProjectJSON.decode(ProjectJSON.encode(chosenB))
+        #expect(MusicProject.entry(for: "clip-main", in: keptB)?.id == "gen-piano")
+        #expect(keptB.agentThread?.turns.first?.changes.first?.alternates == nil)
+
+        let undone = try AgentTurns.undo(keptB, plan: try AgentTurns.planUndo(keptB, turnId: turn.id, changeId: change.id))
+        #expect(MusicProject.entry(for: "clip-main", in: undone) == nil)
+    }
+
+    /// #129 §5.3 paidMusicABSameSlot: two generated music beds on one clip; buy & bind A, then buy & bind B on clean basis.
+    @Test func paidMusicABSameSlot() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.paidMusicABSameSlot
+        let shared = try SharedResources.locate()
+        let session = try AgentChatSession(project: basis, shared: shared,
+                                           connector: ScriptedConnector(replies: section[ai: "replies"].aiArray), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+
+        var live = session.project
+        let turn = try #require(live.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        let alternates = try #require(change.alternates)
+        #expect(change.patch.isEmpty)
+        let offerA = try #require(turn.offers.first(where: { $0.id == alternates[0].offerId }))
+        let offerB = try #require(turn.offers.first(where: { $0.id == alternates[1].offerId }))
+        #expect(offerA.musicShape?.duckDb == -12)
+        #expect(offerB.musicShape?.duckDb == -15)
+
+        // Buy & bind A (goes live immediately).
+        live = try recordReceipt(on: live, offer: offerA, from: section[ai: "receiptA"], at: Date(timeIntervalSince1970: 0))
+        let basisA = try AgentTurns.alternateBasis(live, offerId: offerA.id)
+        let placedA = try placeMusicTrack(on: basisA.basis, from: section[ai: "placedTrackA"])
+        live = try AgentTurns.bindAlternateByOffer(live, basis: basisA.basis, placed: placedA, offerId: offerA.id)
+        #expect(MusicProject.entry(for: "clip-main", in: live)?.id == "gen-piano")
+
+        // Buy & bind B on clean basis without A.
+        live = try recordReceipt(on: live, offer: offerB, from: section[ai: "receiptB"], at: Date(timeIntervalSince1970: 1))
+        let basisB = try AgentTurns.alternateBasis(live, offerId: offerB.id)
+        #expect(MusicProject.entry(for: "clip-main", in: basisB.basis) == nil)
+        let placedB = try placeMusicTrack(on: basisB.basis, from: section[ai: "placedTrackB"])
+        live = try AgentTurns.bindAlternateByOffer(live, basis: basisB.basis, placed: placedB, offerId: offerB.id)
+        #expect(MusicProject.entry(for: "clip-main", in: live)?.id == "gen-piano")
+
+        let previewB = try AgentTurns.previewAlternate(live, turnId: turn.id, changeId: change.id, alternateId: "B")
+        #expect(MusicProject.entry(for: "clip-main", in: previewB)?.id == "gen-strings")
+
+        let keptB = try AgentTurns.chooseAlternate(live, turnId: turn.id, changeId: change.id, alternateId: "B")
+        #expect(MusicProject.entry(for: "clip-main", in: keptB)?.id == "gen-strings")
+        let keptOffers = try #require(keptB.agentThread?.turns.first?.offers)
+        #expect(keptOffers.first(where: { $0.id == offerA.id })?.state == .bought)
+        #expect(keptOffers.first(where: { $0.id == offerB.id })?.state == .bought)
+    }
+
+    /// #129 §5.3 revisePaidItemRule: Invariant 1 refuses off-target paid revisions with outsideAim and accepts on-target ones.
+    @Test func revisePaidItemRule() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.revisePaidItemRule
+        let expectedRefusal = try #require(section[ai: "expectedRefusal"].aiString)
+        let shared = try SharedResources.locate()
+
+        // 1. Cut w8 -> revise into voice rewrites on w1..w3: refused.
+        do {
+            let sub = section[ai: "cutOtherWordsRefused"]
+            let replies = sub[ai: "initialReplies"].aiArray + sub[ai: "reviseReplies"].aiArray
+            let session = try AgentChatSession(project: basis, shared: shared, connector: ScriptedConnector(replies: replies), model: "fixture")
+            await session.send(.init(text: try #require(sub[ai: "initialRequest"].aiString)))
+            let turn = try #require(session.project.agentThread?.turns.first)
+            let orig = try #require(turn.changes.first)
+            await session.send(.init(text: try #require(sub[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: orig.id)))
+            let expectedCuts = sub[ai: "expectedCutWordIds"].aiArray.compactMap(\.aiString)
+            #expect(session.project.edits.cutWordIds == expectedCuts)
+            #expect(session.project.agentThread?.turns.first?.offers.isEmpty == true)
+            let steps = session.project.agentThread?.turns.last?.steps ?? []
+            #expect(steps.contains { !$0.ok && $0.digest.contains(expectedRefusal) })
+        }
+
+        // 2. Music row -> revise into voice rewrites: refused.
+        do {
+            let sub = section[ai: "musicToVoiceRefused"]
+            let replies = sub[ai: "initialReplies"].aiArray + sub[ai: "reviseReplies"].aiArray
+            let session = try AgentChatSession(project: basis, shared: shared, connector: ScriptedConnector(replies: replies), model: "fixture")
+            await session.send(.init(text: try #require(sub[ai: "initialRequest"].aiString)))
+            let turn = try #require(session.project.agentThread?.turns.first)
+            let orig = try #require(turn.changes.first)
+            await session.send(.init(text: try #require(sub[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: orig.id)))
+            #expect(MusicProject.entry(for: "clip-main", in: session.project)?.title == "Warm acoustic")
+            #expect(session.project.agentThread?.turns.first?.offers.isEmpty == true)
+            let steps = session.project.agentThread?.turns.last?.steps ?? []
+            #expect(steps.contains { !$0.ok && $0.digest.contains(expectedRefusal) })
+        }
+
+        // 3. Cut w1..w3 -> revise into voice rewrites on w1..w3: accepted.
+        do {
+            let sub = section[ai: "cutToVoiceAccepted"]
+            let replies = sub[ai: "initialReplies"].aiArray + sub[ai: "reviseReplies"].aiArray
+            let session = try AgentChatSession(project: basis, shared: shared, connector: ScriptedConnector(replies: replies), model: "fixture")
+            await session.send(.init(text: try #require(sub[ai: "initialRequest"].aiString)))
+            let turn = try #require(session.project.agentThread?.turns.first)
+            let orig = try #require(turn.changes.first)
+            await session.send(.init(text: try #require(sub[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: orig.id)))
+            let revisedTurn = try #require(session.project.agentThread?.turns.first)
+            let revised = try #require(revisedTurn.changes.first)
+            #expect(revised.reviewVersion == sub[ai: "expectedVersion"].aiInt)
+            #expect(session.project.edits.cutWordIds.isEmpty)
+            #expect(revised.alternates?.count == 2)
+            #expect(revisedTurn.offers.count == 2)
+            #expect(revisedTurn.offers.allSatisfy { $0.kind == .revoice })
+        }
+
+        // 4. Music row -> revise into two generated music beds on clip-main: accepted.
+        do {
+            let sub = section[ai: "musicToPaidBedsAccepted"]
+            let replies = sub[ai: "initialReplies"].aiArray + sub[ai: "reviseReplies"].aiArray
+            let session = try AgentChatSession(project: basis, shared: shared, connector: ScriptedConnector(replies: replies), model: "fixture")
+            await session.send(.init(text: try #require(sub[ai: "initialRequest"].aiString)))
+            let turn = try #require(session.project.agentThread?.turns.first)
+            let orig = try #require(turn.changes.first)
+            await session.send(.init(text: try #require(sub[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: orig.id)))
+            let revisedTurn = try #require(session.project.agentThread?.turns.first)
+            let revised = try #require(revisedTurn.changes.first)
+            #expect(revised.reviewVersion == sub[ai: "expectedVersion"].aiInt)
+            #expect(MusicProject.entry(for: "clip-main", in: session.project) == nil)
+            #expect(revised.alternates?.count == 2)
+            #expect(revisedTurn.offers.count == 2)
+            #expect(revisedTurn.offers.allSatisfy { $0.kind == .generateMusic })
+        }
+    }
+
+    /// #129 §5.3 reviseReusingLettersAndLateBind: revising paid A/B reuses letters A/B with unique offer IDs, declines old
+    /// offers, refuses late bind on old offer ID with withdrawnTake (while keeping its receipt/spend), and binds new B cleanly.
+    @Test func reviseReusingLettersAndLateBind() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.reviseReusingLettersAndLateBind
+        let shared = try SharedResources.locate()
+        let replies = section[ai: "initialReplies"].aiArray + section[ai: "reviseReplies"].aiArray
+        let session = try AgentChatSession(project: basis, shared: shared, connector: ScriptedConnector(replies: replies), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+
+        let initialProject = session.project
+        let turn = try #require(initialProject.agentThread?.turns.first)
+        let origRow = try #require(turn.changes.first)
+        let origAlts = try #require(origRow.alternates)
+        let oldOfferAID = try #require(origAlts[0].offerId)
+        let oldOfferBID = try #require(origAlts[1].offerId)
+        let oldOfferB = try #require(turn.offers.first(where: { $0.id == oldOfferBID }))
+        let oldBasisB = try AgentTurns.alternateBasis(initialProject, offerId: oldOfferB.id)
+        let oldPlacedB = try placeVoiceTake(on: oldBasisB.basis, from: section[ai: "oldTakeB"])
+
+        // Revise row into two new paid versions reusing letters A and B.
+        await session.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: origRow.id)))
+        let afterRevise = session.project
+        let revisedTurn = try #require(afterRevise.agentThread?.turns.first)
+        let revisedRow = try #require(revisedTurn.changes.first)
+        let revisedAlts = try #require(revisedRow.alternates)
+        #expect(revisedAlts.map(\.id) == ["A", "B"])
+        let newOfferAID = try #require(revisedAlts[0].offerId)
+        let newOfferBID = try #require(revisedAlts[1].offerId)
+        #expect(newOfferAID != oldOfferAID)
+        #expect(newOfferBID != oldOfferBID)
+        #expect(revisedTurn.offers.first(where: { $0.id == oldOfferAID })?.state == .declined)
+        #expect(revisedTurn.offers.first(where: { $0.id == oldOfferBID })?.state == .declined)
+
+        // Late purchase settles for oldOfferB -> receipt & spend are preserved, but bindAlternateByOffer throws withdrawnTake.
+        let lateSettled = try recordReceipt(on: afterRevise, offer: oldOfferB, from: section[ai: "oldReceiptB"], at: Date(timeIntervalSince1970: 0))
+        #expect(lateSettled.agentThread?.turns.first?.offers.first(where: { $0.id == oldOfferBID })?.state == .bought)
+        let spent = AgentTurns.spentUSD(in: lateSettled)
+        #expect(spent == Decimal(string: "0.04", locale: Locale(identifier: "en_US_POSIX"))!)
+        #expect(throws: AgentTurns.Refusal.unavailable(AgentTurns.withdrawnTake)) {
+            _ = try AgentTurns.bindAlternateByOffer(lateSettled, basis: oldBasisB.basis, placed: oldPlacedB, offerId: oldOfferBID)
+        }
+
+        // New B is still completely untouched and can be bought & bound by newOfferBID.
+        let newAltB = try #require(lateSettled.agentThread?.turns.first?.changes.first?.alternates?[1])
+        #expect(!newAltB.hasBoundPatch)
+        let newOfferB = try #require(lateSettled.agentThread?.turns.first?.offers.first(where: { $0.id == newOfferBID }))
+        let boughtNewB = try recordReceipt(on: lateSettled, offer: newOfferB, from: section[ai: "newReceiptB"], at: Date(timeIntervalSince1970: 1))
+        let newBasisB = try AgentTurns.alternateBasis(boughtNewB, offerId: newOfferBID)
+        let newPlacedB = try placeVoiceTake(on: newBasisB.basis, from: section[ai: "newTakeB"])
+        let boundNewB = try AgentTurns.bindAlternateByOffer(boughtNewB, basis: newBasisB.basis, placed: newPlacedB, offerId: newOfferBID)
+        let boundNewAltB = try #require(boundNewB.agentThread?.turns.first?.changes.first?.alternates?[1])
+        #expect(boundNewAltB.hasBoundPatch)
+        let keptNewB = try AgentTurns.chooseAlternate(boundNewB, turnId: turn.id, changeId: revisedRow.id, alternateId: "B")
+        #expect(keptNewB.voiceLab.segments.map(\.id) == ["vl-new-b"])
+    }
+
+    /// #129 §5.3 claudeModePaidVersions: in Claude mode, free ALWAYS beats paid regardless of position, and all-paid
+    /// stays needsYou + pending (never auto-bought, never kept).
+    @Test func claudeModePaidVersions() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.claudeModePaidVersions
+        let shared = try SharedResources.locate()
+
+        // 1. Free A + Paid B -> picks A and keeps it; B stays under Done.
+        do {
+            let sub = section[ai: "freeAAndPaidB"]
+            let session = try AgentChatSession(project: basis, shared: shared,
+                                               connector: ScriptedConnector(replies: sub[ai: "replies"].aiArray), model: "fixture", defaultMode: .claude)
+            await session.send(.init(text: try #require(sub[ai: "request"].aiString)))
+            let turn = try #require(session.project.agentThread?.turns.first)
+            let change = try #require(turn.changes.first)
+            let alts = try #require(change.alternates)
+            #expect(turn.state == .kept)
+            #expect(turn.reviewState(for: change) == .kept)
+            #expect(change.chosenAlternate == sub[ai: "chosen"].aiString)
+            #expect(MusicProject.entry(for: "clip-main", in: session.project)?.title == sub[ai: "expectedTitle"].aiString)
+            #expect(change.otherVersionCount == 1)
+            #expect(alts[1].offerId != nil)
+            #expect(alts[1].patch.isEmpty)
+        }
+
+        // 2. Paid A + Free B -> picks B (free beats paid even in second position) and keeps it.
+        do {
+            let sub = section[ai: "paidAAndFreeB"]
+            let session = try AgentChatSession(project: basis, shared: shared,
+                                               connector: ScriptedConnector(replies: sub[ai: "replies"].aiArray), model: "fixture", defaultMode: .claude)
+            await session.send(.init(text: try #require(sub[ai: "request"].aiString)))
+            let turn = try #require(session.project.agentThread?.turns.first)
+            let change = try #require(turn.changes.first)
+            #expect(turn.state == .kept)
+            #expect(turn.reviewState(for: change) == .kept)
+            #expect(change.chosenAlternate == sub[ai: "chosen"].aiString)
+            #expect(MusicProject.entry(for: "clip-main", in: session.project)?.title == sub[ai: "expectedTitle"].aiString)
+            #expect(change.otherVersionCount == 1)
+        }
+
+        // 3. Paid A + Paid B -> NEVER auto-kept; stays pending + needsYou with empty patch and zero bought offers.
+        do {
+            let sub = section[ai: "paidAAndPaidB"]
+            let session = try AgentChatSession(project: basis, shared: shared,
+                                               connector: ScriptedConnector(replies: sub[ai: "replies"].aiArray), model: "fixture", defaultMode: .claude)
+            await session.send(.init(text: try #require(sub[ai: "request"].aiString)))
+            let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+            let turn = try #require(saved.agentThread?.turns.first)
+            let change = try #require(turn.changes.first)
+            #expect(turn.state == .pending)
+            #expect(turn.wasKept != true)
+            #expect(turn.reviewState(for: change) == .needsYou)
+            #expect(change.chosenAlternate == sub[ai: "chosen"].aiString)
+            #expect(change.patch.isEmpty)
+            #expect(saved.voiceLab.segments.isEmpty)
+            #expect(turn.offers.allSatisfy { $0.state == .offered })
+            #expect(throws: AgentTurns.Refusal.self) { _ = try AgentTurns.keep(saved, turnId: turn.id) }
+        }
     }
 }
 

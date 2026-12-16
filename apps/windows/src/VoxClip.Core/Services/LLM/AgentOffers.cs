@@ -91,7 +91,7 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
                 if (offer.Brief is not null) args["brief"] = offer.Brief;
                 if (offer.Words is not null) args["words"] = new JsonArray(offer.Words.Select(word => JsonValue.Create(word)).ToArray());
                 var quote = HarnessChatTools.Offer(JsonSerializer.SerializeToElement(args, AgentChatJsonContext.Default.JsonObject), snapshot, sharedRoot, left);
-                var current = AgentOfferCatalog.Make(offerId, quote.Fields, snapshot);
+                var current = AgentOfferCatalog.Make(offerId, quote.Fields, snapshot, musicShape: offer.MusicShape);
                 if (current.QuoteUSD != offer.QuoteUSD)
                 {
                     UpdateOffer(snapshot, thread.Id, turn.Id, current);

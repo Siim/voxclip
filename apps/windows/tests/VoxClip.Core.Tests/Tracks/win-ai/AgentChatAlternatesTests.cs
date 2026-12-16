@@ -78,6 +78,35 @@ public sealed class AgentChatAlternatesTests
                 Assert.Equal(expectedCount, change.Alternates!.Count);
                 Assert.Equal(expectedLabels, change.Alternates.Select(alt => alt.Label).ToArray());
                 Assert.Equal("A", change.ChosenAlternate);
+                var turn = saved.AgentThread!.Turns[^1];
+                if (entry["offerKinds"]?.AsArray() is { } expectedKinds)
+                {
+                    var actualKinds = change.Alternates.Select(alt => alt.OfferId is { } offerId
+                        ? turn.Offers.Single(offer => offer.Id == offerId).Kind switch
+                        {
+                            AgentOfferKind.Revoice => "revoice",
+                            AgentOfferKind.GenerateMusic => "generateMusic",
+                            AgentOfferKind.Illustration => "illustration",
+                            AgentOfferKind.LipSync => "lipSync",
+                            AgentOfferKind.MakeItPostable => "makeItPostable",
+                            _ => throw new InvalidOperationException(),
+                        }
+                        : null).ToArray();
+                    Assert.Equal(expectedKinds.Select(item => item?.GetValue<string>()).ToArray(), actualKinds);
+                }
+                if (entry["emptyPatches"]?.AsArray() is { } expectedEmpty)
+                    Assert.Equal(expectedEmpty.Select(item => item!.GetValue<bool>()).ToArray(),
+                        change.Alternates.Select(alt => alt.Patch.Count == 0).ToArray());
+                if (entry["musicQuoteUSD"]?.GetValue<string>() is { } expectedMusicQuote)
+                {
+                    var musicOffer = turn.Offers.First(offer => offer.Kind == AgentOfferKind.GenerateMusic);
+                    Assert.Equal(expectedMusicQuote, musicOffer.QuoteUSD);
+                }
+                if (entry["musicShapeDuckDb"]?.GetValue<double>() is { } expectedDuckDb)
+                {
+                    var musicOffer = turn.Offers.First(offer => offer.Kind == AgentOfferKind.GenerateMusic);
+                    Assert.Equal(expectedDuckDb, musicOffer.MusicShape?.DuckDb);
+                }
             }
             else
             {
@@ -2429,6 +2458,471 @@ public sealed class AgentChatAlternatesTests
             Assert.Throws<AgentTurnException>(() => AgentTurns.PreviewAlternate(project, turn.Id, change.Id, "B")).Error);
         Assert.Equal(AgentTurnError.UnknownChange,
             Assert.Throws<AgentTurnException>(() => AgentTurns.ChooseAlternate(project, turn.Id, change.Id, "B")).Error);
+    }
+
+    private static Project PlaceVoiceTake(Project basis, JsonNode takeNode)
+    {
+        var asset = JsonSerializer.Deserialize(takeNode["asset"]!.ToJsonString(), ProjectJsonContext.Default.VoiceLabAsset)!;
+        var segment = JsonSerializer.Deserialize(takeNode["segment"]!.ToJsonString(), ProjectJsonContext.Default.VoiceLabSegment)!;
+        var existingAssets = basis.VoiceLab.Assets ?? [];
+        var assets = existingAssets.Any(item => item.Id == asset.Id) ? existingAssets : [.. existingAssets, asset];
+        var segments = basis.VoiceLab.Segments.Where(item => item.Id != segment.Id).Append(segment).ToArray();
+        return basis with { VoiceLab = basis.VoiceLab with { Assets = assets, Segments = segments } };
+    }
+
+    private static Project PlaceMusicTrack(Project basis, JsonNode trackNode)
+    {
+        var track = JsonSerializer.Deserialize(trackNode.ToJsonString(), ProjectJsonContext.Default.ProjectMusic)!;
+        return basis with { Music = [.. basis.Music.Where(item => item.ClipId != track.ClipId), track] };
+    }
+
+    private static AgentOffers.Receipt ReadReceipt(JsonNode node) =>
+        new(node["assetId"]!.GetValue<string>(), decimal.Parse(node["usd"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary>#129 §5.3 paidVoiceLifecycle: quote two paid voice versions, refuse preview/choose/keep before bind (even after receipt),
+    /// bind B via AlternateBasis + BindAlternateByOffer, preview B, choose B (declines A), round-trip v10, and undo cleanly.</summary>
+    [Fact]
+    public async Task PaidVoiceLifecycle()
+    {
+        var section = Section("paidVoiceLifecycle");
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        Assert.Equal(10, saved.SchemaVersion);
+        var turn = Assert.Single(saved.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        Assert.Equal(AgentReviewState.NeedsYou, turn.ReviewState(change));
+        Assert.Equal("A", change.ChosenAlternate);
+        Assert.Empty(change.Patch);
+        Assert.Equal(section["expectedLabels"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray(),
+            change.Alternates!.Select(alt => alt.Label).ToArray());
+        Assert.All(change.Alternates!, alt => { Assert.NotNull(alt.OfferId); Assert.Empty(alt.Patch); Assert.False(alt.HasBoundPatch); });
+        Assert.Equal(2, turn.Offers.Count);
+        Assert.All(turn.Offers, offer =>
+        {
+            Assert.Equal(AgentOfferKind.Revoice, offer.Kind);
+            Assert.Equal(AgentOfferState.Offered, offer.State);
+            Assert.True(decimal.Parse(offer.QuoteUSD, System.Globalization.CultureInfo.InvariantCulture) >= 0.05m);
+        });
+
+        // Invariant 3: unbought versions cannot be previewed, chosen, or kept.
+        Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.PreviewAlternate(saved, turn.Id, change.Id, "A")).Error);
+        Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.PreviewAlternate(saved, turn.Id, change.Id, "B")).Error);
+        Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.ChooseAlternate(saved, turn.Id, change.Id, "B")).Error);
+        Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.Keep(saved, turn.Id)).Error);
+
+        // Receipt alone (without bound patch) STILL refuses preview, choose, and keep (Invariant 3).
+        var offerB = turn.Offers.Single(item => item.Id == change.Alternates![1].OfferId);
+        var boughtB = AgentOffers.RecordPurchase(saved, offerB, ReadReceipt(section["receiptB"]!), DateTimeOffset.UnixEpoch);
+        Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.PreviewAlternate(boughtB, turn.Id, change.Id, "B")).Error);
+        Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.ChooseAlternate(boughtB, turn.Id, change.Id, "B")).Error);
+        Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.Keep(boughtB, turn.Id)).Error);
+
+        // Bind B on its own basis.
+        var basisB = AgentTurns.AlternateBasis(boughtB, offerB.Id);
+        Assert.Equal(turn.Id, basisB.TurnId);
+        Assert.Equal(change.Id, basisB.ChangeId);
+        Assert.Equal("B", basisB.AlternateId);
+        Assert.Empty(basisB.Basis.VoiceLab.Segments);
+
+        var placedB = PlaceVoiceTake(basisB.Basis, section["placedTakeB"]!);
+        var boundB = AgentTurns.BindAlternateByOffer(boughtB, basisB.Basis, placedB, offerB.Id);
+        var boundRow = boundB.AgentThread!.Turns[0].Changes[0];
+        Assert.Empty(boundRow.Patch);
+        Assert.Empty(boundB.VoiceLab.Segments);
+        Assert.Contains(boundB.VoiceLab.Assets ?? [], asset => asset.Id == "asset-alt-b");
+        Assert.False(boundRow.Alternates![0].HasBoundPatch);
+        Assert.True(boundRow.Alternates[1].HasBoundPatch);
+
+        // Preview B shows vl-alt-b without mutating saved project.
+        var previewB = AgentTurns.PreviewAlternate(boundB, turn.Id, change.Id, "B");
+        Assert.Equal(["vl-alt-b"], previewB.VoiceLab.Segments.Select(seg => seg.Id).ToArray());
+        Assert.Empty(boundB.VoiceLab.Segments);
+
+        // Choose B applies B, withdraws A's offer, keeps B's bought offer, and round-trips v10.
+        var keptB = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(AgentTurns.ChooseAlternate(boundB, turn.Id, change.Id, "B")));
+        Assert.Equal(["vl-alt-b"], keptB.VoiceLab.Segments.Select(seg => seg.Id).ToArray());
+        var keptTurn = keptB.AgentThread!.Turns[0];
+        var keptRow = Assert.Single(keptTurn.Changes);
+        Assert.Equal(AgentReviewState.Kept, keptTurn.ReviewState(keptRow));
+        Assert.Null(keptRow.Alternates);
+        Assert.Equal(AgentOfferState.Declined, keptTurn.Offers.Single(o => o.Id == change.Alternates![0].OfferId).State);
+        Assert.Equal(AgentOfferState.Bought, keptTurn.Offers.Single(o => o.Id == offerB.Id).State);
+
+        // Undo removes vl-alt-b cleanly.
+        var undoPlan = AgentTurns.PlanUndo(keptB, turn.Id, keptRow.Id);
+        Assert.False(undoPlan.RequiresConfirmation);
+        var undone = AgentTurns.Undo(keptB, undoPlan);
+        Assert.Empty(undone.VoiceLab.Segments);
+    }
+
+    /// <summary>#129 §5.3 paidVoiceABSameSlot: buy and bind A (goes live), then buy and bind B on clean basis without A's segment;
+    /// pool merge keeps both assets, B.patch never mentions A, Preview/Choose switch cleanly without declining A's bought offer.</summary>
+    [Fact]
+    public async Task PaidVoiceABSameSlot()
+    {
+        var section = Section("paidVoiceABSameSlot");
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var live = session.Project;
+        var turn = live.AgentThread!.Turns[0];
+        var change = turn.Changes[0];
+        var offerA = turn.Offers.Single(item => item.Id == change.Alternates![0].OfferId);
+        var offerB = turn.Offers.Single(item => item.Id == change.Alternates![1].OfferId);
+
+        // Buy & bind A (currently chosenAlternate -> goes live immediately).
+        live = AgentOffers.RecordPurchase(live, offerA, ReadReceipt(section["receiptA"]!), DateTimeOffset.UnixEpoch);
+        var basisA = AgentTurns.AlternateBasis(live, offerA.Id);
+        var placedA = PlaceVoiceTake(basisA.Basis, section["placedTakeA"]!);
+        live = AgentTurns.BindAlternateByOffer(live, basisA.Basis, placedA, offerA.Id);
+        Assert.Equal(["vl-alt-a"], live.VoiceLab.Segments.Select(seg => seg.Id).ToArray());
+        Assert.NotEmpty(live.AgentThread!.Turns[0].Changes[0].Patch);
+
+        // Invariant 2: AlternateBasis for B must NOT contain A's segment.
+        live = AgentOffers.RecordPurchase(live, offerB, ReadReceipt(section["receiptB"]!), DateTimeOffset.UnixEpoch.AddSeconds(1));
+        var basisB = AgentTurns.AlternateBasis(live, offerB.Id);
+        Assert.Empty(basisB.Basis.VoiceLab.Segments);
+
+        var placedB = PlaceVoiceTake(basisB.Basis, section["placedTakeB"]!);
+        live = AgentTurns.BindAlternateByOffer(live, basisB.Basis, placedB, offerB.Id);
+        // Live stays on A, while both assets are present in VoiceLab pool and B's patch never mentions A.
+        Assert.Equal(["vl-alt-a"], live.VoiceLab.Segments.Select(seg => seg.Id).ToArray());
+        var assetIds = (live.VoiceLab.Assets ?? []).Select(asset => asset.Id).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("asset-alt-a", assetIds);
+        Assert.Contains("asset-alt-b", assetIds);
+        var altB = live.AgentThread!.Turns[0].Changes[0].Alternates![1];
+        Assert.NotEmpty(altB.Patch);
+        Assert.DoesNotContain(altB.Patch, p => p.Path.Contains("vl-alt-a", StringComparison.Ordinal));
+
+        // Preview B swaps cleanly to vl-alt-b only.
+        var previewB = AgentTurns.PreviewAlternate(live, turn.Id, change.Id, "B");
+        Assert.Equal(["vl-alt-b"], previewB.VoiceLab.Segments.Select(seg => seg.Id).ToArray());
+
+        // Choose B switches live to vl-alt-b and keeps BOTH bought offers + total spend.
+        var keptB = AgentTurns.ChooseAlternate(live, turn.Id, change.Id, "B");
+        Assert.Equal(["vl-alt-b"], keptB.VoiceLab.Segments.Select(seg => seg.Id).ToArray());
+        var keptOffers = keptB.AgentThread!.Turns[0].Offers;
+        Assert.Equal(AgentOfferState.Bought, keptOffers.Single(o => o.Id == offerA.Id).State);
+        Assert.Equal(AgentOfferState.Bought, keptOffers.Single(o => o.Id == offerB.Id).State);
+        Assert.Equal(0.12m, AgentOffers.Spent(keptB));
+
+        var undone = AgentTurns.Undo(keptB, AgentTurns.PlanUndo(keptB, turn.Id, change.Id));
+        Assert.Empty(undone.VoiceLab.Segments);
+    }
+
+    /// <summary>#129 §5.3 paidVoiceCrossClipEditDuringGen: a concurrent non-overlapping edit on another clip while B generates
+    /// never leaks into B's patch and survives both Choose B and Undo.</summary>
+    [Fact]
+    public async Task PaidVoiceCrossClipEditDuringGen()
+    {
+        var section = Section("paidVoiceCrossClipEditDuringGen");
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var initial = session.Project;
+        var turn = initial.AgentThread!.Turns[0];
+        var change = turn.Changes[0];
+        var offerB = turn.Offers.Single(item => item.Id == change.Alternates![1].OfferId);
+        var basisB = AgentTurns.AlternateBasis(initial, offerB.Id);
+        var placedB = PlaceVoiceTake(basisB.Basis, section["placedTakeB"]!);
+
+        // Concurrent non-overlapping edit lands on another clip before B finishes.
+        var otherCut = section["otherCutWordId"]!.GetValue<string>();
+        var editedLive = initial with { Edits = initial.Edits with { CutWordIds = [.. initial.Edits.CutWordIds, otherCut] } };
+        editedLive = AgentOffers.RecordPurchase(editedLive, offerB, ReadReceipt(section["receiptB"]!), DateTimeOffset.UnixEpoch);
+
+        var bound = AgentTurns.BindAlternateByOffer(editedLive, basisB.Basis, placedB, offerB.Id);
+        var altB = bound.AgentThread!.Turns[0].Changes[0].Alternates![1];
+        Assert.DoesNotContain(altB.Patch, p => p.Path.Contains("cutWordIds", StringComparison.Ordinal));
+        Assert.Contains(otherCut, bound.Edits.CutWordIds);
+
+        var previewB = AgentTurns.PreviewAlternate(bound, turn.Id, change.Id, "B");
+        Assert.Equal(["vl-alt-b"], previewB.VoiceLab.Segments.Select(seg => seg.Id).ToArray());
+        Assert.Contains(otherCut, previewB.Edits.CutWordIds);
+
+        var keptB = AgentTurns.ChooseAlternate(bound, turn.Id, change.Id, "B");
+        Assert.Equal(["vl-alt-b"], keptB.VoiceLab.Segments.Select(seg => seg.Id).ToArray());
+        Assert.Contains(otherCut, keptB.Edits.CutWordIds);
+
+        var undone = AgentTurns.Undo(keptB, AgentTurns.PlanUndo(keptB, turn.Id, change.Id));
+        Assert.Empty(undone.VoiceLab.Segments);
+        Assert.Contains(otherCut, undone.Edits.CutWordIds);
+    }
+
+    /// <summary>#129 §5.3 paidMusicLifecycle: library A + generated bed B (with quote & musicShape), bind B on clean basis without A,
+    /// preview B, choose B, and reject cross-domain patches.</summary>
+    [Fact]
+    public async Task PaidMusicLifecycle()
+    {
+        var section = Section("paidMusicLifecycle");
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var turn = Assert.Single(saved.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        Assert.Equal("A", change.ChosenAlternate);
+        Assert.Equal("Warm acoustic", MusicProject.Entry("clip-main", saved)?.Title);
+        Assert.True(change.Alternates![0].HasBoundPatch);
+        Assert.False(change.Alternates[1].HasBoundPatch);
+
+        var offerB = Assert.Single(turn.Offers);
+        Assert.Equal(AgentOfferKind.GenerateMusic, offerB.Kind);
+        Assert.Equal(section["expectedQuoteUSD"]!.GetValue<string>(), offerB.QuoteUSD);
+        Assert.Equal(section["expectedDuckDb"]!.GetValue<double>(), offerB.MusicShape?.DuckDb);
+
+        // Receipt alone refuses preview/choose on B.
+        var boughtB = AgentOffers.RecordPurchase(saved, offerB, ReadReceipt(section["receiptB"]!), DateTimeOffset.UnixEpoch);
+        Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.PreviewAlternate(boughtB, turn.Id, change.Id, "B")).Error);
+        Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.ChooseAlternate(boughtB, turn.Id, change.Id, "B")).Error);
+
+        // Invariant 2 & 5: basisB has no Warm acoustic track on clip-main.
+        var basisB = AgentTurns.AlternateBasis(boughtB, offerB.Id);
+        Assert.Null(MusicProject.Entry("clip-main", basisB.Basis));
+
+        // Cross-clip music patch is refused by BindAlternateByOffer.
+        var wrongClipTrack = section["placedTrackB"]!.DeepClone().AsObject();
+        wrongClipTrack["clipId"] = "clip-other";
+        var wrongClipPlaced = PlaceMusicTrack(basisB.Basis, wrongClipTrack);
+        Assert.Equal(AgentTurnError.InvalidPatch,
+            Assert.Throws<AgentTurnException>(() => AgentTurns.BindAlternateByOffer(boughtB, basisB.Basis, wrongClipPlaced, offerB.Id)).Error);
+
+        // Valid music track binds cleanly.
+        var placedB = PlaceMusicTrack(basisB.Basis, section["placedTrackB"]!);
+        var boundB = AgentTurns.BindAlternateByOffer(boughtB, basisB.Basis, placedB, offerB.Id);
+        Assert.Equal("Warm acoustic", MusicProject.Entry("clip-main", boundB)?.Title);
+        var previewB = AgentTurns.PreviewAlternate(boundB, turn.Id, change.Id, "B");
+        Assert.Equal("gen-piano", MusicProject.Entry("clip-main", previewB)?.Id);
+        Assert.Equal(-12, MusicProject.Entry("clip-main", previewB)?.DuckDb);
+
+        var keptB = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(AgentTurns.ChooseAlternate(boundB, turn.Id, change.Id, "B")));
+        Assert.Equal("gen-piano", MusicProject.Entry("clip-main", keptB)?.Id);
+        Assert.Null(keptB.AgentThread!.Turns[0].Changes[0].Alternates);
+
+        var undone = AgentTurns.Undo(keptB, AgentTurns.PlanUndo(keptB, turn.Id, change.Id));
+        Assert.Null(MusicProject.Entry("clip-main", undone));
+    }
+
+    /// <summary>#129 §5.3 paidMusicABSameSlot: two generated music beds on one clip; buy & bind A, then buy & bind B on clean basis.</summary>
+    [Fact]
+    public async Task PaidMusicABSameSlot()
+    {
+        var section = Section("paidMusicABSameSlot");
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var live = session.Project;
+        var turn = Assert.Single(live.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        Assert.Empty(change.Patch);
+        var offerA = turn.Offers.Single(o => o.Id == change.Alternates![0].OfferId);
+        var offerB = turn.Offers.Single(o => o.Id == change.Alternates![1].OfferId);
+        Assert.Equal(-12, offerA.MusicShape?.DuckDb);
+        Assert.Equal(-15, offerB.MusicShape?.DuckDb);
+
+        // Buy & bind A (goes live immediately).
+        live = AgentOffers.RecordPurchase(live, offerA, ReadReceipt(section["receiptA"]!), DateTimeOffset.UnixEpoch);
+        var basisA = AgentTurns.AlternateBasis(live, offerA.Id);
+        live = AgentTurns.BindAlternateByOffer(live, basisA.Basis, PlaceMusicTrack(basisA.Basis, section["placedTrackA"]!), offerA.Id);
+        Assert.Equal("gen-piano", MusicProject.Entry("clip-main", live)?.Id);
+
+        // Buy & bind B on clean basis without A.
+        live = AgentOffers.RecordPurchase(live, offerB, ReadReceipt(section["receiptB"]!), DateTimeOffset.UnixEpoch.AddSeconds(1));
+        var basisB = AgentTurns.AlternateBasis(live, offerB.Id);
+        Assert.Null(MusicProject.Entry("clip-main", basisB.Basis));
+        live = AgentTurns.BindAlternateByOffer(live, basisB.Basis, PlaceMusicTrack(basisB.Basis, section["placedTrackB"]!), offerB.Id);
+        Assert.Equal("gen-piano", MusicProject.Entry("clip-main", live)?.Id);
+
+        var previewB = AgentTurns.PreviewAlternate(live, turn.Id, change.Id, "B");
+        Assert.Equal("gen-strings", MusicProject.Entry("clip-main", previewB)?.Id);
+
+        var keptB = AgentTurns.ChooseAlternate(live, turn.Id, change.Id, "B");
+        Assert.Equal("gen-strings", MusicProject.Entry("clip-main", keptB)?.Id);
+        Assert.Equal(AgentOfferState.Bought, keptB.AgentThread!.Turns[0].Offers.Single(o => o.Id == offerA.Id).State);
+        Assert.Equal(AgentOfferState.Bought, keptB.AgentThread!.Turns[0].Offers.Single(o => o.Id == offerB.Id).State);
+    }
+
+    /// <summary>#129 §5.3 revisePaidItemRule: Invariant 1 refuses off-target paid revisions with outsideAim and accepts on-target ones.</summary>
+    [Fact]
+    public async Task RevisePaidItemRule()
+    {
+        var section = Section("revisePaidItemRule");
+        var expectedRefusal = section["expectedRefusal"]!.GetValue<string>();
+        var ct = TestContext.Current.CancellationToken;
+
+        // 1. Cut w8 -> revise into voice rewrites on w1..w3: refused.
+        {
+            var sub = section["cutOtherWordsRefused"]!;
+            var replies = sub["initialReplies"]!.AsArray().Concat(sub["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
+            var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+            await session.SendAsync(new AgentRequest(sub["initialRequest"]!.GetValue<string>(), []), ct);
+            var turn = session.Project.AgentThread!.Turns[0];
+            var orig = turn.Changes[0];
+            await session.SendAsync(new AgentRequest(sub["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, orig.Id)), ct);
+            Assert.Equal(sub["expectedCutWordIds"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray(), session.Project.Edits.CutWordIds);
+            Assert.Empty(session.Project.AgentThread!.Turns[0].Offers);
+            Assert.Contains(session.Project.AgentThread!.Turns[^1].Steps, step => !step.Ok && step.Digest.Contains(expectedRefusal, StringComparison.Ordinal));
+        }
+
+        // 2. Music row -> revise into voice rewrites: refused.
+        {
+            var sub = section["musicToVoiceRefused"]!;
+            var replies = sub["initialReplies"]!.AsArray().Concat(sub["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
+            var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+            await session.SendAsync(new AgentRequest(sub["initialRequest"]!.GetValue<string>(), []), ct);
+            var turn = session.Project.AgentThread!.Turns[0];
+            var orig = turn.Changes[0];
+            await session.SendAsync(new AgentRequest(sub["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, orig.Id)), ct);
+            Assert.Equal("Warm acoustic", MusicProject.Entry("clip-main", session.Project)?.Title);
+            Assert.Empty(session.Project.AgentThread!.Turns[0].Offers);
+            Assert.Contains(session.Project.AgentThread!.Turns[^1].Steps, step => !step.Ok && step.Digest.Contains(expectedRefusal, StringComparison.Ordinal));
+        }
+
+        // 3. Cut w1..w3 -> revise into voice rewrites on w1..w3: accepted.
+        {
+            var sub = section["cutToVoiceAccepted"]!;
+            var replies = sub["initialReplies"]!.AsArray().Concat(sub["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
+            var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+            await session.SendAsync(new AgentRequest(sub["initialRequest"]!.GetValue<string>(), []), ct);
+            var turn = session.Project.AgentThread!.Turns[0];
+            var orig = turn.Changes[0];
+            await session.SendAsync(new AgentRequest(sub["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, orig.Id)), ct);
+            var revisedTurn = session.Project.AgentThread!.Turns[0];
+            var revised = Assert.Single(revisedTurn.Changes);
+            Assert.Equal(sub["expectedVersion"]!.GetValue<int>(), revised.ReviewVersion);
+            Assert.Empty(session.Project.Edits.CutWordIds);
+            Assert.Equal(2, revised.Alternates?.Count);
+            Assert.Equal(2, revisedTurn.Offers.Count);
+            Assert.All(revisedTurn.Offers, offer => Assert.Equal(AgentOfferKind.Revoice, offer.Kind));
+        }
+
+        // 4. Music row -> revise into two generated music beds on clip-main: accepted.
+        {
+            var sub = section["musicToPaidBedsAccepted"]!;
+            var replies = sub["initialReplies"]!.AsArray().Concat(sub["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
+            var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+            await session.SendAsync(new AgentRequest(sub["initialRequest"]!.GetValue<string>(), []), ct);
+            var turn = session.Project.AgentThread!.Turns[0];
+            var orig = turn.Changes[0];
+            await session.SendAsync(new AgentRequest(sub["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, orig.Id)), ct);
+            var revisedTurn = session.Project.AgentThread!.Turns[0];
+            var revised = Assert.Single(revisedTurn.Changes);
+            Assert.Equal(sub["expectedVersion"]!.GetValue<int>(), revised.ReviewVersion);
+            Assert.Null(MusicProject.Entry("clip-main", session.Project));
+            Assert.Equal(2, revised.Alternates?.Count);
+            Assert.Equal(2, revisedTurn.Offers.Count);
+            Assert.All(revisedTurn.Offers, offer => Assert.Equal(AgentOfferKind.GenerateMusic, offer.Kind));
+        }
+    }
+
+    /// <summary>#129 §5.3 reviseReusingLettersAndLateBind: revising paid A/B reuses letters A/B with unique offer IDs, declines old
+    /// offers, refuses late bind on old offer ID with WithdrawnTake (while keeping its receipt/spend), and binds new B cleanly.</summary>
+    [Fact]
+    public async Task ReviseReusingLettersAndLateBind()
+    {
+        var section = Section("reviseReusingLettersAndLateBind");
+        var ct = TestContext.Current.CancellationToken;
+        var replies = section["initialReplies"]!.AsArray().Concat(section["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), ct);
+
+        var initialProject = session.Project;
+        var turn = initialProject.AgentThread!.Turns[0];
+        var origRow = turn.Changes[0];
+        var oldOfferAId = origRow.Alternates![0].OfferId!;
+        var oldOfferB = turn.Offers.Single(item => item.Id == origRow.Alternates[1].OfferId);
+        var oldBasisB = AgentTurns.AlternateBasis(initialProject, oldOfferB.Id);
+        var oldPlacedB = PlaceVoiceTake(oldBasisB.Basis, section["oldTakeB"]!);
+
+        // Revise row into two new paid versions reusing letters A and B.
+        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, origRow.Id)), ct);
+        var afterRevise = session.Project;
+        var revisedTurn = afterRevise.AgentThread!.Turns[0];
+        var revisedRow = Assert.Single(revisedTurn.Changes);
+        Assert.Equal(["A", "B"], revisedRow.Alternates!.Select(alt => alt.Id).ToArray());
+        var newOfferAId = revisedRow.Alternates![0].OfferId!;
+        var newOfferBId = revisedRow.Alternates![1].OfferId!;
+        Assert.NotEqual(oldOfferAId, newOfferAId);
+        Assert.NotEqual(oldOfferB.Id, newOfferBId);
+        Assert.Equal(AgentOfferState.Declined, revisedTurn.Offers.Single(o => o.Id == oldOfferAId).State);
+        Assert.Equal(AgentOfferState.Declined, revisedTurn.Offers.Single(o => o.Id == oldOfferB.Id).State);
+
+        // Late purchase settles for oldOfferB -> receipt & spend are preserved, but BindAlternateByOffer throws WithdrawnTake.
+        var lateSettled = AgentOffers.RecordPurchase(afterRevise, oldOfferB, ReadReceipt(section["oldReceiptB"]!), DateTimeOffset.UnixEpoch);
+        Assert.Equal(AgentOfferState.Bought, lateSettled.AgentThread!.Turns[0].Offers.Single(o => o.Id == oldOfferB.Id).State);
+        Assert.Equal(0.04m, AgentOffers.Spent(lateSettled));
+        var error = Assert.Throws<AgentTurnException>(() => AgentTurns.BindAlternateByOffer(lateSettled, oldBasisB.Basis, oldPlacedB, oldOfferB.Id));
+        Assert.Equal(AgentTurnError.Unavailable, error.Error);
+        Assert.Equal(AgentTurns.WithdrawnTake, error.Message);
+
+        // New B is still completely untouched and can be bought & bound by newOfferBId.
+        Assert.False(lateSettled.AgentThread.Turns[0].Changes[0].Alternates![1].HasBoundPatch);
+        var newOfferB = lateSettled.AgentThread.Turns[0].Offers.Single(o => o.Id == newOfferBId);
+        var boughtNewB = AgentOffers.RecordPurchase(lateSettled, newOfferB, ReadReceipt(section["newReceiptB"]!), DateTimeOffset.UnixEpoch.AddSeconds(1));
+        var newBasisB = AgentTurns.AlternateBasis(boughtNewB, newOfferBId);
+        var boundNewB = AgentTurns.BindAlternateByOffer(boughtNewB, newBasisB.Basis, PlaceVoiceTake(newBasisB.Basis, section["newTakeB"]!), newOfferBId);
+        Assert.True(boundNewB.AgentThread!.Turns[0].Changes[0].Alternates![1].HasBoundPatch);
+        var keptNewB = AgentTurns.ChooseAlternate(boundNewB, turn.Id, revisedRow.Id, "B");
+        Assert.Equal(["vl-new-b"], keptNewB.VoiceLab.Segments.Select(seg => seg.Id).ToArray());
+    }
+
+    /// <summary>#129 §5.3 claudeModePaidVersions: in Claude mode, free ALWAYS beats paid regardless of position, and all-paid
+    /// stays NeedsYou + Pending (never auto-bought, never Kept).</summary>
+    [Fact]
+    public async Task ClaudeModePaidVersions()
+    {
+        var section = Section("claudeModePaidVersions");
+        var ct = TestContext.Current.CancellationToken;
+
+        // 1. Free A + Paid B -> picks A and keeps it; B stays under Done.
+        {
+            var sub = section["freeAAndPaidB"]!;
+            var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(sub["replies"]!.AsArray()), "fixture", defaultMode: AgentMode.Claude);
+            await session.SendAsync(new AgentRequest(sub["request"]!.GetValue<string>(), []), ct);
+            var turn = Assert.Single(session.Project.AgentThread!.Turns);
+            var change = Assert.Single(turn.Changes);
+            Assert.Equal(AgentTurnState.Kept, turn.State);
+            Assert.Equal(AgentReviewState.Kept, turn.ReviewState(change));
+            Assert.Equal(sub["chosen"]!.GetValue<string>(), change.ChosenAlternate);
+            Assert.Equal(sub["expectedTitle"]!.GetValue<string>(), MusicProject.Entry("clip-main", session.Project)?.Title);
+            Assert.Equal(1, change.OtherVersionCount);
+            Assert.NotNull(change.Alternates![1].OfferId);
+            Assert.Empty(change.Alternates[1].Patch);
+        }
+
+        // 2. Paid A + Free B -> picks B (free beats paid even in second position) and keeps it.
+        {
+            var sub = section["paidAAndFreeB"]!;
+            var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(sub["replies"]!.AsArray()), "fixture", defaultMode: AgentMode.Claude);
+            await session.SendAsync(new AgentRequest(sub["request"]!.GetValue<string>(), []), ct);
+            var turn = Assert.Single(session.Project.AgentThread!.Turns);
+            var change = Assert.Single(turn.Changes);
+            Assert.Equal(AgentTurnState.Kept, turn.State);
+            Assert.Equal(AgentReviewState.Kept, turn.ReviewState(change));
+            Assert.Equal(sub["chosen"]!.GetValue<string>(), change.ChosenAlternate);
+            Assert.Equal(sub["expectedTitle"]!.GetValue<string>(), MusicProject.Entry("clip-main", session.Project)?.Title);
+            Assert.Equal(1, change.OtherVersionCount);
+        }
+
+        // 3. Paid A + Paid B -> NEVER auto-kept; stays Pending + NeedsYou with empty patch and zero bought offers.
+        {
+            var sub = section["paidAAndPaidB"]!;
+            var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(sub["replies"]!.AsArray()), "fixture", defaultMode: AgentMode.Claude);
+            await session.SendAsync(new AgentRequest(sub["request"]!.GetValue<string>(), []), ct);
+            var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+            var turn = Assert.Single(saved.AgentThread!.Turns);
+            var change = Assert.Single(turn.Changes);
+            Assert.Equal(AgentTurnState.Pending, turn.State);
+            Assert.NotEqual(true, turn.WasKept);
+            Assert.Equal(AgentReviewState.NeedsYou, turn.ReviewState(change));
+            Assert.Equal(sub["chosen"]!.GetValue<string>(), change.ChosenAlternate);
+            Assert.Empty(change.Patch);
+            Assert.Empty(saved.VoiceLab.Segments);
+            Assert.All(turn.Offers, offer => Assert.Equal(AgentOfferState.Offered, offer.State));
+            Assert.Equal(AgentTurnError.Unavailable, Assert.Throws<AgentTurnException>(() => AgentTurns.Keep(saved, turn.Id)).Error);
+        }
     }
 }
 

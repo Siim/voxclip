@@ -866,7 +866,1944 @@
     "expectedCutWordIds": [
       "w8"
     ],
-    "expectedRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version."
+    "expectedRefusal": "Outside what the creator pointed at (this change). Change only inside it, or ask."
+  },
+  "paidVoiceLifecycle": {
+    "request": "Try two spoken versions of the opening line.",
+    "replies": [
+      {
+        "say": "Two voice options are quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook voice",
+              "reason": "Punchier spoken hook.",
+              "rewrites": [
+                {
+                  "startWord": 0,
+                  "endWord": 2,
+                  "text": "Two clients weekly",
+                  "reason": "Shorter phrasing."
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Direct spoken hook.",
+                  "rewrites": [
+                    {
+                      "startWord": 0,
+                      "endWord": 2,
+                      "text": "One call changed everything",
+                      "reason": "Direct hook."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "expectedLabels": [
+      "Two clients weekly",
+      "One call changed everything"
+    ],
+    "placedTakeB": {
+      "asset": {
+        "id": "asset-alt-b",
+        "kind": "audio",
+        "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/asset-alt-b.wav",
+        "sha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+        "durationSeconds": 1.4,
+        "sampleRate": 24000,
+        "createdAt": "2026-10-25T12:10:00.000Z"
+      },
+      "segment": {
+        "id": "vl-alt-b",
+        "kind": "recorded",
+        "enabled": true,
+        "replace": {
+          "start": 0.0,
+          "end": 1.2,
+          "firstWordId": "w1",
+          "lastWordId": "w3"
+        },
+        "outDuration": 1.2,
+        "audio": {
+          "assetId": "asset-alt-b",
+          "trimStart": 0.1,
+          "trimEnd": 1.3,
+          "stretch": 1,
+          "gainDb": 0
+        },
+        "text": {
+          "original": "We got two",
+          "new": "One call changed everything"
+        },
+        "words": [
+          {
+            "text": "One",
+            "start": 0.05,
+            "end": 0.3,
+            "synthetic": false
+          },
+          {
+            "text": "call",
+            "start": 0.3,
+            "end": 0.6,
+            "synthetic": false
+          },
+          {
+            "text": "changed",
+            "start": 0.6,
+            "end": 0.85,
+            "synthetic": false
+          },
+          {
+            "text": "everything",
+            "start": 0.85,
+            "end": 1.15,
+            "synthetic": false
+          }
+        ],
+        "provenance": {
+          "provider": "microphone",
+          "endpoint": "local",
+          "model": "apple-speech",
+          "voiceId": "own-microphone",
+          "consentRecordId": null,
+          "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+          "seed": 7,
+          "createdAt": "2026-10-25T12:10:00.000Z",
+          "region": "local"
+        },
+        "qa": {
+          "transcriptMatch": 1,
+          "lufsJumpLu": 0.2,
+          "peakDbfs": -1,
+          "speakerScore": null
+        },
+        "candidates": [
+          {
+            "assetId": "asset-alt-b",
+            "score": 0.9,
+            "rejected": null,
+            "recipe": {
+              "audio": {
+                "assetId": "asset-alt-b",
+                "trimStart": 0.1,
+                "trimEnd": 1.3,
+                "stretch": 1,
+                "gainDb": 0
+              },
+              "words": [
+                {
+                  "text": "One",
+                  "start": 0.05,
+                  "end": 0.3,
+                  "synthetic": false
+                },
+                {
+                  "text": "call",
+                  "start": 0.3,
+                  "end": 0.6,
+                  "synthetic": false
+                },
+                {
+                  "text": "changed",
+                  "start": 0.6,
+                  "end": 0.85,
+                  "synthetic": false
+                },
+                {
+                  "text": "everything",
+                  "start": 0.85,
+                  "end": 1.15,
+                  "synthetic": false
+                }
+              ],
+              "outDuration": 1.2,
+              "seed": 7,
+              "chunks": [
+                {
+                  "sourceStartSample": 0,
+                  "sourceEndSample": 57600,
+                  "requestId": "request-7",
+                  "seed": 7,
+                  "assetId": "asset-alt-b",
+                  "assetSha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+                  "assembledStartFrame": 2400,
+                  "assembledEndFrame": 31200
+                }
+              ],
+              "roomTone": {
+                "sourceStartSample": 840000,
+                "sourceEndSample": 864000,
+                "gainDb": 0
+              },
+              "seams": {
+                "in": {
+                  "kind": "none",
+                  "fadeSamples": 0,
+                  "sourceHandleSamples": 0,
+                  "assetHandleFrames": 0
+                },
+                "out": {
+                  "kind": "gap",
+                  "fadeSamples": 960,
+                  "sourceHandleSamples": 480,
+                  "assetHandleFrames": 240
+                }
+              },
+              "video": {
+                "mode": "source",
+                "sourceStartSample": 0,
+                "sourceEndSample": 57600,
+                "outputSamples": 57600,
+                "retimeFactor": null,
+                "zoom": null,
+                "faceX": null,
+                "faceY": null,
+                "assetId": null,
+                "provider": null,
+                "model": null,
+                "requestId": null,
+                "windowStartSample": null,
+                "windowEndSample": null,
+                "syncMode": null
+              },
+              "qa": {
+                "transcriptTokens": 2,
+                "transcriptExact": true,
+                "transcriptMatch": 1,
+                "lufsJumpLu": 0.2,
+                "peakDbfs": -1,
+                "speakerScore": null,
+                "speakerThreshold": null,
+                "speakerModel": null,
+                "speakerPassed": null
+              },
+              "provenance": {
+                "provider": "microphone",
+                "endpoint": "local",
+                "model": "apple-speech",
+                "voiceId": "own-microphone",
+                "consentRecordId": null,
+                "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "seed": 7,
+                "createdAt": "2026-10-25T12:10:00.000Z",
+                "region": "local"
+              },
+              "cost": {
+                "quoteId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "usd": 0
+              },
+              "voiceSource": "own",
+              "voiceRefId": null,
+              "consentVerifiedAt": null
+            }
+          }
+        ],
+        "selectedCandidateIndex": 0,
+        "scope": "passage"
+      }
+    },
+    "receiptB": {
+      "assetId": "asset-alt-b",
+      "usd": "0.06"
+    }
+  },
+  "paidVoiceABSameSlot": {
+    "request": "Try two spoken versions of the opening line.",
+    "replies": [
+      {
+        "say": "Two voice options are quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook voice",
+              "reason": "Punchier spoken hook.",
+              "rewrites": [
+                {
+                  "startWord": 0,
+                  "endWord": 2,
+                  "text": "Two clients weekly",
+                  "reason": "Shorter phrasing."
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Direct spoken hook.",
+                  "rewrites": [
+                    {
+                      "startWord": 0,
+                      "endWord": 2,
+                      "text": "One call changed everything",
+                      "reason": "Direct hook."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "placedTakeA": {
+      "asset": {
+        "id": "asset-alt-a",
+        "kind": "audio",
+        "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/asset-alt-a.wav",
+        "sha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+        "durationSeconds": 1.4,
+        "sampleRate": 24000,
+        "createdAt": "2026-10-25T12:10:00.000Z"
+      },
+      "segment": {
+        "id": "vl-alt-a",
+        "kind": "recorded",
+        "enabled": true,
+        "replace": {
+          "start": 0.0,
+          "end": 1.2,
+          "firstWordId": "w1",
+          "lastWordId": "w3"
+        },
+        "outDuration": 1.2,
+        "audio": {
+          "assetId": "asset-alt-a",
+          "trimStart": 0.1,
+          "trimEnd": 1.3,
+          "stretch": 1,
+          "gainDb": 0
+        },
+        "text": {
+          "original": "We got two",
+          "new": "Two clients weekly"
+        },
+        "words": [
+          {
+            "text": "Two",
+            "start": 0.05,
+            "end": 0.3,
+            "synthetic": false
+          },
+          {
+            "text": "clients",
+            "start": 0.3,
+            "end": 0.6,
+            "synthetic": false
+          },
+          {
+            "text": "weekly",
+            "start": 0.6,
+            "end": 0.85,
+            "synthetic": false
+          }
+        ],
+        "provenance": {
+          "provider": "microphone",
+          "endpoint": "local",
+          "model": "apple-speech",
+          "voiceId": "own-microphone",
+          "consentRecordId": null,
+          "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+          "seed": 7,
+          "createdAt": "2026-10-25T12:10:00.000Z",
+          "region": "local"
+        },
+        "qa": {
+          "transcriptMatch": 1,
+          "lufsJumpLu": 0.2,
+          "peakDbfs": -1,
+          "speakerScore": null
+        },
+        "candidates": [
+          {
+            "assetId": "asset-alt-a",
+            "score": 0.9,
+            "rejected": null,
+            "recipe": {
+              "audio": {
+                "assetId": "asset-alt-a",
+                "trimStart": 0.1,
+                "trimEnd": 1.3,
+                "stretch": 1,
+                "gainDb": 0
+              },
+              "words": [
+                {
+                  "text": "Two",
+                  "start": 0.05,
+                  "end": 0.3,
+                  "synthetic": false
+                },
+                {
+                  "text": "clients",
+                  "start": 0.3,
+                  "end": 0.6,
+                  "synthetic": false
+                },
+                {
+                  "text": "weekly",
+                  "start": 0.6,
+                  "end": 0.85,
+                  "synthetic": false
+                }
+              ],
+              "outDuration": 1.2,
+              "seed": 7,
+              "chunks": [
+                {
+                  "sourceStartSample": 0,
+                  "sourceEndSample": 57600,
+                  "requestId": "request-7",
+                  "seed": 7,
+                  "assetId": "asset-alt-a",
+                  "assetSha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+                  "assembledStartFrame": 2400,
+                  "assembledEndFrame": 31200
+                }
+              ],
+              "roomTone": {
+                "sourceStartSample": 840000,
+                "sourceEndSample": 864000,
+                "gainDb": 0
+              },
+              "seams": {
+                "in": {
+                  "kind": "none",
+                  "fadeSamples": 0,
+                  "sourceHandleSamples": 0,
+                  "assetHandleFrames": 0
+                },
+                "out": {
+                  "kind": "gap",
+                  "fadeSamples": 960,
+                  "sourceHandleSamples": 480,
+                  "assetHandleFrames": 240
+                }
+              },
+              "video": {
+                "mode": "source",
+                "sourceStartSample": 0,
+                "sourceEndSample": 57600,
+                "outputSamples": 57600,
+                "retimeFactor": null,
+                "zoom": null,
+                "faceX": null,
+                "faceY": null,
+                "assetId": null,
+                "provider": null,
+                "model": null,
+                "requestId": null,
+                "windowStartSample": null,
+                "windowEndSample": null,
+                "syncMode": null
+              },
+              "qa": {
+                "transcriptTokens": 2,
+                "transcriptExact": true,
+                "transcriptMatch": 1,
+                "lufsJumpLu": 0.2,
+                "peakDbfs": -1,
+                "speakerScore": null,
+                "speakerThreshold": null,
+                "speakerModel": null,
+                "speakerPassed": null
+              },
+              "provenance": {
+                "provider": "microphone",
+                "endpoint": "local",
+                "model": "apple-speech",
+                "voiceId": "own-microphone",
+                "consentRecordId": null,
+                "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "seed": 7,
+                "createdAt": "2026-10-25T12:10:00.000Z",
+                "region": "local"
+              },
+              "cost": {
+                "quoteId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "usd": 0
+              },
+              "voiceSource": "own",
+              "voiceRefId": null,
+              "consentVerifiedAt": null
+            }
+          }
+        ],
+        "selectedCandidateIndex": 0,
+        "scope": "passage"
+      }
+    },
+    "receiptA": {
+      "assetId": "asset-alt-a",
+      "usd": "0.06"
+    },
+    "placedTakeB": {
+      "asset": {
+        "id": "asset-alt-b",
+        "kind": "audio",
+        "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/asset-alt-b.wav",
+        "sha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+        "durationSeconds": 1.4,
+        "sampleRate": 24000,
+        "createdAt": "2026-10-25T12:10:00.000Z"
+      },
+      "segment": {
+        "id": "vl-alt-b",
+        "kind": "recorded",
+        "enabled": true,
+        "replace": {
+          "start": 0.0,
+          "end": 1.2,
+          "firstWordId": "w1",
+          "lastWordId": "w3"
+        },
+        "outDuration": 1.2,
+        "audio": {
+          "assetId": "asset-alt-b",
+          "trimStart": 0.1,
+          "trimEnd": 1.3,
+          "stretch": 1,
+          "gainDb": 0
+        },
+        "text": {
+          "original": "We got two",
+          "new": "One call changed everything"
+        },
+        "words": [
+          {
+            "text": "One",
+            "start": 0.05,
+            "end": 0.3,
+            "synthetic": false
+          },
+          {
+            "text": "call",
+            "start": 0.3,
+            "end": 0.6,
+            "synthetic": false
+          },
+          {
+            "text": "changed",
+            "start": 0.6,
+            "end": 0.85,
+            "synthetic": false
+          },
+          {
+            "text": "everything",
+            "start": 0.85,
+            "end": 1.15,
+            "synthetic": false
+          }
+        ],
+        "provenance": {
+          "provider": "microphone",
+          "endpoint": "local",
+          "model": "apple-speech",
+          "voiceId": "own-microphone",
+          "consentRecordId": null,
+          "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+          "seed": 7,
+          "createdAt": "2026-10-25T12:10:00.000Z",
+          "region": "local"
+        },
+        "qa": {
+          "transcriptMatch": 1,
+          "lufsJumpLu": 0.2,
+          "peakDbfs": -1,
+          "speakerScore": null
+        },
+        "candidates": [
+          {
+            "assetId": "asset-alt-b",
+            "score": 0.9,
+            "rejected": null,
+            "recipe": {
+              "audio": {
+                "assetId": "asset-alt-b",
+                "trimStart": 0.1,
+                "trimEnd": 1.3,
+                "stretch": 1,
+                "gainDb": 0
+              },
+              "words": [
+                {
+                  "text": "One",
+                  "start": 0.05,
+                  "end": 0.3,
+                  "synthetic": false
+                },
+                {
+                  "text": "call",
+                  "start": 0.3,
+                  "end": 0.6,
+                  "synthetic": false
+                },
+                {
+                  "text": "changed",
+                  "start": 0.6,
+                  "end": 0.85,
+                  "synthetic": false
+                },
+                {
+                  "text": "everything",
+                  "start": 0.85,
+                  "end": 1.15,
+                  "synthetic": false
+                }
+              ],
+              "outDuration": 1.2,
+              "seed": 7,
+              "chunks": [
+                {
+                  "sourceStartSample": 0,
+                  "sourceEndSample": 57600,
+                  "requestId": "request-7",
+                  "seed": 7,
+                  "assetId": "asset-alt-b",
+                  "assetSha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+                  "assembledStartFrame": 2400,
+                  "assembledEndFrame": 31200
+                }
+              ],
+              "roomTone": {
+                "sourceStartSample": 840000,
+                "sourceEndSample": 864000,
+                "gainDb": 0
+              },
+              "seams": {
+                "in": {
+                  "kind": "none",
+                  "fadeSamples": 0,
+                  "sourceHandleSamples": 0,
+                  "assetHandleFrames": 0
+                },
+                "out": {
+                  "kind": "gap",
+                  "fadeSamples": 960,
+                  "sourceHandleSamples": 480,
+                  "assetHandleFrames": 240
+                }
+              },
+              "video": {
+                "mode": "source",
+                "sourceStartSample": 0,
+                "sourceEndSample": 57600,
+                "outputSamples": 57600,
+                "retimeFactor": null,
+                "zoom": null,
+                "faceX": null,
+                "faceY": null,
+                "assetId": null,
+                "provider": null,
+                "model": null,
+                "requestId": null,
+                "windowStartSample": null,
+                "windowEndSample": null,
+                "syncMode": null
+              },
+              "qa": {
+                "transcriptTokens": 2,
+                "transcriptExact": true,
+                "transcriptMatch": 1,
+                "lufsJumpLu": 0.2,
+                "peakDbfs": -1,
+                "speakerScore": null,
+                "speakerThreshold": null,
+                "speakerModel": null,
+                "speakerPassed": null
+              },
+              "provenance": {
+                "provider": "microphone",
+                "endpoint": "local",
+                "model": "apple-speech",
+                "voiceId": "own-microphone",
+                "consentRecordId": null,
+                "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "seed": 7,
+                "createdAt": "2026-10-25T12:10:00.000Z",
+                "region": "local"
+              },
+              "cost": {
+                "quoteId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "usd": 0
+              },
+              "voiceSource": "own",
+              "voiceRefId": null,
+              "consentVerifiedAt": null
+            }
+          }
+        ],
+        "selectedCandidateIndex": 0,
+        "scope": "passage"
+      }
+    },
+    "receiptB": {
+      "assetId": "asset-alt-b",
+      "usd": "0.06"
+    }
+  },
+  "paidVoiceCrossClipEditDuringGen": {
+    "request": "Try two spoken versions of the opening line.",
+    "replies": [
+      {
+        "say": "Two voice options are quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook voice",
+              "reason": "Punchier spoken hook.",
+              "rewrites": [
+                {
+                  "startWord": 0,
+                  "endWord": 2,
+                  "text": "Two clients weekly",
+                  "reason": "Shorter phrasing."
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Direct spoken hook.",
+                  "rewrites": [
+                    {
+                      "startWord": 0,
+                      "endWord": 2,
+                      "text": "One call changed everything",
+                      "reason": "Direct hook."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "otherCutWordId": "w14",
+    "placedTakeB": {
+      "asset": {
+        "id": "asset-alt-b",
+        "kind": "audio",
+        "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/asset-alt-b.wav",
+        "sha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+        "durationSeconds": 1.4,
+        "sampleRate": 24000,
+        "createdAt": "2026-10-25T12:10:00.000Z"
+      },
+      "segment": {
+        "id": "vl-alt-b",
+        "kind": "recorded",
+        "enabled": true,
+        "replace": {
+          "start": 0.0,
+          "end": 1.2,
+          "firstWordId": "w1",
+          "lastWordId": "w3"
+        },
+        "outDuration": 1.2,
+        "audio": {
+          "assetId": "asset-alt-b",
+          "trimStart": 0.1,
+          "trimEnd": 1.3,
+          "stretch": 1,
+          "gainDb": 0
+        },
+        "text": {
+          "original": "We got two",
+          "new": "One call changed everything"
+        },
+        "words": [
+          {
+            "text": "One",
+            "start": 0.05,
+            "end": 0.3,
+            "synthetic": false
+          },
+          {
+            "text": "call",
+            "start": 0.3,
+            "end": 0.6,
+            "synthetic": false
+          },
+          {
+            "text": "changed",
+            "start": 0.6,
+            "end": 0.85,
+            "synthetic": false
+          },
+          {
+            "text": "everything",
+            "start": 0.85,
+            "end": 1.15,
+            "synthetic": false
+          }
+        ],
+        "provenance": {
+          "provider": "microphone",
+          "endpoint": "local",
+          "model": "apple-speech",
+          "voiceId": "own-microphone",
+          "consentRecordId": null,
+          "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+          "seed": 7,
+          "createdAt": "2026-10-25T12:10:00.000Z",
+          "region": "local"
+        },
+        "qa": {
+          "transcriptMatch": 1,
+          "lufsJumpLu": 0.2,
+          "peakDbfs": -1,
+          "speakerScore": null
+        },
+        "candidates": [
+          {
+            "assetId": "asset-alt-b",
+            "score": 0.9,
+            "rejected": null,
+            "recipe": {
+              "audio": {
+                "assetId": "asset-alt-b",
+                "trimStart": 0.1,
+                "trimEnd": 1.3,
+                "stretch": 1,
+                "gainDb": 0
+              },
+              "words": [
+                {
+                  "text": "One",
+                  "start": 0.05,
+                  "end": 0.3,
+                  "synthetic": false
+                },
+                {
+                  "text": "call",
+                  "start": 0.3,
+                  "end": 0.6,
+                  "synthetic": false
+                },
+                {
+                  "text": "changed",
+                  "start": 0.6,
+                  "end": 0.85,
+                  "synthetic": false
+                },
+                {
+                  "text": "everything",
+                  "start": 0.85,
+                  "end": 1.15,
+                  "synthetic": false
+                }
+              ],
+              "outDuration": 1.2,
+              "seed": 7,
+              "chunks": [
+                {
+                  "sourceStartSample": 0,
+                  "sourceEndSample": 57600,
+                  "requestId": "request-7",
+                  "seed": 7,
+                  "assetId": "asset-alt-b",
+                  "assetSha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+                  "assembledStartFrame": 2400,
+                  "assembledEndFrame": 31200
+                }
+              ],
+              "roomTone": {
+                "sourceStartSample": 840000,
+                "sourceEndSample": 864000,
+                "gainDb": 0
+              },
+              "seams": {
+                "in": {
+                  "kind": "none",
+                  "fadeSamples": 0,
+                  "sourceHandleSamples": 0,
+                  "assetHandleFrames": 0
+                },
+                "out": {
+                  "kind": "gap",
+                  "fadeSamples": 960,
+                  "sourceHandleSamples": 480,
+                  "assetHandleFrames": 240
+                }
+              },
+              "video": {
+                "mode": "source",
+                "sourceStartSample": 0,
+                "sourceEndSample": 57600,
+                "outputSamples": 57600,
+                "retimeFactor": null,
+                "zoom": null,
+                "faceX": null,
+                "faceY": null,
+                "assetId": null,
+                "provider": null,
+                "model": null,
+                "requestId": null,
+                "windowStartSample": null,
+                "windowEndSample": null,
+                "syncMode": null
+              },
+              "qa": {
+                "transcriptTokens": 2,
+                "transcriptExact": true,
+                "transcriptMatch": 1,
+                "lufsJumpLu": 0.2,
+                "peakDbfs": -1,
+                "speakerScore": null,
+                "speakerThreshold": null,
+                "speakerModel": null,
+                "speakerPassed": null
+              },
+              "provenance": {
+                "provider": "microphone",
+                "endpoint": "local",
+                "model": "apple-speech",
+                "voiceId": "own-microphone",
+                "consentRecordId": null,
+                "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "seed": 7,
+                "createdAt": "2026-10-25T12:10:00.000Z",
+                "region": "local"
+              },
+              "cost": {
+                "quoteId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "usd": 0
+              },
+              "voiceSource": "own",
+              "voiceRefId": null,
+              "consentVerifiedAt": null
+            }
+          }
+        ],
+        "selectedCandidateIndex": 0,
+        "scope": "passage"
+      }
+    },
+    "receiptB": {
+      "assetId": "asset-alt-b",
+      "usd": "0.06"
+    }
+  },
+  "paidMusicLifecycle": {
+    "request": "Try a library bed and a new piano bed.",
+    "replies": [
+      {
+        "say": "Warm acoustic plays now; soft piano is quoted as version B.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Music",
+              "reason": "Warm acoustic bed.",
+              "music": {
+                "trackId": "track-warm",
+                "duckDb": -12
+              },
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "New soft piano bed.",
+                  "music": {
+                    "brief": "Soft piano bed",
+                    "duckDb": -12
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "expectedQuoteUSD": "0.02",
+    "expectedDuckDb": -12,
+    "placedTrackB": {
+      "id": "gen-piano",
+      "clipId": "clip-main",
+      "asset": {
+        "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/music-gen-piano.mp3",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "durationSeconds": 222
+      },
+      "source": "generated",
+      "title": "Soft piano bed",
+      "creator": null,
+      "license": "generated",
+      "attribution": null,
+      "sourceUrl": null,
+      "prompt": "Soft piano bed",
+      "gainDb": -20,
+      "ducking": true,
+      "fadeInSeconds": 0.5,
+      "fadeOutSeconds": 1.5,
+      "startOffsetSeconds": 0,
+      "duckDb": -12
+    },
+    "receiptB": {
+      "assetId": "gen-piano",
+      "usd": "0.02"
+    }
+  },
+  "paidMusicABSameSlot": {
+    "request": "Quote two custom music beds for this clip.",
+    "replies": [
+      {
+        "say": "Two custom music beds are quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Music",
+              "reason": "New soft piano bed.",
+              "music": {
+                "brief": "Soft piano bed",
+                "duckDb": -12
+              },
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Warm string pad.",
+                  "music": {
+                    "brief": "Warm string pad",
+                    "duckDb": -15
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "placedTrackA": {
+      "id": "gen-piano",
+      "clipId": "clip-main",
+      "asset": {
+        "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/music-gen-piano.mp3",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "durationSeconds": 222
+      },
+      "source": "generated",
+      "title": "Soft piano bed",
+      "creator": null,
+      "license": "generated",
+      "attribution": null,
+      "sourceUrl": null,
+      "prompt": "Soft piano bed",
+      "gainDb": -20,
+      "ducking": true,
+      "fadeInSeconds": 0.5,
+      "fadeOutSeconds": 1.5,
+      "startOffsetSeconds": 0,
+      "duckDb": -12
+    },
+    "receiptA": {
+      "assetId": "gen-piano",
+      "usd": "0.02"
+    },
+    "placedTrackB": {
+      "id": "gen-strings",
+      "clipId": "clip-main",
+      "asset": {
+        "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/music-gen-strings.mp3",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "durationSeconds": 222
+      },
+      "source": "generated",
+      "title": "Warm string pad",
+      "creator": null,
+      "license": "generated",
+      "attribution": null,
+      "sourceUrl": null,
+      "prompt": "Warm string pad",
+      "gainDb": -20,
+      "ducking": true,
+      "fadeInSeconds": 0.5,
+      "fadeOutSeconds": 1.5,
+      "startOffsetSeconds": 0,
+      "duckDb": -15
+    },
+    "receiptB": {
+      "assetId": "gen-strings",
+      "usd": "0.02"
+    }
+  },
+  "revisePaidItemRule": {
+    "expectedRefusal": "Outside what the creator pointed at (this change). Change only inside it, or ask.",
+    "cutOtherWordsRefused": {
+      "initialRequest": "Drop the filler.",
+      "initialReplies": [
+        {
+          "say": "Cut the um.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Filler",
+                "reason": "Drop um.",
+                "cuts": [
+                  {
+                    "startWord": 7,
+                    "endWord": 7,
+                    "kind": "filler",
+                    "reason": "Drop um."
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ],
+      "reviseRequest": "Try two spoken rewrites instead.",
+      "reviseReplies": [
+        {
+          "say": "Two voice options for the opening line.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Hook voice",
+                "reason": "Punchier spoken hook.",
+                "rewrites": [
+                  {
+                    "startWord": 0,
+                    "endWord": 2,
+                    "text": "Two clients weekly",
+                    "reason": "Shorter phrasing."
+                  }
+                ],
+                "alternates": [
+                  {
+                    "clipId": "clip-main",
+                    "reason": "Direct spoken hook.",
+                    "rewrites": [
+                      {
+                        "startWord": 0,
+                        "endWord": 2,
+                        "text": "One call changed everything",
+                        "reason": "Direct hook."
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ],
+      "expectedCutWordIds": [
+        "w8"
+      ]
+    },
+    "musicToVoiceRefused": {
+      "initialRequest": "Add warm acoustic music.",
+      "initialReplies": [
+        {
+          "say": "Added warm acoustic.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Music",
+                "reason": "Warm acoustic bed.",
+                "music": {
+                  "trackId": "track-warm",
+                  "duckDb": -12
+                }
+              }
+            }
+          ],
+          "done": true
+        }
+      ],
+      "reviseRequest": "Try two spoken rewrites instead.",
+      "reviseReplies": [
+        {
+          "say": "Two voice options for the opening line.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Hook voice",
+                "reason": "Punchier spoken hook.",
+                "rewrites": [
+                  {
+                    "startWord": 0,
+                    "endWord": 2,
+                    "text": "Two clients weekly",
+                    "reason": "Shorter phrasing."
+                  }
+                ],
+                "alternates": [
+                  {
+                    "clipId": "clip-main",
+                    "reason": "Direct spoken hook.",
+                    "rewrites": [
+                      {
+                        "startWord": 0,
+                        "endWord": 2,
+                        "text": "One call changed everything",
+                        "reason": "Direct hook."
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
+    },
+    "cutToVoiceAccepted": {
+      "initialRequest": "Cut the first three words.",
+      "initialReplies": [
+        {
+          "say": "Cut the opening words.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Opening cut",
+                "reason": "Drop the first three words.",
+                "cuts": [
+                  {
+                    "startWord": 0,
+                    "endWord": 2,
+                    "kind": "falseStart",
+                    "reason": "Drop opening."
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ],
+      "reviseRequest": "Try two spoken rewrites for those words instead.",
+      "reviseReplies": [
+        {
+          "say": "Two voice options for those words.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Hook voice",
+                "reason": "Punchier spoken hook.",
+                "rewrites": [
+                  {
+                    "startWord": 0,
+                    "endWord": 2,
+                    "text": "Two clients weekly",
+                    "reason": "Shorter phrasing."
+                  }
+                ],
+                "alternates": [
+                  {
+                    "clipId": "clip-main",
+                    "reason": "Direct spoken hook.",
+                    "rewrites": [
+                      {
+                        "startWord": 0,
+                        "endWord": 2,
+                        "text": "One call changed everything",
+                        "reason": "Direct hook."
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ],
+      "expectedVersion": 2
+    },
+    "musicToPaidBedsAccepted": {
+      "initialRequest": "Add warm acoustic music.",
+      "initialReplies": [
+        {
+          "say": "Added warm acoustic.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Music",
+                "reason": "Warm acoustic bed.",
+                "music": {
+                  "trackId": "track-warm",
+                  "duckDb": -12
+                }
+              }
+            }
+          ],
+          "done": true
+        }
+      ],
+      "reviseRequest": "Quote two custom beds instead.",
+      "reviseReplies": [
+        {
+          "say": "Two custom beds quoted.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Music",
+                "reason": "New soft piano bed.",
+                "music": {
+                  "brief": "Soft piano bed",
+                  "duckDb": -12
+                },
+                "alternates": [
+                  {
+                    "clipId": "clip-main",
+                    "reason": "Warm string pad.",
+                    "music": {
+                      "brief": "Warm string pad",
+                      "duckDb": -15
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ],
+      "expectedVersion": 2
+    }
+  },
+  "reviseReusingLettersAndLateBind": {
+    "initialRequest": "Try two spoken versions of the opening line.",
+    "initialReplies": [
+      {
+        "say": "Two voice options are quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook voice",
+              "reason": "Punchier spoken hook.",
+              "rewrites": [
+                {
+                  "startWord": 0,
+                  "endWord": 2,
+                  "text": "Two clients weekly",
+                  "reason": "Shorter phrasing."
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Direct spoken hook.",
+                  "rewrites": [
+                    {
+                      "startWord": 0,
+                      "endWord": 2,
+                      "text": "One call changed everything",
+                      "reason": "Direct hook."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "reviseRequest": "Give me two crisper spoken versions instead.",
+    "reviseReplies": [
+      {
+        "say": "Two revised voice options are quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook voice",
+              "reason": "Crisper spoken hook.",
+              "rewrites": [
+                {
+                  "startWord": 0,
+                  "endWord": 2,
+                  "text": "Two new clients weekly",
+                  "reason": "Crisper phrasing."
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Direct revised hook.",
+                  "rewrites": [
+                    {
+                      "startWord": 0,
+                      "endWord": 2,
+                      "text": "Every call changed everything",
+                      "reason": "Stronger hook."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "oldTakeB": {
+      "asset": {
+        "id": "take-old-b",
+        "kind": "audio",
+        "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/take-old-b.wav",
+        "sha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+        "durationSeconds": 1.4,
+        "sampleRate": 24000,
+        "createdAt": "2026-10-25T12:10:00.000Z"
+      },
+      "segment": {
+        "id": "vl-old-b",
+        "kind": "recorded",
+        "enabled": true,
+        "replace": {
+          "start": 0.0,
+          "end": 1.2,
+          "firstWordId": "w1",
+          "lastWordId": "w3"
+        },
+        "outDuration": 1.2,
+        "audio": {
+          "assetId": "take-old-b",
+          "trimStart": 0.1,
+          "trimEnd": 1.3,
+          "stretch": 1,
+          "gainDb": 0
+        },
+        "text": {
+          "original": "We got two",
+          "new": "One call changed everything"
+        },
+        "words": [
+          {
+            "text": "One",
+            "start": 0.05,
+            "end": 0.3,
+            "synthetic": false
+          },
+          {
+            "text": "call",
+            "start": 0.3,
+            "end": 0.6,
+            "synthetic": false
+          },
+          {
+            "text": "changed",
+            "start": 0.6,
+            "end": 0.85,
+            "synthetic": false
+          },
+          {
+            "text": "everything",
+            "start": 0.85,
+            "end": 1.15,
+            "synthetic": false
+          }
+        ],
+        "provenance": {
+          "provider": "microphone",
+          "endpoint": "local",
+          "model": "apple-speech",
+          "voiceId": "own-microphone",
+          "consentRecordId": null,
+          "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+          "seed": 7,
+          "createdAt": "2026-10-25T12:10:00.000Z",
+          "region": "local"
+        },
+        "qa": {
+          "transcriptMatch": 1,
+          "lufsJumpLu": 0.2,
+          "peakDbfs": -1,
+          "speakerScore": null
+        },
+        "candidates": [
+          {
+            "assetId": "take-old-b",
+            "score": 0.9,
+            "rejected": null,
+            "recipe": {
+              "audio": {
+                "assetId": "take-old-b",
+                "trimStart": 0.1,
+                "trimEnd": 1.3,
+                "stretch": 1,
+                "gainDb": 0
+              },
+              "words": [
+                {
+                  "text": "One",
+                  "start": 0.05,
+                  "end": 0.3,
+                  "synthetic": false
+                },
+                {
+                  "text": "call",
+                  "start": 0.3,
+                  "end": 0.6,
+                  "synthetic": false
+                },
+                {
+                  "text": "changed",
+                  "start": 0.6,
+                  "end": 0.85,
+                  "synthetic": false
+                },
+                {
+                  "text": "everything",
+                  "start": 0.85,
+                  "end": 1.15,
+                  "synthetic": false
+                }
+              ],
+              "outDuration": 1.2,
+              "seed": 7,
+              "chunks": [
+                {
+                  "sourceStartSample": 0,
+                  "sourceEndSample": 57600,
+                  "requestId": "request-7",
+                  "seed": 7,
+                  "assetId": "take-old-b",
+                  "assetSha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+                  "assembledStartFrame": 2400,
+                  "assembledEndFrame": 31200
+                }
+              ],
+              "roomTone": {
+                "sourceStartSample": 840000,
+                "sourceEndSample": 864000,
+                "gainDb": 0
+              },
+              "seams": {
+                "in": {
+                  "kind": "none",
+                  "fadeSamples": 0,
+                  "sourceHandleSamples": 0,
+                  "assetHandleFrames": 0
+                },
+                "out": {
+                  "kind": "gap",
+                  "fadeSamples": 960,
+                  "sourceHandleSamples": 480,
+                  "assetHandleFrames": 240
+                }
+              },
+              "video": {
+                "mode": "source",
+                "sourceStartSample": 0,
+                "sourceEndSample": 57600,
+                "outputSamples": 57600,
+                "retimeFactor": null,
+                "zoom": null,
+                "faceX": null,
+                "faceY": null,
+                "assetId": null,
+                "provider": null,
+                "model": null,
+                "requestId": null,
+                "windowStartSample": null,
+                "windowEndSample": null,
+                "syncMode": null
+              },
+              "qa": {
+                "transcriptTokens": 2,
+                "transcriptExact": true,
+                "transcriptMatch": 1,
+                "lufsJumpLu": 0.2,
+                "peakDbfs": -1,
+                "speakerScore": null,
+                "speakerThreshold": null,
+                "speakerModel": null,
+                "speakerPassed": null
+              },
+              "provenance": {
+                "provider": "microphone",
+                "endpoint": "local",
+                "model": "apple-speech",
+                "voiceId": "own-microphone",
+                "consentRecordId": null,
+                "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "seed": 7,
+                "createdAt": "2026-10-25T12:10:00.000Z",
+                "region": "local"
+              },
+              "cost": {
+                "quoteId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "usd": 0
+              },
+              "voiceSource": "own",
+              "voiceRefId": null,
+              "consentVerifiedAt": null
+            }
+          }
+        ],
+        "selectedCandidateIndex": 0,
+        "scope": "passage"
+      }
+    },
+    "oldReceiptB": {
+      "assetId": "take-old-b",
+      "usd": "0.04"
+    },
+    "newTakeB": {
+      "asset": {
+        "id": "take-new-b",
+        "kind": "audio",
+        "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/take-new-b.wav",
+        "sha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+        "durationSeconds": 1.4,
+        "sampleRate": 24000,
+        "createdAt": "2026-10-25T12:10:00.000Z"
+      },
+      "segment": {
+        "id": "vl-new-b",
+        "kind": "recorded",
+        "enabled": true,
+        "replace": {
+          "start": 0.0,
+          "end": 1.2,
+          "firstWordId": "w1",
+          "lastWordId": "w3"
+        },
+        "outDuration": 1.2,
+        "audio": {
+          "assetId": "take-new-b",
+          "trimStart": 0.1,
+          "trimEnd": 1.3,
+          "stretch": 1,
+          "gainDb": 0
+        },
+        "text": {
+          "original": "We got two",
+          "new": "Every call changed everything"
+        },
+        "words": [
+          {
+            "text": "Every",
+            "start": 0.05,
+            "end": 0.3,
+            "synthetic": false
+          },
+          {
+            "text": "call",
+            "start": 0.3,
+            "end": 0.6,
+            "synthetic": false
+          },
+          {
+            "text": "changed",
+            "start": 0.6,
+            "end": 0.85,
+            "synthetic": false
+          },
+          {
+            "text": "everything",
+            "start": 0.85,
+            "end": 1.15,
+            "synthetic": false
+          }
+        ],
+        "provenance": {
+          "provider": "microphone",
+          "endpoint": "local",
+          "model": "apple-speech",
+          "voiceId": "own-microphone",
+          "consentRecordId": null,
+          "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+          "seed": 7,
+          "createdAt": "2026-10-25T12:10:00.000Z",
+          "region": "local"
+        },
+        "qa": {
+          "transcriptMatch": 1,
+          "lufsJumpLu": 0.2,
+          "peakDbfs": -1,
+          "speakerScore": null
+        },
+        "candidates": [
+          {
+            "assetId": "take-new-b",
+            "score": 0.9,
+            "rejected": null,
+            "recipe": {
+              "audio": {
+                "assetId": "take-new-b",
+                "trimStart": 0.1,
+                "trimEnd": 1.3,
+                "stretch": 1,
+                "gainDb": 0
+              },
+              "words": [
+                {
+                  "text": "Every",
+                  "start": 0.05,
+                  "end": 0.3,
+                  "synthetic": false
+                },
+                {
+                  "text": "call",
+                  "start": 0.3,
+                  "end": 0.6,
+                  "synthetic": false
+                },
+                {
+                  "text": "changed",
+                  "start": 0.6,
+                  "end": 0.85,
+                  "synthetic": false
+                },
+                {
+                  "text": "everything",
+                  "start": 0.85,
+                  "end": 1.15,
+                  "synthetic": false
+                }
+              ],
+              "outDuration": 1.2,
+              "seed": 7,
+              "chunks": [
+                {
+                  "sourceStartSample": 0,
+                  "sourceEndSample": 57600,
+                  "requestId": "request-7",
+                  "seed": 7,
+                  "assetId": "take-new-b",
+                  "assetSha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
+                  "assembledStartFrame": 2400,
+                  "assembledEndFrame": 31200
+                }
+              ],
+              "roomTone": {
+                "sourceStartSample": 840000,
+                "sourceEndSample": 864000,
+                "gainDb": 0
+              },
+              "seams": {
+                "in": {
+                  "kind": "none",
+                  "fadeSamples": 0,
+                  "sourceHandleSamples": 0,
+                  "assetHandleFrames": 0
+                },
+                "out": {
+                  "kind": "gap",
+                  "fadeSamples": 960,
+                  "sourceHandleSamples": 480,
+                  "assetHandleFrames": 240
+                }
+              },
+              "video": {
+                "mode": "source",
+                "sourceStartSample": 0,
+                "sourceEndSample": 57600,
+                "outputSamples": 57600,
+                "retimeFactor": null,
+                "zoom": null,
+                "faceX": null,
+                "faceY": null,
+                "assetId": null,
+                "provider": null,
+                "model": null,
+                "requestId": null,
+                "windowStartSample": null,
+                "windowEndSample": null,
+                "syncMode": null
+              },
+              "qa": {
+                "transcriptTokens": 2,
+                "transcriptExact": true,
+                "transcriptMatch": 1,
+                "lufsJumpLu": 0.2,
+                "peakDbfs": -1,
+                "speakerScore": null,
+                "speakerThreshold": null,
+                "speakerModel": null,
+                "speakerPassed": null
+              },
+              "provenance": {
+                "provider": "microphone",
+                "endpoint": "local",
+                "model": "apple-speech",
+                "voiceId": "own-microphone",
+                "consentRecordId": null,
+                "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "seed": 7,
+                "createdAt": "2026-10-25T12:10:00.000Z",
+                "region": "local"
+              },
+              "cost": {
+                "quoteId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
+                "usd": 0
+              },
+              "voiceSource": "own",
+              "voiceRefId": null,
+              "consentVerifiedAt": null
+            }
+          }
+        ],
+        "selectedCandidateIndex": 0,
+        "scope": "passage"
+      }
+    },
+    "newReceiptB": {
+      "assetId": "take-new-b",
+      "usd": "0.06"
+    }
+  },
+  "claudeModePaidVersions": {
+    "freeAAndPaidB": {
+      "request": "Add background music.",
+      "replies": [
+        {
+          "say": "I kept Warm acoustic and left a generated piano bed under Done.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Music",
+                "reason": "Warm acoustic bed.",
+                "music": {
+                  "trackId": "track-warm",
+                  "duckDb": -12
+                },
+                "alternates": [
+                  {
+                    "clipId": "clip-main",
+                    "reason": "New soft piano bed.",
+                    "music": {
+                      "brief": "Soft piano bed",
+                      "duckDb": -12
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ],
+      "chosen": "A",
+      "expectedTitle": "Warm acoustic"
+    },
+    "paidAAndFreeB": {
+      "request": "Add background music.",
+      "replies": [
+        {
+          "say": "I kept Warm acoustic and left a generated piano bed under Done.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Music",
+                "reason": "New soft piano bed.",
+                "music": {
+                  "brief": "Soft piano bed",
+                  "duckDb": -12
+                },
+                "alternates": [
+                  {
+                    "clipId": "clip-main",
+                    "label": "Music",
+                    "reason": "Warm acoustic bed.",
+                    "music": {
+                      "trackId": "track-warm",
+                      "duckDb": -12
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ],
+      "chosen": "B",
+      "expectedTitle": "Warm acoustic"
+    },
+    "paidAAndPaidB": {
+      "request": "Rewrite the opening line two ways.",
+      "replies": [
+        {
+          "say": "Two voice options are quoted on the card for you to generate.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "label": "Hook voice",
+                "reason": "Punchier spoken hook.",
+                "rewrites": [
+                  {
+                    "startWord": 0,
+                    "endWord": 2,
+                    "text": "Two clients weekly",
+                    "reason": "Shorter phrasing."
+                  }
+                ],
+                "alternates": [
+                  {
+                    "clipId": "clip-main",
+                    "reason": "Direct spoken hook.",
+                    "rewrites": [
+                      {
+                        "startWord": 0,
+                        "endWord": 2,
+                        "text": "One call changed everything",
+                        "reason": "Direct hook."
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ],
+      "chosen": "A"
+    }
   },
   "lateReceiptOnDeclinedOffer": {
     "request": "Rewrite the opening line.",

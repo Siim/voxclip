@@ -133,10 +133,11 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public var target: String?
         public var brief: String?
         public var words: [String]?
+        public var musicShape: ClipPlanMusicShape?
         public init(id: String, kind: Kind, label: String, quoteUSD: String, state: State = .offered, assetId: String? = nil,
-                    target: String? = nil, brief: String? = nil, words: [String]? = nil) {
+                    target: String? = nil, brief: String? = nil, words: [String]? = nil, musicShape: ClipPlanMusicShape? = nil) {
             self.id = id; self.kind = kind; self.label = label; self.quoteUSD = quoteUSD; self.state = state; self.assetId = assetId
-            self.target = target; self.brief = brief; self.words = words
+            self.target = target; self.brief = brief; self.words = words; self.musicShape = musicShape
         }
     }
 
@@ -167,9 +168,11 @@ public struct AgentChange: Codable, Sendable, Equatable {
         public var label: String
         public var patch: [AgentPatch]
         public var check: String?
+        public var offerId: String?
+        public var hasBoundPatch: Bool { !patch.isEmpty }
 
-        public init(id: String, label: String, patch: [AgentPatch], check: String? = nil) {
-            self.id = id; self.label = label; self.patch = patch; self.check = check
+        public init(id: String, label: String, patch: [AgentPatch], check: String? = nil, offerId: String? = nil) {
+            self.id = id; self.label = label; self.patch = patch; self.check = check; self.offerId = offerId
         }
     }
     public var id: String

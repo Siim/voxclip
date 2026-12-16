@@ -147,9 +147,9 @@ public struct AgentChangeContext: Equatable, Sendable {
         })
     }
 
-    /// What a change added, removed or modified: clips, effects and overlays, motion cues, music and sound by id, cut words
-    /// and pauses by id, and any other field by its path.
-    enum Item: Hashable { case clip(String), effect(String), motion(String), music(String), word(String), pause(String), field([AgentPatchPath.Token]) }
+    /// What a change added, removed or modified: clips, effects and overlays, motion cues, music and sound by id,
+    /// voice segments by id, music offers by clip id, cut words and pauses by id, and any other field by its path.
+    enum Item: Hashable { case clip(String), effect(String), motion(String), music(String), voiceSegment(String), musicOffer(String), word(String), pause(String), field([AgentPatchPath.Token]) }
 
     /// The change's items, in the order its patch first names them.
     static func items(_ change: AgentChange) -> [Item] {
@@ -161,6 +161,7 @@ public struct AgentChangeContext: Equatable, Sendable {
             if collection == [.key("clipEffects")] { return .effect(id) }
             if collection == [.key("motionCues")] { return .motion(id) }
             if collection == [.key("music")] { return .music(id) }
+            if collection == [.key("voiceLab"), .key("segments")] { return .voiceSegment(id) }
             return .field(Array(tokens[...index]))
         }
         var items: [Item] = [], seen = Set<Item>()
@@ -258,6 +259,82 @@ public struct AgentChangeContext: Equatable, Sendable {
         }
     }
 
+    /// All items owned by `change`: its patch items, covered words of any bound voice segments, and offer-derived items
+    /// from its alternates' offers (#129 Invariant 1).
+    static func originalItems(for change: AgentChange, in turn: AgentTurn, basis: Project, applied: Project) -> [Item] {
+        originalItems(for: change, originalOffers: turn.offers, basis: basis, applied: applied)
+    }
+
+    static func originalItems(for change: AgentChange, originalOffers: [AgentTurn.Offer], basis: Project, applied: Project) -> [Item] {
+        var result = items(change)
+        var seen = Set(result)
+        func insert(_ item: Item) { if seen.insert(item).inserted { result.append(item) } }
+
+        let words = ProjectClock.build(applied).words
+        let positions = Dictionary(words.indices.map { (words[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        for item in Array(result) {
+            guard case .voiceSegment(let id) = item else { continue }
+            guard let segment = applied.voiceLab.segments.first(where: { $0.id == id })
+                    ?? basis.voiceLab.segments.first(where: { $0.id == id }),
+                  let first = positions[segment.replace.firstWordId],
+                  let last = positions[segment.replace.lastWordId], first <= last else { continue }
+            for index in first...last { insert(.word(words[index].id)) }
+        }
+
+        if let alternates = change.alternates, !originalOffers.isEmpty {
+            let offersByID = Dictionary(originalOffers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for alt in alternates {
+                guard let offerID = alt.offerId, let offer = offersByID[offerID] else { continue }
+                switch offer.kind {
+                case .revoice:
+                    for wordID in offer.words ?? [] where !wordID.isEmpty { insert(.word(wordID)) }
+                case .generateMusic:
+                    if let target = offer.target, !target.isEmpty { insert(.musicOffer(target)) }
+                default: break
+                }
+            }
+        }
+        return result
+    }
+
+    /// Whether a paid alternate offer in a revision stays on `original`'s touched items (#129 Invariant 1).
+    static func revisionOfferStaysOnChange(_ original: AgentChange, originalOffers: [AgentTurn.Offer],
+                                           offer: AgentTurn.Offer, basis: Project, applied: Project) -> Bool {
+        let targetClip = AgentTurns.revisionClipID(original, in: applied) ?? original.clipId
+        guard let target = offer.target, !target.isEmpty, targetClip == nil || target == targetClip else { return false }
+        let orig = originalItems(for: original, originalOffers: originalOffers, basis: basis, applied: applied)
+        switch offer.kind {
+        case .revoice:
+            guard let offerWords = offer.words, !offerWords.isEmpty else { return false }
+            let words = ProjectClock.build(applied).words
+            let positions = Dictionary(words.indices.map { (words[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+            guard let clip = applied.edits.clips.first(where: { $0.id == target }),
+                  let clipRanges = clip.playPartIndices(in: words) else { return false }
+            let offerIndices = offerWords.compactMap { positions[$0] }
+            guard offerIndices.count == offerWords.count,
+                  offerIndices.allSatisfy({ idx in clipRanges.contains { $0.contains(idx) } }) else { return false }
+            let origWordIndices = orig.compactMap { item -> Int? in
+                if case .word(let id) = item { return positions[id] }
+                return nil
+            }
+            guard let minOrig = origWordIndices.min(), let maxOrig = origWordIndices.max() else { return false }
+            return offerIndices.allSatisfy { (minOrig...maxOrig).contains($0) }
+        case .generateMusic:
+            return orig.contains { item in
+                switch item {
+                case .musicOffer(let clipID): return clipID == target
+                case .music(let id):
+                    let clipID = applied.music.first(where: { $0.id == id })?.clipId
+                        ?? basis.music.first(where: { $0.id == id })?.clipId
+                    return clipID == target
+                default: return false
+                }
+            }
+        default:
+            return false
+        }
+    }
+
     /// Whether a revision stays on its change (doc/spec/agent-chat-proposals.md, Revise): it touches only the original change's
     /// items, adding none except cut words inside the original cut's span and replacements, and each clip, effect or cue
     /// overlaps its own span before or after the original change. Items match by id first. Each new item the revision adds
@@ -265,9 +342,10 @@ public struct AgentChangeContext: Equatable, Sendable {
     /// and the revision drops, and must overlap that item's span. `basis` is the project without the original change,
     /// `applied` with it, and `proposed` with the revision.
     static func revisionStaysOnChange(_ original: AgentChange, revised: AgentChange, basis: Project, applied: Project,
-                                      proposed: Project) -> Bool {
+                                      proposed: Project, originalOffers: [AgentTurn.Offer] = []) -> Bool {
         let words = ProjectClock.build(applied).words
         let positions = Dictionary(words.indices.map { (words[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        let fallbackClip = AgentTurns.revisionClipID(original, in: applied) ?? original.clipId ?? ""
         func spans(_ item: Item, in project: Project) -> [ClosedRange<Double>]? {
             switch item {
             case .clip(let id):
@@ -278,25 +356,32 @@ public struct AgentChangeContext: Equatable, Sendable {
                 return project.clipEffects.first { $0.id == id }.map { [min($0.start, $0.end)...max($0.start, $0.end)] }
             case .motion(let id):
                 return project.motionCues.first { $0.id == id }.map { [min($0.sourceStart, $0.sourceEnd)...max($0.sourceStart, $0.sourceEnd)] }
-            case .music, .word, .pause, .field: return nil
+            case .voiceSegment(let id):
+                guard let seg = project.voiceLab.segments.first(where: { $0.id == id }),
+                      let first = positions[seg.replace.firstWordId], let last = positions[seg.replace.lastWordId], first <= last else { return nil }
+                return [Double(first)...Double(last)]
+            case .music, .musicOffer, .word, .pause, .field: return nil
             }
         }
-        /// The item's kind and clip when it is in `project` and may be replaced: a clip, an effect, a cue or a track.
-        func scope(_ item: Item, in project: Project) -> String? {
+        /// The item's kind and clip when it is in `project` and may be replaced: a clip, an effect, a cue, a voice segment or a track.
+        func scope(_ item: Item, in project: Project, isApplied: Bool = false) -> String? {
             switch item {
             case .clip(let id): project.edits.clips.contains { $0.id == id } ? "clip" : nil
             case .effect(let id): project.clipEffects.first { $0.id == id }.map { "effect \($0.clipId ?? "")" }
             case .motion(let id): project.motionCues.first { $0.id == id }.map { "motion \($0.clipID)" }
             case .music(let id): project.music.first { $0.id == id }.map { "music \($0.clipId ?? "")" }
+            case .musicOffer(let clipID): isApplied ? "music \(clipID)" : nil
+            case .voiceSegment(let id): project.voiceLab.segments.contains { $0.id == id } ? "voiceLab \(fallbackClip)" : nil
             case .word, .pause, .field: nil
             }
         }
-        let originalItems = items(original), revisedItems = items(revised)
+        let originalItems = originalItems(for: original, originalOffers: originalOffers, basis: basis, applied: applied)
+        let revisedItems = items(revised)
         let known = Set(originalItems), touched = Set(revisedItems)
-        var dropped = originalItems.filter { !touched.contains($0) && scope($0, in: basis) == nil && scope($0, in: applied) != nil }
+        var dropped = originalItems.filter { !touched.contains($0) && scope($0, in: basis) == nil && scope($0, in: applied, isApplied: true) != nil }
         var partners: [Item: Item] = [:]
         for item in revisedItems where !known.contains(item) && scope(item, in: basis) == nil {
-            guard let kind = scope(item, in: proposed), let index = dropped.firstIndex(where: { scope($0, in: applied) == kind }) else { continue }
+            guard let kind = scope(item, in: proposed), let index = dropped.firstIndex(where: { scope($0, in: applied, isApplied: true) == kind }) else { continue }
             partners[item] = dropped.remove(at: index)
         }
         let cut = originalItems.compactMap { item -> Int? in if case .word(let id) = item { positions[id] } else { nil } }

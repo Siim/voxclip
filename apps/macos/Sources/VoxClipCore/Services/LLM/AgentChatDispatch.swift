@@ -353,6 +353,9 @@ extension AgentChatSession {
                     .object(["id": .string(change.id), "label": .string(change.label),
                              "paths": .array(change.patch.map { .string($0.path) })])
                 })
+                if !change.offers.isEmpty {
+                    fields["offers"] = AgentChatPrompt.json(change.offers)
+                }
                 if revision != nil, mode != .claude { run.claims += AgentChatMatch.kinds(in: change.changes) }
             }
             if tool == .offer {
@@ -527,13 +530,14 @@ extension AgentChatSession {
     private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,
                        turn: inout AgentTurn, revision: String?, replacingChangeID: String?, basis: Project,
                        ids: (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])?)
-        throws -> (project: Project, clipIDs: [String], changes: [AgentChange]) {
+        throws -> (project: Project, clipIDs: [String], changes: [AgentChange], offers: [AgentTurn.Offer]) {
         let refused = Set(result.fields["refusals"]?.aiArray.compactMap { $0[ai: "timelineIndex"].aiInt } ?? [])
         var edited = basis
         var clipIDs: [String] = []
         var revisionCheck: String?
         var revisionAlternates: [AgentChange.Alternate]?
         var revisionChosenAlternate: String?
+        var revisionOffers: [AgentTurn.Offer] = []
         var revisionRanges: [(clipID: String, checks: [String: String])] = []
         let firstChange = turn.changes.count
         let labels = result.fields["labels"]?.aiArray ?? []
@@ -564,27 +568,55 @@ extension AgentChatSession {
                 let cardLabel = mainLabel ?? AgentAlternates.defaultCardLabel(slot)
                 var built: [AgentChange.Alternate] = []
                 var claudeCandidates: [AgentAlternates.ClaudeCandidate] = []
+                var nextOfferNumber = turn.offers.count + revisionOffers.count
                 for (vIndex, version) in versions.enumerated() {
                     let letter = AgentAlternates.letters[vIndex]
                     let versionLabel = AgentAlternates.versionLabel(for: version, all: versions, slot: slot, basis: edited,
                                                                     clipID: target, isMain: vIndex == 0)
                     let versionPatch = try AgentTurns.change(from: edited, to: version.project, id: "alt", label: versionLabel, undoName: "Agent edit")?.patch ?? []
                     let versionCheck = version.checks.keys.sorted().first.flatMap { version.checks[$0] }
-                    // A version that needs a purchase has nothing to play until it is bought (#129).
-                    guard version.pending.isEmpty, !versionPatch.isEmpty else { throw HarnessError.invalid(AgentAlternates.freeOnly) }
-                    built.append(.init(id: letter, label: versionLabel, patch: versionPatch, check: versionCheck))
-                    claudeCandidates.append(.init(project: version.project, check: versionCheck))
+                    var offerId: String?
+                    for pending in version.pending {
+                        nextOfferNumber += 1
+                        let created = try buildAlternateOffer(offerId: "\(turn.id)-o\(nextOfferNumber)", pending: pending,
+                                                              versionProject: version.project, target: target)
+                        turn.offers.append(created)
+                        offerId = offerId ?? created.id
+                    }
+                    guard !versionPatch.isEmpty || offerId != nil else {
+                        throw HarnessError.invalid("Every alternate version must change the project.")
+                    }
+                    built.append(.init(id: letter, label: versionLabel, patch: versionPatch, check: versionCheck, offerId: offerId))
+                    claudeCandidates.append(.init(project: version.project, patch: versionPatch, check: versionCheck, offerId: offerId))
+                }
+                if let revision {
+                    // A revised row's versions resolve their offers on the row's own turn, named after that turn + revising turn so IDs never collide (#129 Invariant 4).
+                    let moved = Set(built.compactMap(\.offerId))
+                    func rowID(_ id: String) -> String { "\(revision)-\(id)" }
+                    revisionOffers.append(contentsOf: turn.offers.filter { moved.contains($0.id) }.map { offer in
+                        var copy = offer
+                        copy.id = rowID(offer.id)
+                        return copy
+                    })
+                    turn.offers.removeAll { moved.contains($0.id) }
+                    built = built.map { item in
+                        guard let id = item.offerId else { return item }
+                        var copy = item
+                        copy.offerId = rowID(id)
+                        return copy
+                    }
                 }
                 let chosenIndex = mode == .claude
                     ? AgentAlternates.pickForClaudeMode(claudeCandidates, basis: edited, clipID: target, shared: shared, projectURL: projectURL)
-                    : 0
+                    : built.firstIndex(where: { !$0.patch.isEmpty }) ?? 0
                 let chosen = built[chosenIndex]
+                let chosenUnbound = chosen.patch.isEmpty
                 if revision == nil {
                     let changeID = "\(turn.id)-c\(turn.changes.count + 1)"
                     var row = try AgentTurns.change(from: edited, to: versions[chosenIndex].project, id: changeID, label: cardLabel, undoName: "Agent edit")
                         ?? AgentChange(id: changeID, label: cardLabel, undoName: "Agent edit", state: .applied, patch: [])
                     row.check = chosen.check
-                    row.review = mode == .claude ? .kept : .needsYou
+                    row.review = mode == .claude && !chosenUnbound ? .kept : .needsYou
                     row.version = 1
                     row.clipId = target
                     row.alternates = built
@@ -650,9 +682,12 @@ extension AgentChatSession {
         }
         let existingClips = Set(live.edits.clips.map(\.id))
         turn.addClipReferences(clipIDs.filter { !existingClips.contains($0) }, in: edited)
-        if mode == .claude { turn.wasKept = true }
-        guard let revision else { return (edited, clipIDs, Array(turn.changes.dropFirst(firstChange))) }
-        guard edited != basis else { return (live, clipIDs, []) }
+        if mode == .claude && !turn.changes.contains(where: { $0.state == .applied && $0.hasAlternates && $0.patch.isEmpty }) {
+            turn.wasKept = true
+        }
+        guard let revision else { return (edited, clipIDs, Array(turn.changes.dropFirst(firstChange)), []) }
+        guard edited != basis || !revisionOffers.isEmpty else { return (live, clipIDs, [], []) }
+        let revisionChosenUnbound = revisionAlternates?.first(where: { $0.id == revisionChosenAlternate })?.patch.isEmpty == true
         let revised = try AgentTurns.revise(live, proposed: edited, turnId: revision, revisionId: turn.id,
                                             changeId: "\(revision)-\(turn.id)", label: labels.first?.aiString ?? proposal.timeline.reason,
                                             undoName: "Revise agent edit", checkFromBasis: { basis in
@@ -672,21 +707,81 @@ extension AgentChatSession {
                 }
             }
             return revisionCheck
-        }, reviewIfChecked: mode == .claude ? .applied : .needsYou, replacingChangeID: replacingChangeID,
-           alternates: revisionAlternates, chosenAlternate: revisionChosenAlternate, pinned: pinnedTurnIDs)
+        }, reviewIfChecked: mode == .claude && !revisionChosenUnbound ? .applied : .needsYou, replacingChangeID: replacingChangeID,
+           alternates: revisionAlternates, chosenAlternate: revisionChosenAlternate, pinned: pinnedTurnIDs, offers: revisionOffers)
         let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
         if let replacingChangeID {
             let keptProject: Project
-            if mode == .claude {
+            if mode == .claude && !revisionChosenUnbound {
                 keptProject = (revisionAlternates?.count ?? 0) > 1
                     ? try AgentTurns.keepVersions(revised, turnId: revision, changeId: replacingChangeID, pinned: pinnedTurnIDs)
                     : try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID, at: nil, pinned: pinnedTurnIDs)
             } else {
                 keptProject = revised
             }
-            return (keptProject, clipIDs, changes.filter { $0.id == replacingChangeID })
+            return (keptProject, clipIDs, changes.filter { $0.id == replacingChangeID }, revisionOffers)
         }
-        return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision, at: nil, pinned: pinnedTurnIDs) : revised, clipIDs, changes)
+        return (mode == .claude && !revisionChosenUnbound ? try AgentTurns.keep(revised, turnId: revision, at: nil, pinned: pinnedTurnIDs) : revised, clipIDs, changes, revisionOffers)
+    }
+
+    private func buildAlternateOffer(offerId: String, pending: ClipAutopilotOperation, versionProject: Project, target: String) throws -> AgentTurn.Offer {
+        var offerFields: [String: JSONValue] = ["target": .string(target)]
+        switch pending.action {
+        case .rewrite(.selection(let range), let text):
+            let words = ProjectClock.build(versionProject).words
+            guard range.lowerBound >= 0, range.upperBound < words.count, range.count <= 500 else {
+                throw HarnessError.invalid("The rewrite words are no longer available for an offer.")
+            }
+            offerFields["kind"] = .string("revoice")
+            offerFields["brief"] = .string(text)
+            if let quote = try Self.revoiceCeilingQuote(project: versionProject, words: words, range: range, replacementText: text, shared: shared) {
+                offerFields["quote"] = .string(quote)
+            }
+            offerFields["words"] = .array(words[range].map { .string($0.id) })
+            return try AgentOfferCatalog.make(id: offerId, fields: offerFields, project: versionProject)
+        case .music(let cue):
+            offerFields["kind"] = .string("generateMusic")
+            offerFields["brief"] = .string(cue.picked.prompt)
+            if let quote = try HarnessProposal.musicPrice(in: versionProject, shared: shared, clipID: target) {
+                offerFields["quote"] = .string(quote)
+            }
+            return try AgentOfferCatalog.make(id: offerId, fields: offerFields, project: versionProject, musicShape: cue.picked.timelineShape)
+        default:
+            throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.")
+        }
+    }
+
+    /// Truthful single-click ceiling for an inline voice rewrite take run: `VoiceLabPricing.maximumCandidates` TTS takes
+    /// (with up to `VoiceLabPatchConstants.SEAM_SEARCH_WORDS` bridge words on each side) plus Scribe QA per candidate,
+    /// rounded up to $0.01 (#129 §2.2).
+    nonisolated static func revoiceCeilingQuote(project: Project, words: [TimedWord], range: ClosedRange<Int>,
+                                                replacementText: String, shared: SharedResources) throws -> String? {
+        let cut = Set(project.edits.cutWordIds)
+        func textOf(_ word: TimedWord) -> String { project.edits.corrections[word.id] ?? word.text }
+        var left: [String] = []
+        var i = range.lowerBound - 1
+        while i >= 0 && left.count < VoiceLabPatchConstants.SEAM_SEARCH_WORDS {
+            if words[i].kind == .word && !cut.contains(words[i].id) { left.append(textOf(words[i])) }
+            i -= 1
+        }
+        left.reverse()
+        var right: [String] = []
+        var j = range.upperBound + 1
+        while j < words.count && right.count < VoiceLabPatchConstants.SEAM_SEARCH_WORDS {
+            if words[j].kind == .word && !cut.contains(words[j].id) { right.append(textOf(words[j])) }
+            j += 1
+        }
+        let script = (left + [replacementText] + right).filter { !$0.isEmpty }.joined(separator: " ")
+        let characters = max(1, script.unicodeScalars.count)
+        let catalog = try VoiceLabPriceCatalog.load(shared: shared)
+        let tts = try VoiceLabPricing.estimate(operation: .elevenLabsTextToSpeech, model: VoiceLabModel.patchingModelID,
+                                               units: Double(characters), candidates: VoiceLabPricing.maximumCandidates, catalog: catalog)
+        let qa = try VoiceLabPricing.estimate(operation: .elevenLabsSpeechToText, model: ElevenLabsScribe.modelID,
+                                              units: VoiceLabTakeProcessing.maximumQASeconds, candidates: 1, catalog: catalog)
+        guard let ttsUsd = tts.usd, let qaUsd = qa.usd else { return nil }
+        let total = ttsUsd + qaUsd * Decimal(VoiceLabPricing.maximumCandidates)
+        let centsUp = VoiceLabMoney.rounded(total, scale: 2, .up)
+        return AgentOfferCatalog.currency(centsUp)
     }
 
     func digest(for run: Run) async -> JSONValue {

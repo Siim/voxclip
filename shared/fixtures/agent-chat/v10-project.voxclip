@@ -364,9 +364,62 @@
             ],
             "chosenAlternate": "A",
             "decidedAt": "2026-10-25T09:16:00Z"
+          },
+          {
+            "id": "c2",
+            "label": "Music",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [],
+            "review": "needsYou",
+            "version": 1,
+            "clipId": "clip-main",
+            "alternates": [
+              {
+                "id": "A",
+                "label": "Soft piano bed",
+                "patch": [],
+                "offerId": "t1-o1"
+              },
+              {
+                "id": "B",
+                "label": "Two clients weekly",
+                "patch": [],
+                "offerId": "t1-o2"
+              }
+            ],
+            "chosenAlternate": "A"
           }
         ],
-        "offers": [],
+        "offers": [
+          {
+            "id": "t1-o1",
+            "kind": "generateMusic",
+            "label": "Generate a track for 0:08",
+            "quoteUSD": "0.02",
+            "state": "offered",
+            "target": "clip-main",
+            "brief": "Soft piano bed",
+            "musicShape": {
+              "duckDb": -12,
+              "fadeIn": 0.5,
+              "fadeOut": 1.0
+            }
+          },
+          {
+            "id": "t1-o2",
+            "kind": "revoice",
+            "label": "Revoice in Rewrite",
+            "quoteUSD": "0.06",
+            "state": "offered",
+            "target": "clip-main",
+            "brief": "Two clients weekly",
+            "words": [
+              "w1",
+              "w2"
+            ]
+          }
+        ],
         "check": {
           "ok": true,
           "lines": [

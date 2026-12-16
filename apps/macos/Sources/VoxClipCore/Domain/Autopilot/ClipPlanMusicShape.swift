@@ -2,22 +2,62 @@ import Foundation
 
 public struct ClipPlanMusicShape: Codable, Sendable, Equatable {
     public struct Segment: Codable, Sendable, Equatable {
-        let startWord: Int
-        let endWord: Int
-        let songFrom: Double?
-        let loop: Bool?
-        let gainDb: Double?
-        let fadeIn: Double?
-        let fadeOut: Double?
+        public let startWord: Int
+        public let endWord: Int
+        public let songFrom: Double?
+        public let loop: Bool?
+        public let gainDb: Double?
+        public let fadeIn: Double?
+        public let fadeOut: Double?
+
+        public init(startWord: Int, endWord: Int, songFrom: Double? = nil, loop: Bool? = nil,
+                    gainDb: Double? = nil, fadeIn: Double? = nil, fadeOut: Double? = nil) {
+            self.startWord = startWord; self.endWord = endWord; self.songFrom = songFrom; self.loop = loop
+            self.gainDb = gainDb; self.fadeIn = fadeIn; self.fadeOut = fadeOut
+        }
     }
 
-    let fadeIn: Double?
-    let fadeOut: Double?
-    let duckDb: Double?
-    let segments: [Segment]?
+    public let fadeIn: Double?
+    public let fadeOut: Double?
+    public let duckDb: Double?
+    public let segments: [Segment]?
+
+    public init(fadeIn: Double? = nil, fadeOut: Double? = nil, duckDb: Double? = nil, segments: [Segment]? = nil) {
+        self.fadeIn = fadeIn; self.fadeOut = fadeOut; self.duckDb = duckDb; self.segments = segments
+    }
 
     public var wholeBed: Self { .init(fadeIn: fadeIn, fadeOut: fadeOut, duckDb: duckDb, segments: nil) }
     static let keys: Set<String> = ["fadeIn", "fadeOut", "duckDb", "segments"]
+
+    var isValid: Bool {
+        func inRange(_ value: Double?, _ range: ClosedRange<Double>) -> Bool {
+            value.map { $0.isFinite && range.contains($0) } ?? true
+        }
+        guard fadeIn != nil || fadeOut != nil || duckDb != nil || segments != nil else { return false }
+        guard inRange(fadeIn, 0...10), inRange(fadeOut, 0...10), inRange(duckDb, -24...0) else { return false }
+        if let segments {
+            guard (1...ProjectMusic.maximumSegments).contains(segments.count) else { return false }
+            for segment in segments {
+                guard segment.startWord >= 0, segment.endWord >= segment.startWord,
+                      inRange(segment.songFrom, 0...ProjectMusic.maximumDuration),
+                      inRange(segment.gainDb, -40...12),
+                      inRange(segment.fadeIn, 0...10), inRange(segment.fadeOut, 0...10) else { return false }
+            }
+        }
+        return true
+    }
+
+    static func validateWire(_ value: JSONValue) throws {
+        guard let fields = value.aiObject, !fields.isEmpty, Set(fields.keys).isSubset(of: keys) else {
+            try ProjectValidation.fail("Invalid offer musicShape", at: "agentThread")
+        }
+        let shape: ClipPlanMusicShape?
+        do { shape = try read(value) }
+        catch { try ProjectValidation.fail("Invalid offer musicShape", at: "agentThread") }
+        guard let shape, shape.isValid else {
+            try ProjectValidation.fail("Invalid offer musicShape", at: "agentThread")
+        }
+    }
 
     static func read(_ value: JSONValue, provider: Bool = false) throws -> Self? {
         var fields = value.aiObject?.filter { keys.contains($0.key) } ?? [:]
