@@ -596,7 +596,7 @@ public sealed partial class AgentChatSession : IDisposable
                 // Run on released it after the Stop that caught it (SM6): it goes back to its arrival place and starts again
                 // at once, without a second Run on.
                 scheduler.RequeueFront(id);
-                var relaunched = scheduler.Schedule();
+                var relaunched = ScheduleReleasedLocked();
                 if (!relaunched.Any(item => item.Id == id))
                 {
                     var hadRow = pendingRequests[id].TurnId is not null;
@@ -617,7 +617,7 @@ public sealed partial class AgentChatSession : IDisposable
             return [];
         }
         IReadOnlyList<AgentChatScheduler.Entry> next = [];
-        if (approvalNeeded is null && !awaitingResume) next = scheduler.Stop(id);
+        if (approvalNeeded is null && !awaitingResume) next = StopReleasedLocked(id);
         else scheduler.StopWithoutScheduling(id);
         // A caller's own cancellation touches only its request and sets no hold: it leaves with its saved row and comes back
         // in the quote (#114 A6).
@@ -734,6 +734,13 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly Dictionary<string, SavedAim> savedAims = new(StringComparer.Ordinal);
     private sealed record SavedAim(AgentAim? Aim);
     private readonly List<EntryWaiter> entryWaiters = [];
+    private sealed class ScopeWaiter(string requestId, AgentChatScope target, TaskCompletionSource<bool> done)
+    {
+        internal string RequestId { get; } = requestId;
+        internal AgentChatScope Target { get; } = target;
+        internal TaskCompletionSource<bool> Done { get; } = done;
+    }
+    private readonly List<ScopeWaiter> scopeWaiters = [];
 
     private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range, string requestId = "", AgentChatScope? scope = null)
     {
@@ -813,6 +820,9 @@ public sealed partial class AgentChatSession : IDisposable
         /// <summary>The steers taken for the next request that haven't reached the connector yet. A stop hands them back to the
         /// composer with the pending ones (#112); they count as sent only when that request goes out (#114 Y5).</summary>
         internal readonly List<Steer> Undispatched = [];
+        /// <summary>Steers taken for the request being built. They join <see cref="Run.Steering"/> only when that request
+        /// crosses the connector gate, so a build that fails first leaves the run as it was (#145).</summary>
+        internal readonly List<AgentRequest> StagedSteering = [];
         /// <summary>The notices about this run's request being prepared: a cut mark, a picture that couldn't be taken, pictures
         /// past the limit. They are told only when that request goes out, and dropped when it doesn't (#114 I4). Each run keeps
         /// its own, so one run's Stop drops only its notices.</summary>
@@ -968,7 +978,8 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 else
                 {
-                    started = scheduler.Enqueue(entry, stamped.Acceptance);
+                    scheduler.EnqueueWithoutScheduling(entry, stamped.Acceptance);
+                    started = ScheduleReleasedLocked();
                 }
                 // Its check is registered with the promotion, so a Stop from onAccepted below finds and holds it (#112).
                 RegisterLaunchLocked(started);
@@ -1101,7 +1112,7 @@ public sealed partial class AgentChatSession : IDisposable
         entryEpochs.Remove(id);
         EndHoldIfNoVisibleRowsLocked();
         ClearApprovalIfIdleLocked();
-        started = [.. started, .. scheduler.Schedule()];
+        started = [.. started, .. ScheduleReleasedLocked()];
         RegisterLaunchLocked(started);
         return new(started, removedTurnId);
     }
@@ -1141,7 +1152,7 @@ public sealed partial class AgentChatSession : IDisposable
                         scheduler.UpdateQueuedEntry(item.Id, scope);
                     }
                 }
-                if (approvalNeeded is null) started = scheduler.Schedule();
+                if (approvalNeeded is null) started = ScheduleReleasedLocked();
                 RegisterLaunchLocked(started);
             }
         }
@@ -1171,6 +1182,7 @@ public sealed partial class AgentChatSession : IDisposable
             // before this Stop. Continue keeps them: it is the creator's own later action.
             approvalStoppedRuns.Clear();
             if (scheduler.Queued.Count > 0) awaitingResume = true;
+            CancelScopeWaitsLocked();
             toCancel = CollectStopLocked(cancelActiveStepTokens: false);
         }
         CancelStopped(toCancel);
@@ -1207,6 +1219,7 @@ public sealed partial class AgentChatSession : IDisposable
             answeredQuestions.Clear();
             approvalNeeded = null;
             awaitingResume = false;
+            CancelScopeWaitsLocked();
             scheduler.Close();
             lastTerminalStatus = new SessionStatus.Idle();
             cancelledRequestIds.Clear();
@@ -1277,6 +1290,7 @@ public sealed partial class AgentChatSession : IDisposable
             if (activeRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is { } live)
             {
                 live.Stopping = true;
+                CancelScopeWaitsLocked(live.Run.RequestId);
                 harnessToDispose = live.ActiveHarness;
                 harnessCts = live.HarnessCancellation;
                 changed = true;
@@ -1341,7 +1355,7 @@ public sealed partial class AgentChatSession : IDisposable
         {
             // Allow is a creator action: what it releases carries its epoch.
             foreach (var item in scheduler.Queued) entryEpochs[item.Id] = stopEpoch;
-            started = scheduler.Schedule();
+            started = ScheduleReleasedLocked();
         }
         RegisterLaunchLocked(started);
         return null;
@@ -1364,6 +1378,7 @@ public sealed partial class AgentChatSession : IDisposable
                 continue;
             }
             live.Run.Turn = current;
+            SyncResumeScopeLocked(live);
             resumes.Add(live);
         }
         for (var index = resumes.Count - 1; index >= 0; index--)
@@ -1411,6 +1426,7 @@ public sealed partial class AgentChatSession : IDisposable
                         continue;
                     }
                     live.Run.Turn = current;
+                    SyncResumeScopeLocked(live);
                     valid.Add(live);
                 }
                 // Front insertion in reverse leaves the original order at the head of the queue, as an approval's resume does.
@@ -1421,7 +1437,7 @@ public sealed partial class AgentChatSession : IDisposable
                     entryEpochs[live.Run.RequestId] = stopEpoch;
                     scheduler.EnqueueFrontWithoutScheduling(new(live.Run.RequestId, live.Run.Scope, IsResume: true));
                 }
-                started = scheduler.Schedule();
+                started = ScheduleReleasedLocked();
                 RegisterLaunchLocked(started);
                 if (valid.Count == 0) refreshOnly = true;
             }
@@ -1481,6 +1497,7 @@ public sealed partial class AgentChatSession : IDisposable
         if (activeRuns.TryGetValue(requestId, out var live))
         {
             live.Stopping = true;
+            CancelScopeWaitsLocked(requestId);
             return new(live.ActiveHarness, live.HarnessCancellation, cancelActiveStepToken ? live.RunCancellation : null);
         }
         if (scheduler.Running.Any(entry => entry.Id == requestId) &&
@@ -1774,7 +1791,7 @@ public sealed partial class AgentChatSession : IDisposable
             scheduler.StopWithoutScheduling(entryId);
             resuming.HeldForWrite = true;
             RecordResumableLocked(resuming);
-            return scheduler.Schedule();
+            return ScheduleReleasedLocked();
         }
         awaitingResume = true;
         scheduler.RequeueFront(entryId);
@@ -1784,7 +1801,7 @@ public sealed partial class AgentChatSession : IDisposable
             if (pendingRequests.Remove(entryId, out var dropped)) RefuseLocked(dropped.Request, ChatFullReason);
             EndHoldIfNoVisibleRowsLocked();
         }
-        return scheduler.Schedule();
+        return ScheduleReleasedLocked();
     }
 
     /// <summary>A request admitted, then stopped before it went out because the chat couldn't write its project (r25 E1): it
@@ -1984,7 +2001,7 @@ public sealed partial class AgentChatSession : IDisposable
                     else
                     {
                         if (approvalNeeded is null && !awaitingResume)
-                            nextEntries = scheduler.Stop(entry.Id);
+                            nextEntries = StopReleasedLocked(entry.Id);
                         else
                             scheduler.StopWithoutScheduling(entry.Id);
                         if (pendingRequests.Remove(entry.Id, out var pending))
@@ -2081,7 +2098,7 @@ public sealed partial class AgentChatSession : IDisposable
                         // No row could be saved for it, so the quote names none (r23 FF5).
                         if (pendingRequests.Remove(entry.Id, out var dropped)) RefuseLocked(dropped.Request, ChatFullReason);
                     }
-                    fallbackNext = scheduler.Schedule();
+                    fallbackNext = ScheduleReleasedLocked();
                     yielded = true;
                 }
                 else if (resumingRuns.Remove(entry.Id, out var resuming))
@@ -2094,7 +2111,7 @@ public sealed partial class AgentChatSession : IDisposable
                         // saved, so no old row or bought event comes back.
                         staleResume = true;
                         if (approvalNeeded is null && !awaitingResume)
-                            fallbackNext = scheduler.Stop(entry.Id);
+                            fallbackNext = StopReleasedLocked(entry.Id);
                         else
                             scheduler.StopWithoutScheduling(entry.Id);
                         ReleaseCancellationLocked(entry.Id, cts);
@@ -2109,7 +2126,7 @@ public sealed partial class AgentChatSession : IDisposable
                     case ResumeAdmit.Held:
                         heldResume = true;
                         if (approvalNeeded is null && !awaitingResume)
-                            fallbackNext = scheduler.Stop(entry.Id);
+                            fallbackNext = StopReleasedLocked(entry.Id);
                         else
                             scheduler.StopWithoutScheduling(entry.Id);
                         ReleaseCancellationLocked(entry.Id, cts);
@@ -2119,7 +2136,7 @@ public sealed partial class AgentChatSession : IDisposable
                         // and its last valid checkpoint stays.
                         staleResume = true;
                         if (approvalNeeded is null && !awaitingResume)
-                            fallbackNext = scheduler.Stop(entry.Id);
+                            fallbackNext = StopReleasedLocked(entry.Id);
                         else
                             scheduler.StopWithoutScheduling(entry.Id);
                         ReleaseCancellationLocked(entry.Id, cts);
@@ -2179,7 +2196,7 @@ public sealed partial class AgentChatSession : IDisposable
                         RefuseLocked(pending.Request, ChatFullReason);
                         refusedTurnId = pending.TurnId;
                         fullAtStart = true;
-                        fallbackNext = scheduler.Stop(entry.Id);
+                        fallbackNext = StopReleasedLocked(entry.Id);
                         ReleaseCancellationLocked(entry.Id, cts);
                     }
                     else
@@ -2209,7 +2226,7 @@ public sealed partial class AgentChatSession : IDisposable
                 else
                 {
                     if (approvalNeeded is null && !awaitingResume)
-                        fallbackNext = scheduler.Stop(entry.Id);
+                        fallbackNext = StopReleasedLocked(entry.Id);
                     else
                         scheduler.StopWithoutScheduling(entry.Id);
                     ReleaseCancellationLocked(entry.Id, cts);
@@ -2289,8 +2306,12 @@ public sealed partial class AgentChatSession : IDisposable
             if (!harness) Save(live.Run.Turn);
             var index = 0;
             var badReply = false;
+            var continuedForSteering = false;
+            AgentChatReply? carriedReply = null;
             while (index < stepBudget || live.Run.Feedback is not null && live.Run.DidMatchRetry)
             {
+                var steeringOnly = continuedForSteering;
+                continuedForSteering = false;
                 if (live.Stopping || ct.IsCancellationRequested) break;
                 SessionStatus? checkedBlocker = null;
                 if (index > 0)
@@ -2355,14 +2376,31 @@ public sealed partial class AgentChatSession : IDisposable
                     live.Step = index + 1;
                 }
                 Retarget(live.Run, taken);
-                // Each steer re-checks its mark as it goes out; a cut mark is said when the request goes out (#114 I4).
-                var steers = taken.Select(steer => Outgoing(steer.Request)).ToArray();
-                lock (gate)
+                var adopted = await AdoptSteeredScopeAsync(live, steeringOnly, ct);
+                if (adopted == SteeredStep.Stopped) break;
+                if (adopted == SteeredStep.FinishTurn)
                 {
-                    live.Run.Steering.AddRange(steers.Select(item => item.Request));
-                    live.Run.OutgoingMarks.AddRange(steers.Select(item => item.Request.Aim).OfType<AgentAim>().Where(aim => aim.Kind == AgentAimKind.Mark));
-                    if (steers.Select(item => item.Cut).OfType<AgentAim>().FirstOrDefault() is { } cut)
-                        live.Provisional.Add(() => Notify(MarkCut, cut));
+                    if (carriedReply is not { } earlier) break;
+                    var earlyMismatch = AgentChatMatch.Missing(earlier.Say, live.Run.Turn.Changes, live.Run.Claims);
+                    Next = earlier.Next;
+                    FinalizeChecks(live.Run, ct, earlyMismatch);
+                    if (live.Stopping || ct.IsCancellationRequested) break;
+                    if (earlier.Learn is not null) RecordLearning(earlier.Learn, live.Run.Turn);
+                    outcome = new SessionStatus.Finished();
+                    Finish(live, outcome);
+                    return;
+                }
+                if (adopted == SteeredStep.BuildApply)
+                {
+                    // Each steer re-checks its mark as it goes out; a cut mark is said when the request goes out (#114 I4).
+                    var steers = taken.Select(steer => Outgoing(steer.Request)).ToArray();
+                    lock (gate)
+                    {
+                        live.StagedSteering.AddRange(steers.Select(item => item.Request));
+                        live.Run.OutgoingMarks.AddRange(steers.Select(item => item.Request.Aim).OfType<AgentAim>().Where(aim => aim.Kind == AgentAimKind.Mark));
+                        if (steers.Select(item => item.Cut).OfType<AgentAim>().FirstOrDefault() is { } cut)
+                            live.Provisional.Add(() => Notify(MarkCut, cut));
+                    }
                 }
                 RefreshStatusAndNotify();
                 var expectedProposalInputs = Project;
@@ -2396,7 +2434,7 @@ public sealed partial class AgentChatSession : IDisposable
                             // supplies its context may be gone (r23 C4).
                             if (live.Stopping || ct.IsCancellationRequested) throw new OperationCanceledException(ct);
                             var counts = NotePictures(live, pictures, told);
-                            var request = MakeRequest(live.Run, digest, pictures);
+                            var request = MakeRequest(live.Run, digest, pictures, OutboundSteering(live));
                             // Only a picture that goes out counts as sent; the gate right before the connector decides that.
                             MarkSent(live.Run, pictures);
                             told = counts;
@@ -2457,7 +2495,12 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 bool hasSteering;
                 lock (gate) hasSteering = live.Run.PendingSteering.Count > 0;
-                if (!harness && hasSteering && index < stepBudget) continue;
+                if (!harness && hasSteering && index < stepBudget)
+                {
+                    continuedForSteering = true;
+                    carriedReply = reply;
+                    continue;
+                }
                 var mismatch = AgentChatMatch.Missing(reply.Say, live.Run.Turn.Changes, live.Run.Claims);
                 if (mismatch is not null && !harness && !live.Run.DidMatchRetry)
                 {
@@ -2597,6 +2640,8 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     // What the run sends next, if it is continued or tried again, is what its row says (r20 Z2, Z6).
                     live.Committed.Restore(live.Run);
+                    live.Run.Scope = live.CommittedScope;
+                    live.StagedSteering.Clear();
                     var selfResume = false;
                     if (resumable && !saveFailed)
                     {
@@ -2707,7 +2752,7 @@ public sealed partial class AgentChatSession : IDisposable
                         approvalStoppedRuns.Add(live);
                         ResumeApprovalStoppedRunsLocked();
                     }
-                    nextEntries = scheduler.Finish(live.Run.RequestId);
+                    nextEntries = FinishReleasedLocked(live.Run.RequestId);
                     shouldLaunchNext = nextEntries.Count > 0 && approvalNeeded is null;
                     // Each follower's check is registered here, by its own epoch; it starts after the terminal notification.
                     if (shouldLaunchNext) RegisterLaunchLocked(nextEntries);
@@ -2810,7 +2855,7 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     keyApproved = KeyApprovedLocked;
                     var aim = AimContext(live.Run);
-                    instruction = prompt.HarnessInstruction(OutgoingTurn(live.Run), History(live.Run.Turn.Id), aim, SteeringJson(live.Run),
+                    instruction = prompt.HarnessInstruction(OutgoingTurn(live.Run), History(live.Run.Turn.Id), aim, SteeringJson(OutboundSteering(live)),
                         ReviewLevel, ModeLocked == AgentMode.Claude, NotesBlock(live.Run.Turn.Request, aim), project.StyleKit, learnings);
                 }
                 var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
@@ -3004,10 +3049,16 @@ public sealed partial class AgentChatSession : IDisposable
                             throw new OperationCanceledException(ct);
                         }
                         // An explicit aim needs no default clip, so no outside reader runs after the Stop check (r21 BB1).
-                        if (delivered is not null) live.CommittedScope = AgentChatScope.Resolve(live.Run.Turn.Request, project);
+                        if (delivered is not null) live.CommittedScope = live.Run.Scope;
                     }
                     live.Committed = Bounds.Of(live.Run);
+                    live.CommittedScope = live.Run.Scope;
                     // The request goes out: its steers count as sent, and its notices are told now, outside the lock (#114 Y5, I4).
+                    if (live.StagedSteering.Count > 0)
+                    {
+                        live.Run.Steering.AddRange(live.StagedSteering);
+                        live.StagedSteering.Clear();
+                    }
                     live.Undispatched.Clear();
                     live.UnsentRequest = null;
                     live.UnsentAnswers = null;
@@ -3105,7 +3156,7 @@ public sealed partial class AgentChatSession : IDisposable
             }
         }
         ClearApprovalIfIdleLocked();
-        return scheduler.Schedule();
+        return ScheduleReleasedLocked();
     }
 
     /// <summary>A step's check read together with the thread's approval hold (#112): while the thread needs approval the
@@ -3469,6 +3520,156 @@ public sealed partial class AgentChatSession : IDisposable
         Notify(OnChange);
     }
 
+    /// <summary>Promotes the queue after any running scope has been freed or claimed, so a turn waiting to move takes its
+    /// clip before a queued request can (#145).</summary>
+    private IReadOnlyList<AgentChatScheduler.Entry> ScheduleReleasedLocked()
+    {
+        lock (gate)
+        {
+            ClaimScopeWaitersLocked();
+            return scheduler.Schedule();
+        }
+    }
+
+    private IReadOnlyList<AgentChatScheduler.Entry> StopReleasedLocked(string id)
+    {
+        lock (gate)
+        {
+            scheduler.StopWithoutScheduling(id);
+            return ScheduleReleasedLocked();
+        }
+    }
+
+    private IReadOnlyList<AgentChatScheduler.Entry> FinishReleasedLocked(string id) => StopReleasedLocked(id);
+
+    private void ClaimScopeWaitersLocked()
+    {
+        var index = 0;
+        while (index < scopeWaiters.Count)
+        {
+            var waiter = scopeWaiters[index];
+            if (!scheduler.MoveRunning(waiter.RequestId, waiter.Target))
+            {
+                index++;
+                continue;
+            }
+            if (activeRuns.TryGetValue(waiter.RequestId, out var live)) live.Run.Scope = waiter.Target;
+            scopeWaiters.RemoveAt(index);
+            waiter.Done.TrySetResult(true);
+        }
+    }
+
+    private void CancelScopeWaitsLocked(string? requestId = null)
+    {
+        var matching = scopeWaiters.Where(waiter => requestId is null || waiter.RequestId == requestId).ToArray();
+        scopeWaiters.RemoveAll(waiter => requestId is null || waiter.RequestId == requestId);
+        foreach (var waiter in matching) waiter.Done.TrySetResult(false);
+    }
+
+    /// <summary>True when some running entry that blocks <paramref name="target"/> is itself waiting, directly or through
+    /// another turn, on a scope that overlaps <paramref name="current"/>.</summary>
+    private bool ScopeMoveCyclesLocked(string moverId, AgentChatScope current, AgentChatScope target)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal) { moverId };
+        var pending = scheduler.Running.Where(entry => entry.Id != moverId && entry.Scope.Overlaps(target)).Select(entry => entry.Id).ToList();
+        for (var index = 0; index < pending.Count; index++)
+        {
+            var id = pending[index];
+            if (!seen.Add(id)) continue;
+            var waiting = scopeWaiters.FirstOrDefault(waiter => waiter.RequestId == id);
+            if (waiting is null) continue;
+            if (waiting.Target.Overlaps(current)) return true;
+            pending.AddRange(scheduler.Running.Where(entry => entry.Id != id && entry.Scope.Overlaps(waiting.Target)).Select(entry => entry.Id));
+        }
+        return false;
+    }
+
+    private enum ScopeClaim { Immediate, Woken, Cancelled }
+    private enum SteeredStep { BuildApply, BuildPlain, FinishTurn, Stopped }
+
+    /// <summary>After a step takes its steers: move the running entry onto the new scope, wait when another turn holds it,
+    /// or stay put when waiting would deadlock (#145). The run's aim is already the steer's.</summary>
+    private async Task<SteeredStep> AdoptSteeredScopeAsync(LiveRun live, bool continuedForSteering, CancellationToken ct)
+    {
+        AgentChatScope before;
+        AgentChatScope target;
+        lock (gate) before = live.Run.Scope;
+        target = AgentChatScope.Resolve(live.Run.Turn.Request, project, OpenClipIdLocked);
+        if (target.Equals(before)) return SteeredStep.BuildApply;
+        bool cycle;
+        lock (gate) cycle = ScopeMoveCyclesLocked(live.Run.RequestId, before, target);
+        if (cycle)
+        {
+            lock (gate)
+            {
+                live.Committed.Restore(live.Run);
+                live.Run.Scope = live.CommittedScope;
+            }
+            return continuedForSteering ? SteeredStep.FinishTurn : SteeredStep.BuildPlain;
+        }
+        bool moved;
+        lock (gate) moved = scheduler.MoveRunning(live.Run.RequestId, target);
+        if (moved)
+        {
+            IReadOnlyList<AgentChatScheduler.Entry> started;
+            lock (gate)
+            {
+                live.Run.Scope = target;
+                started = ScheduleReleasedLocked();
+            }
+            Launch(started);
+            return SteeredStep.BuildApply;
+        }
+        var claim = await WaitForSteeredScopeAsync(live, target, ct);
+        if (claim == ScopeClaim.Cancelled || live.Stopping || ct.IsCancellationRequested)
+        {
+            lock (gate)
+            {
+                live.Committed.Restore(live.Run);
+                live.Run.Scope = live.CommittedScope;
+            }
+            return SteeredStep.Stopped;
+        }
+        if (claim == ScopeClaim.Immediate)
+        {
+            IReadOnlyList<AgentChatScheduler.Entry> started;
+            lock (gate) started = ScheduleReleasedLocked();
+            Launch(started);
+        }
+        return SteeredStep.BuildApply;
+    }
+
+    private async Task<ScopeClaim> WaitForSteeredScopeAsync(LiveRun live, AgentChatScope target, CancellationToken ct)
+    {
+        TaskCompletionSource<bool>? pending = null;
+        lock (gate)
+        {
+            if (live.Stopping || ct.IsCancellationRequested) return ScopeClaim.Cancelled;
+            if (scheduler.MoveRunning(live.Run.RequestId, target))
+            {
+                live.Run.Scope = target;
+                return ScopeClaim.Immediate;
+            }
+            pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            scopeWaiters.Add(new(live.Run.RequestId, target, pending));
+        }
+        bool claimed;
+        try { claimed = await pending.Task.WaitAsync(ct); }
+        catch (OperationCanceledException)
+        {
+            lock (gate) CancelScopeWaitsLocked(live.Run.RequestId);
+            return ScopeClaim.Cancelled;
+        }
+        return claimed && !live.Stopping && !ct.IsCancellationRequested ? ScopeClaim.Woken : ScopeClaim.Cancelled;
+    }
+
+    private void SyncResumeScopeLocked(LiveRun live)
+    {
+        var scope = AgentChatScope.Resolve(live.Run.Turn.Request, project, OpenClipIdLocked);
+        live.Run.Scope = scope;
+        live.CommittedScope = scope;
+    }
+
     private void FinishIdleIfNeeded()
     {
         TaskCompletionSource[]? waiters = null;
@@ -3607,8 +3808,10 @@ public sealed partial class AgentChatSession : IDisposable
     private JsonNode AimContext(Run run) =>
         run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(run.Scope.TargetClipId ?? OpenClipId), Project);
 
-    private static JsonArray SteeringJson(Run run) =>
-        new(run.Steering.Select(addition => JsonSerializer.SerializeToNode(addition, Wire.AgentRequest)).ToArray());
+    private static JsonArray SteeringJson(IEnumerable<AgentRequest> steering) =>
+        new(steering.Select(addition => JsonSerializer.SerializeToNode(addition, Wire.AgentRequest)).ToArray());
+
+    private static IEnumerable<AgentRequest> OutboundSteering(LiveRun live) => live.Run.Steering.Concat(live.StagedSteering);
 
     /// <summary>Every request checks the run's marks again as it goes out, retries included: the turn's own, each steer's and
     /// each picture's. A mark whose frame was cut since goes as its clip aim, with no picture or coordinates, and the composer
@@ -3629,6 +3832,9 @@ public sealed partial class AgentChatSession : IDisposable
         if (Recheck(run.OwnAim) is var message && message != run.OwnAim) run.OwnAim = message;
         for (var index = 0; index < run.Steering.Count; index++)
             if (Recheck(run.Steering[index].Aim) is var aim && aim != run.Steering[index].Aim) run.Steering[index] = run.Steering[index] with { Aim = aim };
+        for (var index = 0; index < live.StagedSteering.Count; index++)
+            if (Recheck(live.StagedSteering[index].Aim) is var aim && aim != live.StagedSteering[index].Aim)
+                live.StagedSteering[index] = live.StagedSteering[index] with { Aim = aim };
         var dropped = pictures.Images.Select(picture => Sendable(picture.Aim)).FirstOrDefault(aim => aim.Kind != AgentAimKind.Mark);
         pictures.Images.RemoveAll(picture => Sendable(picture.Aim).Kind != AgentAimKind.Mark);
         // A mark cut at this check is retired for the step: its message now carries only the clip, so restoring the frame
@@ -3713,7 +3919,7 @@ public sealed partial class AgentChatSession : IDisposable
         var kept = pictures.Images;
         // Only a mark whose place is in the request counts: whether it still resolves in the project says nothing about
         // what went (#114 J3).
-        var carried = new[] { run.Turn.Request.Aim, run.OwnAim }.Concat(run.Steering.Select(steer => steer.Aim)).OfType<AgentAim>()
+        var carried = new[] { run.Turn.Request.Aim, run.OwnAim }.Concat(OutboundSteering(live).Select(steer => steer.Aim)).OfType<AgentAim>()
             .Where(aim => aim.Kind == AgentAimKind.Mark).ToArray();
         bool Carried(AgentAim aim) => carried.Any(aim.IsSameMark);
         var counts = new PictureCounts(pictures.Unavailable.FirstOrDefault(Carried), kept.Count,
@@ -3791,7 +3997,7 @@ public sealed partial class AgentChatSession : IDisposable
 
     /// <summary>The step's request, built from the checked run and its pictures with nothing awaited, so what it carries is
     /// what the check found.</summary>
-    private LlmRequest MakeRequest(Run run, JsonObject digest, MarkPictures pictures)
+    private LlmRequest MakeRequest(Run run, JsonObject digest, MarkPictures pictures, IEnumerable<AgentRequest>? steering = null)
     {
         var outgoing = OutgoingTurn(run).Request;
         var message = outgoing with { StyleKit = outgoing.StyleKit ?? Project.StyleKit };
@@ -3799,7 +4005,7 @@ public sealed partial class AgentChatSession : IDisposable
         lock (gate) keyApproved = KeyApprovedLocked;
         var aim = AimContext(run);
         var instruction = prompt.Instruction(digest, History(run.Turn.Id), message,
-            aim, run.Results, SteeringJson(run), run.Feedback, ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim),
+            aim, run.Results, SteeringJson(steering ?? run.Steering), run.Feedback, ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim),
             LearningsBlock(run.Turn));
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3")

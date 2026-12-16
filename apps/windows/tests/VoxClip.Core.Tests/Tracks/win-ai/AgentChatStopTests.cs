@@ -630,10 +630,10 @@ public sealed class AgentChatStopTests
             Assert.Equal([card.Turn], session.OpenQuestions.Select(open => open.Turn));
             Assert.Equal(new AgentChatScope.Clip(clip2), session.AnsweringScope(card.Turn));
             typed = session.SendAsync(Ask("Make it warmer.", clip1), Cancellation);
-            await UntilAsync(() => session.QueuedTurnIds.Count == 1);
-            // It waits as an ordinary message, not as a second answer to the card.
+            // The answer has moved to Clip 2, so Clip 1 is free: the new message goes out, and it is not another answer.
+            await UntilAsync(() => connector.Requests.Count == 4);
             Assert.False(session.IsAnswerWaiting(card.Turn));
-            Assert.Equal(3, connector.Requests.Count);
+            Assert.Empty(session.QueuedTurnIds);
         }
         finally { a1.TrySetResult(); a2.TrySetResult(); }
         await answering.WaitAsync(Bound, Cancellation);

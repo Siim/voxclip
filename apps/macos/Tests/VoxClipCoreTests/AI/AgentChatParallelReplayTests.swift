@@ -1925,4 +1925,243 @@ import VoxClipTestSupport
         if case .failed(let reason) = session.status { Issue.record("The refusal showed as a failed turn: \(reason)") }
     }
 
+    /// A steer onto a free clip frees the clip the run left, holds the clip it entered, and its proposal is isolated there (#145).
+    @Test(.timeLimit(.minutes(2))) func aSteerMovesTheRunOntoTheClipItAimsAt() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let running = "Speed up Clip 1."
+        let steer = "Warm the second clip."
+        let queued = "Tighten clip one next."
+        let behind = "Add a title on clip two."
+        let other = "Leave clip three alone."
+        let reading = reply("Reading.", done: false)
+        let proposed = reply(fixture.twoClips.clip2Say, calls: [fixture.twoClips.clip2Proposal])
+        let left = reply("Left it.")
+        let done = reply("Done.")
+        let step1 = AsyncGate()
+        let step2 = AsyncGate()
+        let otherIn = AsyncGate()
+        let queuedIn = AsyncGate()
+        let releaseStep1 = AsyncGate()
+        let releaseStep2 = AsyncGate()
+        let releaseOther = AsyncGate()
+        let connector = ScriptedConnector(script: (0..<8).map { _ in
+            { request, model in
+                let message = Self.currentMessage(in: request.instruction)
+                if message.contains(running), request.instruction.contains(steer) {
+                    step2.open()
+                    await releaseStep2.wait()
+                    return RawCompletion(object: proposed, model: model, stop: .complete)
+                }
+                if message.contains(running) {
+                    step1.open()
+                    await releaseStep1.wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                if message.contains(other) {
+                    otherIn.open()
+                    await releaseOther.wait()
+                    return RawCompletion(object: left, model: model, stop: .complete)
+                }
+                if message.contains(queued) { queuedIn.open() }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture", stepBudget: 4)
+        defer { releaseStep1.open(); releaseStep2.open(); releaseOther.open(); session.close() }
+        let third = Task { await session.send(.init(text: other, aim: .clip(fixture.clip3))) }
+        #expect(await otherIn.wait(upTo: .seconds(15)))
+        let first = Task { await session.send(.init(text: running, aim: .clip(fixture.clip1))) }
+        #expect(await step1.wait(upTo: .seconds(15)))
+        let queuedSend = Task { await session.send(.init(text: queued, aim: .clip(fixture.clip1))) }
+        #expect(await session.steer(.init(text: steer, aim: .clip(fixture.clip2))) == nil)
+        releaseStep1.open()
+        #expect(await queuedIn.wait(upTo: .seconds(15)))
+        #expect(await step2.wait(upTo: .seconds(15)))
+        let beside = Task { await session.send(.init(text: behind, aim: .clip(fixture.clip2))) }
+        try await Task.sleep(for: .milliseconds(150))
+        let early = await connector.requests.contains { Self.currentMessage(in: $0.instruction).contains(behind) }
+        #expect(!early)
+        releaseStep2.open()
+        await first.value
+        releaseOther.open()
+        _ = await (third.value, queuedSend.value, beside.value)
+        await session.waitUntilIdle()
+        let turn = try #require(session.project.agentThread?.turns.first { $0.request.text == running })
+        #expect(!turn.changes.isEmpty)
+    }
+
+    /// A steer onto a busy clip waits for that clip's turn, then builds from the project that turn left and runs ahead of its queue (#145).
+    @Test(.timeLimit(.minutes(2))) func aSteerWaitsForTheClipItAimsAt() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let running = "Speed up Clip 1."
+        let owner = "Warm up Clip 2."
+        let steer = "Follow onto clip two."
+        let queued = "Title clip two after."
+        let reading = reply("Reading.", done: false)
+        let followedReply = reply("Followed.")
+        let owned = reply(fixture.twoClips.clip2Say, calls: [fixture.twoClips.clip2Proposal])
+        let done = reply("Done.")
+        let step1 = AsyncGate()
+        let ownerIn = AsyncGate()
+        let step2 = AsyncGate()
+        let queuedIn = AsyncGate()
+        let releaseStep1 = AsyncGate()
+        let releaseOwner = AsyncGate()
+        let connector = ScriptedConnector(script: (0..<6).map { _ in
+            { request, model in
+                let message = Self.currentMessage(in: request.instruction)
+                if message.contains(running), request.instruction.contains(steer) {
+                    step2.open()
+                    return RawCompletion(object: followedReply, model: model, stop: .complete)
+                }
+                if message.contains(running) {
+                    step1.open()
+                    await releaseStep1.wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                if message.contains(owner) {
+                    ownerIn.open()
+                    await releaseOwner.wait()
+                    return RawCompletion(object: owned, model: model, stop: .complete)
+                }
+                if message.contains(queued) { queuedIn.open() }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture", stepBudget: 4)
+        defer { releaseStep1.open(); releaseOwner.open(); session.close() }
+        let first = Task { await session.send(.init(text: running, aim: .clip(fixture.clip1))) }
+        #expect(await step1.wait(upTo: .seconds(15)))
+        #expect(await session.steer(.init(text: steer, aim: .clip(fixture.clip2))) == nil)
+        let second = Task { await session.send(.init(text: owner, aim: .clip(fixture.clip2))) }
+        #expect(await ownerIn.wait(upTo: .seconds(15)))
+        let queuedSend = Task { await session.send(.init(text: queued, aim: .clip(fixture.clip2))) }
+        releaseStep1.open()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await connector.requests.filter { Self.currentMessage(in: $0.instruction).contains(running) }.count == 1)
+        releaseOwner.open()
+        #expect(await step2.wait(upTo: .seconds(15)))
+        let followed = await connector.requests.last { Self.currentMessage(in: $0.instruction).contains(running) }
+        #expect(followed?.instruction.contains(fixture.twoClips.clip2Say) == true)
+        #expect(await connector.requests.contains { Self.currentMessage(in: $0.instruction).contains(queued) } == false)
+        await first.value
+        await second.value
+        #expect(await queuedIn.wait(upTo: .seconds(15)))
+        await queuedSend.value
+        await session.waitUntilIdle()
+    }
+
+    /// Two steers that would wait on each other do not deadlock: the later one stays put and becomes its own request (#145).
+    @Test(.timeLimit(.minutes(2))) func steeredRunsDoNotWaitOnEachOther() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let running = "Speed up Clip 1."
+        let other = "Warm up Clip 2."
+        let firstSteer = "Cover the whole project."
+        let secondSteer = "Cover everything from clip two."
+        let reading = reply("Reading.", done: false)
+        let covered = reply("Covered.")
+        let warmed = reply("Warmed.")
+        let done = reply("Done.")
+        let step1 = AsyncGate()
+        let otherIn = AsyncGate()
+        let followed = AsyncGate()
+        let releaseStep1 = AsyncGate()
+        let releaseOther = AsyncGate()
+        let whole = AgentAim.words("tape", ids: ["w1"])
+        let connector = ScriptedConnector(script: (0..<6).map { _ in
+            { request, model in
+                let message = Self.currentMessage(in: request.instruction)
+                if message.contains(running), request.instruction.contains(firstSteer) {
+                    followed.open()
+                    return RawCompletion(object: covered, model: model, stop: .complete)
+                }
+                if message.contains(running) {
+                    step1.open()
+                    await releaseStep1.wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                if message.contains(other) {
+                    otherIn.open()
+                    await releaseOther.wait()
+                    return RawCompletion(object: warmed, model: model, stop: .complete)
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture", stepBudget: 4)
+        defer { releaseStep1.open(); releaseOther.open(); session.close() }
+        let first = Task { await session.send(.init(text: running, aim: .clip(fixture.clip1))) }
+        #expect(await step1.wait(upTo: .seconds(15)))
+        #expect(await session.steer(.init(text: firstSteer, aim: whole)) == nil)
+        let second = Task { await session.send(.init(text: other, aim: .clip(fixture.clip2))) }
+        #expect(await otherIn.wait(upTo: .seconds(15)))
+        releaseStep1.open()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await connector.requests.filter { Self.currentMessage(in: $0.instruction).contains(running) }.count == 1)
+        #expect(await session.steer(.init(text: secondSteer, aim: whole)) == nil)
+        releaseOther.open()
+        #expect(await followed.wait(upTo: .seconds(15)))
+        await first.value
+        await second.value
+        await session.waitUntilIdle()
+        let requests = await connector.requests
+        let followedIndex = requests.firstIndex { Self.currentMessage(in: $0.instruction).contains(running) && $0.instruction.contains(firstSteer) }
+        let convertedIndex = requests.firstIndex { Self.currentMessage(in: $0.instruction).contains(secondSteer) }
+        #expect(followedIndex != nil && convertedIndex != nil && followedIndex! < convertedIndex!)
+    }
+
+    /// Stop while a steer is waiting for its clip quotes that steer and sends nothing more for the turn (#145).
+    @Test(.timeLimit(.minutes(2))) func stoppingASteerThatIsWaitingQuotesIt() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let running = "Speed up Clip 1."
+        let owner = "Warm up Clip 2."
+        let steer = "Follow onto clip two."
+        let reading = reply("Reading.", done: false)
+        let warmed = reply("Warmed.")
+        let done = reply("Done.")
+        let step1 = AsyncGate()
+        let ownerIn = AsyncGate()
+        let releaseStep1 = AsyncGate()
+        let releaseOwner = AsyncGate()
+        let connector = ScriptedConnector(script: (0..<4).map { _ in
+            { request, model in
+                let message = Self.currentMessage(in: request.instruction)
+                if message.contains(running) {
+                    step1.open()
+                    await releaseStep1.wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                if message.contains(owner) {
+                    ownerIn.open()
+                    await releaseOwner.wait()
+                    return RawCompletion(object: warmed, model: model, stop: .complete)
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture", stepBudget: 4)
+        defer { releaseStep1.open(); releaseOwner.open(); session.close() }
+        let first = Task { await session.send(.init(text: running, aim: .clip(fixture.clip1))) }
+        #expect(await step1.wait(upTo: .seconds(15)))
+        let turnID = try #require(session.runningTurns.first { $0.requestText == running }?.id)
+        #expect(await session.steer(.init(text: steer, aim: .clip(fixture.clip2))) == nil)
+        let second = Task { await session.send(.init(text: owner, aim: .clip(fixture.clip2))) }
+        #expect(await ownerIn.wait(upTo: .seconds(15)))
+        releaseStep1.open()
+        try await Task.sleep(for: .milliseconds(200))
+        session.stop(turnID: turnID)
+        await first.value
+        releaseOwner.open()
+        await second.value
+        await session.waitUntilIdle()
+        let quoted = session.takeRefusedRequests()
+        #expect(quoted.contains { $0.request.text == steer && $0.reason == AgentChatSession.stoppedBeforeSentReason })
+        let sent = await connector.requests.map { Self.currentMessage(in: $0.instruction) }
+        #expect(sent.filter { $0.contains(running) }.count == 1)
+    }
+
 }
