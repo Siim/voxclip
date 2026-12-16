@@ -80,6 +80,8 @@ import Testing
         #expect(ProjectGroupMembershipMenu.noGroupsHint == "Create a group with + next to Groups.")
     }
 
+    // The panel checks read DEBUG evidence (DebugRightColumn), so they build only with DEBUG, as the release lane compiles tests without it.
+    #if DEBUG
     @Test func homeShowsTheShelfWithoutPermanentGroupChrome() async throws {
         let app = makeApp()
         let shell = app.shell
@@ -119,7 +121,6 @@ import Testing
         #expect(texts["explorer.groupName"] != nil)
     }
 
-    #if DEBUG
     /// Review PNGs for #150, written only when `VOXCLIP_REVIEW_CAPTURES` names a folder: Home with recents and groups, the
     /// editor with a project open, missing rows at 220 pt, and Home in light mode. Synthetic projects over the shared
     /// fixture media; the real ExplorerView in an offscreen window.
@@ -216,9 +217,9 @@ import Testing
         try await render(missingApp.shell, name: "05-missing-dark-220", width: 220)
         try await render(missingApp.shell, name: "06-missing-light-220", width: 220, appearance: .aqua)
     }
-    #endif
 
     private static func placeholders(in view: NSView) -> [String] {
         ((view as? NSTextField)?.placeholderString.map { [$0] } ?? []) + view.subviews.flatMap(placeholders)
     }
+    #endif
 }
