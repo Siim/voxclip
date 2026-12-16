@@ -240,6 +240,7 @@ import VoxClipMedia
     private(set) var skillDraftQuote: AgentSkillDraft.Prepared?
     private(set) var skillDraftBusy = false
     @ObservationIgnored private var skillDraftTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var paidSkillDraft: Task<Void, Never>?
     private(set) var chosenStyleKit: StyleKit?
     private(set) var attachments: [AgentTurn.Context] = []
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
@@ -830,7 +831,7 @@ import VoxClipMedia
 
     var skillDraftPriceReason: String? {
         // The same write reason as Draft skill itself, and as Windows (KK4, WRITABILITY2).
-        if let reason = writeReason { return reason }
+        if let reason = writeReason ?? receiptRoomReason { return reason }
         if let prepared = skillDraftQuote, !keyApproved(prepared) {
             return AgentSkillDraft.keyApprovalReason
         }
@@ -874,25 +875,29 @@ import VoxClipMedia
     }
 
     func confirmSkillDraft() {
-        guard !closed, !skillDraftBusy, skillDraftPriceReason == nil, let prepared = skillDraftQuote,
+        guard !closed, !skillDraftBusy, skillDraftPriceReason == nil, let prepared = skillDraftQuote, let turnID = skillDraftTurn,
               let amount = prepared.maximumUSD, let hold = editor.videoSpendBudget.reservePurchase(amount, extra: 0) else { return }
         skillDraftQuote = nil
         skillDraftBusy = true
-        skillDraftTask = Task { [weak self] in
+        paidSkillDraft = Task { [weak self] in
             guard let self else { hold.release(); return }
             var captured = false
             let capture: @MainActor @Sendable () -> Void = {
                 guard !captured else { return }
                 captured = true
                 _ = hold.capture(amount)
+                self.recordCharge(project: self.learningProject, turnID: turnID, label: "Save as skill", usd: amount)
             }
             let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
+            let held = holdCharge(.init(dispatch: dispatch, capture: capture, withdrawn: { [weak self] in self?.paidSkillDraft?.cancel() }))
             defer {
+                if let held { releaseCharge(held) }
                 if dispatch.wasSent { capture() }
                 hold.release()
                 skillDraftBusy = false
-                skillDraftTask = nil
+                paidSkillDraft = nil
             }
+            guard held != nil else { return }
             do {
                 try Task.checkCancellation()
                 try await openSkillDraft(prepared, approved: true, dispatch: dispatch)
@@ -908,16 +913,18 @@ import VoxClipMedia
     }
 
     private func openSkillDraft(_ prepared: AgentSkillDraft.Prepared, approved: Bool, dispatch: AgentSkillDraft.Dispatch? = nil) async throws {
+        let app = editor.app
+        guard let shared = app.shared else { return }
+        let store = SkillEditorStore(shared: shared.root, data: app.locations.root)
         let markdown = try await prepared.send(approved: approved, approvedIn: session, dispatch: dispatch)
+        dispatch?.markSent()
         try Task.checkCancellation()
-        guard !closed, let shared = editor.app.shared else { return }
-        let store = SkillEditorStore(shared: shared.root, data: editor.app.locations.root)
-        _ = try store.validate(markdown)
-        editor.app.skillsSettings.load(store)
-        editor.app.skillsSettings.openDraft(markdown)
-        editor.app.settingsPane = "skills"
+        if !approved { _ = try store.validate(markdown) }
+        app.skillsSettings.load(store)
+        app.skillsSettings.openDraft(markdown, paid: approved)
+        app.settingsPane = "skills"
         skillDraftTurn = nil
-        showSkillSettings()
+        if !closed && !editor.isLeaving { showSkillSettings() }
     }
 
     private func showSkillDraftError(_ error: Error) {
@@ -2449,9 +2456,13 @@ import VoxClipMedia
     /// Writes a learning's receipt into `project`, this chat's own (r25 E2). Once the project is leaving or closed, or for
     /// any other project, nothing is written: the leave boundary already settled every charge this chat held.
     func recordLearningCharge(project: String, turnID: String, skill: String, usd: Decimal) {
+        recordCharge(project: project, turnID: turnID, label: "Learning for \(skill)", usd: usd)
+    }
+
+    private func recordCharge(project: String, turnID: String, label: String, usd: Decimal) {
         guard !closed, !editor.isLeaving, project == learningProject else { return }
         let receipt = AgentTurn.Event(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue,
-                                      target: "Learning for \(skill)", at: Date())
+                                      target: label, at: Date())
         let charged = AgentTurns.recordCharge(receipt, sourceTurnId: turnID, in: editor.project, mode: mode)
         // A receipt needs no recording (r25 E1): when the whole change can't be written, the receipt still is.
         if update(charged, name: "Record chat purchase") == nil { editor.mergeChatRows(of: charged, name: "Record chat purchase") }

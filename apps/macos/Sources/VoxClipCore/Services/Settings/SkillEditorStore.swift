@@ -35,6 +35,32 @@ public struct SkillEditorStore: Sendable {
 
     public func library() -> SkillLibrary { .load(shared: shared, data: data) }
 
+    private var drafts: URL { root.appending(path: ".drafts") }
+    private func draftFile(_ id: UUID) -> URL { drafts.appending(path: id.uuidString.lowercased() + ".md") }
+
+    public func keepPaidDraft(_ id: UUID, markdown: String) throws {
+        let file = draftFile(id)
+        try checkLinks(file)
+        try FileManager.default.createDirectory(at: drafts, withIntermediateDirectories: true)
+        try markdown.write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    public func paidDrafts() -> [(id: UUID, markdown: String)] {
+        guard (try? checkLinks(drafts)) != nil,
+              let files = try? FileManager.default.contentsOfDirectory(at: drafts, includingPropertiesForKeys: nil) else { return [] }
+        return files.compactMap { file in
+            guard file.pathExtension == "md", let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                  (try? checkLinks(file)) != nil, let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+            return (id, text)
+        }
+    }
+
+    public func removePaidDraft(_ id: UUID) throws {
+        let file = draftFile(id)
+        try checkLinks(file)
+        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+    }
+
     public func modified(_ entry: SkillLibrary.Entry) -> Date? {
         let file = (entry.isOverride ? root : shippedRoot).appending(path: entry.folder).appending(path: "SKILL.md")
         return try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate

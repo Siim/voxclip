@@ -853,6 +853,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         }
         editor.isLeaving = true
         editor.preview.pause(); editor.isPlaying = false
+        await editor.agentChat.paidSkillDraft?.value
         await document.pendingTitleWrite?.value
         var closes = await canClose(document)
         #if DEBUG

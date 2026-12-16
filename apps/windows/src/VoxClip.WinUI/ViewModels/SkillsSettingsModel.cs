@@ -7,12 +7,13 @@ internal sealed record LearnedNoteRow(string Id, string Text, string Spoken);
 
 internal sealed class SkillsSettingsModel
 {
-    internal sealed record Draft(Guid Id, string Markdown)
+    internal sealed record Draft(Guid Id, string Markdown, bool Paid = false)
     {
         internal string Title => SkillLibrary.DraftName(Markdown) ?? "New skill";
     }
 
     private readonly List<Draft> drafts = [];
+    private Guid? paidDraft;
     private readonly Dictionary<string, string> edits = [];
     internal IReadOnlyList<Draft> Drafts => drafts;
     internal SkillEditorStore? Store { get; private set; }
@@ -33,9 +34,11 @@ internal sealed class SkillsSettingsModel
     {
         Store = store;
         Library = store.Library();
+        foreach (var (id, markdown) in store.PaidDrafts())
+            if (paidDraft != id && !drafts.Exists(draft => draft.Id == id)) drafts.Add(new(id, markdown, true));
     }
 
-    internal void OpenDraft(string text)
+    internal void OpenDraft(string text, bool paid = false)
     {
         ParkDraft();
         Search = "";
@@ -44,6 +47,12 @@ internal sealed class SkillsSettingsModel
         Markdown = text;
         Versions = [];
         Error = null;
+        if (paid && Store is { } store)
+        {
+            var id = Guid.NewGuid();
+            Perform(() => store.KeepPaidDraft(id, text));
+            if (Error is null) paidDraft = id;
+        }
     }
 
     internal void Open(string name)
@@ -69,9 +78,15 @@ internal sealed class SkillsSettingsModel
         if (drafts.Find(draft => draft.Id == id) is not { } draft) return;
         drafts.Remove(draft);
         OpenDraft(draft.Markdown);
+        if (draft.Paid) paidDraft = id;
     }
 
-    internal void DiscardDraft(Guid id) => drafts.RemoveAll(draft => draft.Id == id);
+    internal void DiscardDraft(Guid id) => Perform(() =>
+    {
+        if (drafts.Find(draft => draft.Id == id) is not { } draft) return;
+        if (draft.Paid) Store?.RemovePaidDraft(id);
+        drafts.Remove(draft);
+    });
 
     internal void DiscardEdit(string name)
     {
@@ -81,20 +96,26 @@ internal sealed class SkillsSettingsModel
 
     internal void DiscardCurrentDraft()
     {
-        var name = Selected;
-        ClearEditor();
-        if (name is not null) Open(name);
+        Perform(() =>
+        {
+            var name = Selected;
+            if (paidDraft is { } id) Store?.RemovePaidDraft(id);
+            ClearEditor();
+            if (name is not null) Open(name);
+        });
     }
 
     private void ParkDraft()
     {
         if (!HasUnsaved) return;
         if (Selected is { } name) edits[name] = Markdown;
-        else drafts.Add(new(Guid.NewGuid(), Markdown));
+        else drafts.Add(new(paidDraft ?? Guid.NewGuid(), Markdown, paidDraft is not null));
+        paidDraft = null;
     }
 
     private void ClearEditor()
     {
+        paidDraft = null;
         Selected = null;
         IsEditing = false;
         Markdown = "";
@@ -108,6 +129,7 @@ internal sealed class SkillsSettingsModel
         Perform(() =>
         {
             var name = store.Save(Markdown, Selected, creating: Selected is null);
+            if (paidDraft is { } id) store.RemovePaidDraft(id);
             ClearEditor();
             Refresh(store);
             if (!Matches.Any(entry => entry.Name == name)) Search = "";

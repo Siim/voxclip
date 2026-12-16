@@ -180,11 +180,13 @@ public sealed partial class SettingsWindow : Window
         learningsPane?.Refresh();
     }
 
-    internal void ShowSkillDraft(string markdown)
+    internal static void ShowSkillDraft(SkillEditorStore store, string markdown, bool paid)
     {
-        skills.OpenDraft(markdown);
-        if (skillsPane is { } pane) pane.Refresh();
-        else ShowSection("Skills");
+        skills.Load(store);
+        skills.OpenDraft(markdown, paid);
+        App.OpenSettings();
+        if (App.Settings?.skillsPane is { } pane) pane.Refresh();
+        else App.Settings?.ShowSection("Skills");
     }
 
     internal void ShowCreateVoice() => ShowCreateVoice(null);

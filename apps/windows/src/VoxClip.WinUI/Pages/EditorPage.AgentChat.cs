@@ -334,14 +334,13 @@ public sealed partial class EditorPage
         return AgentSkillDraft.PrepareAsync(turn, shared, through, cancellationToken, agentChat?.ReadyBinding(turn.Connector, turn.Model));
     }
 
-    private static void OpenSkillDraft(string markdown)
+    private static void OpenSkillDraft(string markdown, bool paid)
     {
         if (App.Services.SharedRoot is not { } shared)
             throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The skill library is unavailable.");
         var store = new VoxClip.Core.Services.Settings.SkillEditorStore(shared, VoxClip.Core.Services.Project.DataLocations.Resolve().Root);
-        store.Validate(markdown);
-        App.OpenSettings();
-        App.Settings?.ShowSkillDraft(markdown);
+        if (!paid) store.Validate(markdown);
+        SettingsWindow.ShowSkillDraft(store, markdown, paid);
     }
 
     // Allow and Decline go straight to the session, not through RunChatAsync: a click while another clip's request is
