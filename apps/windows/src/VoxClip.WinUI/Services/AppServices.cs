@@ -336,10 +336,25 @@ internal sealed class AppServices : IAsyncDisposable
         return Task.FromResult(CaptionStyleLibrary.Load(SharedRoot).Styles);
     }
 
+    internal RecentOpenHistory ReadRecentOpenHistory() =>
+        RecentOpenHistory.Parse(Settings.Values.TryGetValue(RecentOpenHistory.SettingsKey, out var value) ? value : null);
+
+    internal DateTimeOffset? LastOpenedAt(string path) => ReadRecentOpenHistory().OpenedAt(path);
+
     internal async Task RememberAsync(string path, CancellationToken ct)
     {
         var recent = Get<string[]>("general.recentProjects", []);
         await SetAsync("general.recentProjects", new[] { path }.Concat(recent.Where(item => !item.Equals(path, StringComparison.OrdinalIgnoreCase))).Take(20).ToArray(), ct);
+        var history = ReadRecentOpenHistory();
+        history.Record(path, DateTimeOffset.UtcNow);
+        await SetAsync(RecentOpenHistory.SettingsKey, history.Serialize(), ct);
+    }
+
+    internal async Task ForgetRecentOpenedAtAsync(string path, CancellationToken ct = default)
+    {
+        var history = ReadRecentOpenHistory();
+        history.Remove(path);
+        await SetAsync(RecentOpenHistory.SettingsKey, history.Serialize(), ct);
     }
 
     public async ValueTask DisposeAsync()

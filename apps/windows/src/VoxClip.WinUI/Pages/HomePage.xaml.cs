@@ -6,20 +6,9 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 namespace VoxClip.App.Pages;
 
-public sealed record HomeStartTool(string Glyph, string Title, string Detail);
-
-/// <summary>Home: drop bar, AI callout and the Recent projects grid; design §7 (ADR-R29), owned by win-ui.</summary>
+/// <summary>Home: "Your workspace" (Continue editing + Recent projects grid) and First run; design §7 (ADR-R29, issue #151), owned by win-ui.</summary>
 public sealed partial class HomePage : Page
 {
-    public IReadOnlyList<HomeStartTool> StartTools { get; } =
-    [
-        new("\uE720", "Voice Lab · Beta", "Rewrite the words in your own voice"),
-        new("\uE7F0", "Captions", "Add video to enable"),
-        new("\uE9E9", "Looks", "Add video to enable"),
-        new("\uE8D6", "Music", "Add video to enable"),
-        new("\uE7B3", "Face-following 9:16", "Add video to enable"),
-        new("\uE8BD", "Timeline agent chat", "Coming · not available yet"),
-    ];
 
     private MainWindow? window;
     private readonly DispatcherTimer cardTimer = new() { Interval = TimeSpan.FromSeconds(2) };
@@ -93,6 +82,7 @@ public sealed partial class HomePage : Page
     internal void RefreshRecents()
     {
         var paths = App.Services.Get<string[]>("general.recentProjects", []);
+        var openedHistory = App.Services.ReadRecentOpenHistory();
         foreach (var stale in ViewModel.RecentProjects.Where(row => !paths.Contains(row.Path, StringComparer.OrdinalIgnoreCase)).ToArray())
         {
             ViewModel.RecentProjects.Remove(stale);
@@ -107,6 +97,7 @@ public sealed partial class HomePage : Page
                 ViewModel.RecentProjects.Insert(index, row);
             }
             else if (ViewModel.RecentProjects.IndexOf(row) is var current && current != index) ViewModel.RecentProjects.Move(current, index);
+            row.LastOpenedAt = openedHistory.OpenedAt(row.Path);
             row.IsOpen = App.Windows.Any(item => string.Equals(item.ProjectPath, row.Path, StringComparison.OrdinalIgnoreCase));
             row.Transcription = TranscriptionActivity.Status(row.Path);
             if (!loadedAt.TryGetValue(row.Path, out var stamp) || stamp != Stamp(row.Path)) _ = LoadRecentAsync(row, recentLoads.Token);
@@ -248,35 +239,39 @@ public sealed partial class HomePage : Page
     private void GridSizeChanged(object sender, SizeChangedEventArgs args)
     {
         var available = args.NewSize.Width - RecentGrid.Padding.Left - RecentGrid.Padding.Right;
-        var narrowStart = available < 660;
-        Grid.SetRow(StartActions, narrowStart ? 1 : 0);
-        Grid.SetColumn(StartActions, narrowStart ? 0 : 1);
-        Grid.SetColumnSpan(SourceCard, narrowStart ? 3 : 1);
-        Grid.SetRow(FlowArrow, narrowStart ? 1 : 0);
-        Grid.SetColumn(FlowArrow, narrowStart ? 0 : 1);
-        Grid.SetColumnSpan(FlowArrow, narrowStart ? 3 : 1);
-        FlowArrow.Glyph = narrowStart ? "\uE74B" : "\uE72A";
-        Grid.SetRow(ClipCard, narrowStart ? 2 : 0);
-        Grid.SetColumn(ClipCard, narrowStart ? 0 : 2);
-        Grid.SetColumnSpan(ClipCard, narrowStart ? 3 : 1);
-        Grid.SetRow(RecentControls, narrowStart ? 1 : 0);
-        Grid.SetColumn(RecentControls, narrowStart ? 0 : 1);
-        RecentControls.Margin = narrowStart ? new Thickness(0, 8, 0, 0) : new Thickness(0);
-        Search.Width = narrowStart ? double.NaN : 260;
-        // Adaptive cards (delta §7): 200–280 wide with a 16 gap, 16:9 thumbnails; four 226 × 127 cards at 1280.
+        var narrow = available < 680;
+        Grid.SetRow(StartActions, narrow ? 1 : 0);
+        Grid.SetColumn(StartActions, narrow ? 0 : 1);
+        Grid.SetRow(WorkspaceActions, narrow ? 1 : 0);
+        Grid.SetColumn(WorkspaceActions, narrow ? 0 : 1);
+        Grid.SetColumnSpan(SourceStage, narrow ? 2 : 1);
+        Grid.SetRow(SourceCopy, narrow ? 1 : 0);
+        Grid.SetColumn(SourceCopy, narrow ? 0 : 1);
+        Grid.SetColumnSpan(SourceCopy, narrow ? 2 : 1);
+        Grid.SetColumnSpan(ContinueStage, narrow ? 2 : 1);
+        Grid.SetRow(ContinueCopy, narrow ? 1 : 0);
+        Grid.SetColumn(ContinueCopy, narrow ? 0 : 1);
+        Grid.SetColumnSpan(ContinueCopy, narrow ? 2 : 1);
+        Grid.SetRow(RecentControls, narrow ? 1 : 0);
+        Grid.SetColumn(RecentControls, narrow ? 0 : 1);
+        RecentControls.Margin = narrow ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+        Search.Width = narrow ? double.NaN : 260;
+        // 3-column responsive card grid (issue #151): 3 columns on desktop, 2 medium, 1 narrow, 16:9 thumbnails.
         if (RecentGrid.ItemsPanelRoot is not ItemsWrapGrid panel) return;
-        var columns = Math.Max(1, (int)Math.Floor(available / 216));
-        var card = Math.Floor(available / columns) - 16;
+        var columns = available >= 740 ? 3 : available >= 480 ? 2 : 1;
+        var card = Math.Max(200, Math.Floor(available / columns) - 16);
         panel.ItemWidth = card + 16;
-        panel.ItemHeight = Math.Round(card * 9 / 16) + 64 + 16;
+        panel.ItemHeight = Math.Round(card * 9 / 16) + 68 + 16;
     }
     private void SourceStageSizeChanged(object sender, SizeChangedEventArgs args)
     {
         if (args.NewSize.Width <= 0) return;
-        var stageHeight = args.NewSize.Width * 9 / 16;
-        SourceStage.Height = stageHeight;
-        CropGuide.Width = stageHeight * 9 / 16;
-        PortraitArt.Width = Math.Min(128, CropGuide.Width);
+        SourceStage.Height = Math.Clamp(args.NewSize.Width * 9 / 16, 200, 320);
+    }
+    private void ContinueStageSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.NewSize.Width <= 0) return;
+        ContinueStage.Height = Math.Clamp(args.NewSize.Width * 9 / 16, 200, 320);
     }
     internal void SetStartDragOver(bool targeted)
     {
@@ -303,19 +298,49 @@ public sealed partial class HomePage : Page
     {
         if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) ViewModel.Query = sender.Text;
     }
+    private void ClearSearchClicked(object sender, RoutedEventArgs args)
+    {
+        Search.Text = "";
+        ViewModel.ClearQuery();
+    }
     private void SortLastOpened(object sender, RoutedEventArgs args) => ViewModel.Sort = RecentSort.LastOpened;
     private void SortName(object sender, RoutedEventArgs args) => ViewModel.Sort = RecentSort.Name;
+    private async void OpenFeaturedClicked(object sender, RoutedEventArgs args)
+    {
+        if (window is not null && ViewModel.FeaturedPath is { Length: > 0 } path) await window.OpenPathAsync(path, ShellPath.HomeTileOpen);
+    }
+    private async void LocateFeaturedClicked(object sender, RoutedEventArgs args)
+    {
+        if (window is not null && ViewModel.FeaturedPath is { Length: > 0 } path) await window.LocateProjectAsync(path);
+    }
+    private void CancelFeaturedTranscriptionClicked(object sender, RoutedEventArgs args)
+    {
+        if (ViewModel.FeaturedPath is { Length: > 0 } path) TranscriptionActivity.Cancel(path);
+    }
+    private void ShowFeaturedInExplorer(object sender, RoutedEventArgs args)
+    {
+        if (ViewModel.FeaturedPath is { Length: > 0 } path) ShareHelpers.Reveal(path);
+    }
+    private async void RemoveFeatured(object sender, RoutedEventArgs args)
+    {
+        if (ViewModel.FeaturedPath is { Length: > 0 } path) await RemoveRecentByPathAsync(path);
+    }
     private void ShowRecentInExplorer(object sender, RoutedEventArgs args)
     {
         if (sender is FrameworkElement { Tag: string path }) ShareHelpers.Reveal(path);
     }
     private async void RemoveRecent(object sender, RoutedEventArgs args)
     {
-        if (sender is not FrameworkElement { Tag: string path } || window is null) return;
+        if (sender is FrameworkElement { Tag: string path }) await RemoveRecentByPathAsync(path);
+    }
+    private async Task RemoveRecentByPathAsync(string path)
+    {
+        if (window is null) return;
         try
         {
             var next = App.Services.Get<string[]>("general.recentProjects", []).Where(item => !item.Equals(path, StringComparison.OrdinalIgnoreCase)).ToArray();
             await App.Services.SetAsync("general.recentProjects", next);
+            await App.Services.ForgetRecentOpenedAtAsync(path);
             if (ViewModel.RecentProjects.FirstOrDefault(item => item.Path.Equals(path, StringComparison.OrdinalIgnoreCase)) is { } row) ViewModel.RecentProjects.Remove(row);
         }
         catch (Exception exception) { window.ShowError(exception, "Recent projects"); }

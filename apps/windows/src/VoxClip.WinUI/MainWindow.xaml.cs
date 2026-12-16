@@ -365,7 +365,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             }
             else
             {
-                using var startImport = ShowingHome && home.ViewModel.ShowsStartScreen
+                using var startImport = ShowingHome && !home.ViewModel.HasStagedCardImport
                     ? CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token) : null;
                 var importToken = startImport?.Token ?? lifetime.Token;
                 if (startImport is not null)
