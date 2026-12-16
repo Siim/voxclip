@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -57,6 +58,9 @@ public sealed partial class EditorPage
         internal Button Close { get; } = new() { Content = "Close", MinHeight = 32 };
         internal VersionSelectionPanel VersionsPanel { get; } = new() { Spacing = 3 };
         internal Dictionary<string, UIElement> VersionRowParts { get; } = new(StringComparer.Ordinal);
+        internal FlowPanel OfferActionsPanel { get; } = new() { Spacing = 6 };
+        internal Dictionary<string, UIElement> OfferActionParts { get; } = new(StringComparer.Ordinal);
+        internal TextBlock OfferNotice { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         internal TextBlock BeforeText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         internal TextBlock AfterText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         internal TextBlock CheckText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
@@ -84,6 +88,7 @@ public sealed partial class EditorPage
             Header.Children.Add(Close);
             Close.Click += (_, _) => Invoke("Close");
             AutomationProperties.SetName(VersionsPanel, "Versions");
+            AutomationProperties.SetName(OfferActionsPanel, "Generate version");
         }
 
         internal void Invoke(string automationId)
@@ -137,6 +142,7 @@ public sealed partial class EditorPage
 
         title += $" · {AgentChatViewModel.StoredLabel(row)}";
         if (activeId is not null) title += $" · Selected {activeId}";
+        var offer = chat.CardOffer(row);
         var context = chat.SelectedContext(row);
         var check = chat.CardCheckReason(row);
         var before = chat.ChangeShowingBefore;
@@ -159,11 +165,12 @@ public sealed partial class EditorPage
         var elevatedBrush = Ui.ThemeBrush(this, "VcBgElevatedBrush");
 
         var sectionKeys = ChangeCardPresentation.SectionKeys(hasAlternates, check is not null,
-            disabled.Length > 0, confirmation is not null);
+            disabled.Length > 0, confirmation is not null, offer is not null);
         KeyedParts.Reconcile(card.Root.Children, card.Sections, sectionKeys, key => key switch
         {
             "header" => card.Header,
             "versions" => card.VersionsPanel,
+            "offerActions" => card.OfferActionsPanel,
             "before" => card.BeforeText,
             "after" => card.AfterText,
             "check" => card.CheckText,
@@ -189,7 +196,7 @@ public sealed partial class EditorPage
                             var automationId = ChangeCardPresentation.VersionRowAutomationId(alt.Id);
                             var (letter, label) = card.VersionRowTexts[alt.Id];
                             letter.Text = selected ? $"✓ {alt.Id}" : alt.Id;
-                            label.Text = alt.Label;
+                            label.Text = chat.VersionRowText(row, alt);
                             if (selected)
                             {
                                 letter.ClearValue(TextBlock.ForegroundProperty);
@@ -206,6 +213,40 @@ public sealed partial class EditorPage
                                 () => chat.SelectChangeAlternate(row, alt.Id), enabledById, pendingEnabled);
                         });
                     card.VersionsPanel.SelectOption(activeId);
+                    break;
+                case "offerActions":
+                    var offerKeys = new List<string>();
+                    if (offer!.Notice is { Length: > 0 }) offerKeys.Add("notice");
+                    offerKeys.Add("generate");
+                    if (offer.TopUpTitle is not null) offerKeys.Add("topUp");
+                    KeyedParts.Reconcile(card.OfferActionsPanel.Children, card.OfferActionParts, offerKeys,
+                        key => key == "notice" ? card.OfferNotice : CreateCardButton(card, key == "topUp"
+                            ? ChangeCardPresentation.RaiseCapAutomationId : offer.Recovery
+                            ? ChangeCardPresentation.PlacePaidAutomationId : ChangeCardPresentation.GenerateAutomationId),
+                        (key, element) =>
+                        {
+                            if (key == "notice")
+                            {
+                                card.OfferNotice.Text = offer.Notice;
+                                card.OfferNotice.Foreground = secondaryBrush;
+                                return;
+                            }
+                            var button = (Button)element;
+                            if (key == "topUp")
+                            {
+                                UpdateCardButton(card, button, ChangeCardPresentation.RaiseCapAutomationId, offer.TopUpTitle!,
+                                    offer.TopUpTitle!, null, offer.TopUpTitle!,
+                                    () => _ = chat.PaidVersions.RaiseCapAndGenerateAsync(chat.ActiveAlternate(row)!.OfferId!, TopUpAmount(offer.TopUpTitle!), CancellationToken.None),
+                                    enabledById, pendingEnabled);
+                                return;
+                            }
+                            var id = offer.Recovery ? ChangeCardPresentation.PlacePaidAutomationId : ChangeCardPresentation.GenerateAutomationId;
+                            UpdateCardButton(card, button, id, offer.Title, offer.Title, offer.Reason, offer.Reason ?? offer.Title,
+                                () => _ = offer.Recovery
+                                    ? chat.PaidVersions.PlacePaidAsync(chat.ActiveAlternate(row)!.OfferId!, CancellationToken.None)
+                                    : chat.PaidVersions.GenerateVersionAsync(chat.ActiveAlternate(row)!.OfferId!, CancellationToken.None),
+                                enabledById, pendingEnabled);
+                        });
                     break;
                 case "before":
                     UpdateContextLine(card.BeforeText, "Before", context.Before);
@@ -243,8 +284,9 @@ public sealed partial class EditorPage
                                         () => chat.CompareChangeCard(row), enabledById, pendingEnabled);
                                     break;
                                 case "NextVersion":
+                                    var cycleReason = chat.ChangeCycleReason(row);
                                     UpdateCardButton(card, button, ChangeCardPresentation.NextVersionAutomationId,
-                                        "Tab  next version", "Next version, Tab", compareReason, "Switch to the next version (Tab)",
+                                        "Tab  next version", "Next version, Tab", cycleReason, "Switch to the next version (Tab)",
                                         () => chat.CycleChangeAlternate(row), enabledById, pendingEnabled);
                                     break;
                                 case "Revise":
@@ -319,7 +361,11 @@ public sealed partial class EditorPage
     {
         var button = new Button { MinHeight = 32, FontSize = 12, Padding = padding ?? new(8, 3, 8, 3), CornerRadius = new(cornerRadius) };
         AutomationProperties.SetAutomationId(button, automationId);
-        button.Click += (_, _) => card.Invoke(automationId);
+        button.Click += (_, _) =>
+        {
+            var id = AutomationProperties.GetAutomationId(button);
+            if (!string.IsNullOrEmpty(id)) card.Invoke(id);
+        };
         return button;
     }
 
@@ -375,6 +421,7 @@ public sealed partial class EditorPage
         string tooltip, Action action, Dictionary<string, bool> enabledById, List<(Button Control, bool Enabled)> pendingEnabled)
     {
         var isEnabled = reason is null;
+        AutomationProperties.SetAutomationId(button, automationId);
         AutomationProperties.SetName(button, spoken);
         AutomationProperties.SetHelpText(button, reason ?? spoken);
         ToolTipService.SetToolTip(button, tooltip);
@@ -382,6 +429,13 @@ public sealed partial class EditorPage
         card.ButtonsById[automationId] = button;
         enabledById[automationId] = isEnabled;
         pendingEnabled.Add((button, isEnabled));
+    }
+
+    private static decimal TopUpAmount(string title)
+    {
+        var start = title.IndexOf('$');
+        var end = title.IndexOf(' ', start + 1);
+        return decimal.Parse(title[(start + 1)..(end < 0 ? title.Length : end)], CultureInfo.InvariantCulture);
     }
 
     private void UpdateContextLine(TextBlock line, string label, IReadOnlyList<AgentChangeContext.Segment> segments)

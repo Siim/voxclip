@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace VoxClip.App.Controls;
 
 /// <summary>
@@ -7,14 +9,23 @@ namespace VoxClip.App.Controls;
 internal static class ChangeCardPresentation
 {
     internal const string NextVersionAutomationId = "Chat.ChangeCard.NextVersion";
+    internal const string GenerateAutomationId = "Chat.ChangeCard.Generate";
+    internal const string RaiseCapAutomationId = "Chat.ChangeCard.RaiseCap";
+    internal const string PlacePaidAutomationId = "Chat.ChangeCard.PlacePaid";
+    internal const string GenerateFirstReason = "Generate to hear this version first.";
+    internal const string KeepFirstReason = "Generate this version before keeping it.";
+    internal const string GeneratingTitle = "Generating…";
+    internal const string PlaceTakeTitle = "Place paid take";
+    internal const string PlaceTrackTitle = "Place paid track";
 
     internal static string VersionRowAutomationId(string alternateId) => $"Chat.ChangeCard.VersionRow.{alternateId}";
     internal static string ControlAutomationId(string key) => $"Chat.ChangeCard.{key}";
 
-    internal static string[] SectionKeys(bool hasAlternates, bool hasCheck, bool hasDisabled, bool hasUndoConfirmation)
+    internal static string[] SectionKeys(bool hasAlternates, bool hasCheck, bool hasDisabled, bool hasUndoConfirmation, bool hasOfferActions = false)
     {
         var keys = new List<string> { "header" };
         if (hasAlternates) keys.Add("versions");
+        if (hasOfferActions) keys.Add("offerActions");
         keys.Add("before");
         keys.Add("after");
         if (hasCheck) keys.Add("check");
@@ -108,5 +119,46 @@ internal static class ChangeCardPresentation
         foreach (var (id, isEnabled) in enabledById)
             if (isEnabled) return id;
         return null;
+    }
+
+    internal sealed record CardOfferAction(string Title, string? Reason, string? TopUpTitle, bool Recovery, string? Notice);
+
+    internal static string GenerateTitle(bool voice, decimal usd) =>
+        voice
+            ? "Generate to hear · about $" + usd.ToString("0.00", CultureInfo.InvariantCulture)
+            : "Generate to hear · $" + usd.ToString("0.00", CultureInfo.InvariantCulture);
+
+    internal static string RaiseCapTitle(decimal usd) =>
+        "Raise cap by $" + usd.ToString("0.00", CultureInfo.InvariantCulture) + " & Generate";
+
+    internal static string PriceUpdatedNotice(decimal usd) =>
+        "Price updated to $" + usd.ToString("0.00", CultureInfo.InvariantCulture) + ". Click Generate to hear again.";
+
+    internal static string CapReason(decimal left, decimal cap) =>
+        "$" + left.ToString("0.00", CultureInfo.InvariantCulture) + " is left of this video's $" + cap.ToString("0.00", CultureInfo.InvariantCulture) + " cap.";
+
+    internal static string VersionPriceSuffix(bool voice, decimal usd) =>
+        voice ? "about $" + usd.ToString("0.00", CultureInfo.InvariantCulture) : "$" + usd.ToString("0.00", CultureInfo.InvariantCulture);
+
+    /// <summary>The inline paid action under the version rows. Null when the active version is already bound.</summary>
+    internal static CardOfferAction? OfferAction(bool unboundOffer, bool bought, bool generating, bool voice, decimal price,
+        string? blockedReason, decimal? left, decimal? cap, bool canTopUp, bool assetReady, string? notice)
+    {
+        if (!unboundOffer) return null;
+        if (generating) return new(GeneratingTitle, GeneratingTitle, null, false, notice);
+        if (bought)
+        {
+            var title = voice ? PlaceTakeTitle : PlaceTrackTitle;
+            var waiting = voice ? "The paid take is saved but isn't ready to place." : "The paid track is saved but isn't ready to place.";
+            return new(title, assetReady ? null : waiting, null, true, notice);
+        }
+        var generate = GenerateTitle(voice, price);
+        if (blockedReason is not null) return new(generate, blockedReason, null, false, notice);
+        if (left is { } remaining && cap is { } limit && price > remaining)
+        {
+            var topUp = canTopUp && limit > 0 ? Math.Ceiling((price - remaining) * 100) / 100 : (decimal?)null;
+            return new(generate, CapReason(remaining, limit), topUp is { } extra && extra > 0 ? RaiseCapTitle(extra) : null, false, notice);
+        }
+        return new(generate, null, null, false, notice);
     }
 }

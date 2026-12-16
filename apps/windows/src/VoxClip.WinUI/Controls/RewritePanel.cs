@@ -579,11 +579,7 @@ internal sealed partial class RewritePanel : Grid
     {
         foreach (var state in new[] { "no-voice", "generating", "provider-error", "none-passed", "ready", "three-ready", "mixed", "length-changed", "cancelled", "fatal" })
         {
-            var fake = new DebugRewriteTakeRunner(Path.Combine(VoxClip.Core.Services.Project.SharedResources.ResolveRoot(), "fixtures", "voice-lab", "take-run-cases.json")) { State = state };
-            var generation = new RewriteGeneration(fake, fake.DiscoverAsync,
-                (voiceId, modelId, seed, ct) => session.GenerationInputAsync(voiceId, modelId, seed, true,
-                    (request, _) => Task.FromResult(RewriteSourceFixture.Silent(request)), ct),
-                _ => Task.FromResult(true), _ => Task.FromResult<decimal?>(null), () => session.GenerationIsCurrent);
+            var (generation, httpCalls, releaseFixture) = VoiceTakeService.FixtureGeneration(session, state);
             session.ConfigureGeneration(generation);
             await generation.DiscoverAsync();
             if (generation.Quote is { } quote) generation.MarkEstimateShown(quote);
@@ -597,8 +593,9 @@ internal sealed partial class RewritePanel : Grid
                 await generation.CancelAsync();
                 if (running is not null) await running;
                 generation.Dispose(); await generation.Cleanup;
+                releaseFixture();
             }
-            if (fake.HttpCalls != 0) throw new InvalidOperationException("Rewrite fixture made an HTTP request.");
+            if (httpCalls() != 0) throw new InvalidOperationException("Rewrite fixture made an HTTP request.");
         }
     }
 #endif

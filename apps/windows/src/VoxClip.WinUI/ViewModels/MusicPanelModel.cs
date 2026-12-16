@@ -224,16 +224,8 @@ public sealed class MusicPanelModel(EditorViewModel editor)
             }
             if (stored is not { } saved) return;
             var placementToken = candidate.NeedsGeneration ? CancellationToken.None : token;
-            var seconds = await services.Duration(saved.Path, placementToken);
-            var entry = MusicAssetStore.Entry(candidate, saved, seconds, clipId);
-            MusicAssetStore.RememberGenerated(entry, saved.Path, mood);
-            if (seriesLength > seconds) timelineShape = timelineShape?.WholeBed;
-            if (gainDb is { } gain) entry = entry with { GainDb = Math.Round(Math.Clamp(gain, -40, 0) * 2) / 2 };
-            if (timelineShape is not null)
-            {
-                try { entry = timelineShape.Place(entry, editor.Project, clipId); }
-                catch (Exception exception) when (exception is HarnessException or VoxClipException) { }
-            }
+            var entry = await MusicBedService.ShapeAsync(candidate, saved, services.Duration, clipId, editor.Project, editor.Project,
+                timelineShape, gainDb, mood, seriesLength, placementToken);
             placementToken.ThrowIfCancellationRequested();
             editor.SetMusic(entry, clipId, "Add music");
             Phase = MusicPanelPhase.Idle; UsingId = null;

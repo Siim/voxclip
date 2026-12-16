@@ -903,6 +903,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal const string PurchaseCapRefusalCopy = "The price or remaining cap changed. Nothing was bought.";
 
+    internal MakeItBudget? VideoBudget => cap();
+    internal bool CanRaiseCap => approveTopUp is not null && CanTopUp();
+    internal bool TryRaiseCap(decimal amount) => amount > 0 && approveTopUp?.Invoke(amount) == true;
+
     internal Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
         Func<CancellationToken, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct,
         bool useRewriteBatchPrice = false) => PurchaseOfferAsync(offer, approved, (token, _) => purchase(token), ct, useRewriteBatchPrice);
