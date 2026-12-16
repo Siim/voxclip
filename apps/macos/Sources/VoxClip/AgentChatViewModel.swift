@@ -442,6 +442,8 @@ import VoxClipMedia
     @discardableResult
     func allowPriced(_ offer: PricedOffer, row: String) -> Bool {
         defer { pricedRevision &+= 1 }
+        // The same write reason as the priced confirmation: nothing is granted while the project can't be written (KK5).
+        guard writeReason == nil else { return false }
         guard let session, ObjectIdentifier(session) == offer.session,
               case .needsApproval(let now) = pricedBinding(for: offer.id, model: offer.model), now.key == offer.binding.key else { return false }
         let refusal = session.allow(offer.binding)
@@ -824,6 +826,8 @@ import VoxClipMedia
     }
 
     var skillDraftPriceReason: String? {
+        // The same write reason as Draft skill itself, and as Windows (KK4, WRITABILITY2).
+        if let reason = writeReason { return reason }
         if let prepared = skillDraftQuote, !keyApproved(prepared) {
             return AgentSkillDraft.keyApprovalReason
         }

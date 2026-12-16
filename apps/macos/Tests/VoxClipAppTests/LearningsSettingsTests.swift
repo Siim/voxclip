@@ -46,6 +46,21 @@ import VoxClipTestSupport
         host.layoutSubtreeIfNeeded()
     }
 
+    /// KK5: Allow on a learning line, and the first Approve, wait on the same write reason as the priced confirmation.
+    @Test func allowAndTheFirstApproveWaitWhileTheProjectCantBeWritten() async throws {
+        let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue)
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.editor.markMediaCheckedForAudit()
+        fixture.editor.mediaResolved = false
+        let learning = try #require(fixture.app.learnings.learnings.first { $0.id == fixture.learning.id })
+        let model = fixture.app.learnings
+        #expect(model.approveReason(learning) == EditorModel.chatRecordingMissingReason)
+        let needed = try #require(model.neededApproval(learning))
+        await model.allow(learning, offer: needed.offer)
+        #expect(model.neededApproval(learning) != nil)
+        #expect(fixture.chat.keyApproved(needed.offer.binding) == false)
+    }
+
     @Test func theLineUnderTheTurnReviewsDeclinesAndUndoes() throws {
         let fixture = try fixture()
         defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }

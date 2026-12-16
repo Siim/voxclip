@@ -141,6 +141,8 @@ import VoxClipCore
             }
             return Self.openProjectReason
         }
+        // The same write reason as the priced confirmation (KK5).
+        if let reason = chat.writeReason { return reason }
         switch chat.pricedBinding(for: learning.connector, model: learning.model) {
         case .ready: return nil
         case .needsApproval: return AgentSkillDraft.keyApprovalReason
@@ -165,9 +167,16 @@ import VoxClipCore
         return NeededApproval(label: chat.pricedLabel(for: learning.connector, model: learning.model), offer: offer)
     }
 
+    /// Why the learning line's Allow waits, or nil. The same write reason as the priced confirmation (KK5).
+    func allowReason(_ learning: Learning) -> String? {
+        guard neededApproval(learning) != nil else { return nil }
+        return app?.openChat(project: learning.projectId)?.writeReason
+    }
+
     /// The learning line's own Allow (#112): its project's chat allows exactly the offer the button showed; Approve then
     /// prices it. When anything changed since, nothing is granted and the line shows what it needs now.
     func allow(_ learning: Learning, offer: AgentChatViewModel.PricedOffer) async {
+        if allowReason(learning) != nil { return }
         if let chat = app?.openChat(project: learning.projectId), chat.allowPriced(offer, row: learning.id),
            let refused = chat.allowRefusalReason(row: learning.id, for: learning.connector, model: learning.model) {
             rowErrors[learning.id] = refused
@@ -549,9 +558,10 @@ import VoxClipCore
                 if let needed = model.neededApproval(learning) {
                     // The rule's own binding asks first, here on its line (#112); Approve then shows the price. The button
                     // grants the offer it rendered.
-                    Button("Allow \(needed.label) for This Thread") { Task { await model.allow(learning, offer: needed.offer) } }
-                        .controlSize(.small)
-                        .accessibilityIdentifier("voxclip.learning.allow")
+                    ChatAction(title: "Allow \(needed.label) for This Thread", reason: model.allowReason(learning)) {
+                        Task { await model.allow(learning, offer: needed.offer) }
+                    }
+                    .accessibilityIdentifier("voxclip.learning.allow")
                 }
                 HStack(alignment: .top) {
                     ChatAction(title: model.approveTitle(learning), reason: model.approveReason(learning)) {
