@@ -1423,6 +1423,257 @@ import VoxClipTestSupport
 
     @MainActor private final class SessionBox { var session: AgentChatSession? }
 
+    /// A save of a queued row tells its observer only after the session knows the row's id, so removing it there deletes the row.
+    @Test(.timeLimit(.minutes(1))) func removingAQueuedRequestDuringItsSaveDropsTheSavedRow() async throws {
+        let gate = Gate()
+        let connector = ScriptedConnector(script: [gated(gate, Self.done), reply(Self.done)])
+        let (session, clips) = try session(connector)
+        let running = Task { await session.send(.init(text: "Long A", aim: .clip(clips.clip1))) }
+        try await waitUntil("A out") { await connector.requests.count == 1 }
+        var removed: Bool?
+        session.onChange = {
+            guard removed == nil, let id = session.queuedRequests.first(where: { $0.request.text == "Queued B" })?.id else { return }
+            removed = session.removeQueued(id: id)
+        }
+        #expect(await session.send(.init(text: "Queued B", aim: .clip(clips.clip1))) == nil)
+        #expect(removed == true)
+        #expect(session.queuedRequests.isEmpty)
+        #expect(!queuedRowTexts(session.project).contains("Queued B"))
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let reopened = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        #expect(reopened.queuedRequests.isEmpty)
+        #expect(!queuedRowTexts(reopened.project).contains("Queued B"))
+        await gate.open()
+        await running.value
+        await session.waitUntilIdle()
+    }
+
+    /// A request that yields back into the queue is saved before the observer runs, so removing it there deletes the row.
+    @Test(.timeLimit(.minutes(1))) func removingAYieldedRequestDuringItsSaveDropsTheSavedRow() async throws {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Saved S", aim: .clip(clips.clip1)),
+                      connector: "claude-code", model: "fixture", state: .queued),
+        ])
+        let bCheck = Gate(), s = Gate()
+        let checks = Count()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Saved S") { await s.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 4), availability: {
+            if await checks.next() == 1 { await bCheck.wait() }
+            return .ready
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let original = session.project
+        #expect(session.removeQueued(id: try #require(session.queuedRequests.first).id))
+        var removed: Bool?
+        session.onChange = {
+            guard removed == nil, let id = session.queuedRequests.first(where: { $0.request.text == "Tighten B" })?.id else { return }
+            removed = session.removeQueued(id: id)
+        }
+        let sending = Task { await session.send(.init(text: "Tighten B", aim: .clip(clips.clip1))) }
+        try await waitUntil("B checking") { await checks.value == 1 }
+        session.reloadProject(original)
+        #expect(session.resumeQueued() == nil)
+        await bCheck.open()
+        try await waitUntil("S out") { await connector.requests.count == 1 }
+        #expect(removed == true)
+        #expect(!queuedRowTexts(session.project).contains("Tighten B"))
+        await s.open()
+        _ = await sending.value
+        await session.waitUntilIdle()
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let reopened = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        #expect(reopened.queuedRequests.isEmpty)
+        #expect(!queuedRowTexts(reopened.project).contains("Tighten B"))
+    }
+
+    /// A Continue held behind the last queued row does not leave Run on when a reload drops that row.
+    @Test(.timeLimit(.minutes(1))) func aReloadWithoutTheLastQueuedRowDropsTheHeldContinue() async throws {
+        let connector = ScriptedConnector(script: [reply(Self.reading), reply(Self.done)])
+        let (session, clips) = try session(connector, stepBudget: 1)
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        await session.waitUntilIdle()
+        let stopped = session.project
+        #expect(stopped.agentThread?.turns.contains { $0.request.text == "Tighten clip one" && $0.state == .stopped } == true)
+        session.writeReason = { "Missing" }
+        #expect(await session.send(.init(text: "Then trim the ending", aim: .clip(clips.clip1))) == nil)
+        #expect(session.needsResume)
+        session.writeReason = nil
+        await session.resume()
+        #expect(session.queuedRequests.contains { $0.request.text == "Tighten clip one" })
+        session.reloadProject(stopped)
+        #expect(!session.needsResume)
+        #expect(session.queuedRequests.isEmpty)
+        #expect(session.project.agentThread?.turns.contains { $0.request.text == "Tighten clip one" && $0.state == .stopped } == true)
+    }
+
+    /// A quoted refusal of a legacy row stays when a reload brings that id back for a different request, and goes when it is the same one.
+    @Test(.timeLimit(.minutes(1))) func aReloadDropsARefusedRowOnlyWhenTheProjectAndRequestMatch() async throws {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        let row = AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000),
+                            request: .init(text: "Request A", aim: .clip(clips.clip1)),
+                            connector: "claude-code", model: "fixture", state: .queued)
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [row])
+        let connector = ScriptedConnector(script: [reply(Self.done)], availability: {
+            .unavailable(reason: "Claude Code isn't running.")
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        var other = project
+        other.agentThread?.turns = [AgentTurn(id: "t1", createdAt: row.createdAt, request: .init(text: "Request B", aim: .clip(clips.clip1)),
+                                              connector: "claude-code", model: "fixture", state: .queued)]
+        session.reloadProject(other)
+        let kept = session.takeRefusedRequests()
+        #expect(kept.map(\.request.text) == ["Request A"])
+        #expect(kept.first?.sourceProjectID == project.id)
+
+        let again = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        #expect(again.resumeQueued() == nil)
+        await again.waitUntilIdle()
+        again.reloadProject(project)
+        #expect(again.takeRefusedRequests().isEmpty)
+    }
+
+    /// Cancelling a whole-project request that yielded to another clip's earlier request takes it out before that clip finishes.
+    @Test(.timeLimit(.minutes(1))) func aCallerCancellationAfterAYieldOnAnotherScopeTakesTheRequestOut() async throws {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Saved S", aim: .clip(clips.clip1)),
+                      connector: "claude-code", model: "fixture", state: .queued),
+        ])
+        let bCheck = Gate(), s = Gate()
+        let checks = Count()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Saved S") { await s.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 4), availability: {
+            if await checks.next() == 1 { await bCheck.wait() }
+            return .ready
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let original = session.project
+        #expect(session.removeQueued(id: try #require(session.queuedRequests.first).id))
+        final class Flag: @unchecked Sendable { var value = false }
+        let returned = Flag()
+        let sending = Task { @MainActor in
+            await session.send(.init(text: "Tighten B", aim: .clip(nil)))
+            returned.value = true
+        }
+        try await waitUntil("B checking") { await checks.value == 1 }
+        session.reloadProject(original)
+        #expect(session.resumeQueued() == nil)
+        await bCheck.open()
+        try await waitUntil("S out") { await connector.requests.count == 1 }
+        await Task.yield()
+        #expect(returned.value == false)
+        sending.cancel()
+        await s.open()
+        _ = await sending.value
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, ["Saved S", "Tighten B"]) == ["Saved S"])
+        #expect(session.takeRefusedRequests().filter { $0.request.text == "Tighten B" }.map(\.reason) == [AgentChatSession.stoppedBeforeSentReason])
+        #expect(session.queuedRequests.isEmpty)
+        #expect(!queuedRowTexts(session.project).contains("Tighten B"))
+    }
+
+    /// Three reverts between a legacy id and the fresh id a request was saved under keep one copy, sent once.
+    @Test(.timeLimit(.minutes(1))) func threeRevertsBetweenALegacyIdAndItsFreshIdSendTheRequestOnce() async throws {
+        let hold = Gate()
+        let done = Self.done
+        let reply: ScriptedConnector.Reply = { request, model in
+            if Self.message(request).contains("Long run") { await hold.wait() }
+            return .init(object: done, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: reply, count: 6))
+        let (session, clips) = try session(connector)
+        let running = Task { await session.send(.init(text: "Long run", aim: .clip(clips.clip1))) }
+        try await waitUntil("L") { await connector.requests.count == 1 }
+        #expect(await session.send(.init(text: "Trim A", aim: .clip(clips.clip1))) == nil)
+        let versionA = session.project
+        let legacy = try #require(session.queuedTurnIDs.first)
+        #expect(AgentTurnIDs.isLegacy(legacy))
+        var versionB = versionA
+        versionB.agentThread?.turns = (versionA.agentThread?.turns ?? []).map { turn in
+            guard turn.id == legacy, turn.state == .queued else { return turn }
+            return AgentTurn(id: turn.id, createdAt: turn.createdAt, request: .init(text: "Trim B", aim: turn.request.aim),
+                             connector: turn.connector, model: turn.model, state: .queued)
+        }
+        session.reloadProject(versionB)
+        let fresh = try #require(session.project.agentThread?.turns.first { $0.state == .queued && $0.request.text == "Trim A" }?.id)
+        #expect(fresh != legacy)
+        let saved = session.project
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        session.reloadProject(versionA)
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        session.reloadProject(saved)
+        #expect(session.queuedRequests.filter { $0.request.text == "Trim A" }.count == 1)
+        await hold.open()
+        await running.value
+        await session.waitUntilIdle()
+        if session.needsResume { #expect(session.resumeQueued() == nil) }
+        await session.waitUntilIdle()
+        #expect(await sentTexts(connector, ["Trim A"]) == ["Trim A"])
+        #expect(session.queuedRequests.filter { $0.request.text == "Trim A" }.isEmpty)
+    }
+
+    enum CancelOrder: String, CaseIterable, Sendable { case stopThenCancel, cancelThenStop, cancelStopResume }
+
+    /// A caller's cancellation during the check wins over Stop, in either order, so the request is quoted and Run on sends nothing.
+    @Test(.timeLimit(.minutes(1)), arguments: CancelOrder.allCases)
+    func aCallerCancellationDuringPreflightBeatsStop(_ order: CancelOrder) async throws {
+        let entered = Gate(), release = Gate(), saw = Gate()
+        let connector = ScriptedConnector(script: [reply(Self.done)], availability: {
+            await entered.open()
+            while await release.opened == false {
+                if Task.isCancelled {
+                    await saw.open()
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            if await release.opened == false { await release.wait() }
+            return .ready
+        })
+        let (session, clips) = try session(connector)
+        let sending = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("checking") { await entered.opened }
+        switch order {
+        case .stopThenCancel:
+            session.stop()
+            sending.cancel()
+            try await Task.sleep(for: .milliseconds(50))
+        case .cancelThenStop:
+            sending.cancel()
+            try await waitUntil("caller cancel") { await saw.opened }
+            session.stop()
+        case .cancelStopResume:
+            sending.cancel()
+            try await waitUntil("caller cancel") { await saw.opened }
+            session.stop()
+            _ = session.resumeQueued()
+        }
+        await release.open()
+        _ = await sending.value
+        await session.waitUntilIdle()
+        #expect(!session.needsResume)
+        #expect(session.queuedRequests.isEmpty)
+        #expect(!queuedRowTexts(session.project).contains("Tighten clip one"))
+        #expect(session.takeRefusedRequests().map { [$0.request.text, $0.reason] } == [["Tighten clip one", AgentChatSession.stoppedBeforeSentReason]])
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(await connector.requests.isEmpty)
+    }
+
     /// The message a request carries, read from its instruction.
     private nonisolated static func message(_ request: LLMRequest) -> String {
         let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"

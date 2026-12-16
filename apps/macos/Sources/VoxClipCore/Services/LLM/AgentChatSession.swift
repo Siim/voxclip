@@ -427,7 +427,7 @@ public enum BillingRecency {
     /// with its turn while it is open (#114 round 9, #112).
     public private(set) var questions: [TurnKey: Question] = [:]
     private var awaitingResume = false { didSet { syncPromotionHold() } }
-    public var needsResume: Bool { awaitingResume && !scheduler.queued.isEmpty }
+    public var needsResume: Bool { awaitingResume && scheduler.queued.contains(where: { !$0.isResume }) }
     private var activeRuns: [String: LiveRun] = [:]
     private var resumingRuns: [String: LiveRun] = [:]
     private var resumableRun: LiveRun?
@@ -440,6 +440,8 @@ public enum BillingRecency {
     /// it started goes back to the held queue; a caller's own cancellation isn't Stop and drops its request as before. The
     /// stop epoch can't tell these apart: both cancel the check's task, and Run on may have re-stamped the entry since.
     private var stopHeldIDs: Set<String> = []
+    /// A caller's own cancellation during the check (EE5). It wins over Stop: the request is quoted, never held behind Run on.
+    private var callerCancelledIDs: Set<String> = []
     /// Moved on by the composer's Stop (Stop all) and by close(), and by nothing else (#112). Every chat work unit carries
     /// the epoch of the creator action that authorized it (`entryEpochs` while it is queued, promoted, checking or resuming;
     /// `LiveRun.epoch` once it runs), and the one gate, `passesGate`, lets it go on only while that epoch is current.
@@ -709,7 +711,7 @@ public enum BillingRecency {
     private func endApprovalHold() {
         for live in approvalStoppedRuns where resumableRun === live { resumableRun = nil }
         approvalStoppedRuns.removeAll()
-        if !scheduler.queued.isEmpty { awaitingResume = true }
+        if scheduler.queued.contains(where: { !$0.isResume }) { awaitingResume = true }
         approvalNeeded = nil
     }
 
@@ -833,13 +835,17 @@ public enum BillingRecency {
         public let sequence: UInt64
         /// The saved queued row this request came from, if any, so a reload that brings that row back can keep one copy.
         public let sourceTurnID: String?
+        /// The project the saved row belonged to. A reload drops the refusal only when this project brings that same request back.
+        public let sourceProjectID: String?
 
-        public init(request: AgentTurn.Request, reason: String, key: String, sequence: UInt64, sourceTurnID: String? = nil) {
+        public init(request: AgentTurn.Request, reason: String, key: String, sequence: UInt64, sourceTurnID: String? = nil,
+                    sourceProjectID: String? = nil) {
             self.request = request
             self.reason = reason
             self.key = key
             self.sequence = sequence
             self.sourceTurnID = sourceTurnID
+            self.sourceProjectID = sourceProjectID
         }
     }
 
@@ -868,7 +874,14 @@ public enum BillingRecency {
     private func refuse(_ request: AgentTurn.Request, reason: String, sourceTurnID: String? = nil) {
         let sequence = request.acceptance ?? nextSequence()
         refusedRequests.append(.init(request: request, reason: reason, key: "request-\(sequence)", sequence: sequence,
-                                     sourceTurnID: sourceTurnID))
+                                     sourceTurnID: sourceTurnID, sourceProjectID: sourceTurnID == nil ? nil : project.id))
+    }
+
+    /// Drops a waiting request and every earlier row id it was known by (r25 E7).
+    @discardableResult
+    private func removePendingRequest(forKey id: String) -> PendingRequest? {
+        turnAliases.removeValue(forKey: id)
+        return pendingRequests.removeValue(forKey: id)
     }
 
     /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
@@ -890,9 +903,10 @@ public enum BillingRecency {
                   let number = other.request.acceptance, number > mine else { return nil }
             return (number, row)
         }.min { $0.0 < $1.0 }?.1
-        guard (try? save(queuedTurn, queuedBefore: before)) != nil else { return false }
+        guard (try? save(queuedTurn, queuedBefore: before, notify: false)) != nil else { return false }
         pendingRequests[requestID]?.turnID = turnID
         rowAcceptance[turnID] = pending.request.acceptance
+        onChange?()
         return true
     }
 
@@ -907,10 +921,11 @@ public enum BillingRecency {
         guard pendingRequests[id] != nil else { return releaseSlot(id) }
         guard byStop else {
             let next = releaseSlot(id)
-            if let pending = pendingRequests.removeValue(forKey: id) {
+            if let pending = removePendingRequest(forKey: id) {
                 if let turnID = pending.turnID { removePersistedQueuedTurn(turnID) }
                 refuse(pending.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: pending.turnID)
             }
+            endHoldIfNoVisibleRows()
             return next
         }
         let released = entryEpochs[id] == stopEpoch
@@ -919,7 +934,7 @@ public enum BillingRecency {
         let started = released ? scheduler.schedule() : []
         if !started.contains(where: { $0.id == id }) && !persistQueuedRequest(id) {
             _ = scheduler.removeQueuedWithoutScheduling(id: id)
-            if let pending = pendingRequests.removeValue(forKey: id) { refuse(pending.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: pending.turnID) }
+            if let pending = removePendingRequest(forKey: id) { refuse(pending.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: pending.turnID) }
             endHoldIfNoVisibleRows()
         }
         return started
@@ -1040,7 +1055,7 @@ public enum BillingRecency {
         // number back; a row new to the session takes a fresh number after every known one, in file order.
         var order: [String] = []
         var fresh: Set<String> = []
-        var fileRows: Set<String> = []
+        var fileRows: [String: AgentTurn.Request] = [:]
         for turn in (project.agentThread?.turns ?? []) where turn.state == .queued && !liveIDs.contains(turn.id) {
             // A row ID names one request (r25 E7). A legacy `t<N>` ID can repeat across versions, so there it is the same
             // request only with the same text: another request's row leaves the waiter to be saved again under a fresh ID.
@@ -1053,7 +1068,10 @@ public enum BillingRecency {
             // A waiter saved again under a fresh ID finds its earlier row (r25 E7, II1): it takes that row back.
             if matched == nil, let id = aliased[turn.id], !order.contains(id), pendingRequests[id]?.request.text == turn.request.text {
                 aliased.removeValue(forKey: turn.id)
-                if let fresh = pendingRequests[id]?.turnID { waiting.removeValue(forKey: fresh) }
+                if let fresh = pendingRequests[id]?.turnID {
+                    waiting.removeValue(forKey: fresh)
+                    if fresh != turn.id { turnAliases[id, default: []].insert(fresh) }
+                }
                 matched = id
             }
             // A new entry never takes an ID another request holds (r25 E7).
@@ -1065,11 +1083,14 @@ public enum BillingRecency {
             pendingRequests[requestID] = .init(request: request, turnID: turn.id)
             if request.acceptance == nil { fresh.insert(requestID) }
             order.append(requestID)
-            fileRows.insert(turn.id)
+            fileRows[turn.id] = turn.request
         }
         // The file wins (#112): a row it brings back as held replaces a refusal of that same saved row not yet handed back,
         // so the request is never both quoted and runnable. Matched by the row's ID, never by text.
-        refusedRequests.removeAll { $0.sourceTurnID.map(fileRows.contains) == true }
+        refusedRequests.removeAll { item in
+            guard item.sourceProjectID == live.id, let id = item.sourceTurnID, let row = fileRows[id] else { return false }
+            return Self.ran(item.request, as: row, rowID: id)
+        }
         // A request that was waiting unheld and that the file doesn't have keeps its place after the file's rows, saved
         // again; a held one the file dropped leaves with it, since the file's held set replaces the old one.
         // It keeps its row's ID (r22 B6): a later reload to a file that has that row finds the same request, so one request
@@ -1077,7 +1098,7 @@ public enum BillingRecency {
         var missing: Set<String> = []
         for requestID in current where !order.contains(requestID) {
             guard let pending = pendingRequests[requestID] else { continue }
-            if held { pendingRequests.removeValue(forKey: requestID); continue }
+            if held { removePendingRequest(forKey: requestID); continue }
             // The file wins (r23 C2): a row it has under the request's ID that isn't queued means the request ran in that
             // version, so it leaves the queue without going out again or coming back in the quote. Only when that row is this
             // request (r24 D4): IDs repeat across a document's versions, so another request's row under the same ID leaves
@@ -1086,8 +1107,7 @@ public enum BillingRecency {
             // earlier row ID of a request saved again under a fresh one counts too.
             if let row = pending.turnID, let ran = ranInFile[row] {
                 if Self.ran(pending.request, as: ran, rowID: row) {
-                    pendingRequests.removeValue(forKey: requestID)
-                    turnAliases.removeValue(forKey: requestID)
+                    removePendingRequest(forKey: requestID)
                     continue
                 }
                 pendingRequests[requestID]?.turnID = nil
@@ -1096,8 +1116,7 @@ public enum BillingRecency {
             if let aliases = turnAliases[requestID], aliases.contains(where: { alias in
                 ranInFile[alias].map { Self.ran(pending.request, as: $0, rowID: alias) } == true
             }) {
-                pendingRequests.removeValue(forKey: requestID)
-                turnAliases.removeValue(forKey: requestID)
+                removePendingRequest(forKey: requestID)
                 continue
             }
             missing.insert(requestID)
@@ -1115,7 +1134,7 @@ public enum BillingRecency {
             scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope), order: pending.request.acceptance)
             if pending.turnID == nil || missing.contains(requestID), !persistQueuedRequest(requestID) {
                 _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
-                pendingRequests.removeValue(forKey: requestID)
+                removePendingRequest(forKey: requestID)
                 refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
             }
         }
@@ -1131,6 +1150,7 @@ public enum BillingRecency {
             }
         }
         awaitingResume = !scheduler.queued.isEmpty
+        endHoldIfNoVisibleRows()
         finishIdleIfNeeded()
         refreshStatusAndNotify()
     }
@@ -1138,7 +1158,7 @@ public enum BillingRecency {
     /// Whether the saved row `rowID`, whose request is `row`, is `request` having run (r25 E7). A row ID names one request;
     /// a legacy `t<N>` ID can repeat across a document's versions, so there the text must match too. The aim isn't
     /// compared: a steer can move a run's aim, even to another clip.
-    static func ran(_ request: AgentTurn.Request, as row: AgentTurn.Request, rowID: String) -> Bool {
+    public static func ran(_ request: AgentTurn.Request, as row: AgentTurn.Request, rowID: String) -> Bool {
         !AgentTurnIDs.isLegacy(rowID) || request.text == row.text
     }
 
@@ -1188,7 +1208,7 @@ public enum BillingRecency {
         if !started.contains(where: { $0.id == requestID }) && !persistQueuedRequest(requestID) {
             // Never keep a queued request that would vanish on close: refuse it before anything is sent.
             _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
-            pendingRequests.removeValue(forKey: requestID)
+            removePendingRequest(forKey: requestID)
             launch(started)
             refreshStatusAndNotify()
             return Self.chatFullReason
@@ -1272,7 +1292,7 @@ public enum BillingRecency {
             started = result.started
         }
         guard removed else { return false }
-        if let pending = pendingRequests.removeValue(forKey: id), let turnID = pending.turnID {
+        if let pending = removePendingRequest(forKey: id), let turnID = pending.turnID {
             removePersistedQueuedTurn(turnID)
         }
         // A removed resume leaves its turn an ordinary stopped row (#112).
@@ -1282,6 +1302,7 @@ public enum BillingRecency {
         clearApprovalIfIdle()
         launch(started + scheduler.schedule())
         refreshStatusAndNotify()
+        finishIdleIfNeeded()
         return true
     }
 
@@ -1359,9 +1380,12 @@ public enum BillingRecency {
         let busy = isBusy
         if busy {
             stop()
-        } else if !scheduler.queued.isEmpty, !awaitingResume {
-            awaitingResume = true
-            refreshStatusAndNotify()
+        } else {
+            if scheduler.queued.contains(where: { !$0.isResume }), !awaitingResume {
+                awaitingResume = true
+                refreshStatusAndNotify()
+            }
+            finishIdleIfNeeded()
         }
         if resumableRun == nil, let kept = waitingResumes.last {
             resumableRun = kept
@@ -1387,6 +1411,8 @@ public enum BillingRecency {
         resumableRun = nil
         approvalStoppedRuns.removeAll()
         pendingRequests.removeAll()
+        turnAliases.removeAll()
+        callerCancelledIDs.removeAll()
         stopHeldIDs.removeAll()
         entryEpochs.removeAll()
         // A question's card lives only in the session that asked it (#114); the schema keeps no question.
@@ -1499,6 +1525,7 @@ public enum BillingRecency {
 
     private func isScopeRunning(_ scope: AgentChatScope, requestID: String) -> Bool {
         if isEntryRunning(requestID) { return true }
+        if !scheduler.holdsPromotion, scheduler.queued.contains(where: { $0.id == requestID }) { return true }
         return scheduler.running.contains { $0.scope == scope }
     }
 
@@ -1529,6 +1556,8 @@ public enum BillingRecency {
             }
             return
         }
+        callerCancelledIDs.insert(requestID)
+        stopHeldIDs.remove(requestID)
         stopEntry(id: requestID)
     }
 
@@ -1638,6 +1667,11 @@ public enum BillingRecency {
     private func launch(_ entries: [AgentChatScheduler.Entry]) {
         var settled: [AgentChatScheduler.Entry] = []
         for entry in entries where scheduler.running.contains(where: { $0.id == entry.id }) {
+            // A caller cancellation wins over Stop (EE5): the request is quoted, never held behind Run on.
+            if callerCancelledIDs.remove(entry.id) != nil {
+                settled += settleGated(entry.id, byStop: false)
+                continue
+            }
             // The gate's first point (#112): a promotion authorized before the last Stop never starts. It settles instead.
             guard passesGate(entryEpochs[entry.id]) else {
                 settled += settleGated(entry.id, byStop: true)
@@ -1664,7 +1698,7 @@ public enum BillingRecency {
     /// as a waiting row; a Continue goes back to the run's Continue.
     private func holdUnwritable(_ entry: AgentChatScheduler.Entry) {
         if let resuming = resumingRuns.removeValue(forKey: entry.id) {
-            if !scheduler.queued.isEmpty { awaitingResume = true }
+            if scheduler.queued.contains(where: { !$0.isResume }) { awaitingResume = true }
             launch(releaseSlot(entry.id))
             if resumableRun == nil { resumableRun = resuming }
             return
@@ -1673,7 +1707,7 @@ public enum BillingRecency {
         awaitingResume = true
         guard let pending = pendingRequests[entry.id], !persistQueuedRequest(entry.id) else { return }
         _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
-        pendingRequests.removeValue(forKey: entry.id)
+        removePendingRequest(forKey: entry.id)
         refuse(pending.request, reason: Self.chatFullReason, sourceTurnID: pending.turnID)
         endHoldIfNoVisibleRows()
     }
@@ -1696,7 +1730,7 @@ public enum BillingRecency {
         awaitingResume = true
         guard !persistQueuedRequest(id) else { return }
         _ = scheduler.removeQueuedWithoutScheduling(id: id)
-        pendingRequests.removeValue(forKey: id)
+        removePendingRequest(forKey: id)
         refuse(request, reason: Self.chatFullReason, sourceTurnID: live.run.turn.id)
         endHoldIfNoVisibleRows()
     }
@@ -1713,15 +1747,17 @@ public enum BillingRecency {
 
     private func runEntry(_ entry: AgentChatScheduler.Entry) async {
         let blocker = heldBlocker(await preflight())
+        let callerCancelled = callerCancelledIDs.remove(entry.id) != nil
         let wasStopping = preflightStoppingIDs.remove(entry.id) != nil
         let heldByStop = stopHeldIDs.remove(entry.id) != nil
         preflightingIDs.remove(entry.id)
         let runningTask = preflightTasks.removeValue(forKey: entry.id)
 
         // The gate's second point (#112): after the check and before admission. Stop, the caller's cancellation, or a Stop
-        // that came after the action that authorized it settle the entry in the one settle.
-        if wasStopping || Task.isCancelled || !passesGate(entryEpochs[entry.id]) {
-            let byStop = heldByStop || entryEpochs[entry.id] != stopEpoch
+        // that came after the action that authorized it settle the entry in the one settle. The caller's cancellation wins
+        // over Stop (EE5): the request is quoted, never held behind Run on.
+        if callerCancelled || wasStopping || Task.isCancelled || !passesGate(entryEpochs[entry.id]) {
+            let byStop = !callerCancelled && (heldByStop || entryEpochs[entry.id] != stopEpoch)
             let nextEntries = settleGated(entry.id, byStop: byStop)
             clearApprovalIfIdle()
             setPreflightStatus(.stopped)
@@ -1751,7 +1787,7 @@ public enum BillingRecency {
                         // The chat can't hold it while it waits; drop it rather than keep it only in memory, and refuse it
                         // on its own line so another turn's status can't hide the reason.
                         _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
-                        if let dropped = pendingRequests.removeValue(forKey: entry.id) { refuse(dropped.request, reason: Self.chatFullReason, sourceTurnID: dropped.turnID) }
+                        if let dropped = removePendingRequest(forKey: entry.id) { refuse(dropped.request, reason: Self.chatFullReason, sourceTurnID: dropped.turnID) }
                     }
                 }
                 clearApprovalIfIdle()
@@ -1762,7 +1798,7 @@ public enum BillingRecency {
                 } else {
                     scheduler.stopWithoutScheduling(id: entry.id)
                 }
-                if let pending = pendingRequests.removeValue(forKey: entry.id) {
+                if let pending = removePendingRequest(forKey: entry.id) {
                     // A request whose check failed comes back in the quote, never consumed (#112).
                     refuse(pending.request, reason: Self.checkFailedReason, sourceTurnID: pending.turnID)
                     if let turnID = pending.turnID { removePersistedQueuedTurn(turnID) }
@@ -1792,7 +1828,7 @@ public enum BillingRecency {
             // chat can't hold comes back with the chat-full reason rather than waiting in memory only.
             if !persistQueuedRequest(entry.id) {
                 _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
-                if let dropped = pendingRequests.removeValue(forKey: entry.id) {
+                if let dropped = removePendingRequest(forKey: entry.id) {
                     refuse(dropped.request, reason: Self.chatFullReason, sourceTurnID: dropped.turnID)
                 }
             }
@@ -1875,7 +1911,7 @@ public enum BillingRecency {
             // another held resume (REGRESSIONS3).
             resuming.heldForWrite = false
             live = resuming
-        } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
+        } else if let pending = removePendingRequest(forKey: entry.id) {
             let turnID = pending.turnID ?? allocateTurnID()
             let createdAt = pending.turnID.flatMap { id in project.agentThread?.turns.first(where: { $0.id == id })?.createdAt } ?? now()
             // A queued request re-checks its mark when it goes out, not when it was queued (ADR-R48).
@@ -2070,7 +2106,7 @@ public enum BillingRecency {
                         scheduler.enqueueWithoutScheduling(.init(id: reqID, scope: scope), order: stamped.acceptance)
                         if !persistQueuedRequest(reqID) {
                             _ = scheduler.removeQueuedWithoutScheduling(id: reqID)
-                            pendingRequests.removeValue(forKey: reqID)
+                            removePendingRequest(forKey: reqID)
                             entryEpochs.removeValue(forKey: reqID)
                             droppedSteering.append(steer.request)
                         }

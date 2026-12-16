@@ -21700,6 +21700,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field private awaitingResum
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private billingRecency
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private binding
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private cache
+member VoxClip.Core.Services.LLM.AgentChatSession :: field private callerCancelledIds
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private cancelledRequestIds
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private check
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private checkedBillings

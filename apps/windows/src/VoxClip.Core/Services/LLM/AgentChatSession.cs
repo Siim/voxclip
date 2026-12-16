@@ -40,7 +40,7 @@ public sealed partial class AgentChatSession : IDisposable
     public ClipProject Project { get { lock (gate) return project; } }
     public long ProjectRevision { get { lock (gate) return projectRevision; } }
     public SessionStatus Status { get { lock (gate) return status; } }
-    public bool IsRunning { get { lock (gate) return activeRuns.Count > 0 || preflightingIds.Count > 0; } }
+    public bool IsRunning { get { lock (gate) return IsRunningLocked; } }
 
     public IReadOnlyList<AgentChatActivity.RunningTurn> RunningTurns
     {
@@ -499,6 +499,9 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>Requests the composer's Stop caught before they started (#112). Stop holds the queue and never loses input,
     /// so the settle path sends each back to the held queue; a caller's own cancellation isn't Stop and drops its request.</summary>
     private readonly HashSet<string> stopHeldIds = new(StringComparer.Ordinal);
+    /// <summary>A caller's own cancellation during the check (EE5). It wins over Stop: the request is quoted, never held
+    /// behind Run on.</summary>
+    private readonly HashSet<string> callerCancelledIds = new(StringComparer.Ordinal);
     /// <summary>Moved on by the composer's Stop and by Close, and by nothing else (#112). Every chat work unit carries the
     /// epoch of the creator action that authorized it (<c>entryEpochs</c> while it waits, is promoted, checks or resumes;
     /// <c>LiveRun.Epoch</c> once it runs), and the one gate, <see cref="PassesGateLocked"/>, lets it go on only while that
@@ -578,7 +581,8 @@ public sealed partial class AgentChatSession : IDisposable
     {
         removedTurnId = null;
         saved = false;
-        var heldByStop = stopHeldIds.Remove(id);
+        var callerCancelled = callerCancelledIds.Remove(id);
+        var heldByStop = stopHeldIds.Remove(id) && !callerCancelled;
         cancelledRequestIds.Remove(id);
         preflightStoppingIds.Remove(id);
         entryCancellations.Remove(id);
@@ -621,6 +625,7 @@ public sealed partial class AgentChatSession : IDisposable
         }
         resumingRuns.Remove(id);
         ClearApprovalIfIdleLocked();
+        EndHoldIfNoVisibleRowsLocked();
         return next;
     }
 
@@ -1198,6 +1203,7 @@ public sealed partial class AgentChatSession : IDisposable
             scheduler.Close();
             lastTerminalStatus = new SessionStatus.Idle();
             cancelledRequestIds.Clear();
+            callerCancelledIds.Clear();
             stopHeldIds.Clear();
             entryEpochs.Clear();
             bindings = requestBindings.Values.ToArray();
@@ -1522,7 +1528,12 @@ public sealed partial class AgentChatSession : IDisposable
         lock (gate)
         {
             removed = RemoveQueuedLocked(requestId, quote: true);
-            if (removed is null) stopped = StopEntryLocked(requestId, cancelActiveStepToken: true);
+            if (removed is null)
+            {
+                callerCancelledIds.Add(requestId);
+                stopHeldIds.Remove(requestId);
+                stopped = StopEntryLocked(requestId, cancelActiveStepToken: true);
+            }
         }
         if (removed is not null) FinishRemoveQueued(removed);
         else FinishStopEntry(stopped);
@@ -1707,7 +1718,7 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// <summary>Starts each check registered for <paramref name="entries"/>, once, after the caller's notification (#112).
-    /// An entry a caller promoted without registering is registered here, under the same gate.</summary>
+    /// Every promotion registers inside its own lock; the registration here only covers an entry that missed that lock.</summary>
     private void Launch(IReadOnlyList<AgentChatScheduler.Entry> entries)
     {
         if (entries.Count == 0) return;
@@ -1853,11 +1864,12 @@ public sealed partial class AgentChatSession : IDisposable
             lock (gate)
             {
                 // The gate's second point (#112), after the check: a Stop since the action that authorized it settles it as
-                // Stop does.
-                if (!PassesGateLocked(EpochOfLocked(entry.Id))) stopHeldIds.Add(entry.Id);
-                wasStopping = preflightStoppingIds.Remove(entry.Id) | cancelledRequestIds.Remove(entry.Id) |
-                              !PassesGateLocked(EpochOfLocked(entry.Id));
-                preflightingIds.Remove(entry.Id);
+                // Stop does. The id stays in preflightingIds until the commit gate, so idle can't open in that gap.
+                // A caller's cancellation wins over Stop (EE5): it is not held behind Run on.
+                if (!PassesGateLocked(EpochOfLocked(entry.Id)) && !callerCancelledIds.Contains(entry.Id))
+                    stopHeldIds.Add(entry.Id);
+                wasStopping = preflightStoppingIds.Contains(entry.Id) || cancelledRequestIds.Contains(entry.Id) ||
+                              callerCancelledIds.Contains(entry.Id) || !PassesGateLocked(EpochOfLocked(entry.Id));
             }
 
             if (wasStopping || cancelledDuringPreflight || cts.IsCancellationRequested)
@@ -1868,6 +1880,7 @@ public sealed partial class AgentChatSession : IDisposable
                 lock (commitGate)
                 lock (gate)
                 {
+                    preflightingIds.Remove(entry.Id);
                     nextEntries = SettleStoppedLocked(entry.Id, out removedTurnId, out heldSaved);
                     RegisterLaunchLocked(nextEntries);
                 }
@@ -1901,7 +1914,11 @@ public sealed partial class AgentChatSession : IDisposable
                 lock (commitGate)
                 lock (gate)
                 {
-                    if (cancelledRequestIds.Contains(entry.Id) || cts.IsCancellationRequested)
+                    if (!PassesGateLocked(EpochOfLocked(entry.Id)) && !callerCancelledIds.Contains(entry.Id))
+                        stopHeldIds.Add(entry.Id);
+                    if (preflightStoppingIds.Contains(entry.Id) || cancelledRequestIds.Contains(entry.Id) ||
+                        callerCancelledIds.Contains(entry.Id) || cts.IsCancellationRequested ||
+                        !PassesGateLocked(EpochOfLocked(entry.Id)))
                     {
                         // Stopped while it waited for this gate, whatever its check found (#112): never save it for approval;
                         // it waits behind Run on, or stays stopped to resume.
@@ -1940,7 +1957,12 @@ public sealed partial class AgentChatSession : IDisposable
                         if (resumingRuns.Remove(entry.Id, out var resuming)) resumableRun = resuming;
                         ClearApprovalIfIdleLocked();
                     }
-                    if (!approvedMeanwhile) ReleaseCancellationLocked(entry.Id, cts);
+                    if (!approvedMeanwhile)
+                    {
+                        preflightingIds.Remove(entry.Id);
+                        RegisterLaunchLocked(nextEntries);
+                        ReleaseCancellationLocked(entry.Id, cts);
+                    }
                 }
                 if (!approvedMeanwhile)
                 {
@@ -1973,11 +1995,15 @@ public sealed partial class AgentChatSession : IDisposable
             lock (commitGate)
             lock (gate)
             {
-                if (cancelledRequestIds.Contains(entry.Id) || cts.IsCancellationRequested || !PassesGateLocked(EpochOfLocked(entry.Id)))
+                preflightingIds.Remove(entry.Id);
+                if (preflightStoppingIds.Contains(entry.Id) || cancelledRequestIds.Contains(entry.Id) ||
+                    callerCancelledIds.Contains(entry.Id) || cts.IsCancellationRequested ||
+                    !PassesGateLocked(EpochOfLocked(entry.Id)))
                 {
                     // Stopped between its check and its run: never start it. A stopped answer ends its question (#112). The gate
-                    // at admission: a Stop since the authorizing action holds it as Stop does.
-                    if (!PassesGateLocked(EpochOfLocked(entry.Id))) stopHeldIds.Add(entry.Id);
+                    // at admission: a Stop since the authorizing action holds it as Stop does. A caller's cancellation is not Stop.
+                    if (!PassesGateLocked(EpochOfLocked(entry.Id)) && !callerCancelledIds.Contains(entry.Id))
+                        stopHeldIds.Add(entry.Id);
                     refusedAtStart = true;
                     fallbackNext = SettleStoppedLocked(entry.Id, out refusedTurnId, out stopHeldSaved);
                 }
@@ -2166,7 +2192,13 @@ public sealed partial class AgentChatSession : IDisposable
         }
         finally
         {
-            lock (gate) ReleaseCancellationLocked(entry.Id, cts);
+            lock (gate)
+            {
+                // A throw before the transition must not leave the id checking, and a relaunch's own source must stay.
+                if (entryCancellations.TryGetValue(entry.Id, out var current) && ReferenceEquals(current, cts))
+                    preflightingIds.Remove(entry.Id);
+                ReleaseCancellationLocked(entry.Id, cts);
+            }
             cts.Dispose();
         }
     }
