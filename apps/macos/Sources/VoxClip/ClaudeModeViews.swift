@@ -198,6 +198,7 @@ import VoxClipCore
             let compactTitle = editor.pendingExportLine == nil ? "Export all \(ready)" : "Keep All and Export"
             PanelButton(action: PanelAction(id: "claudeMode.exportAll", title: narrow ? compactTitle : editor.claudeExportAllTitle) { editor.claudeExportAll() }, kind: .primary)
                 .disabled(!editor.canClaudeExportAll)
+                .help(editor.claudeExportAllUnavailable ?? "")
                 .accessibilityHint(editor.claudeExportAllUnavailable ?? "")
             if narrow {
                 Text(editor.claudeModeShapes.map(\.rawValue).joined(separator: " + ")).font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary"))

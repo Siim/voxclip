@@ -23,6 +23,7 @@ extension EditorModel {
     }
 
     func timelineExportUnavailable(_ selection: TimelineHandOffSelection) -> String? {
+        if exportJob.voxConvo.running { return Self.voxConvoPostPendingReason }
         if let reason = exportRecordingReason(selection.targets) { return reason }
         guard selection.canExport, !selection.targets.isEmpty else { return "Keep part of the edit before saving a timeline." }
         for target in selection.targets {

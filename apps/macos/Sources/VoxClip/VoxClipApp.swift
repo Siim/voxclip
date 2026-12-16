@@ -530,6 +530,13 @@ import VoxClipCore
         guard let event, event.type == .keyDown, !item.keyEquivalent.isEmpty, item.keyEquivalentModifierMask.isEmpty else { return false }
         return event.charactersIgnoringModifiers == item.keyEquivalent
     }
+    /// True when `event` is a key-down matching `item`'s key equivalent and modifiers, as AppKit's key-equivalent match sends it (#146).
+    static func isMenuKeyEquivalent(_ item: NSMenuItem, event: NSEvent?) -> Bool {
+        guard let event, event.type == .keyDown, !item.keyEquivalent.isEmpty else { return false }
+        let significant: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+        guard event.modifierFlags.intersection(significant) == item.keyEquivalentModifierMask.intersection(significant) else { return false }
+        return event.charactersIgnoringModifiers?.lowercased() == item.keyEquivalent.lowercased()
+    }
     static func focusedControlKeepsKey(_ item: NSMenuItem, responder: NSResponder?) -> Bool {
         guard !item.keyEquivalent.isEmpty, item.keyEquivalentModifierMask.isDisjoint(with: [.command, .control, .option]) else { return false }
         if responder is NSText || responder is NSTextField || responder is NSTableView || responder is NSSlider { return false }
@@ -669,7 +676,7 @@ import VoxClipCore
                 // it disabled with the reason, and the bare Delete key reaches Remove, which refuses and says it aloud (RM2).
                 let reason = editor.chatDecisionReason(id)
                 item.toolTip = reason
-                let fromKey = !MenuCommandIndex.isInvoking && commandEvent?.type == .keyDown
+                let fromKey = !MenuCommandIndex.isInvoking && Self.isMenuKeyEquivalent(item, event: commandEvent)
                 return !editor.isSuggestion(id) && editor.capabilities.edit && (reason == nil || fromKey)
             case 45:
                 guard let id = selectedClipID else { item.toolTip = nil; return false }
@@ -716,7 +723,7 @@ import VoxClipCore
         if item.action == #selector(exportProject(_:)) {
             item.title = editor.flatMap { $0.pendingExportTitle($0.exportEntryAspects) } ?? "Export…"
             if let editor, let line = editor.pendingExportLine {
-                item.toolTip = editor.exportEntryBlockers.first?.reason ?? editor.exportUnavailable ?? line
+                item.toolTip = editor.exportStartReason(targets: editor.exportEntryTargets, aspects: editor.exportEntryAspects) ?? line
                 return editor.capabilities.writable && !editor.document.demo
             }
             item.toolTip = editor?.exportUnavailable

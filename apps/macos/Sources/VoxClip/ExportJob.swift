@@ -212,8 +212,12 @@ import VoxClipMedia
         let approval = publishOffer.approval
         let aspects = approval == nil ? model.exportEntryAspects : nil
         let blockers = model.exportBlockers(targets, aspects: aspects)
-        let reason = blockers.first?.reason ?? model.exportRecordingReason(targets)
-            ?? (model.pendingExportLine != nil && !model.canExportTargets(targets) ? model.exportUnavailable ?? "Choose clips to export." : nil)
+        let startReason = model.exportStartReason(targets: targets, aspects: aspects)
+        let reason: String? = if let first = blockers.first { first.reason }
+            else if model.exportJob.voxConvo.running { EditorModel.voxConvoPostPendingReason }
+            else if let recording = model.exportRecordingReason(targets) { recording }
+            else if model.pendingExportLine != nil, !model.canExportTargets(targets) { model.exportUnavailable ?? "Choose clips to export." }
+            else { nil }
         return VStack(alignment: .leading, spacing: 8) {
             Divider()
             if !model.exporting && model.exports.isEmpty && job.timelineFiles.isEmpty {
@@ -232,13 +236,14 @@ import VoxClipMedia
                 Button { model.beginExport(targets: targets, folder: folder, aspects: aspects, publish: approval) } label: { Text(title).frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel(model.exportAccessibleName(title, targets: targets))
-                    .accessibilityIdentifier("voxclip.export.primary").disabled(!model.canExportTargets(targets) || !blockers.isEmpty)
-                    .help(reason ?? "").accessibilityHint(reason ?? "")
+                    .accessibilityIdentifier("voxclip.export.primary").disabled(startReason != nil)
+                    .help(startReason ?? "").accessibilityHint(startReason ?? "")
                 Button("Cancel") { model.finishExportJob() }
             } else if !model.exporting {
                 if model.exportError != nil, job.timelineFiles.isEmpty {
+                    let retryReason = model.exportStartReason(targets: targets)
                     Button("Try again") { model.beginExport(targets: targets, folder: folder) }
-                        .disabled(!model.canExportTargets(targets)).help(model.exportRecordingReason(targets) ?? "")
+                        .disabled(retryReason != nil).help(retryReason ?? "").accessibilityHint(retryReason ?? "")
                 }
                 Button("Done") { model.finishExportJob() }.accessibilityIdentifier("voxclip.export.done").disabled(job.voxConvo.running)
             }
@@ -371,16 +376,35 @@ extension EditorModel {
         let first = sentence.joined(separator: " ") + (!ended && !sentence.isEmpty ? "…" : "")
         return [clip?.title, first].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
+    static let voxConvoPostPendingReason = "Wait for the VoxConvo post to finish."
+    static let exportAlreadyRunningReason = "An export is already running."
+
+    /// Why an export of `targets` in `aspects` cannot start now, or nil when `beginExport` will run it.
+    /// Every Mac export control asks this same question so buttons can't drift from `beginExport` (#146).
+    func exportStartReason(targets: [ExportTarget], aspects: [AspectRatio]? = nil,
+                           ignoringBlockerRules: Set<String> = []) -> String? {
+        if exporting { return Self.exportAlreadyRunningReason }
+        if exportJob.voxConvo.running { return Self.voxConvoPostPendingReason }
+        let shapes = exportShapes(aspects)
+        if let blocker = exportBlockers(targets, aspects: shapes).first(where: { !ignoringBlockerRules.contains($0.rule) }) {
+            return blocker.reason
+        }
+        if let reason = exportRecordingReason(targets) { return reason }
+        guard mediaExportable, canExportTargets(targets) else {
+            return exportUnavailable ?? (targets.isEmpty ? "Choose clips to export." : "Keep at least one word before exporting.")
+        }
+        return nil
+    }
+
     /// Renders `targets` into `folder`, each in the project's aspect, or in each of `aspects` (Make it postable's one
     /// click exports the clip style's shapes).
     /// `postTexts` (by clip id) are written beside each of that clip's videos as `<video name>.txt`. With `keepGoing`
     /// (Claude mode's Export all) a file that fails is named in `exportFileFailures` and the rest still render.
     func beginExport(targets: [ExportTarget], folder: URL, aspects: [AspectRatio]? = nil, postTexts: [String: String] = [:], keepGoing: Bool = false,
                      checkExports: Bool = true, publish: VoxConvoExportState.Approval? = nil) {
-        guard !exporting, !exportJob.voxConvo.running, canExportTargets(targets), mediaExportable else { return }
+        guard exportStartReason(targets: targets, aspects: aspects) == nil else { return }
         let shapes = exportShapes(aspects)
         if pendingExportLine != nil {
-            guard exportBlockers(targets, aspects: shapes).isEmpty else { return }
             do {
                 // Keeping the turns is a chat decision: the chat's passing line from before it goes (#114 I5). Running rows
                 // stay whole (#112).
@@ -571,24 +595,21 @@ extension EditorModel {
 
     func exportCaptionFix(_ review: ClipExportReview, clipID: String) -> (() -> Void)? {
         let centre = CaptionPosition(x: 0.5, y: 0.5)
-        guard canExport, mediaExportable, capabilities.edit, !exporting,
+        let targets: [ExportTarget] = [.clip(clipID)]
+        let aspects = [review.aspect]
+        guard capabilities.edit,
               project.edits.clips.contains(where: { $0.id == clipID }),
               review.captionPosition != centre, review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect),
-              captionFixHeldBack(clipID, aspect: review.aspect) == nil else { return nil }
+              exportStartReason(targets: targets, aspects: aspects, ignoringBlockerRules: ["caption_band"]) == nil else { return nil }
         return { [weak self] in
-            guard let self, !exporting, review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect),
-                  captionFixHeldBack(clipID, aspect: review.aspect) == nil else { return }
+            guard let self, capabilities.edit,
+                  review.captionPosition == Self.exportCaptionPosition(project, aspect: review.aspect),
+                  exportStartReason(targets: targets, aspects: aspects, ignoringBlockerRules: ["caption_band"]) == nil else { return }
             var revised = project
             CaptionFineTuning.position(&revised.captions, aspect: review.aspect, point: centre)
             replace(revised, name: "Centre captions")
-            beginExport(targets: [.clip(clipID)], folder: review.url.deletingLastPathComponent(), aspects: [review.aspect])
+            beginExport(targets: targets, folder: review.url.deletingLastPathComponent(), aspects: aspects)
         }
-    }
-
-    /// What would stop the fix's re-export, such as a running chat turn when it would keep the pending turns, so the captions
-    /// never move without their export (#114 RM4). Captions reaching into a band are what the fix moves, so they don't count.
-    private func captionFixHeldBack(_ clipID: String, aspect: AspectRatio) -> ExportBlocker? {
-        exportBlockers([.clip(clipID)], aspects: [aspect]).first { $0.rule != "caption_band" }
     }
     nonisolated static func isExportCancellation(_ error: any Error) -> Bool {
         FailureDiagnostic.isCancellation(error)

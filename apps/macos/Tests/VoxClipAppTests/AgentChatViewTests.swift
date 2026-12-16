@@ -1965,6 +1965,7 @@ struct ChatTestKeys: ProviderKeyStore {
         item.keyEquivalentModifierMask = []
         item.tag = 44
         let sending = Task { await chat.send("Read the clips") }
+        defer { delegate.commandEventForTesting = nil; finishRun.yield(()); finishRun.finish() }
         for await _ in running { break }
         let reason = "Stop the running turn to change this proposal."
         #expect(!delegate.validateMenuItem(item), "the menu shows it disabled")
@@ -1981,6 +1982,72 @@ struct ChatTestKeys: ProviderKeyStore {
         finishRun.finish()
         await sending.value
         #expect(delegate.validateMenuItem(item) && item.toolTip == nil)
+    }
+
+    /// #146: Remove Clip (tag 44) only passes key-down validation for its own bare Delete key,
+    /// not stale or navigation key-downs like Ctrl-F2, arrows, letters, or Cmd-Delete.
+    @Test func removeClipMenuValidationRejectsNonDeleteKeysWhileTurnRuns() async throws {
+        let (running, runStarted) = AsyncStream<Void>.makeStream()
+        let (ran, finishRun) = AsyncStream<Void>.makeStream()
+        let proposals = reply([proposal("First", word: 14)])
+        let seed = try open(ScriptedConnector(script: [
+            { _, model in RawCompletion(object: proposals, model: model, stop: .complete) },
+            { _, model in
+                runStarted.yield(())
+                for await _ in ran { break }
+                return RawCompletion(object: Self.doneReply, model: model, stop: .complete)
+            }
+        ]), syntheticWords: true)
+        _ = NSApplication.shared
+        let shell = WorkspaceShell(app: seed.app)
+        await shell.attachForTesting(seed.document, selection: .fullTake, preview: DemoPreviewEngine())
+        let editor = try #require(shell.editor)
+        defer { editor.close(); seed.close() }
+        editor.mediaResolved = true; editor.refresh()
+        let controller = MainWindowController(shell: shell)
+        defer { controller.window?.close() }
+        shell.app.shell = shell
+        let delegate = AppDelegate(model: shell.app)
+        delegate.commandWindowForTesting = controller.window
+        let chat = editor.agentChat
+        await chat.send("Make a clip")
+        let turn = try #require(chat.turns.last)
+        let clip = try #require(chat.clipCards(for: turn).first?.id)
+        shell.choose(.clip(clip))
+        editor.focusedPane = .sidebar
+        let action = NSSelectorFromString("performEditorCommand:")
+        let delete = String(UnicodeScalar(NSDeleteCharacter)!)
+        let item = NSMenuItem(title: "Remove Clip", action: action, keyEquivalent: delete)
+        item.keyEquivalentModifierMask = []
+        item.tag = 44
+        let sending = Task { await chat.send("Read the clips") }
+        defer { delegate.commandEventForTesting = nil; finishRun.yield(()); finishRun.finish() }
+        for await _ in running { break }
+        let reason = "Stop the running turn to change this proposal."
+
+        let ctrlF2 = String(UnicodeScalar(NSF2FunctionKey)!)
+        let downArrow = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        let nonDeleteKeys: [(String, NSEvent.ModifierFlags, UInt16, String)] = [
+            (ctrlF2, [.control], 120, "Ctrl-F2"),
+            (downArrow, [], 125, "Down Arrow"),
+            ("a", [], 0, "letter a"),
+            (delete, [.command], 51, "Cmd-Delete"),
+        ]
+        for (chars, mods, code, label) in nonDeleteKeys {
+            delegate.commandEventForTesting = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0,
+                windowNumber: 0, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+            #expect(!delegate.validateMenuItem(item), "Remove Clip must stay disabled for \(label)")
+            #expect(item.toolTip == reason)
+        }
+
+        delegate.commandEventForTesting = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: delete, charactersIgnoringModifiers: delete, isARepeat: false, keyCode: 51))
+        #expect(delegate.validateMenuItem(item), "bare Delete still reaches Remove")
+
+        delegate.commandEventForTesting = nil
+        finishRun.yield(())
+        finishRun.finish()
+        await sending.value
     }
     #endif
 

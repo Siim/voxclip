@@ -2011,19 +2011,15 @@ extension EditorModel {
     static let seriesColourPendingReason = "Wait for the series colour before exporting."
 
     func canMakeItExport(_ run: MakeItRun) -> Bool {
-        !run.running && !run.seriesColourPending && canExportTarget(.clip(run.clipID)) && mediaExportable && !exporting &&
-            makeItExportBlocker(run) == nil
+        !run.running && !run.seriesColourPending &&
+            exportStartReason(targets: [.clip(run.clipID)], aspects: makeItStyle.shapes) == nil
     }
 
-    /// Why Export is disabled, for its help and VoiceOver hint: the series colour, what holds the export back (a running
-    /// chat turn when it would keep the pending turns, #114 RM1), or a recording.
+    /// Why Export is disabled, for its help and VoiceOver hint: the series colour, or what holds the export back
+    /// (an export or VoxConvo post in flight, a running chat turn when it would keep pending turns, or a recording).
     func makeItExportUnavailable(_ run: MakeItRun) -> String? {
         if run.seriesColourPending { return Self.seriesColourPendingReason }
-        return makeItExportBlocker(run)?.reason ?? recordingRenderReason(for: .clip(run.clipID))
-    }
-
-    private func makeItExportBlocker(_ run: MakeItRun) -> ExportBlocker? {
-        exportBlockers([.clip(run.clipID)], aspects: makeItStyle.shapes).first
+        return exportStartReason(targets: [.clip(run.clipID)], aspects: makeItStyle.shapes)
     }
 
     /// The review's headline: "Ready to post · 0:46 · score 8/10".
@@ -2049,6 +2045,7 @@ extension EditorModel {
         case .stopped, .ready:
             if run.seriesColourPending { return "Next: wait for the series colour before exporting." }
             if exporting { return "Next: wait for the export." }
+            if exportJob.voxConvo.running { return "Next: wait for the VoxConvo post to finish." }
             if !run.exported.isEmpty { return "Next: paste the post text where you post." }
             return "Next: Export. The post text is copied with it."
         }
