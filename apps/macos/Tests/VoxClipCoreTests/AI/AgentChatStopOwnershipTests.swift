@@ -778,10 +778,10 @@ import VoxClipTestSupport
         #expect(session.openQuestions.map(\.turn) == [card.turn])
         #expect(session.answeringScope(for: card.turn) == .clip(clips.clip2))
         let typed = Task { await session.send(.init(text: "Make it warmer.", aim: .clip(clips.clip1))) }
-        try await waitUntil("typed queued") { session.queuedTurnIDs.count == 1 }
-        // It waits as an ordinary message, not as a second answer to the card.
+        // The answer has moved to Clip 2, so Clip 1 is free: the new message goes out, and it is not another answer.
+        try await waitUntil("typed sent") { await connector.requests.count == 4 }
         #expect(!session.isAnswerWaiting(for: card.turn))
-        #expect(await connector.requests.count == 3)
+        #expect(session.queuedTurnIDs.isEmpty)
         await a2.open()
         await answering.value
         await typed.value

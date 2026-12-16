@@ -460,6 +460,22 @@ import VoxClipTestSupport
         return String(rest[..<(rest.firstIndex(of: "\n") ?? rest.endIndex)])
     }
 
+    /// The message a request carries, read from its instruction.
+    private static func currentMessage(_ instruction: String) -> String {
+        let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+        guard let range = instruction.range(of: marker) else { return instruction }
+        return String(instruction[range.upperBound...].prefix { $0 != "\n" })
+    }
+
+    /// The steering block of an instruction. Empty when this request carried no steer.
+    private static func steeringBlock(_ instruction: String) -> String {
+        let marker = "The user added while you worked:\n"
+        guard let range = instruction.range(of: marker) else { return "" }
+        let rest = instruction[range.upperBound...]
+        if let end = rest.range(of: "\n\n") { return String(rest[..<end.lowerBound]) }
+        return String(rest)
+    }
+
     /// r18 (V1, T1/S1): a request admitted and running but not past its connector gate never goes out in another clip's
     /// history. A's picture capture is held while B, on the other clip, builds and sends its step, with A alone stopped
     /// before or after that: B's whole instruction lacks A's text, and A comes back in the quote.
@@ -641,6 +657,45 @@ import VoxClipTestSupport
         #expect(Self.threadHistory(sent).contains("Change the music"))
         #expect(!sent.contains("Blur the logo."))
         #expect(sent.contains("Open on the result."))
+    }
+
+    /// A steer taken for a step that fails before the connector is quoted or converted, and a later Continue does not
+    /// send it again inside that turn (#145).
+    @Test(.timeLimit(.minutes(1))) func aSteerThatNeverReachedTheConnectorIsLeftOutOfTheResume() async throws {
+        struct HostDidNotStart: Error {}
+        let reading = reply("Reading the clip.", done: false)
+        let done = reply("Done.")
+        let started = Gate()
+        let release = Gate()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                await started.open()
+                await release.wait()
+                return RawCompletion(object: reading, model: model, stop: .complete)
+            },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ])
+        let session = try syntheticSession(connector, budget: 2)
+        defer { session.close(); Task { await release.open() } }
+        var builds = 0
+        session.preparingRequest = {
+            builds += 1
+            if builds >= 2 { throw HostDidNotStart() }
+        }
+        let running = Task { await session.send(.init(text: "Tighten the opening.", aim: .clip("clip-2f1c"))) }
+        await started.wait()
+        #expect(await session.steer(.init(text: "Add a lower third.", aim: .clip("clip-2f1c"))) == nil)
+        await release.open()
+        await running.value
+        await session.waitUntilIdle()
+        session.preparingRequest = nil
+        await session.resume()
+        await session.waitUntilIdle()
+        let requests = await connector.requests
+        let resumed = requests.last { Self.currentMessage($0.instruction).contains("Tighten the opening.") }
+        let sent = try #require(resumed?.instruction)
+        #expect(!Self.steeringBlock(sent).contains("Add a lower third."))
     }
     #endif
 

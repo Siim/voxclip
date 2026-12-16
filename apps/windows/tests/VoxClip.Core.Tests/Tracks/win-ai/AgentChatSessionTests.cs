@@ -3933,6 +3933,61 @@ public sealed class AgentChatSessionTests
         Assert.Equal(stopping ? ["Check the cut"] : [], session.QueuedRequests.Select(item => item.Request.Text));
     }
 
+    [Fact]
+    public async Task ASteerThatNeverReachedTheConnectorIsLeftOutOfTheResume()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var marked = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reading = Reply("Reading the clip.", false);
+        var done = Reply("Done.");
+        var connector = new ScriptedConnector([
+            async (_, model, token) =>
+            {
+                started.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return new RawCompletion(null, reading.DeepClone(), model, new StopKind.Complete(), null, null);
+            },
+            (_, model, _) => Task.FromResult(new RawCompletion(null, done.DeepClone(), model, new StopKind.Complete(), null, null)),
+            (_, model, _) => Task.FromResult(new RawCompletion(null, done.DeepClone(), model, new StopKind.Complete(), null, null)),
+        ]) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 2);
+        session.MarkedFrame = (_, _) => throw new InvalidOperationException("The frame was not captured.");
+        var running = session.SendAsync(new AgentRequest("Tighten the opening.", [], AgentAim.Clip(session.Project.Edits.Clips[0].Id)), ct);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Null(await session.SteerAsync(new AgentRequest("Add a lower third.", [], marked.Aim), ct));
+        release.TrySetResult();
+        await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(null);
+        await session.ResumeAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var resumed = connector.Requests.Last(request => CurrentMessage(request.Instruction).Contains("Tighten the opening.", StringComparison.Ordinal));
+        Assert.DoesNotContain("Add a lower third.", SteeringBlock(resumed.Instruction), StringComparison.Ordinal);
+    }
+
+    private static string CurrentMessage(string instruction)
+    {
+        const string marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n";
+        var start = instruction.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0) return instruction;
+        var rest = instruction[(start + marker.Length)..];
+        var end = rest.IndexOf('\n');
+        return end < 0 ? rest : rest[..end];
+    }
+
+    private static string SteeringBlock(string instruction)
+    {
+        const string marker = "The user added while you worked:\n";
+        var start = instruction.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0) return "";
+        var rest = instruction[(start + marker.Length)..];
+        var end = rest.IndexOf("\n\n", StringComparison.Ordinal);
+        return end < 0 ? rest : rest[..end];
+    }
+
     private static AgentChatSession SyntheticSession(ScriptedConnector connector, Func<TimeSpan, CancellationToken, Task>? delay = null, int budget = 8)
     {
         var session = Session(connector, budget, delay);

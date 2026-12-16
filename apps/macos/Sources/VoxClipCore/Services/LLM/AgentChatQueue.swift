@@ -242,6 +242,27 @@ public struct AgentChatScheduler {
         queued[index] = Entry(id: existing.id, scope: scope, isResume: existing.isResume)
     }
 
+    /// Whether a running entry can take `scope` without overlapping another running entry.
+    public func canRetargetRunning(id: String, to scope: AgentChatScope) -> Bool {
+        guard running.contains(where: { $0.id == id }) else { return false }
+        return !running.contains { $0.id != id && $0.scope.overlaps(scope) }
+    }
+
+    /// Moves a running entry onto `scope` without promoting the queue.
+    @discardableResult
+    mutating func moveRunning(id: String, to scope: AgentChatScope) -> Bool {
+        guard canRetargetRunning(id: id, to: scope), let index = running.firstIndex(where: { $0.id == id }) else { return false }
+        let existing = running[index]
+        running[index] = Entry(id: existing.id, scope: scope, isResume: existing.isResume)
+        return true
+    }
+
+    /// Moves a running entry onto `scope` and promotes whatever that frees.
+    public mutating func retargetRunning(id: String, to scope: AgentChatScope) -> (moved: Bool, started: [Entry]) {
+        guard moveRunning(id: id, to: scope) else { return (false, []) }
+        return (true, schedule())
+    }
+
     @discardableResult
     public mutating func finish(id: String) -> [Entry] {
         removeActive(id: id)

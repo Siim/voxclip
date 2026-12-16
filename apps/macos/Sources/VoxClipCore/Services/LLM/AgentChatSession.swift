@@ -505,6 +505,23 @@ public enum BillingRecency {
     private var savedAims: [String: SavedAim] = [:]
     private struct SavedAim { var aim: AgentAim? }
     private var entryWaiters: [EntryWaiter] = []
+    /// A running turn waiting to move onto a steer's scope before it builds that step (#145).
+    private final class ScopeWaiter {
+        let requestID: String
+        let targetScope: AgentChatScope
+        private var continuation: CheckedContinuation<Bool, Never>?
+        init(requestID: String, targetScope: AgentChatScope, continuation: CheckedContinuation<Bool, Never>) {
+            self.requestID = requestID
+            self.targetScope = targetScope
+            self.continuation = continuation
+        }
+        func resume(_ claimed: Bool) {
+            guard let continuation else { return }
+            self.continuation = nil
+            continuation.resume(returning: claimed)
+        }
+    }
+    private var scopeWaiters: [ScopeWaiter] = []
 
     struct CheckInput: Equatable {
         private let project: Project
@@ -575,6 +592,9 @@ public enum BillingRecency {
         /// The steers taken for the next request that haven't reached the connector yet. A stop hands them back to the
         /// composer with the pending ones (#112); they count as sent only when that request goes out (#114 Y5).
         var undispatched: [Steer] = []
+        /// Steers taken for the request being built. They join `run.steering` only when that request crosses the connector
+        /// gate, so a build that fails first leaves the run as it was (#145).
+        var stagedSteering: [AgentTurn.Request] = []
         /// The notices about this run's request being prepared: a cut mark, a picture that couldn't be taken, pictures past
         /// the limit. They are told only when that request goes out, and dropped when it doesn't (#114 I4). Each run keeps
         /// its own, so one run's Stop drops only its notices.
@@ -632,6 +652,7 @@ public enum BillingRecency {
             run.turn.request.aim = aim
             run.range = range
             run.aimedChange = aimedChange
+            run.scope = scope
         }
     }
 
@@ -744,7 +765,7 @@ public enum BillingRecency {
         if !awaitingResume {
             // Allow is a creator action: what it releases carries its epoch.
             for item in scheduler.queued { entryEpochs[item.id] = stopEpoch }
-            started = scheduler.schedule()
+            started = scheduleReleased()
         }
         launch(started)
         refreshStatusAndNotify()
@@ -801,7 +822,7 @@ public enum BillingRecency {
 
     /// Frees an entry's slot. Its followers start only while nothing holds the queue.
     private func releaseSlot(_ id: String) -> [AgentChatScheduler.Entry] {
-        if approvalNeeded == nil && !awaitingResume { return scheduler.stop(id: id) }
+        if approvalNeeded == nil && !awaitingResume { return stopReleased(id) }
         scheduler.stopWithoutScheduling(id: id)
         return []
     }
@@ -944,7 +965,7 @@ public enum BillingRecency {
         let released = entryEpochs[id] == stopEpoch
         scheduler.requeueFront(id: id)
         if !released { awaitingResume = true }
-        let started = released ? scheduler.schedule() : []
+        let started = released ? scheduleReleased() : []
         if !started.contains(where: { $0.id == id }) && !persistQueuedRequest(id) {
             _ = scheduler.removeQueuedWithoutScheduling(id: id)
             if let pending = removePendingRequest(forKey: id) { refuse(pending.request, reason: Self.stoppedBeforeSentReason, sourceTurnID: pending.turnID) }
@@ -1216,7 +1237,8 @@ public enum BillingRecency {
             scheduler.enqueueWithoutScheduling(entry, order: stamped.acceptance)
             started = []
         } else {
-            started = scheduler.enqueue(entry, order: stamped.acceptance)
+            scheduler.enqueueWithoutScheduling(entry, order: stamped.acceptance)
+            started = scheduleReleased()
         }
         if !started.contains(where: { $0.id == requestID }) && !persistQueuedRequest(requestID) {
             // Never keep a queued request that would vanish on close: refuse it before anything is sent.
@@ -1313,7 +1335,7 @@ public enum BillingRecency {
         entryEpochs.removeValue(forKey: id)
         endHoldIfNoVisibleRows()
         clearApprovalIfIdle()
-        launch(started + scheduler.schedule())
+        launch(started + scheduleReleased())
         refreshStatusAndNotify()
         finishIdleIfNeeded()
         return true
@@ -1343,7 +1365,7 @@ public enum BillingRecency {
             refreshStatusAndNotify()
             return nil
         }
-        let started = scheduler.schedule()
+        let started = scheduleReleased()
         launch(started)
         refreshStatusAndNotify()
         return nil
@@ -1376,6 +1398,7 @@ public enum BillingRecency {
             live.harnessTask?.cancel()
             live.task?.cancel()
         }
+        cancelScopeWaits()
         clearApprovalIfIdle()
         refreshStatusAndNotify()
         finishIdleIfNeeded()
@@ -1440,6 +1463,7 @@ public enum BillingRecency {
             live.harnessTask?.cancel()
             live.task?.cancel()
         }
+        cancelScopeWaits()
         resumingRuns.removeAll()
         resumableRuns.removeAll()
         approvalStoppedRuns.removeAll()
@@ -1465,6 +1489,7 @@ public enum BillingRecency {
             live.activeHarness?.stop()
             live.harnessTask?.cancel()
             live.task?.cancel()
+            cancelScopeWaits(requestID: live.run.requestID)
             refreshStatusAndNotify()
         }
     }
@@ -1504,6 +1529,7 @@ public enum BillingRecency {
                 continue
             }
             live.run.turn = current
+            syncResumeScope(live)
             resumes.append(live)
         }
         for live in resumes.reversed() {
@@ -1539,6 +1565,7 @@ public enum BillingRecency {
                 continue
             }
             live.run.turn = current
+            syncResumeScope(live)
             valid.append(live)
         }
         // Front insertion in reverse leaves the original order at the head of the queue, as an approval's resume does.
@@ -1547,7 +1574,7 @@ public enum BillingRecency {
             entryEpochs[live.run.requestID] = stopEpoch
             scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
         }
-        let started = scheduler.schedule()
+        let started = scheduleReleased()
         launch(started)
         refreshStatusAndNotify()
         if valid.isEmpty || started.isEmpty { finishIdleIfNeeded() }
@@ -1586,6 +1613,7 @@ public enum BillingRecency {
             live.activeHarness?.stop()
             live.harnessTask?.cancel()
             live.task?.cancel()
+            cancelScopeWaits(requestID: id)
             refreshStatusAndNotify()
         }
     }
@@ -1630,6 +1658,118 @@ public enum BillingRecency {
                 self.finishIdleIfNeeded()
             }
         }
+    }
+
+    /// Promotes the queue after any running scope has been freed or claimed, so a turn waiting to move takes its clip
+    /// before a queued request can (#145).
+    private func scheduleReleased() -> [AgentChatScheduler.Entry] {
+        let claimed = claimScopeWaiters()
+        let started = scheduler.schedule()
+        for waiter in claimed { waiter.resume(true) }
+        return started
+    }
+
+    private func stopReleased(_ id: String) -> [AgentChatScheduler.Entry] {
+        scheduler.stopWithoutScheduling(id: id)
+        return scheduleReleased()
+    }
+
+    /// Moves every waiter whose target is free. Continuations resume after the queue is promoted, so a woken turn does
+    /// not promote again.
+    private func claimScopeWaiters() -> [ScopeWaiter] {
+        var claimed: [ScopeWaiter] = []
+        var index = 0
+        while index < scopeWaiters.count {
+            let waiter = scopeWaiters[index]
+            guard scheduler.moveRunning(id: waiter.requestID, to: waiter.targetScope) else {
+                index += 1
+                continue
+            }
+            if let live = activeRuns[waiter.requestID] { live.run.scope = waiter.targetScope }
+            scopeWaiters.remove(at: index)
+            claimed.append(waiter)
+        }
+        return claimed
+    }
+
+    private func cancelScopeWaits(requestID: String? = nil) {
+        let matching = scopeWaiters.filter { requestID == nil || $0.requestID == requestID }
+        scopeWaiters.removeAll { requestID == nil || $0.requestID == requestID }
+        for waiter in matching { waiter.resume(false) }
+    }
+
+    /// True when some running entry that blocks `target` is itself waiting, directly or through another turn, on a scope
+    /// that overlaps `current`.
+    private func scopeMoveCycles(moverID: String, from current: AgentChatScope, to target: AgentChatScope) -> Bool {
+        var seen: Set<String> = [moverID]
+        var pending = scheduler.running.filter { $0.id != moverID && $0.scope.overlaps(target) }.map(\.id)
+        var index = 0
+        while index < pending.count {
+            let id = pending[index]
+            index += 1
+            guard seen.insert(id).inserted, let waiting = scopeWaiters.first(where: { $0.requestID == id }) else { continue }
+            if waiting.targetScope.overlaps(current) { return true }
+            pending.append(contentsOf: scheduler.running.filter { $0.id != id && $0.scope.overlaps(waiting.targetScope) }.map(\.id))
+        }
+        return false
+    }
+
+    private enum ScopeClaim { case immediate, woken, cancelled }
+    private enum SteeredStep { case build(applySteers: Bool), finishTurn, stopped }
+
+    /// After a step takes its steers: move the running entry onto the new scope, wait when another turn holds it, or stay
+    /// put when waiting would deadlock (#145).
+    private func adoptSteeredScope(_ live: LiveRun, continuedForSteering: Bool) async -> SteeredStep {
+        let before = live.run.scope
+        let newScope = AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: openClipID)
+        guard newScope != before else { return .build(applySteers: true) }
+        if scopeMoveCycles(moverID: live.run.requestID, from: before, to: newScope) {
+            live.committed.restore(&live.run)
+            return continuedForSteering ? .finishTurn : .build(applySteers: false)
+        }
+        if scheduler.moveRunning(id: live.run.requestID, to: newScope) {
+            live.run.scope = newScope
+            launch(scheduleReleased())
+            return .build(applySteers: true)
+        }
+        let claim = await waitForSteeredScope(live, target: newScope)
+        guard claim != .cancelled, !live.stopping, !Task.isCancelled else {
+            live.committed.restore(&live.run)
+            return .stopped
+        }
+        if claim == .immediate { launch(scheduleReleased()) }
+        return .build(applySteers: true)
+    }
+
+    private func waitForSteeredScope(_ live: LiveRun, target: AgentChatScope) async -> ScopeClaim {
+        if live.stopping || Task.isCancelled { return .cancelled }
+        if scheduler.moveRunning(id: live.run.requestID, to: target) {
+            live.run.scope = target
+            return .immediate
+        }
+        var claimedImmediately = false
+        let claimed = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            if live.stopping || Task.isCancelled {
+                continuation.resume(returning: false)
+                return
+            }
+            if scheduler.moveRunning(id: live.run.requestID, to: target) {
+                live.run.scope = target
+                claimedImmediately = true
+                continuation.resume(returning: true)
+                return
+            }
+            scopeWaiters.append(ScopeWaiter(requestID: live.run.requestID, targetScope: target, continuation: continuation))
+        }
+        guard claimed, !live.stopping, !Task.isCancelled else { return .cancelled }
+        return claimedImmediately ? .immediate : .woken
+    }
+
+    /// Continue reads the saved row's aim, including an Undo while the turn was stopped, and the scheduler entry uses that scope.
+    private func syncResumeScope(_ live: LiveRun) {
+        let scope = AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: openClipID)
+        live.run.scope = scope
+        live.committed = Committed(live.run, scope: scope)
     }
 
     private func steeringTarget(for scope: AgentChatScope) -> LiveRun? {
@@ -1835,10 +1975,10 @@ public enum BillingRecency {
                     }
                 }
                 clearApprovalIfIdle()
-                nextEntries = scheduler.schedule()
+                nextEntries = scheduleReleased()
             } else {
                 if approvalNeeded == nil && !awaitingResume {
-                    nextEntries = scheduler.stop(id: entry.id)
+                    nextEntries = stopReleased(entry.id)
                 } else {
                     scheduler.stopWithoutScheduling(id: entry.id)
                 }
@@ -1876,7 +2016,7 @@ public enum BillingRecency {
                     refuse(dropped.request, reason: Self.chatFullReason, sourceTurnID: dropped.turnID)
                 }
             }
-            let nextEntries = scheduler.schedule()
+            let nextEntries = scheduleReleased()
             refreshStatusAndNotify()
             if !nextEntries.isEmpty {
                 launch(nextEntries)
@@ -1894,7 +2034,7 @@ public enum BillingRecency {
                 // old row or bought event comes back.
                 let nextEntries: [AgentChatScheduler.Entry]
                 if approvalNeeded == nil && !awaitingResume {
-                    nextEntries = scheduler.stop(id: entry.id)
+                    nextEntries = stopReleased(entry.id)
                 } else {
                     scheduler.stopWithoutScheduling(id: entry.id)
                     nextEntries = []
@@ -1921,7 +2061,7 @@ public enum BillingRecency {
             if admission == .held {
                 let nextEntries: [AgentChatScheduler.Entry]
                 if approvalNeeded == nil && !awaitingResume {
-                    nextEntries = scheduler.stop(id: entry.id)
+                    nextEntries = stopReleased(entry.id)
                 } else {
                     scheduler.stopWithoutScheduling(id: entry.id)
                     nextEntries = []
@@ -1937,7 +2077,7 @@ public enum BillingRecency {
             guard admission == .admitted, let saved = project.agentThread?.turns.first(where: { $0.id == stamped.id }) else {
                 let nextEntries: [AgentChatScheduler.Entry]
                 if approvalNeeded == nil && !awaitingResume {
-                    nextEntries = scheduler.stop(id: entry.id)
+                    nextEntries = stopReleased(entry.id)
                 } else {
                     scheduler.stopWithoutScheduling(id: entry.id)
                     nextEntries = []
@@ -2025,7 +2165,7 @@ public enum BillingRecency {
         } else {
             let nextEntries: [AgentChatScheduler.Entry]
             if approvalNeeded == nil && !awaitingResume {
-                nextEntries = scheduler.stop(id: entry.id)
+                nextEntries = stopReleased(entry.id)
             } else {
                 scheduler.stopWithoutScheduling(id: entry.id)
                 nextEntries = []
@@ -2111,6 +2251,7 @@ public enum BillingRecency {
             do {
                 // What the run sends next, if it is continued, is what its row says (r20 Z2).
                 live.committed.restore(&live.run)
+                live.stagedSteering.removeAll()
                 if resumable && !saveFailed {
                     // Allow never revives a turn stopped after the authorizing action; Continue stays the creator's.
                     if waitsForApproval && mayGoOn { approvalStoppedRuns.append(live) }
@@ -2188,7 +2329,7 @@ public enum BillingRecency {
                 for req in droppedSteering { refuseSteer(req, from: live, reason: Self.chatFullReason) }
                 // A turn its check stopped for spending approval shows as stopped; the banner asks for the approval.
                 lastTerminalStatus = waitsForApproval ? .stopped : outcome
-                let nextEntries = scheduler.schedule()
+                let nextEntries = scheduleReleased()
                 // Notify terminal state before starting the next turn so sequential announcements fire cleanly. Each
                 // follower passes the gate at launch.
                 refreshStatusAndNotify()
@@ -2208,7 +2349,11 @@ public enum BillingRecency {
             if !harness { try save(live.run.turn) }
             var index = 0
             var badReply = false
+            var continuedForSteering = false
+            var carriedReply: AgentChatReply?
             while index < stepBudget || live.run.feedback != nil && live.run.didMatchRetry {
+                let steeringOnly = continuedForSteering
+                continuedForSteering = false
                 if live.stopping || Task.isCancelled { break }
                 let checked: Status? = index > 0 ? heldBlocker(await preflight()) : nil
                 // Stop is checked again after the check's await, through the gate: a turn the creator stopped meanwhile ends
@@ -2236,10 +2381,24 @@ public enum BillingRecency {
                 live.pendingSteering.removeAll()
                 live.undispatched += taken
                 retarget(&live.run, from: taken)
-                let steers = taken.map { outgoing($0.request) }
-                live.run.steering += steers.map(\.request)
-                live.run.outgoingMarks += steers.compactMap(\.request.aim).filter { $0.kind == .mark }
-                if let cut = steers.lazy.compactMap(\.cut).first { live.provisional.append { [weak self] in self?.onMarkCut?(cut) } }
+                let adopted = await adoptSteeredScope(live, continuedForSteering: steeringOnly)
+                if case .stopped = adopted { break }
+                if case .finishTurn = adopted {
+                    guard let reply = carriedReply else { break }
+                    let mismatch = AgentChatMatch.missing(in: reply.say, changes: live.run.turn.changes, revised: live.run.claims)
+                    next = reply.next
+                    guard await finalizeChecks(live, mismatch: mismatch) else { break }
+                    if let learn = reply.learn { recordLearning(learn, turn: live.run.turn) }
+                    outcome = .finished
+                    try finish(live, status: .finished)
+                    return
+                }
+                if case .build(let applySteers) = adopted, applySteers {
+                    let steers = taken.map { outgoing($0.request) }
+                    live.stagedSteering += steers.map(\.request)
+                    live.run.outgoingMarks += steers.compactMap(\.request.aim).filter { $0.kind == .mark }
+                    if let cut = steers.lazy.compactMap(\.cut).first { live.provisional.append { [weak self] in self?.onMarkCut?(cut) } }
+                }
                 let activeStepNum = index + 1
                 live.progress = live.run.turn.summary
                 live.step = activeStepNum
@@ -2270,7 +2429,7 @@ public enum BillingRecency {
                             // supplies its context may be gone (r23 C4).
                             if live.stopping || Task.isCancelled { throw CancellationError() }
                             let counts = self.notePictures(live, pictures, told: told)
-                            var request = self.makeRequest(live.run, digest: projectDigest)
+                            var request = self.makeRequest(live.run, digest: projectDigest, steering: live.run.steering + live.stagedSteering)
                             if !pictures.images.isEmpty { request.images = pictures.images.map(\.image) }
                             // Only a picture that goes out counts as sent; the gate right before the connector decides that.
                             self.markSent(live, pictures)
@@ -2333,7 +2492,11 @@ public enum BillingRecency {
                     if harness { throw LLMError.invalidOutput(reason: "The \(harnessName) session did not finish its turn.") }
                     continue
                 }
-                if !harness, !live.pendingSteering.isEmpty, index < stepBudget { continue }
+                if !harness, !live.pendingSteering.isEmpty, index < stepBudget {
+                    continuedForSteering = true
+                    carriedReply = reply
+                    continue
+                }
                 let mismatch = AgentChatMatch.missing(in: reply.say, changes: live.run.turn.changes, revised: live.run.claims)
                 if let mismatch, !harness, !live.run.didMatchRetry {
                     live.run.didMatchRetry = true
@@ -2498,7 +2661,7 @@ public enum BillingRecency {
             let aim = self.aimContext(live.run)
             var request = LLMRequest(feature: .agentChat, system: self.prompt.harnessSystem,
                 instruction: self.prompt.harnessInstruction(turn: self.outgoingTurn(live.run), thread: self.history(excluding: live.run.turn.id),
-                                                            aim: aim, steering: live.run.steering.map(AgentChatPrompt.json),
+                                                            aim: aim, steering: (live.run.steering + live.stagedSteering).map(AgentChatPrompt.json),
                                                             reviewLevel: self.reviewLevel, claude: self.mode == .claude,
                                                             recordingNotes: self.notesBlock(live.run.turn.request, aim: aim),
                                                             projectKit: self.project.styleKit, learnings: self.learningsBlock(live.run.turn)),
@@ -2591,9 +2754,10 @@ public enum BillingRecency {
             }
         }
         // An explicit aim needs no default clip, so no outside reader runs after the Stop check (r21 AA8).
-        live.committed = Committed(live.run, scope: committing && delivered != nil
-            ? AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: nil) : live.committed.scope)
+        live.committed = Committed(live.run, scope: live.run.scope)
         // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
+        live.run.steering += live.stagedSteering
+        live.stagedSteering.removeAll()
         live.undispatched.removeAll()
         live.unsentRequest = nil
         live.unsentAnswers = nil
@@ -2913,6 +3077,7 @@ public enum BillingRecency {
         recheck(&run.turn.request.aim)
         recheck(&run.ownAim)
         for index in run.steering.indices { recheck(&run.steering[index].aim) }
+        for index in live.stagedSteering.indices { recheck(&live.stagedSteering[index].aim) }
         let dropped = pictures.images.map { sendable($0.aim) }.filter { $0.kind != .mark }
         if !dropped.isEmpty { pictures.images.removeAll { sendable($0.aim).kind != .mark } }
         // A mark cut at this check is retired for the step: its message now carries only the clip, so restoring the frame
@@ -2994,7 +3159,7 @@ public enum BillingRecency {
         let kept = pictures.images
         // Only a mark whose place is in the request counts: whether it still resolves in the project says nothing about what
         // went (#114 J3).
-        let carried = ([run.turn.request.aim, run.ownAim] + run.steering.map(\.aim)).compactMap { $0 }.filter { $0.kind == .mark }
+        let carried = ([run.turn.request.aim, run.ownAim] + (run.steering + live.stagedSteering).map(\.aim)).compactMap { $0 }.filter { $0.kind == .mark }
         func isCarried(_ aim: AgentAim) -> Bool { carried.contains { aim.isSameMark($0) } }
         let counts = PictureCounts(missing: pictures.unavailable.first(where: isCarried), pictures: kept.count,
                                    positions: pictures.marks.filter { aim in isCarried(aim) && !kept.contains { aim.isSameMark($0.aim) } }.count)
@@ -3075,13 +3240,13 @@ public enum BillingRecency {
     }
 
     /// The step's request, built from the checked run with nothing awaited, so what it carries is what the check found.
-    private func makeRequest(_ run: Run, digest projectDigest: JSONValue) -> LLMRequest {
+    private func makeRequest(_ run: Run, digest projectDigest: JSONValue, steering: [AgentTurn.Request]? = nil) -> LLMRequest {
         var message = outgoingTurn(run).request
         if message.styleKit == nil { message.styleKit = project.styleKit }
         let aim = aimContext(run)
         let instruction = prompt.instruction(digest: projectDigest, thread: history(excluding: run.turn.id),
                                              message: message, aim: aim, results: run.results,
-                                             steering: run.steering.map(AgentChatPrompt.json), feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude,
+                                             steering: (steering ?? run.steering).map(AgentChatPrompt.json), feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude,
                                              recordingNotes: notesBlock(run.turn.request, aim: aim), learnings: learningsBlock(run.turn))
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),

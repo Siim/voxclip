@@ -261,6 +261,27 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         queued[index] = queued[index] with { Scope = scope };
     }
 
+    /// <summary>Whether a running entry can take <paramref name="scope"/> without overlapping another running entry.</summary>
+    public bool CanRetargetRunning(string id, AgentChatScope scope) =>
+        running.Any(entry => entry.Id == id) && !running.Any(entry => entry.Id != id && entry.Scope.Overlaps(scope));
+
+    /// <summary>Moves a running entry onto <paramref name="scope"/> without promoting the queue.</summary>
+    internal bool MoveRunning(string id, AgentChatScope scope)
+    {
+        if (!CanRetargetRunning(id, scope)) return false;
+        var index = running.FindIndex(entry => entry.Id == id);
+        if (index < 0) return false;
+        running[index] = running[index] with { Scope = scope };
+        return true;
+    }
+
+    /// <summary>Moves a running entry onto <paramref name="scope"/> and promotes whatever that frees.</summary>
+    public (bool Moved, IReadOnlyList<Entry> Started) RetargetRunning(string id, AgentChatScope scope)
+    {
+        if (!MoveRunning(id, scope)) return (false, []);
+        return (true, Schedule());
+    }
+
     public IReadOnlyList<Entry> Finish(string id)
     {
         RemoveActive(id);
