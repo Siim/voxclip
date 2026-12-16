@@ -677,4 +677,88 @@ public sealed partial class EditorViewModel
         }
         return (starts, ends);
     }
+
+    /// <summary>Restores the cut a double-click hit. On Edited, <paramref name="time"/> is the drawn seam and
+    /// <paramref name="tolerance"/> is half a pixel in seconds, so only that seam's own cut returns, as one "Restore cut"
+    /// step. On Source, the cut word or pause under the pointer, through the same restore the timeline already used.
+    /// Read-only and busy change nothing.</summary>
+    internal bool RestoreTimelineCut(double time, bool edited, double tolerance)
+    {
+        if (IsReadOnly || Busy || state is not { } current) return false;
+        var ids = edited ? SeamCutIds(current, time, tolerance) : SourceCutIds(current, time);
+        if (ids.Count == 0) return false;
+        if (!edited) return Apply(new EditOperation.RestoreSelection(ids));
+        if (!ApplyBatch([new EditOperation.RestoreSelection(ids)], "Restore cut")) return false;
+        Announcement?.Invoke(this, SummaryLine);
+        return true;
+    }
+
+    /// <summary>The cut words and pauses in the take gap the seam nearest <paramref name="time"/> leaves out, within
+    /// <paramref name="tolerance"/> seconds. A part boundary is not a cut.</summary>
+    private List<string> SeamCutIds(EditState current, double time, double tolerance)
+    {
+        if (!(tolerance > 0)) return [];
+        TimelinePieces pieces;
+        try { pieces = new(new RenderTimeline.Legacy(TimelineLayout.Plan(this))); }
+        catch (VoxClipException) { return []; }
+        var gap = SeamGap(pieces, time, tolerance);
+        return gap is { } range ? OverlappingCuts(current, range) : [];
+    }
+
+    /// <summary>The take time a closed cut leaves out on Edited, between the pieces either side of the seam nearest
+    /// <paramref name="time"/> within <paramref name="tolerance"/> seconds.</summary>
+    private static TimeRange? SeamGap(TimelinePieces pieces, double time, double tolerance)
+    {
+        var overlapping = pieces.Indices(new(time - tolerance, time + tolerance), TimelineAxis.Edited);
+        TimeRange? nearest = null;
+        var best = double.PositiveInfinity;
+        for (var index = overlapping.Start.Value + 1; index < overlapping.End.Value; index++)
+        {
+            if (!pieces.IsSeam(index) || pieces.IsPartSeam(index)) continue;
+            var before = pieces.Pieces[index - 1];
+            var after = pieces.Pieces[index];
+            if (before.Source.End > after.Source.Start) continue;
+            var distance = Math.Abs(after.Edited.Start - time);
+            if (distance > tolerance || distance >= best) continue;
+            best = distance;
+            nearest = new(before.Source.End, after.Source.Start);
+        }
+        return nearest;
+    }
+
+    /// <summary>The cut words and pauses that overlap <paramref name="gap"/> in take time, in take order.</summary>
+    private static List<string> OverlappingCuts(EditState current, TimeRange gap)
+    {
+        var ids = new List<string>();
+        var words = current.Transcript.Words;
+        for (var index = FirstEndingAfter(words.Count, at => words[at].End <= gap.Start); index < words.Count && words[index].Start < gap.End; index++)
+            if (current.CutWordIds.Contains(words[index].Id)) ids.Add(words[index].Id);
+        var pauses = current.Pauses;
+        for (var index = FirstEndingAfter(pauses.Count, at => pauses[at].End <= gap.Start); index < pauses.Count && pauses[index].Start < gap.End; index++)
+            if (current.CutPauseIds.Contains(pauses[index].Id)) ids.Add(pauses[index].Id);
+        return ids;
+    }
+
+    private static int FirstEndingAfter(int count, Func<int, bool> ended)
+    {
+        var lower = 0;
+        var upper = count;
+        while (lower < upper)
+        {
+            var middle = (lower + upper) / 2;
+            if (ended(middle)) lower = middle + 1; else upper = middle;
+        }
+        return lower;
+    }
+
+    /// <summary>The cut word or pause under <paramref name="source"/>, as a Source double-click already restored.</summary>
+    private static List<string> SourceCutIds(EditState current, double source)
+    {
+        var ids = new List<string>();
+        foreach (var word in current.Transcript.Words)
+            if (word.Start <= source && source < word.End && current.CutWordIds.Contains(word.Id)) ids.Add(word.Id);
+        foreach (var pause in current.Pauses)
+            if (pause.Start <= source && source < pause.End && current.CutPauseIds.Contains(pause.Id)) ids.Add(pause.Id);
+        return ids;
+    }
 }
