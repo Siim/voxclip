@@ -177,6 +177,7 @@ public actor JSONProjectStore: ProjectStore {
         var candidates = [URL(fileURLWithPath: source.absolutePath)]
         if let relative = source.relativePath { candidates.append(projectURL.deletingLastPathComponent().appendingPathComponent(relative).standardizedFileURL) }
         for candidate in candidates {
+            try Task.checkCancellation()
             if let attributes = try? FileManager.default.attributesOfItem(atPath: candidate.path),
                (attributes[.size] as? NSNumber)?.int64Value == source.sizeBytes,
                (try? Self.contentKey(for: candidate)) == source.contentKey { return candidate }
