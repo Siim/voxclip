@@ -588,15 +588,11 @@ extension EditorModel {
 
     var claudeExportAllUnavailable: String? {
         if claudeModeReady.contains(where: \.seriesColourPending) { return Self.seriesColourPendingReason }
-        if let blocker = claudeExportAllBlocker { return blocker.reason }
         let targets = claudeModeReady.map { ExportTarget.clip($0.clipID) }
-        return exportRecordingReason(targets) ?? (canExportTargets(targets) ? nil : exportUnavailable)
+        return exportStartReason(targets: targets, aspects: claudeModeShapes)
     }
 
-    var canClaudeExportAll: Bool {
-        !claudeModeReady.contains(where: \.seriesColourPending) && canExportTargets(claudeModeReady.map { .clip($0.clipID) }) &&
-            mediaExportable && !exporting && claudeExportAllBlocker == nil
-    }
+    var canClaudeExportAll: Bool { claudeExportAllUnavailable == nil }
 
     var claudeExportAllBlocker: ExportBlocker? {
         exportBlockers(claudeModeReady.map { .clip($0.clipID) }, aspects: claudeModeShapes).first
@@ -606,6 +602,7 @@ extension EditorModel {
     var claudeModeNextStep: String {
         guard claudeModeReviewTarget != nil else { return "Next: ✦ Make it postable on a clip." }
         if exporting { return "Next: wait for the export." }
+        if exportJob.voxConvo.running { return "Next: wait for the VoxConvo post to finish." }
         if !exports.isEmpty, claudeModeExported { return "Next: post them. The first post text is copied; each is beside its video." }
         return "Next: Export. Each post text is copied beside its video."
     }

@@ -2050,11 +2050,12 @@ import VoxClipMedia
     var proposalExportReason: String? {
         // Export keeps every pending turn, so it waits like Keep All (#114).
         if let reason = publishReason(to: "export") { return reason }
-        if editor.exporting { return "An export is already running." }
-        guard let target = proposalExportTarget else { return "The export needs one clip." }
-        if let blocker = editor.exportBlockers([target], aspects: Self.proposalExportAspects).first { return blocker.reason }
-        guard editor.canExportTargets([target]), editor.mediaExportable else { return editor.exportUnavailable ?? "This clip can't be exported yet." }
-        return nil
+        guard let target = proposalExportTarget else {
+            if editor.exporting { return EditorModel.exportAlreadyRunningReason }
+            if editor.exportJob.voxConvo.running { return EditorModel.voxConvoPostPendingReason }
+            return "The export needs one clip."
+        }
+        return editor.exportStartReason(targets: [target], aspects: Self.proposalExportAspects)
     }
 
     func exportProposal() {

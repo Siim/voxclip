@@ -159,6 +159,88 @@ import VoxClipTestSupport
         #expect(await !exporter.jobs.isEmpty)
     }
 
+    /// #146: Centre captions and re-export refuses before moving captions while a VoxConvo post runs,
+    /// including a closure captured before the post started.
+    @Test func centreCaptionsDoesNotMoveWhileVoxConvoPostRuns() async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        editor.app.styles = try CaptionStyleLibrary(shared: SharedResources.locate()).styles
+        let low = CaptionPosition(x: 0.5, y: 0.98)
+        var fixture = editor.project
+        fixture.captions = .init(styleId: "vox-highlight", positionByAspect: ["9:16": low])
+        editor.replace(fixture, name: "Fixture captions")
+        let review = ClipExportReview(url: folder.appendingPathComponent("five-1.mp4"), aspect: .portrait, report: nil, captionPosition: low)
+        let shownBefore = try #require(editor.exportCaptionFix(review, clipID: "five-1"))
+        editor.exportJob.voxConvo.running = true
+        #expect(editor.exportCaptionFix(review, clipID: "five-1") == nil)
+        shownBefore()
+        #expect(editor.project.captions.positionByAspect["9:16"] == low, "captions stay put while a VoxConvo post runs")
+        #expect(!editor.exporting)
+        #expect(await exporter.jobs.isEmpty)
+        editor.exportJob.voxConvo.running = false
+        let fix = try #require(editor.exportCaptionFix(review, clipID: "five-1"))
+        fix()
+        #expect(editor.project.captions.positionByAspect["9:16"] == CaptionPosition(x: 0.5, y: 0.5))
+        await editor.exportTask?.value
+        #expect(await !exporter.jobs.isEmpty)
+    }
+
+    /// #146: Make it postable's Export, Claude mode's Export all, and chat proposal Export all wait
+    /// with the same disabled reason while a VoxConvo post runs, copying and rendering nothing.
+    @Test func exportControlsWaitWhileVoxConvoPostRuns() async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var fixture = editor.project
+        let clip = try #require(fixture.edits.clips.first { $0.id == "five-1" })
+        fixture.edits.clips = [clip]
+        fixture.export.folder = folder.path
+        let turn = AgentTurn(id: "export", createdAt: Date(), request: .init(text: "Export both shapes"),
+                             connector: "fixture", model: "fixture", state: .pending)
+        editor.replace(try AgentTurns.record(turn, in: fixture, threadId: "thread"), name: "Fixture export proposal")
+        let run = MakeItRun(clipID: "five-1", cap: 2)
+        run.phase = .ready
+        run.postText = "Post for clip one"
+        editor.makeIt.insert(run)
+        editor.claudeMode.clipIDs = [run.clipID]
+        editor.claudeMode.phase = .done
+        editor.makeIt.style = MakeItStyle(shapes: [.portrait])
+        var copied: [String] = []
+        editor.pasteboardOverride = { copied.append($0) }
+        #expect(editor.canMakeItExport(run) && editor.makeItExportUnavailable(run) == nil)
+        #expect(editor.canClaudeExportAll && editor.claudeExportAllUnavailable == nil)
+        #expect(editor.agentChat.proposalExportReason == nil)
+
+        editor.exportJob.voxConvo.running = true
+        let expected = "Wait for the VoxConvo post to finish."
+        #expect(editor.exportStartReason(targets: [.clip("five-1")], aspects: [.portrait]) == expected)
+        #expect(!editor.canMakeItExport(run))
+        #expect(editor.makeItExportUnavailable(run) == expected)
+        #expect(!editor.canClaudeExportAll)
+        #expect(editor.claudeExportAllUnavailable == expected)
+        #expect(editor.agentChat.proposalExportReason == expected)
+        editor.makeItExport(run)
+        editor.claudeExportAll()
+        editor.agentChat.exportProposal()
+        await editor.exportTask?.value
+        #expect(copied.isEmpty)
+        #expect(!editor.exporting)
+        #expect(await exporter.jobs.isEmpty)
+
+        editor.exportJob.voxConvo.running = false
+        #expect(editor.exportStartReason(targets: [.clip("five-1")], aspects: [.portrait]) == nil)
+        #expect(editor.canMakeItExport(run) && editor.makeItExportUnavailable(run) == nil)
+        #expect(editor.canClaudeExportAll && editor.claudeExportAllUnavailable == nil)
+        #expect(editor.agentChat.proposalExportReason == nil)
+    }
+
     @Test(arguments: [0, 2])
     func toolbarExportsBothShapesOnlyForPendingTurns(count: Int) async throws {
         let exporter = RegressionExporter()
