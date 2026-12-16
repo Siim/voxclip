@@ -2006,13 +2006,13 @@ import VoxClipTestSupport
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
         let range = try JSONDecoder().decode(AgentTurn.Request.self, from: JSONEncoder().encode(fixture[ai: "request"]))
         let clipID = try #require(range.aim?.clipId)
-        final class Carried: @unchecked Sendable {
+        final class Flag: @unchecked Sendable {
             private let lock = NSLock()
             private var value = false
             var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
             func set() { lock.lock(); value = true; lock.unlock() }
         }
-        let carried = Carried()
+        let carried = Flag(), firstReplied = Flag()
         let steerText = "Keep it inside this range."
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
@@ -2021,6 +2021,7 @@ import VoxClipTestSupport
             { _, model in
                 started.yield(())
                 for await _ in released { break }
+                firstReplied.set()
                 return .init(object: correcting, model: model, stop: .complete)
             },
             { request, model in
@@ -2032,7 +2033,10 @@ import VoxClipTestSupport
         var early: [AgentAim?] = []
         session.onChange = {
             guard let turn = session.project.agentThread?.turns.first, turn.state == .running else { return }
-            if turn.request.aim != .moment(clipID, seconds: 10), !carried.isSet { early.append(turn.request.aim) }
+            // The steer may move the row's aim only at the gate of the next request, the one that carries it, which can't
+            // come before the first reply is back. The test doesn't wait for that request's closure: the session tells the chat
+            // once the send is under way, and on a busy runner that notice can run before the connector reaches the closure.
+            if turn.request.aim != .moment(clipID, seconds: 10), !firstReplied.isSet { early.append(turn.request.aim) }
         }
         let sending = Task { await session.send(.init(text: "Edit this moment.", aim: .moment(clipID, seconds: 10))) }
         for await _ in entered { break }
