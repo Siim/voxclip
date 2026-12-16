@@ -41,6 +41,16 @@ public sealed class AgentChatStopTests
         Assert.NotEmpty(connector.Requests);
     }
 
+    /// <summary>Waits until <paramref name="connector"/> has received <paramref name="count"/> requests. The session's idle
+    /// wait can return between a promoted request leaving its check and joining the running work (#145), so a test that
+    /// counts requests after it waits for the count instead.</summary>
+    private static async Task WaitForRequestsAsync(ScriptedConnector connector, int count)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (connector.Requests.Count < count && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
+        Assert.Equal(count, connector.Requests.Count);
+    }
+
     [Fact]
     public async Task OneStopReachesIdleAndHoldsTheQueuedFollower()
     {
@@ -263,6 +273,7 @@ public sealed class AgentChatStopTests
             Assert.Equal(["a1", "a2", "b"], session.QueuedTurnIds);
         }
         finally { release.TrySetResult(); }
+        await WaitForRequestsAsync(a, 3);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Equal(3, a.Requests.Count);
     }

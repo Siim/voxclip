@@ -8847,7 +8847,8 @@ public sealed class AgentChatTests
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        // Returns as soon as the condition holds; the 30 s bound only matters on a loaded 3-core runner.
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(30);
         while (!condition())
         {
             ct.ThrowIfCancellationRequested();
@@ -9680,6 +9681,11 @@ public sealed class AgentChatTests
             release.TrySetResult();
             await late.WaitAsync(TimeSpan.FromSeconds(5), ct);
             await early.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            // The idle wait can return between a promoted follow-up leaving its check and joining the running work (#145),
+            // so wait until both follow-ups have run before asking.
+            await WaitUntilAsync(() => chat.WorkingRows.Count == 0 && chat.QueuedBubbles.Count == 0
+                && chat.Turns.Count(row => row.Turn.Request.Text.StartsWith("Follow up", StringComparison.Ordinal)
+                    && row.Turn.State is not (AgentTurnState.Queued or AgentTurnState.Running)) == 2, ct);
             await chat.WaitUntilIdleAsync(ct);
 
             chat.SetAim(AgentAim.Clip(lateId));
