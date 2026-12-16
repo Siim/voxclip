@@ -5233,8 +5233,7 @@ struct ChatTestKeys: ProviderKeyStore {
         finished.completedAt = at
         await chat.send("Tighten the open clip")
         guard case .approvalRequired = chat.status else { Issue.record("Expected key approval, got \(chat.status)"); return }
-        editor.markMediaCheckedForAudit()
-        editor.mediaResolved = false
+        editor.mediaUnreadable = true
         let offer = try #require(chat.skillDraftOffer(for: finished))
         #expect(chat.allowPriced(offer, row: finished.id) == false)
         #expect(chat.keyApproved(offer.binding) == false)

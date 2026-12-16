@@ -50,8 +50,7 @@ import VoxClipTestSupport
     @Test func allowAndTheFirstApproveWaitWhileTheProjectCantBeWritten() async throws {
         let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue)
         defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
-        fixture.editor.markMediaCheckedForAudit()
-        fixture.editor.mediaResolved = false
+        fixture.editor.mediaUnreadable = true
         let learning = try #require(fixture.app.learnings.learnings.first { $0.id == fixture.learning.id })
         let model = fixture.app.learnings
         #expect(model.approveReason(learning) == EditorModel.chatRecordingMissingReason)
