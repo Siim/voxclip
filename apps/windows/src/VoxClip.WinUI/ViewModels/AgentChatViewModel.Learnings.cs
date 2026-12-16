@@ -93,30 +93,57 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
     }
 
     /// <summary>Paid requests sent for this chat from outside it, until each is captured or ends (r24 D3).</summary>
-    private readonly Dictionary<object, (AgentSkillDraft.Dispatch Dispatch, Action Capture, Action Withdrawn)> pendingCharges = [];
+    private readonly Dictionary<object, (AgentSkillDraft.Dispatch Dispatch, Action Capture, Action Withdrawn, bool SkillDraft)> pendingCharges = [];
+    private bool settlingCharges;
 
-    public object? HoldCharge(AgentSkillDraft.Dispatch dispatch, Action capture, Action withdrawn)
+    public object? HoldCharge(AgentSkillDraft.Dispatch dispatch, Action capture, Action withdrawn) =>
+        HoldCharge(dispatch, capture, withdrawn, skillDraft: false);
+
+    private object? HoldCharge(AgentSkillDraft.Dispatch dispatch, Action capture, Action withdrawn, bool skillDraft)
     {
-        if (sessionClosed || WorkspaceEditor?.IsLeaving == true) return null;
+        if (settlingCharges || sessionClosed || WorkspaceEditor?.IsLeaving == true) return null;
         var held = new object();
-        pendingCharges[held] = (dispatch, capture, withdrawn);
+        pendingCharges[held] = (dispatch, capture, withdrawn, skillDraft);
         return held;
     }
 
     public void ReleaseCharge(object held) => pendingCharges.Remove(held);
 
-    /// <summary>Settles every held charge while the project can still take a receipt: at the leave boundary, before the last
-    /// save or a path change (r25 E2), and at the latest when the page closes (r24 D3). One that hasn't started going out
-    /// is withdrawn and never goes out, so nothing is charged; one already going out may be charged, so its receipt is
-    /// recorded now.</summary>
+    internal async Task SettleChargesAsync()
+    {
+        settlingCharges = true;
+        try
+        {
+            var charges = pendingCharges.Values.ToArray();
+            pendingCharges.Clear();
+            var settlements = charges.Select(charge => charge.Dispatch.SettleForLeaveAsync()).ToArray();
+            for (var index = 0; index < charges.Length; index++)
+            {
+                if (await settlements[index]) charges[index].Withdrawn();
+                else charges[index].Capture();
+            }
+        }
+        finally { settlingCharges = false; }
+    }
+
     internal void SettleCharges()
     {
         var charges = pendingCharges.Values.ToArray();
         pendingCharges.Clear();
         foreach (var charge in charges)
         {
-            if (charge.Dispatch.Withdraw()) charge.Withdrawn();
-            else charge.Capture();
+            if (charge.SkillDraft && !charge.Dispatch.Withdraw() && !charge.Dispatch.WasWithdrawn)
+            {
+                charge.Capture();
+                continue;
+            }
+            var ui = SynchronizationContext.Current;
+            charge.Dispatch.RequestWithdraw(withdrawn =>
+            {
+                var settle = withdrawn ? charge.Withdrawn : charge.Capture;
+                if (ui == null || ui == SynchronizationContext.Current) settle();
+                else ui.Post(_ => settle(), null);
+            });
         }
     }
 

@@ -317,10 +317,10 @@ import VoxClipCore
                 chat.recordLearningCharge(project: learning.projectId, turnID: learning.turnId, skill: quote.skill, usd: amount)
             }
             let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
-            // The chat holds the charge until it settles (r24 D3): if its project closes first, a request that hasn't
-            // started going out is withdrawn and never goes out, and one already going out has its receipt recorded then.
             let held = chat.holdCharge(.init(dispatch: dispatch, capture: { capture() },
-                                             withdrawn: { [weak self] in self?.task?.cancel() }))
+                                             withdrawn: { [weak self] in
+                                                 if self?.busy == learning.id { self?.task?.cancel() }
+                                             }))
             defer {
                 if let held { chat.releaseCharge(held) }
                 if dispatch.wasSent { capture() }

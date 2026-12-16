@@ -115,7 +115,7 @@ internal sealed partial class AgentChatViewModel
                     if (ui is null) Capture();
                     else ui.Post(_ => Capture(), null);
                 });
-                var held = HoldCharge(dispatch, Capture, cancellation.Cancel);
+                var held = HoldCharge(dispatch, Capture, cancellation.Cancel, skillDraft: true);
                 if (held is null) return;
                 try { await OpenDraftAsync(prepared, true, cancellation.Token, dispatch); }
                 catch (OperationCanceledException) when (dispatch.WasWithdrawn) { }

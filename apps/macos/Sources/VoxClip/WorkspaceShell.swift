@@ -851,6 +851,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
             leaving = false
             if !retryingRecovery, pendingRecovery != nil { Task { await self.resumePendingRecovery() } }
         }
+        await editor.agentChat.settleChargesAsync()
         editor.isLeaving = true
         editor.preview.pause(); editor.isPlaying = false
         await editor.agentChat.paidSkillDraft?.value

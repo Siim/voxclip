@@ -28,9 +28,9 @@ internal sealed class ProjectLeaveBoundary(EditorViewModel model)
         if (IsHeldByPaidTakes) throw new ProjectLeaveHeldException(ProjectLeaveHeldException.Copy);
         if (HasBusyWork) throw new ProjectLeaveHeldException(ProjectLeaveHeldException.BusyCopy);
         IsLeaving = true;
-        model.BeginLeaving();
         try
         {
+            await model.BeginLeavingAsync();
             if (model.Chat is { } chat) await chat.PaidSkillDraft;
             await save();
         }

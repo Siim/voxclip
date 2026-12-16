@@ -16,6 +16,26 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class ProcessAndCliTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LeaveDuringLaunch(bool started)
+    {
+        var sends = 0;
+        var dispatch = new AgentSkillDraft.Dispatch(() => sends++);
+        Assert.True(dispatch.BeginSend());
+        Assert.False(dispatch.WasSent);
+        var settlement = dispatch.SettleForLeaveAsync();
+        Assert.False(settlement.IsCompleted);
+        Assert.True(dispatch.IsWithdrawRequested);
+        if (started) { dispatch.MarkSent(); dispatch.MarkSent(); } else dispatch.FailedToStart();
+        Assert.Equal(!started, await settlement.WaitAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(started, dispatch.WasSent);
+        Assert.Equal(!started, dispatch.WasWithdrawn);
+        Assert.Equal(started ? 1 : 0, sends);
+        if (!started) Assert.False(dispatch.BeginSend());
+    }
+
     /// <summary>r25 E3 (CHARGES2, JJ5): a process that never starts sent nothing. A priced request's claim is given back: it
     /// isn't sent, so nothing is charged, and its owner can still withdraw it.</summary>
     [Fact]

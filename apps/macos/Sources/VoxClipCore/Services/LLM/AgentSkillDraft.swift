@@ -6,46 +6,76 @@ public enum AgentSkillDraft {
     /// owner withdrew first never goes out. One lock decides, so a request is either withdrawn or sent, never both.
     public final class Dispatch: Sendable, Equatable {
         private enum State { case idle, sending, sent, withdrawn }
-        private let state = OSAllocatedUnfairLock(initialState: State.idle)
+        private typealias Waiter = @Sendable (Bool) -> Void
+        private struct Launch {
+            var state = State.idle
+            var withdrawRequested = false
+            var waiters: [Waiter] = []
+        }
+        private let launch = OSAllocatedUnfairLock(initialState: Launch())
         private let onSent: @Sendable () -> Void
         public init(onSent: @escaping @Sendable () -> Void = {}) { self.onSent = onSent }
-        /// Whether the request went out, or is going out right now, so it may have been charged.
-        public var wasSent: Bool { state.withLock { $0 == .sending || $0 == .sent } }
-        public var wasWithdrawn: Bool { state.withLock { $0 == .withdrawn } }
+        public var wasSent: Bool { launch.withLock { $0.state == .sent } }
+        public var wasWithdrawn: Bool { launch.withLock { $0.state == .withdrawn } }
+        public var isWithdrawRequested: Bool { launch.withLock { $0.state == .withdrawn || $0.withdrawRequested } }
         /// Claims the request right before it goes out. False when its owner withdrew it: nothing may be sent.
         public func beginSend() -> Bool {
-            state.withLock { state in
-                if state == .withdrawn { return false }
-                if state == .idle { state = .sending }
+            launch.withLock { launch in
+                if launch.state == .withdrawn { return false }
+                if launch.state == .idle { launch.state = .sending }
                 return true
             }
         }
         /// The request couldn't start (its process didn't spawn), so nothing went out (r25 E3): it isn't sent, isn't charged,
         /// and its owner can still withdraw it.
         public func failedToStart() {
-            state.withLock { state in if state == .sending { state = .idle } }
+            let waiters: [Waiter] = launch.withLock { launch in
+                guard launch.state == .sending else { return [] }
+                launch.state = launch.withdrawRequested ? .withdrawn : .idle
+                defer { launch.waiters = [] }
+                return launch.waiters
+            }
+            for waiter in waiters { waiter(true) }
         }
         /// Withdraws a request that hasn't started going out. False once it has: it may have been charged.
         public func withdraw() -> Bool {
-            state.withLock { state in
-                guard state == .idle else { return false }
-                state = .withdrawn
+            launch.withLock { launch in
+                guard launch.state == .idle else { return false }
+                launch.state = .withdrawn
                 return true
+            }
+        }
+        public func requestWithdraw(_ onSettled: @escaping @Sendable (Bool) -> Void) {
+            let withdrawn: Bool? = launch.withLock { launch in
+                if launch.state == .sending {
+                    launch.withdrawRequested = true
+                    launch.waiters.append(onSettled)
+                    return nil
+                }
+                if launch.state == .idle { launch.state = .withdrawn }
+                return launch.state == .withdrawn
+            }
+            if let withdrawn { onSettled(withdrawn) }
+        }
+        public func settleForLeave() async -> Bool {
+            await withCheckedContinuation { continuation in
+                requestWithdraw { continuation.resume(returning: $0) }
             }
         }
         /// The request went out. Returns false, and tells no one, when it had been withdrawn.
         @discardableResult public func markSent() -> Bool {
-            let first: Bool? = state.withLock { state in
-                switch state {
-                case .withdrawn: return nil
-                case .sent: return false
+            let waiters: [Waiter]? = launch.withLock { launch in
+                switch launch.state {
+                case .withdrawn, .sent: return nil
                 case .idle, .sending:
-                    state = .sent
-                    return true
+                    launch.state = .sent
+                    defer { launch.waiters = [] }
+                    return launch.waiters
                 }
             }
-            guard let first else { return false }
-            if first { onSent() }
+            guard let waiters else { return wasSent }
+            onSent()
+            for waiter in waiters { waiter(false) }
             return true
         }
         public static func == (left: Dispatch, right: Dispatch) -> Bool { left === right }

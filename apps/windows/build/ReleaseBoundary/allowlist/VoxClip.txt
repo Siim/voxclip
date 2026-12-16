@@ -4832,6 +4832,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private sendReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private session
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private sessionClosed
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private sessionSyncedProject
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private settlingCharges
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private showChanges
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private showingAlternateId
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private shownEditReason
@@ -5026,6 +5027,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SetLayout(bo
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SetMode(VoxClip.Core.Domain.Editing.AgentMode)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SetNotice(string,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SettleCharges()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SettleChargesAsync()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ShowsAfter(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal StepReview(int)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Stop()
@@ -5257,6 +5259,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private Edit(string,S
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private EditAdjustedEffect(System.Action`1<System.Text.Json.Nodes.JsonObject>,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private EndChangePreview()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private FindOffer(string)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private HoldCharge(VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch,System.Action,System.Action,bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Key(VoxClip.App.ViewModels.AgentProposalChange)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LiveClipCard(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadShapeIdeas()
@@ -6696,6 +6699,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal ApplyRewriteFin
 member VoxClip.App.ViewModels.EditorViewModel :: method internal AskClaudeOnTimelineRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal AssociateRestoredRewrite(VoxClip.App.ViewModels.RewriteSession,VoxClip.Core.Services.VoiceLab.SavedRewriteProposal)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal BeginLeaving()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal BeginLeavingAsync()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal BeginTimelineSeek(VoxClip.App.ViewModels.TimelineSeek)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal BeginUndoGroup(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal BringBackRewrite(VoxClip.App.ViewModels.UnappliedRewriteNotice)
