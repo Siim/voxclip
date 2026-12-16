@@ -13932,9 +13932,11 @@ member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Project(VoxClip.
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Status(VoxClip.Core.Domain.Shared.ShelfFileState,bool,VoxClip.Core.Domain.Shared.ShelfJob,string)
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Title(string,string)
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Warning(VoxClip.Core.Domain.Shared.ShelfFileState)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: field private MaxFormattedSeconds
 member VoxClip.Core.Domain.Shared.RecentOpenHistory :: field private entries
 member VoxClip.Core.Domain.Shared.RecentOpenHistory :: field public MaxEntries
 member VoxClip.Core.Domain.Shared.RecentOpenHistory :: field public SettingsKey
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method private ClampedSeconds(double)
 member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method private Normalize(string)
 member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method private TrimToMax()
 member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public .ctor()
