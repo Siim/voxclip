@@ -1059,6 +1059,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (!row.IsEnabled) return;
         if (row.Kind == SidebarKind.Recent && row.Recent is { } recent) await OpenPathAsync(recent.Path, ShellPath.RecentRow);
         else if (row.Kind == SidebarKind.RecentHeader) SetShelfExpanded(ShelfExpansion.RecentKey, !Shell.RecentExpanded);
+        else if (row.Key == ShellViewModel.GroupOfferKey) AcceptProjectGroupOffer();
         else if (row.Key == "action:make") editor?.MakeClipFromPane();
         else if (row.Key == "action:find") editor?.ShowFindClips(clipToolsButton);
     }

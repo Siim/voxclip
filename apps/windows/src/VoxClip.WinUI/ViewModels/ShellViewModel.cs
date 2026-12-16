@@ -7,6 +7,8 @@ using VoxClip.Core.Domain.Transcript;
 namespace VoxClip.App.ViewModels;
 
 public enum SidebarKind { Home, Separator, Project, FullTake, Clip, SuggestedHeader, Suggestion, Action, RecentHeader, Recent, Empty, Finding, Callout, NoneFound, ClipsHeader, OutlineHeader, Outline, OmittedRecordingLine }
+/// <summary>The connector's group suggestion for the open project: its group name, and whether the project is already in it.</summary>
+public sealed record ShelfGroupOffer(string Name, bool IsMember);
 public enum ClipStripState { Pending, Kept, Exported, NotHoldingTogether }
 
 /// <summary>A callout under the sidebar actions (design §13): no connector, or a problem finding clips. See <see cref="ClipCallouts"/>.</summary>
@@ -210,6 +212,22 @@ public sealed class ShellViewModel
     public ObservableCollection<SidebarRow> ClipStripRows { get; } = [];
     public ObservableCollection<SidebarRow> ClipToolRows { get; } = [];
     public SidebarRow Home => Row(SidebarKind.Home, "home");
+    /// <summary>The connector's group suggestion row: under the Project row on Home, under the open project's Recent row in the editor.</summary>
+    public const string GroupOfferKey = "action:groupOffer";
+    /// <summary>Set by the window when the connector suggests a group for the open project; the next <see cref="Update"/> shows it.</summary>
+    public ShelfGroupOffer? GroupOffer { get; set; }
+
+    private SidebarRow? OfferRow()
+    {
+        if (GroupOffer is not { } offer) return null;
+        var row = Row(SidebarKind.Action, GroupOfferKey);
+        row.Title = $"Add to {offer.Name}";
+        row.Detail = "";
+        row.IsEnabled = !offer.IsMember;
+        row.ToolTip = offer.IsMember ? "This project is already in the group." : "Suggested group";
+        row.AccessibleName = row.Title;
+        return row;
+    }
     /// <summary>The pane's selected row (design.md §3.4): Home on Home; in the editor the open project's Recent row, matched by
     /// project ID so a stale path never selects another project. The clip strip keeps its own selection.</summary>
     public SidebarRow? PaneRow(bool showingHome, string? openProjectId) => showingHome ? Home
@@ -259,6 +277,7 @@ public sealed class ShellViewModel
             project.ToolTip = $"{project.Detail} · {EditorViewModel.Duration(media.DurationSeconds)} source";
             project.AccessibleName = editor.Title;
             next.Add(project);
+            if (showingHome && OfferRow() is { } homeOffer) next.Add(homeOffer);
             var full = Row(SidebarKind.FullTake, "full");
             full.Title = "Full take";
             // "Transcribing · 42%" with Cancel while transcribing; "Not transcribed" without a transcript; else the edited length.
@@ -489,29 +508,37 @@ public sealed class ShellViewModel
             header.AccessibleName = $"Recent, {recentProjects.Length} {(recentProjects.Length == 1 ? "item" : "items")}";
             header.IsExpanded = RecentExpanded;
             next.Add(header);
+            var offered = showingHome;
             foreach (var item in RecentExpanded ? recentProjects : [])
             {
                 var row = Row(SidebarKind.Recent, "recent:" + item.Path.ToUpperInvariant(), recent: item);
                 row.Title = item.Title;
                 row.AccessibleName = item.AccessibleName;
                 next.Add(row);
+                if (!offered && openPath is not null && item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase) && OfferRow() is { } editorOffer)
+                {
+                    next.Add(editorOffer);
+                    offered = true;
+                }
             }
+            // Recent closed or without the open project: the suggestion still shows, under the Recent header.
+            if (!offered && OfferRow() is { } fallback) next.Insert(next.IndexOf(header) + 1, fallback);
         }
         Reconcile(next);
-        ReconcileRows(ProjectRows, next.Where(row => row.Kind is SidebarKind.Home or SidebarKind.RecentHeader or SidebarKind.Recent
+        ReconcileRows(ProjectRows, next.Where(row => row.Kind is SidebarKind.Home or SidebarKind.RecentHeader or SidebarKind.Recent || row.Key == GroupOfferKey
             || showingHome && row.Kind is SidebarKind.Project or SidebarKind.FullTake).ToArray());
         ReconcileRows(ClipStripRows, next.Where(row => row.Kind is SidebarKind.Clip or SidebarKind.Suggestion).ToArray());
         ReconcileRows(ClipToolRows, next.Where(row => row.Kind is SidebarKind.FullTake or SidebarKind.OutlineHeader or SidebarKind.Outline or SidebarKind.OmittedRecordingLine or SidebarKind.Action
             or SidebarKind.SuggestedHeader or SidebarKind.Empty or SidebarKind.Finding or SidebarKind.NoneFound or SidebarKind.Callout).ToArray());
     }
 
-    /// <summary>Recent in the Library view's order: each project once per view, so an expanded group or the open project on
-    /// Home claims its row first (design.md §3.4, the Core's <see cref="ProjectShelf"/>).</summary>
+    /// <summary>Recent in the Library view's order, matched by file: every file once, only Home leaves out the open one, and
+    /// groups never thin it (design.md §3.4, the Core's <see cref="ProjectShelf"/>).</summary>
     private static RecentProject[] Listed(IEnumerable<RecentProject> recent, ShelfProjection shelf)
     {
-        var byId = new Dictionary<string, RecentProject>(StringComparer.Ordinal);
-        foreach (var item in recent) byId.TryAdd(item.GroupReference.Id, item);
-        return shelf.Recent.Select(project => byId.GetValueOrDefault(project.Id)).OfType<RecentProject>().ToArray();
+        var byPath = new Dictionary<string, RecentProject>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in recent) byPath.TryAdd(item.Path, item);
+        return shelf.Recent.Select(project => project.Path is { } path ? byPath.GetValueOrDefault(path) : null).OfType<RecentProject>().ToArray();
     }
 
     /// <summary>"Suggested", or "Suggested (N)" with Keep all from two suggestions up (design §3.4); Keep all is disabled on

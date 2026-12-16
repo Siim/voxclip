@@ -9,12 +9,47 @@ internal sealed record ProjectGroupReference(string Id, string? Path);
 internal sealed record ProjectGroup(string Id, string Name, List<ProjectGroupReference> Projects);
 internal sealed record ImportedProject(ProjectGroupReference Reference, DateTimeOffset Created, string? Folder);
 internal sealed record ProjectGroupOffer(string ProjectId, string ConnectorId, string Name);
-internal sealed record ProjectGroupRenameFocus(string GroupId, int Start, int Length);
+internal sealed record GroupMenuItem(string Title, bool Enabled, string? Reason);
+internal sealed record GroupDropOutcome(string Label, string? Glyph, bool Changes, string? Notice);
+internal sealed record GroupDropItem(ProjectGroupReference Project, string? Source, string Title);
+internal sealed record ShelfNotice(string Text, JsonElement? Undo);
 
+/// <summary>Group edits from the header's context menu and from drops (design.md §3.4), shared with the Mac through
+/// shared/fixtures/project-groups/group-edits.json.</summary>
+internal static class GroupEdits
+{
+    /// <summary>Deletes a group; every project and Recent stay. Returns the Undo line, or null when nothing changed.</summary>
+    public static string? Delete(ProjectGroups groups, string id) =>
+        groups.Entries.FirstOrDefault(group => group.Id == id) is { } group && groups.Delete(id) ? $"Deleted “{group.Name}”." : null;
+
+    /// <summary>Moves a group up (-1) or down (1). Returns the Undo line, or null when nothing changed.</summary>
+    public static string? Move(ProjectGroups groups, string id, int by) =>
+        groups.Entries.FirstOrDefault(group => group.Id == id) is { } group && groups.Move(id, by) ? $"Moved “{group.Name}” {(by < 0 ? "up" : "down")}." : null;
+
+    /// <summary>Drops projects on a manual group (adds; the source membership stays) or, with a null target, on the remove target
+    /// (removes from the source group only). A drop that changes nothing returns what to say inline.</summary>
+    public static (bool Changed, string? Notice) Drop(ProjectGroups groups, IEnumerable<GroupDropItem> items, string? target)
+    {
+        var changed = false;
+        string? notice = null;
+        foreach (var item in items)
+        {
+            var outcome = groups.DropOutcome(item.Project, item.Title, item.Source, target);
+            if (!outcome.Changes)
+            {
+                notice ??= outcome.Notice;
+                continue;
+            }
+            if (target is not null) changed |= groups.Add(target, item.Project);
+            else if (item.Source is { } source) changed |= groups.Remove(source, item.Project.Id);
+        }
+        return (changed, changed ? null : notice);
+    }
+}
+
+/// <summary>The connector's group suggestion for the open project, shared by the window's panel.</summary>
 internal sealed class ProjectGroupSidebarState
 {
-    private readonly Dictionary<string, string> renameDrafts = [];
-    public ProjectGroupRenameFocus? RenameFocus { get; set; }
     public ProjectGroupOffer? Offer { get; private set; }
     public event Action? OfferChanged;
 
@@ -23,24 +58,6 @@ internal sealed class ProjectGroupSidebarState
         if (next == Offer) return;
         Offer = next;
         OfferChanged?.Invoke();
-    }
-
-    public string RenameText(ProjectGroup group)
-    {
-        if (renameDrafts.GetValueOrDefault(group.Id)?.Trim() == group.Name) renameDrafts.Remove(group.Id);
-        return renameDrafts.GetValueOrDefault(group.Id, group.Name);
-    }
-
-    public void EditRename(ProjectGroup group, string text)
-    {
-        if (text == group.Name) renameDrafts.Remove(group.Id);
-        else renameDrafts[group.Id] = text;
-    }
-
-    public void KeepExistingDrafts(IEnumerable<ProjectGroup> groups)
-    {
-        var ids = groups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var id in renameDrafts.Keys.Where(id => !ids.Contains(id)).ToArray()) renameDrafts.Remove(id);
     }
 }
 
@@ -55,21 +72,22 @@ internal sealed class ProjectGroups
 
     public IReadOnlyList<ProjectGroup> Entries => entries;
 
-    public static ProjectGroups Read(AppSettings settings)
+    public static ProjectGroups Read(AppSettings settings) => settings.Values.TryGetValue(Key, out var value) ? Decode(value) : new([]);
+
+    /// <summary>Groups from their stored JSON. Entries without an ID, name or project list are skipped, and a repeated group ID keeps
+    /// its first entry, so every group has one row and one key.</summary>
+    public static ProjectGroups Decode(JsonElement value)
     {
-        if (settings.Values.TryGetValue(Key, out var value))
+        try
         {
-            try
+            var stored = value.Deserialize<List<ProjectGroup>>(Json) ?? [];
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            return new(stored.Where(group => group is { Id: not null, Name: not null, Projects: not null } && seen.Add(group.Id)).Select(group => group with
             {
-                var stored = value.Deserialize<List<ProjectGroup>>(Json) ?? [];
-                return new(stored.Where(group => group is { Id: not null, Name: not null, Projects: not null }).Select(group => group with
-                {
-                    Projects = group.Projects.Where(project => project is { Id: not null }).ToList(),
-                }).ToList());
-            }
-            catch (JsonException) { }
+                Projects = group.Projects.Where(project => project is { Id: not null }).ToList(),
+            }).ToList());
         }
-        return new([]);
+        catch (JsonException) { return new([]); }
     }
 
     public JsonElement Encode() => JsonSerializer.SerializeToElement(entries, Json);
@@ -165,11 +183,49 @@ internal sealed class ProjectGroups
         return changed;
     }
 
+    /// <summary>A group header's context menu (design.md §3.4): Rename, Move Up, Move Down and Delete Group. The move items stay at
+    /// the ends, disabled with their reason.</summary>
+    public IReadOnlyList<GroupMenuItem> HeaderMenu(string id)
+    {
+        var index = entries.FindIndex(group => group.Id == id);
+        if (index < 0) return [];
+        bool first = index == 0, last = index == entries.Count - 1;
+        return
+        [
+            new("Rename", true, null),
+            new("Move Up", !first, first ? "This is the first group." : null),
+            new("Move Down", !last, last ? "This is the last group." : null),
+            new("Delete Group", true, null),
+        ];
+    }
+
+    /// <summary>What dropping <paramref name="project"/>, dragged out of group <paramref name="source"/> or from anywhere else, on
+    /// group <paramref name="target"/> does; a null target is the remove target, which takes it out of its source group only. A
+    /// drop that changes nothing says so.</summary>
+    public GroupDropOutcome DropOutcome(ProjectGroupReference project, string title, string? source, string? target)
+    {
+        if (target is null)
+        {
+            var from = source is null ? null : entries.FirstOrDefault(group => group.Id == source);
+            var member = from?.Projects.Any(item => Matches(item, project)) ?? false;
+            return new($"Remove from {from?.Name ?? "group"}", "minus", member, null);
+        }
+        if (entries.FirstOrDefault(group => group.Id == target) is not { } to) return new("", null, false, null);
+        if (to.Projects.Any(item => Matches(item, project))) return new($"Already in {to.Name}", null, false, $"“{title}” is already in {to.Name}.");
+        return new($"Add to {to.Name}", "plus", true, null);
+    }
+
+    /// <summary>The project a row's membership menu acts on: a Recent row's own project, or the open project for the Project and
+    /// Full take rows.</summary>
+    public static ProjectGroupReference? MembershipTarget(SidebarRow row, ProjectGroupReference? open) => row.Kind switch
+    {
+        SidebarKind.Recent => row.Recent?.GroupReference,
+        SidebarKind.Project or SidebarKind.FullTake => open,
+        _ => null,
+    };
+
     public static bool Matches(ProjectGroupReference first, ProjectGroupReference second) => first.Id == second.Id
         || (first.Path is not null && first.Path.Equals(second.Path, StringComparison.OrdinalIgnoreCase));
-
-    public static ProjectGroupReference? MembershipTarget(SidebarRow row) =>
-        row.Kind == SidebarKind.Recent ? row.Recent?.GroupReference : null;
 
     internal static string? ProjectIdAt(string path) => ReadProjectId(path);
 
@@ -251,40 +307,65 @@ internal static class ShelfExpansion
 }
 
 /// <summary>Which footer entry the Library view shows under Recent.</summary>
-internal enum ShelfEntryKind { GroupsHeader, NameField, Group, Member, Note, RemoveTarget, HistoryHeader, HistorySection }
+internal enum ShelfEntryKind { GroupsHeader, NameField, Group, Member, Note, RemoveTarget, HistoryHeader, HistorySection, GroupsNotice }
 
 /// <summary>One footer entry, keyed so a refresh can keep it.</summary>
 internal sealed record ShelfEntry(ShelfEntryKind Kind, string Key, string Title, int Count = 0, bool Expanded = false, string? SectionId = null,
-    ShelfReference? Project = null, bool Manual = false);
+    ShelfReference? Project = null, bool Manual = false, bool Renaming = false, bool CanUndo = false);
 
 /// <summary>The footer under Recent (design.md §3.4): the GROUPS header with its count and +, the name field only after +, each
-/// group with its true count and, when open, its members; the remove target only while a group is open; then Import history,
+/// group with its true count and, when open, its members; the remove target only while a member is dragged; then Import history,
 /// collapsed, with its non-empty automatic sections.</summary>
 internal static class ShelfFooter
 {
-    public static IReadOnlyList<ShelfEntry> Entries(ShelfProjection shelf, bool groupsExpanded, bool creating)
+    /// <summary>What a footer part's view uses besides the live models it binds; a part rebuilds only when this changes. A group's
+    /// part includes its place and every group's name, which its rename check and menu read; the GROUPS header ignores the name
+    /// field, so + never rebuilds it.</summary>
+    public static string Signature(ShelfEntry entry, ProjectGroups groups, string? member = null) => entry.Kind switch
+    {
+        ShelfEntryKind.Group => $"{entry}|{groups.Entries.ToList().FindIndex(group => group.Id == entry.SectionId)}/{groups.Entries.Count}"
+            + $"|{string.Join('/', groups.Entries.Select(group => group.Name))}",
+        ShelfEntryKind.Member => $"{entry}|{member}",
+        _ => entry.ToString(),
+    };
+
+    /// <summary>A member row's identifier, scoped by its section: <c>explorer.row.group.&lt;group&gt;.&lt;project&gt;</c> or
+    /// <c>explorer.row.history.&lt;section&gt;.&lt;project&gt;</c>.</summary>
+    public static string RowAutomationId(ShelfEntry entry) =>
+        $"explorer.row.{(entry.Manual ? "group" : "history")}.{entry.SectionId}.{entry.Project?.Id}";
+
+    /// <summary>The footer's entries, each key once. The notice line sits under GROUPS; a group being renamed is marked; the remove
+    /// target shows only while a member of manual group <paramref name="dragSource"/> is dragged.</summary>
+    public static IReadOnlyList<ShelfEntry> Entries(ShelfProjection shelf, bool groupsExpanded, bool creating, string? dragSource = null,
+        string? renaming = null, ShelfNotice? notice = null)
     {
         var entries = new List<ShelfEntry> { new(ShelfEntryKind.GroupsHeader, "groups", "Groups", shelf.Groups.Count, groupsExpanded) };
         if (groupsExpanded)
         {
+            if (notice is not null) entries.Add(new(ShelfEntryKind.GroupsNotice, "groups:notice", notice.Text, CanUndo: notice.Undo is not null));
             if (creating) entries.Add(new(ShelfEntryKind.NameField, "groups:new", "Group name"));
             foreach (var group in shelf.Groups)
             {
-                entries.Add(new(ShelfEntryKind.Group, "group:" + group.Id, group.Name, group.Count, group.Expanded, group.Id, Manual: true));
+                entries.Add(new(ShelfEntryKind.Group, "group:" + group.Id, group.Name, group.Count, group.Expanded, group.Id, Manual: true,
+                    Renaming: renaming == group.Id));
                 if (group.Expanded) Members(entries, group, manual: true);
             }
-            if (shelf.Groups.Any(group => group.Expanded)) entries.Add(new(ShelfEntryKind.RemoveTarget, "groups:remove", "Drop here to remove from group"));
+            if (dragSource is not null && shelf.Groups.FirstOrDefault(group => group.Id == dragSource) is { } source)
+                entries.Add(new(ShelfEntryKind.RemoveTarget, "groups:remove", $"Drop here to remove from {source.Name}", SectionId: source.Id));
         }
-        if (shelf.HistoryCount == 0) return entries;
+        if (shelf.HistoryCount == 0) return Distinct(entries);
         entries.Add(new(ShelfEntryKind.HistoryHeader, "history", "Import history", shelf.HistoryCount, shelf.HistoryExpanded));
-        if (!shelf.HistoryExpanded) return entries;
+        if (!shelf.HistoryExpanded) return Distinct(entries);
         foreach (var section in shelf.History)
         {
             entries.Add(new(ShelfEntryKind.HistorySection, "history:" + section.Id, section.Name, section.Count, section.Expanded, section.Id));
             if (section.Expanded) Members(entries, section, manual: false);
         }
-        return entries;
+        return Distinct(entries);
     }
+
+    /// <summary>Each key once, the first kept, so the keyed footer never sees a repeat.</summary>
+    private static List<ShelfEntry> Distinct(List<ShelfEntry> entries) => entries.GroupBy(entry => entry.Key, StringComparer.Ordinal).Select(group => group.First()).ToList();
 
     private static void Members(List<ShelfEntry> entries, ShelfSection section, bool manual)
     {
@@ -298,14 +379,14 @@ internal static class ShelfFooter
 /// <summary>The Library view's projection and member rows on Windows (design.md §3.4, the Core's <see cref="ProjectShelf"/>).</summary>
 internal static class Shelf
 {
-    /// <summary>Home lists Recent without the open project (its Project and Full take rows show it); the editor lists Recent with
-    /// the open project. Both show at most 12, never thinned by groups or history, which list all their members.</summary>
+    /// <summary>Recent is keyed by file. Home lists it without the open file (its Project and Full take rows show it); the editor
+    /// lists it with the open file. Both show at most 12, never thinned by groups or history, which list all their members.</summary>
     public static ShelfProjection Project(AppSettings settings, ProjectGroups groups, IReadOnlyList<ProjectGroup> automatic, IEnumerable<RecentProject> recent,
         ProjectGroupReference? open, bool showingHome)
     {
         static ShelfReference Reference(ProjectGroupReference project) => new(project.Id, project.Path);
         var listed = recent.Where(item => !showingHome || open?.Path is not { } path || !item.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
-            .Select(item => Reference(item.GroupReference)).ToArray();
+            .Select(item => new ShelfReference(item.GroupReference.Id, item.Path)).ToArray();
         return ProjectShelf.Project(new(showingHome && open is not null ? Reference(open) : null, listed, ShellViewModel.RecentLimit,
             groups.Entries.Select(group => new ShelfGroupInput(group.Id, group.Name, group.Projects.Select(Reference).ToArray(), ShelfExpansion.Group(settings, group.Id))).ToArray(),
             automatic.Select(section => new ShelfGroupInput(section.Id, section.Name, section.Projects.Select(Reference).ToArray(), ShelfExpansion.HistorySection(settings, section.Id))).ToArray(),

@@ -108,6 +108,7 @@
     <Compile Include="CaptionTileStateTests.cs" />
     <Compile Include="ShellViewModelTests.cs" />
     <Compile Include="ProjectShelfViewTests.cs" />
+    <Compile Include="ProjectGroupEditsTests.cs" />
     <Compile Include="WindowsShellV2Tests.cs" />
     <Compile Include="ShellNavigationTests.cs" />
     <Compile Include="HomeViewModelTests.cs" />

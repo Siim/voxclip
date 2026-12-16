@@ -425,7 +425,7 @@ public sealed class RecentProject(string path, string name) : ObservableObject
     /// <summary>A project file that can't open shows a broken-file glyph, never an empty tile.</summary>
     public bool ShowsFileGlyph => unavailable;
     public bool ShowsPoster => !ShowsFileGlyph;
-    public string ShelfAutomationId => "explorer.row." + GroupReference.Id;
+    public string ShelfAutomationId => "explorer.row.recent." + GroupReference.Id;
 
     /// <summary>"Today", "Yesterday", the weekday within a week, then "Oct 19", or "Oct 19, 2025" in another year.</summary>
     public static string When(DateTimeOffset modified, DateTimeOffset now)
