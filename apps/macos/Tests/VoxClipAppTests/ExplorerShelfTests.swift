@@ -190,6 +190,20 @@ import Testing
         let persisted = try await ProjectSummaryFile(dataDirectory: root).load()
         #expect(persisted.projects[project.id]?.lastExportState == .succeeded)
         #expect(persisted.projects[project.id]?.lastOpenedAt != nil)
+        let opened = try #require(app.projectSummaries.projects[project.id]?.lastOpenedAt)
+        _ = await shell.openProject(at: file)
+        #expect((app.projectSummaries.projects[project.id]?.lastOpenedAt ?? .distantPast) > opened)
+        document.versionForTesting = true
+        editor.recordSummary(transcription: .failed)
+        #expect(app.projectSummaries.projects[project.id]?.lastTranscriptionState != .failed)
+        document.versionForTesting = false
+        let demo = VoxClipDocument(project: project, demo: true)
+        demo.fileURL = file
+        let demoEditor = EditorModel(document: demo, app: app, preview: nil)
+        demoEditor.recordSummary(export: .failed)
+        #expect(app.projectSummaries.projects[project.id]?.lastExportState == .succeeded)
+        demoEditor.close()
+        await app.summaryWrite?.value
         #expect(try Data(contentsOf: file) == bytes)
     }
 

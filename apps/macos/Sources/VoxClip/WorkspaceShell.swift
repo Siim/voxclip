@@ -469,6 +469,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         windowController?.window?.makeKeyAndOrderFront(nil)
         if let open = document?.fileURL, open.standardizedFileURL == url.standardizedFileURL {
             app.noteRecent(url, opened: true)
+            editor?.recordSummary(opened: true)
             selection = .fullTake
             return true
         }

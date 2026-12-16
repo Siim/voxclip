@@ -646,6 +646,7 @@ extension ProviderChoice {
     func flushSettings() async {
         stopVoiceRecovery()
         await startupTask?.value
+        await summaryWrite?.value
         let pending = settingsTask
         settingsTask?.cancel()
         await pending?.value

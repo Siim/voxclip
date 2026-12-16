@@ -17,7 +17,7 @@ extension EditorModel {
     func activitySummary(export: ProjectJobState? = nil, transcription: ProjectJobState? = nil) -> ProjectSummary {
         let prior = app.projectSummaries.projects[project.id]
         return ProjectSummary(projectID: project.id, title: WorkspaceShell.projectTitle(project, fileURL: document.fileURL),
-                              editedDurationSeconds: duration, sourceDurationSeconds: sourceDuration,
+                              editedDurationSeconds: editedDuration(nil), sourceDurationSeconds: sourceDuration,
                               clipCount: project.edits.clips.filter { $0.origin == .manual || $0.selected }.count,
                               pendingDecisionCount: pendingDecisions, lastOpenedAt: prior?.lastOpenedAt, lastModifiedAt: project.modifiedAt,
                               lastExportState: export ?? prior?.lastExportState ?? .none,
@@ -105,7 +105,11 @@ extension WorkspaceShell {
 
     var reviewWaiting: [ShelfOccurrence] {
         guard showsHome, projectsView == .library else { return [] }
-        return activityRows(query: "").flatMap(\.rows).filter { $0.row.line.kind == .review && ($0.row.isOpen || $0.row.item != nil) }
+        let waiting = activityRows(query: "").flatMap(\.rows).filter { $0.row.line.kind == .review && ($0.row.isOpen || $0.row.item != nil) }
+        return waiting.sorted { left, right in
+            if left.row.isOpen != right.row.isOpen { return left.row.isOpen }
+            return (left.row.openedAt ?? left.row.item?.modified ?? .distantPast) > (right.row.openedAt ?? right.row.item?.modified ?? .distantPast)
+        }
     }
 
     func jumpToWaitingReview(_ row: ShelfRowModel) async {
