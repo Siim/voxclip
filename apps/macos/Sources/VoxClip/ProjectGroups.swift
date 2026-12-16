@@ -232,6 +232,12 @@ struct ProjectGroups: Equatable {
 
     private func index(_ id: String) -> Int? { entries.firstIndex { $0.id == id } }
 
+    mutating func replaceMembers(_ stores: ShelfRecovery.Stores) {
+        for index in entries.indices {
+            if let members = stores["group." + entries[index].id] { entries[index].projects = members }
+        }
+    }
+
     struct Imported: Decodable, Equatable, Sendable {
         let reference: ProjectGroupReference
         let created: Date
@@ -513,6 +519,8 @@ extension AppModel {
     }
 
     @discardableResult func editGroups(_ edit: (inout ProjectGroups) -> Bool) -> Bool {
+        guard !recoverySaving else { return false }
+        recoveryUndo = nil
         var groups = app.projectGroups
         guard edit(&groups) else { return false }
         clearGroupNotice()

@@ -26,6 +26,9 @@ import VoxClipCore
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     notices
+                    if let undo = shell.recoveryUndo {
+                        HStack { Text(undo.message); Button("Undo") { Task { await shell.undoRecovery() } } }
+                    }
                     if shell.showsFirstRun {
                         HomeStartView(dropTargeted: shell.dropTargeted, connectorReady: readiness == .ready, choose: choose)
                             .disabled(importing)
@@ -38,6 +41,14 @@ import VoxClipCore
                                 .padding(.top, VCTokens.spacing5)
                         } else {
                             callouts
+                            if app.recentProjects.libraryState == "recovery" { Text("Projects need attention").font(.headline) }
+                            ForEach(shell.shelfOccurrences.filter { occurrence in
+                                let row = occurrence.row
+                                return row.file == .projectMissing || row.file == .projectUnreadable || row.file == .unsaved
+                            }) { occurrence in
+                                let home = ShelfOccurrence(row: occurrence.row, source: occurrence.source, id: "home." + occurrence.id)
+                                ProjectShelfRow(row: home.row, shell: shell, emphasized: false, scope: "home", occurrence: home).disabled(importing)
+                            }
                             if let featured = partition.featured {
                                 ContinueEditingCard(
                                     url: featured,
@@ -183,7 +194,7 @@ import VoxClipCore
     }
 
     private var existingRecents: [URL] {
-        app.recent.filter { app.recentProjects.items[$0] != nil || FileManager.default.fileExists(atPath: $0.path) }
+        app.recent.filter { app.recentProjects.failed[$0.standardizedFileURL] == nil }
     }
 
     private var trimmedQuery: String {
@@ -458,7 +469,7 @@ import VoxClipCore
         .foregroundStyle(DesignValues.color("status.warning"))
     }
 
-    private func open() { Task { await shell.openProject(at: url) } }
+    private func open() { shell.invokeShelf(shell.shelfRow(url: url), id: "home." + shell.recentIdentifier(url)) }
     private func locate() { Task { await shell.locateMedia(for: url) } }
     private func cancelTranscription() { transcription?.workTask?.cancel(); transcription?.progress = nil }
     private func removeFromList() { HomeRecentRemoval.remove(url, app: shell.app) }
@@ -485,7 +496,7 @@ import VoxClipCore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { Task { await shell.openProject(at: url) } } label: {
+            Button { shell.invokeShelf(shell.shelfRow(url: url), id: "home." + shell.recentIdentifier(url)) } label: {
                 VStack(alignment: .leading, spacing: 0) {
                     MediaThumbnail(status: shownStatus, sources: sources, unread: item == nil, duration: item?.duration, cornerRadius: 0)
                         .aspectRatio(16 / 9, contentMode: .fill)
@@ -514,7 +525,7 @@ import VoxClipCore
                 .strokeBorder(DesignValues.color("line.edge"))
         }
         .contextMenu {
-            Button("Open") { Task { await shell.openProject(at: url) } }.disabled(importing)
+            Button("Open") { shell.invokeShelf(shell.shelfRow(url: url), id: "home." + shell.recentIdentifier(url)) }.disabled(importing)
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             Button("Remove from List") { HomeRecentRemoval.remove(url, app: shell.app) }
         }

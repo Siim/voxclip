@@ -116,6 +116,32 @@ extension ProviderChoice {
         history.remove(path: url.path)
         set(RecentOpenHistory.settingsKey, history.encoded())
     }
+
+    func saveShelf(_ changes: [String: JSONValue], recent ordered: [URL]) async throws {
+        settingsTask?.cancel()
+        await settingsTask?.value
+        let original = settings.values
+        let oldRecent = recent
+        var proposed = settings
+        proposed.values.merge(changes) { _, value in value }
+        try proposed.validate()
+        try await settingsStore.save(proposed)
+        try await settingsStore.flush()
+        guard oldRecent == recent, changes.keys.allSatisfy({ settings.values[$0] == original[$0] }) else {
+            try await settingsStore.save(settings)
+            throw CancellationError()
+        }
+        settings.values.merge(changes) { _, value in value }
+        if recent != ordered {
+            recent = ordered
+            if !Self.isTestSession {
+                NSDocumentController.shared.clearRecentDocuments(nil)
+                for url in recent.reversed() { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
+            }
+        }
+        recentProjects.shelfExtras = []
+        recentProjects.refresh(recent)
+    }
     /// A recent project's name for File > Open Recent (design §2): the open project's
     /// title, else the title read from its file, else the file name.
     func recentTitle(_ url: URL) -> String {

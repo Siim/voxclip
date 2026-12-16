@@ -6,11 +6,11 @@ import VoxClipCore
 /// The sidebar's one selection (design §2). A Recent row is selectable for the arrow
 /// keys and Return, and shows Home like the Home row.
 enum SidebarItem: Hashable {
-    case home, fullTake, clip(String), outline(Int), recent(URL)
+    case home, fullTake, clip(String), outline(Int), recent(URL), shelf(String)
     var showsHome: Bool {
         switch self {
         case .home, .recent: true
-        case .fullTake, .clip, .outline: false
+        case .fullTake, .clip, .outline, .shelf: false
         }
     }
 }
@@ -184,6 +184,13 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     /// Groups + shows the group name field until a group is created or Escape (design.md §3.4).
     var creatingGroup = false
     var groupNotice: GroupNotice?
+    var shelfFilter = ShelfFilterSession<ShelfBookmark>()
+    var shelfFocus: SidebarItem?
+    var repairID: String?
+    var repairError: String?
+    var recoveryUndo: ShelfUndo?
+    var recoverySaving = false
+    @ObservationIgnored var recoveryTimer: Task<Void, Never>?
     var groupFeedback: String?
     @ObservationIgnored var groupNoticeTask: Task<Void, Never>?
     /// The manual group whose name is being edited in its header.
@@ -287,9 +294,8 @@ enum WorkspaceCanvasTab: String, CaseIterable {
 
     /// No project is open.
     var isHome: Bool { document == nil }
-    /// True when at least one recent project is loaded or present on disk.
     var hasHomeProjects: Bool {
-        app.recent.contains { app.recentProjects.items[$0] != nil || FileManager.default.fileExists(atPath: $0.path) }
+        !app.recent.isEmpty || !app.projectImports.isEmpty || app.projectGroups.entries.contains { !$0.projects.isEmpty }
     }
     /// First run (no projects) without a staged card import.
     var showsFirstRun: Bool { cardImport.folder == nil && !hasHomeProjects }
@@ -500,7 +506,10 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     /// A Recent row (design §3.4 and §7): opens the project, or Locate… when its video is
     /// missing or can't be read.
     func openRecent(_ url: URL, expectedProjectID: String? = nil) async {
-        if let expectedProjectID, ProjectGroups.projectID(atPath: url.path) != expectedProjectID { return }
+        if let expectedProjectID {
+            let id = await Task.detached(priority: .userInitiated) { try? JSONProjectStore.decode(Data(contentsOf: url)).id }.value
+            guard id == expectedProjectID else { app.recentProjects.recheckFailed(); return }
+        }
         let status = app.recentProjects.status(url)
         if status == .missing || status == .unreadable { await locateMedia(for: url) } else { await openProject(at: url) }
     }
@@ -1052,6 +1061,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         guard let editor else { return }
         editor.focusedSuggestion = nil
         switch selection {
+        case .shelf: return
         case .home, .recent:
             app.voiceLabSession.leaveVoiceControls(owner: editor)
             editor.preview.pause(); editor.isPlaying = false

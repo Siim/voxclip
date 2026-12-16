@@ -10,6 +10,20 @@ import Testing
 /// the permanent group chrome. Synthetic paths and names only.
 @Suite("Projects panel Library view", .offlineFixtures)
 @MainActor struct ExplorerShelfTests {
+    @Test func pendingAndHiddenReferencesAreNotFirstRun() async throws {
+        let app = makeApp()
+        let missing = url("Unreachable")
+        let cache = app.recentProjects
+        cache.shelfExtras = [missing, missing]
+        cache.refresh([])
+        #expect(cache.libraryState == "checking")
+        try await waitUntil { cache.libraryState == "recovery" }
+        #expect(cache.fileState(missing) == .projectMissing)
+        #expect(app.recent.isEmpty)
+        cache.shelfExtras = []
+        cache.refresh([])
+        #expect(cache.libraryState == "firstRun")
+    }
     private func makeApp() -> AppModel { AppModel(settingsStore: InMemoryTestSettings()) }
     private func url(_ name: String) -> URL { URL(fileURLWithPath: "/shelf-tests/\(name).voxclip") }
 
@@ -66,6 +80,9 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         let broken = folder.appendingPathComponent("Broken take.voxclip")
         try Data("not a project".utf8).write(to: broken)
+        let gone = folder.appendingPathComponent("Gone take.voxclip")
+        app.recentProjects.refresh([gone, broken])
+        try await waitUntil { app.recentProjects.fileState(gone) != nil && app.recentProjects.fileState(broken) != nil }
         #expect(shell.shelfRow(.init(id: "gone", path: folder.appendingPathComponent("Gone take.voxclip").path)).spokenLabel == "Gone take, project missing")
         #expect(shell.shelfRow(.init(id: "broken", path: broken.path)).spokenLabel == "Broken take, can't read project")
         #expect(shell.shelfRow(.init(id: "draft", path: nil)).spokenLabel == "Untitled project, unsaved project, unavailable")
@@ -250,7 +267,7 @@ import Testing
         #expect(projection.history.map(\.id) != ["week"] && projection.history.first?.count == 1)
     }
 
-    @Test func rowsSayWhyAProjectCannotOpen() throws {
+    @Test func rowsSayWhyAProjectCannotOpen() async throws {
         let app = makeApp()
         let shell = app.shell
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("shelf-\(UUID().uuidString)", isDirectory: true)
@@ -258,7 +275,11 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         let broken = folder.appendingPathComponent("DJI_20261205024901_0060_D.voxclip")
         try Data("not a project".utf8).write(to: broken)
-        let missing = shell.shelfRow(.init(id: "gone", path: folder.appendingPathComponent("DJI_20261205021537_0053_D.voxclip").path))
+        let gone = folder.appendingPathComponent("DJI_20261205021537_0053_D.voxclip")
+        app.recentProjects.refresh([gone, broken])
+        #expect(shell.shelfRow(.init(id: "gone", path: gone.path)).line.kind != .warning)
+        try await waitUntil { app.recentProjects.fileState(gone) != nil && app.recentProjects.fileState(broken) != nil }
+        let missing = shell.shelfRow(.init(id: "gone", path: gone.path))
         #expect(missing.title == "DJI_20261205021537_0053_D")
         #expect(missing.line == ShelfLine(kind: .warning, text: "Project missing") && missing.url == nil)
         let unreadable = shell.shelfRow(.init(id: "broken", path: broken.path))
@@ -342,7 +363,7 @@ import Testing
         #expect(texts["voxclip.explorer.group.\(field)"] == "Field recordings")
         #expect(texts["explorer.groupName"] == nil && texts["explorer.groupRename.\(field)"] == nil)
         #expect(texts["explorer.removeTarget"] == nil)
-        #expect(Self.placeholders(in: panel.host).isEmpty)
+        #expect(Self.placeholders(in: panel.host) == ["Filter projects"])
     }
 
     @Test func createAndRenameAreInlineRows() async throws {
@@ -542,7 +563,9 @@ import Testing
 
         func render(_ shell: WorkspaceShell, name: String, width: CGFloat, height: CGFloat = 720, appearance: NSAppearance.Name = .darkAqua) async throws {
             let size = NSSize(width: width, height: height)
-            let host = NSHostingView(rootView: ExplorerView(shell: shell).environment(shell.app).frame(width: size.width, height: size.height))
+            let host = NSHostingView(rootView: Group {
+                if shell.sidebarOverlay { SidebarOverlay(shell: shell) } else { ExplorerView(shell: shell) }
+            }.environment(shell.app).frame(width: size.width, height: size.height))
             let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: size.width, height: size.height), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: appearance)
@@ -580,6 +603,51 @@ import Testing
         app.projectGroups = groups
         app.set(ProjectGroups.importsKey, ProjectGroups.encodeImports(imports))
         try await loaded(app)
+        let stale = makeApp()
+        stale.recent = [missing[0]]
+        stale.set(ProjectGroups.importsKey, ProjectGroups.encodeImports(imports))
+        stale.recentProjects.refresh(stale.recent)
+        try await waitUntil { stale.recentProjects.libraryState == "recovery" }
+        let repair = stale.shell
+        let missingRow = repair.shelfRow(url: missing[0])
+        repair.invokeShelf(missingRow, id: repair.recentIdentifier(missing[0]))
+        try await render(repair, name: "p3-01-stale-only-dark-220", width: 220)
+        await repair.recover(missingRow, source: "recent", candidate: urls[0])
+        #expect(repair.repairError == "This is a different project. Choose the original project.")
+        try await render(repair, name: "p3-02-wrong-id-light-220", width: 220, appearance: .aqua)
+        let broken = work.appendingPathComponent("Broken.voxclip")
+        try Data("broken".utf8).write(to: broken)
+        stale.recentProjects.resolveParent = { _ in nil }
+        stale.recent.append(broken)
+        stale.recentProjects.refresh(stale.recent)
+        try await waitUntil { stale.recentProjects.fileState(broken) == .projectUnreadable }
+        repair.invokeShelf(repair.shelfRow(url: broken), id: repair.recentIdentifier(broken))
+        try await render(repair, name: "p3-03-unreadable-no-parent-dark-224", width: 224)
+        await repair.recover(missingRow, source: "recent", remove: true)
+        try await render(repair, name: "p3-04-remove-undo-light-224", width: 224, appearance: .aqua)
+        var noVideo = projects[0]
+        noVideo.media.source.absolutePath = work.appendingPathComponent("gone.mp4").path
+        let video = work.appendingPathComponent("Video.voxclip")
+        try JSONProjectStore.encode(noVideo).write(to: video)
+        stale.recent = [video]
+        try await render(repair, name: "p3-05-media-relink-dark-320", width: 320)
+        let original = ShelfBookmark(focus: nil, offset: nil)
+        _ = app.shell.shelfFilter.update("field", bookmark: original)
+        try await render(app.shell, name: "p3-06-filter-memberships-light-320", width: 320, appearance: .aqua)
+        _ = app.shell.shelfFilter.update("no such film", bookmark: original)
+        try await render(app.shell, name: "p3-07-zero-clear-dark-224", width: 224)
+        _ = app.shell.shelfFilter.update("", bookmark: original)
+        if let field { app.shell.setShelfGroupExpanded(field, true) }
+        try await render(app.shell, name: "p3-08-restored-group-light-220", width: 220, appearance: .aqua)
+        if let field { app.shell.setShelfGroupExpanded(field, false) }
+        await repair.undoRecovery()
+        stale.recent = [missing[0]]
+        repair.invokeShelf(missingRow, id: repair.recentIdentifier(missing[0]))
+        repair.sidebarOverlay = true
+        repair.layout.rememberExplorerWidth(320)
+        try await render(repair, name: "p3-09-overlay-repair-dark-320", width: 320)
+        let empty = makeApp()
+        try await render(empty.shell, name: "p3-10-first-run-light-224", width: 224, appearance: .aqua)
         try await render(app.shell, name: "01-home-dark-224", width: 224)
         if let field { app.shell.setShelfGroupExpanded(field, true) }
         try await render(app.shell, name: "02-home-group-open-dark-224", width: 224)

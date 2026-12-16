@@ -179,7 +179,9 @@ struct ProjectGroupDrag: Codable, Transferable, Equatable {
             let groupID: String? = manual ? section.id : nil
             let remove: (label: String, action: () -> Void)? = removable ? removeAction(row.title, reference.id, from: section) : nil
             let scope: String = (manual ? "group." : "history.") + section.id
-            ProjectShelfRow(row: row, shell: shell, emphasized: false, scope: scope, groupID: groupID, remove: remove)
+            let key = "explorer.row.\(scope).\(reference.id)"
+            ProjectShelfRow(row: row, shell: shell, emphasized: shell.shelfFocus == .shelf(key), scope: scope, groupID: groupID, remove: remove)
+                .tag(SidebarItem.shelf(key))
                 .contextMenu { ProjectGroupMembershipMenu(shell: shell, project: reference) }
                 .modifier(ShelfRowInsets(level: 1))
         }
@@ -188,7 +190,10 @@ struct ProjectGroupDrag: Codable, Transferable, Equatable {
     private func removeAction(_ title: String, _ id: String, from section: ShelfSection) -> (label: String, action: () -> Void) {
         let label: String = "Remove \(title) from \(section.name)"
         let groupID: String = section.id
-        return (label, { shell.editGroups { $0.remove(id, from: groupID) } })
+        return (label, {
+            guard let ref = section.rows.first(where: { $0.id == id }) else { return }
+            Task { await shell.recover(shell.shelfRow(ref), source: "group." + groupID, remove: true) }
+        })
     }
 }
 
