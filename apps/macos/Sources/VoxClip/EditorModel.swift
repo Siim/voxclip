@@ -885,7 +885,26 @@ struct EditorRenderSnapshot {
     /// Edited lengths and card words by scope ("full" or a clip id), cleared by refresh().
     @ObservationIgnored private var scopeDurations: [String: Double] = [:]
     @ObservationIgnored private var scopeCards: [String: CaptionCardText] = [:]
-    @ObservationIgnored weak var undoManager: UndoManager? { didSet { undoManager?.levelsOfUndo = 500 } }
+    @ObservationIgnored weak var undoManager: UndoManager? {
+        didSet {
+            undoManager?.levelsOfUndo = 500
+            (undoManager as? ProjectUndoManager)?.isBlocked = { [weak self] in self?.agentChat.turnCanPublish == true }
+        }
+    }
+    /// Why Editor Undo waits while a chat turn can still publish (#138); nil when nothing holds it.
+    var undoReason: String? { agentChat.publishReason(to: "undo") }
+    /// Why Editor Redo waits while a chat turn can still publish (#138); nil when nothing holds it.
+    var redoReason: String? { agentChat.publishReason(to: "redo") }
+    var canUndoEdit: Bool { undoReason == nil && undoManager?.canUndo == true }
+    var canRedoEdit: Bool { redoReason == nil && undoManager?.canRedo == true }
+    func undoEdit() {
+        guard undoReason == nil else { return }
+        undoManager?.undo()
+    }
+    func redoEdit() {
+        guard redoReason == nil else { return }
+        undoManager?.redo()
+    }
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private var history: EditHistory?
     @ObservationIgnored let preview: any PreviewEngine
@@ -1499,11 +1518,21 @@ struct EditorRenderSnapshot {
         // stopped for approval or one Continue can resume stays stopped). Its queued rows are the chat's own, in the chat's
         // order, so a request that ran or was removed never waits again and one still waiting stays (#112).
         if restoringSnapshot {
+            // Final commit check (#138): never restore an earlier project or chat decision while a turn can publish.
+            guard !agentChat.turnCanPublish else { return nil }
             newProject = AgentTurns.recoveringAfterRelaunch(newProject, keeping: agentChat.runningTurnIDs)
             if let queued = agentChat.queuedTurnIDs {
                 let current = project.agentThread?.turns ?? []
                 let rows = queued.compactMap { id in current.first { $0.id == id } }
                 newProject = AgentTurns.replacingQueuedRows(newProject, with: rows, thread: project.agentThread)
+            }
+            // Receipts for charges that were already made are never discarded (#138).
+            let haveReceipts = Self.receipts(in: newProject)
+            var owedReceipts = Self.receipts(in: project)
+            for event in haveReceipts { if let index = owedReceipts.firstIndex(of: event) { owedReceipts.remove(at: index) } }
+            for event in owedReceipts {
+                let sourceTurnID = project.agentThread?.turns.first { $0.events.contains(event) }?.id
+                newProject = AgentTurns.recordCharge(event, sourceTurnId: sourceTurnID, in: newProject, mode: agentChat.mode)
             }
             // The snapshot's rows with the chat's queued rows can pass 200 turns or 2 MiB, so they go through the save's
             // retention pass. A thread that can't fit isn't restored: the chat and its queue stay as they are, and the line

@@ -300,10 +300,13 @@ import VoxClipMedia
             if panel.phase == .using(candidate.id) {
                 ProgressView().controlSize(.mini).accessibilityLabel(candidate.needsGeneration ? "Making music" : "Adding music")
             } else {
+                let offerReason = model.agentChat.musicQuoteReason(candidate)
                 Button(Self.actionTitle(candidate)) { panel.use(candidate, model: model) }
                     .font(VCType.callout.font()).controlSize(.small)
-                    .disabled(!model.capabilities.edit || panel.isBusy || model.agentChat.musicQuoteReason(candidate) != nil || (candidate.needsGeneration
+                    .disabled(!model.capabilities.edit || panel.isBusy || offerReason != nil || (candidate.needsGeneration
                         ? candidate.estimate.flatMap(MusicPricing.label) == nil : candidate.audioURL == nil))
+                    .help(offerReason ?? "")
+                    .accessibilityHint(offerReason ?? "")
                     .accessibilityIdentifier("voxclip.music.use")
             }
         }

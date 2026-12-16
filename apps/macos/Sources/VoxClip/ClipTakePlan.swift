@@ -90,7 +90,7 @@ import VoxClipMedia
     }
     enum Failure: Error, Equatable {
         /// `index` is the refused hunk's index in the plan's hunks.
-        case placement(VoiceLabWindowRefusal, index: Int), spendingCap, chatSpendingCap, unknownSpend, stale, noSelection
+        case placement(VoiceLabWindowRefusal, index: Int), spendingCap, chatSpendingCap, chatTurnRunning(String), unknownSpend, stale, noSelection
         case noLipsyncOffer, lipsyncBusy, lipsyncAlreadyStarted, missingLipsyncRender
         /// The reviewed changes place no phrase to voice.
         case nothingToVoice
@@ -1626,6 +1626,7 @@ import VoxClipMedia
         switch error {
         case Failure.spendingCap: "Your ElevenLabs spending limit was reached. Finished takes are kept."
         case Failure.chatSpendingCap: "The price or remaining cap changed. Nothing was bought."
+        case Failure.chatTurnRunning(let reason): reason
         case Failure.unknownSpend: "VoxClip can't check your ElevenLabs spending limit. Nothing more was sent."
         // Raised by the plan's own checks and by plans no session names (a whole clip's, where it may be Unsent): it
         // claims no paid takes and no edit. A Rewrite's stale takes say what changed instead (`StaleStop`).

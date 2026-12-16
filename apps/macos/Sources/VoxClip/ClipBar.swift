@@ -325,10 +325,11 @@ enum ClipBarMetrics {
     }
     /// The toast's Undo: undoes that Tighten while it is still the last step.
     func undoTighten() {
+        guard model.undoReason == nil else { return }
         defer { tightened = nil; toastEnd?.cancel(); render() }
         guard let tightened, tightened.revision == model.projectRevision, let undo = model.undoManager,
               undo.canUndo, undo.undoActionName == tightened.undoName else { return }
-        undo.undo()
+        model.undoEdit()
     }
     func keepSuggestion() {
         guard case .suggestion(let id) = variant else { return }

@@ -43,8 +43,9 @@ extension RewriteSession {
         guard let plan = takePlan, let offer = plan.lipsync.allOffer, plan.lipsync.keyAvailable,
               !plan.lipsync.usingTakes, !takesBusy else { return nil }
         // The formatted charge carries its own "≈" ("free" when every window gets back a result already paid for).
-        return PanelAction(id: "lipSyncAll", title: "Lip Sync All \(offer.phraseIDs.count) · \(offer.charge)", priced: !offer.free) { [weak self, weak plan] in
-            guard let self, let plan, voiceSpendCurrent, takePlan === plan else { return }
+        let offerReason: (@MainActor () -> String?)? = (offer.free || chatOfferBlockReason == nil) ? nil : { @MainActor [weak self] in self?.chatOfferDisabledReason }
+        return PanelAction(id: "lipSyncAll", title: "Lip Sync All \(offer.phraseIDs.count) · \(offer.charge)", priced: !offer.free, liveDisabledReason: offerReason) { [weak self, weak plan] in
+            guard let self, let plan, voiceSpendCurrent, offer.free || chatOfferDisabledReason == nil, takePlan === plan else { return }
             // A refusal (the takes changed, a lip sync still running) says why under the rows and makes fresh offers.
             plan.lipsync.press(offer)
             showProposal()
@@ -52,6 +53,7 @@ extension RewriteSession {
     }
 
     func configureLipsync(_ plan: ClipTakePlan) {
+        plan.lipsync.chatOfferBlockReason = chatOfferBlockReason
         plan.lipsync.reserveChatPurchase = reserveChatPurchase
         plan.lipsync.onPaidResult = onChatPurchase
         plan.lipsync.onPaidAsset = onChatPurchaseAsset

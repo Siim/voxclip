@@ -183,22 +183,23 @@ extension RewriteSession {
         case .inline: VoiceLabCostPresentation.buttonTitle(verb, kind: cost)
         case .confirm: verb + "…"
         }
-        return PanelAction(id: "takeQuote-\(quoteID)", title: title, priced: true) { [weak self, weak plan] in
-            guard let self, let plan, voiceSpendCurrent, takePlan === plan, plan.stillCurrent, plan.approvalID == quoteID, !takesBusy else { return }
+        let offerReason: (@MainActor () -> String?)? = chatOfferBlockReason == nil ? nil : { @MainActor [weak self] in self?.chatOfferDisabledReason }
+        return PanelAction(id: "takeQuote-\(quoteID)", title: title, priced: true, liveDisabledReason: offerReason) { [weak self, weak plan] in
+            guard let self, let plan, voiceSpendCurrent, chatOfferDisabledReason == nil, takePlan === plan, plan.stillCurrent, plan.approvalID == quoteID, !takesBusy else { return }
             if case .confirm(let copy) = cost {
                 let confirmID = "approveTakeQuote-\(quoteID)"
                 task.ask(PanelConfirm(question: takeSendLine + "\n" + copy,
                     cancel: PanelAction(id: "cancelTakeQuote", title: "Keep Working") { [weak self] in self?.task.dismissConfirm() },
-                    confirm: PanelAction(id: confirmID, title: verb + " · billed to your key", priced: true) { [weak self, weak plan] in
-                        guard let self, let plan, task.confirm?.confirm.id == confirmID else { return }
+                    confirm: PanelAction(id: confirmID, title: verb + " · billed to your key", priced: true, liveDisabledReason: offerReason) { [weak self, weak plan] in
+                        guard let self, let plan, chatOfferDisabledReason == nil, task.confirm?.confirm.id == confirmID else { return }
                         task.dismissConfirm()
                         startTakes(plan, phrase: phrase, quoteID: quoteID)
-                    }))
+                    }, liveDetail: offerReason))
             } else { startTakes(plan, phrase: phrase, quoteID: quoteID) }
         }
     }
     private func startTakes(_ plan: ClipTakePlan, phrase: Int?, quoteID: UUID) {
-        guard voiceSpendCurrent, takePlan === plan, plan.stillCurrent, !takesBusy, plan.approvalID == quoteID else { return }
+        guard voiceSpendCurrent, chatOfferDisabledReason == nil, takePlan === plan, plan.stillCurrent, !takesBusy, plan.approvalID == quoteID else { return }
         wordingFit.measured = nil
         // The approved price covers automatic fixes of stuck phrases up to its cap (RewriteAutoFix.swift).
         if phrase == nil { armAutoFix(plan) }

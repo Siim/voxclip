@@ -1232,26 +1232,71 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         }
         super.sendEvent(event)
     }
+    private func editorUsingUndoManager(_ editor: EditorModel) -> Bool {
+        !(firstResponder is NSTextView) || firstResponder is TranscriptNSTextView || firstResponder?.undoManager === editor.undoManager
+    }
     private var canRedoChatEffect: Bool {
         guard let editor = (windowController as? ShellWindowController)?.shell.editor,
               editor.agentChat.canRedoEffectUndo else { return false }
-        return !(firstResponder is NSTextView) || firstResponder is TranscriptNSTextView || firstResponder?.undoManager === editor.undoManager
+        return editorUsingUndoManager(editor)
+    }
+    @objc func undo(_ sender: Any?) {
+        if let editor = (windowController as? ShellWindowController)?.shell.editor, editorUsingUndoManager(editor) {
+            editor.undoEdit()
+            return
+        }
+        (firstResponder?.undoManager ?? undoManager)?.undo()
     }
     @objc func redo(_ sender: Any?) {
-        if canRedoChatEffect { (windowController as? ShellWindowController)?.shell.editor?.agentChat.redoEffectUndo() }
-        else { (firstResponder?.undoManager ?? undoManager)?.redo() }
+        if let editor = (windowController as? ShellWindowController)?.shell.editor, editorUsingUndoManager(editor) {
+            guard editor.redoReason == nil else { return }
+            if canRedoChatEffect { editor.agentChat.redoEffectUndo() }
+            else { editor.redoEdit() }
+            return
+        }
+        (firstResponder?.undoManager ?? undoManager)?.redo()
     }
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(undo(_:)) {
+            let menuItem = item as? NSMenuItem
+            if let editor = (windowController as? ShellWindowController)?.shell.editor, editorUsingUndoManager(editor) {
+                let undo = editor.undoManager ?? undoManager
+                menuItem?.title = undo?.canUndo == true ? undo!.undoMenuItemTitle : "Undo"
+                if let reason = editor.undoReason {
+                    menuItem?.toolTip = reason
+                    return false
+                }
+                menuItem?.toolTip = nil
+                return undo?.canUndo == true
+            }
+            if let undo = firstResponder?.undoManager ?? undoManager {
+                menuItem?.title = undo.canUndo ? undo.undoMenuItemTitle : "Undo"
+                menuItem?.toolTip = nil
+                return undo.canUndo
+            }
+            menuItem?.title = "Undo"
+            menuItem?.toolTip = nil
+            return false
+        }
         if item.action == #selector(redo(_:)) {
+            let menuItem = item as? NSMenuItem
+            if let editor = (windowController as? ShellWindowController)?.shell.editor, editorUsingUndoManager(editor),
+               let reason = editor.redoReason {
+                let undo = editor.undoManager ?? undoManager
+                menuItem?.title = undo?.canRedo == true ? undo!.redoMenuItemTitle : "Redo"
+                menuItem?.toolTip = reason
+                return false
+            }
+            menuItem?.toolTip = nil
             if canRedoChatEffect {
-                (item as? NSMenuItem)?.title = "Redo Effects"
+                menuItem?.title = "Redo Effects"
                 return true
             }
             if let undo = firstResponder?.undoManager ?? undoManager {
-                (item as? NSMenuItem)?.title = undo.canRedo ? undo.redoMenuItemTitle : "Redo"
+                menuItem?.title = undo.canRedo ? undo.redoMenuItemTitle : "Redo"
                 return undo.canRedo
             }
-            (item as? NSMenuItem)?.title = "Redo"
+            menuItem?.title = "Redo"
             return false
         }
         return super.validateUserInterfaceItem(item)

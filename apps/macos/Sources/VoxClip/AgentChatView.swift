@@ -419,6 +419,7 @@ import VoxClipCore
     let agent: String
 
     var body: some View {
+        let reason = chat.undoConfirmReason(plan)
         Text(plan.conflictingPaths.isEmpty ? "Later changes depend on this turn. Undo Both takes them back too." :
             "You changed this after \(agent) did. Undo Both takes back \(agent)'s change and yours.")
             .font(.caption)
@@ -427,8 +428,12 @@ import VoxClipCore
         }
         HStack {
             Button("Undo Both", role: .destructive) { chat.applyUndo(plan) }
+                .disabled(reason != nil)
+                .help(reason ?? "")
+                .accessibilityHint(reason ?? "")
             Button("Cancel") { chat.cancelUndo() }
         }.controlSize(.small)
+        if let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
     }
 }
 

@@ -73,11 +73,16 @@ import VoxClipCore
             }
             let verb = retry ? "Try Again" : "Lip Sync"
             let price = offer.charge
+            let offerReason = offer.mayPay && !offer.free ? session.chatOfferDisabledReason : nil
             // Shown only while it can act: takes running or Use Takes waiting hide it (design.md: no disabled buttons).
             if !busy, !session.usingTakes {
                 Button("\(verb) · \(price)") { session.press(offer); changed() }
+                    .disabled(offerReason != nil)
+                    .help(offerReason ?? "")
+                    .accessibilityHint(offerReason ?? "")
                     .accessibilityIdentifier("lipsync-approve-\(phrase)")
                     .accessibilityLabel(Self.approveLabel(verb: verb, phrase: phrase, price: price))
+                if let offerReason { Text(offerReason).foregroundStyle(DesignValues.color("text.secondary")) }
             }
         } else { notReady }
     }
@@ -126,16 +131,26 @@ import VoxClipCore
         case .checkedFal:
             if let offer {
                 let title = Self.title(action, offer: offer)
+                let offerReason = offer.mayPay && !offer.free ? session.chatOfferDisabledReason : nil
                 Button(title) { session.pressAfterCheckingFal(offer); changed() }
-                .accessibilityIdentifier("lipsync-checked-\(phrase)")
-                .accessibilityLabel(Self.label(action, phrase: phrase, offer: offer))
+                    .disabled(offerReason != nil)
+                    .help(offerReason ?? "")
+                    .accessibilityHint(offerReason ?? "")
+                    .accessibilityIdentifier("lipsync-checked-\(phrase)")
+                    .accessibilityLabel(Self.label(action, phrase: phrase, offer: offer))
+                if let offerReason { Text(offerReason).foregroundStyle(DesignValues.color("text.secondary")) }
             }
         default:
             if let offer {
                 let title = Self.title(action, offer: offer)
+                let offerReason = offer.mayPay && !offer.free ? session.chatOfferDisabledReason : nil
                 Button(title) { session.press(offer); changed() }
+                    .disabled(offerReason != nil)
+                    .help(offerReason ?? "")
+                    .accessibilityHint(offerReason ?? "")
                     .accessibilityIdentifier("lipsync-approve-\(phrase)")
                     .accessibilityLabel(Self.label(action, phrase: phrase, offer: offer))
+                if let offerReason { Text(offerReason).foregroundStyle(DesignValues.color("text.secondary")) }
             }
         }
     }

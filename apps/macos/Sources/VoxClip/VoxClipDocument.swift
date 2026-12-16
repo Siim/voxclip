@@ -45,7 +45,7 @@ extension UTType {
         voiceLabActivity = try? VoiceLabAssetActivity(paidRoot: paidRoot)
         voiceLabActivityReady = voiceLabActivity != nil
     }
-    private let projectUndoManager = UndoManager()
+    private let projectUndoManager = ProjectUndoManager()
     private let pendingWrite = Mutex<WriteSnapshot?>(nil)
     private let pendingWriteFailure = Mutex<WriteFailure?>(nil)
     @MainActor private var inlineSaveError: NSError?
@@ -613,4 +613,22 @@ extension UTType {
         return false
     }
     #endif
+}
+
+/// Blocks editor Undo and Redo while a chat turn can still publish (#138), so neither AppKit's responder chain nor any
+/// direct `undoManager.undo()` / `redo()` call can pop the stack during a run.
+final class ProjectUndoManager: UndoManager {
+    @MainActor var isBlocked: (@MainActor () -> Bool)?
+    override func undo() {
+        if Thread.isMainThread, MainActor.assumeIsolated({ isBlocked?() == true }) { return }
+        super.undo()
+    }
+    override func undoNestedGroup() {
+        if Thread.isMainThread, MainActor.assumeIsolated({ isBlocked?() == true }) { return }
+        super.undoNestedGroup()
+    }
+    override func redo() {
+        if Thread.isMainThread, MainActor.assumeIsolated({ isBlocked?() == true }) { return }
+        super.redo()
+    }
 }

@@ -48,8 +48,10 @@ extension EditorModel {
 
     var selection: IllustrativeCutawaySelection? { review?.selection }
     var busy: Bool { sheetRequest != nil || preparation != nil }
-    var canOpenSheet: Bool { isCurrent && !busy && draft == nil && IllustrativeCutawaySelection.reviewedPrompt(prompt) != nil }
-    var canApply: Bool { isCurrent && !busy && draft != nil }
+    /// Why an illustration opened from a chat offer waits while a turn can publish (#138).
+    var offerBlockReason: String? { review?.offerID == nil ? nil : model?.agentChat.openOfferReason }
+    var canOpenSheet: Bool { isCurrent && !busy && draft == nil && offerBlockReason == nil && IllustrativeCutawaySelection.reviewedPrompt(prompt) != nil }
+    var canApply: Bool { isCurrent && !busy && draft != nil && offerBlockReason == nil }
     var readiness: Readiness {
         guard let model else { return .unavailable("Open a project to illustrate a phrase.") }
         if let reason = model.contextDemoUnavailableReason { return .unavailable(reason) }

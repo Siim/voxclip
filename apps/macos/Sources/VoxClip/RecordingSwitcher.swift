@@ -17,7 +17,10 @@ struct RecordingFeedback: Equatable {
                 Text(feedback.text).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 if editor.undoManager?.canUndo == true {
-                    Button("Undo") { editor.recordingFeedback = nil; editor.undoManager?.undo() }
+                    Button("Undo") { editor.recordingFeedback = nil; editor.undoEdit() }
+                        .disabled(editor.undoReason != nil)
+                        .help(editor.undoReason ?? "")
+                        .accessibilityHint(editor.undoReason ?? "")
                 }
                 Button("Dismiss", systemImage: "xmark") { editor.recordingFeedback = nil }.labelStyle(.iconOnly)
             }

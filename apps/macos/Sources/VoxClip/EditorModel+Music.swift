@@ -335,7 +335,6 @@ struct MusicPanelServices: Sendable {
                 phase = .failed("Get a new price for this clip and brief."); return
             }
             importer = choice.services
-            pricedChoice = nil
         } else {
             guard candidate.source != .library || catalogRows(model: model).contains(candidate) else {
                 phase = .failed("Search the library again before picking this track."); return
@@ -344,13 +343,18 @@ struct MusicPanelServices: Sendable {
             importer = available
         }
         if candidate.source == .generated, let offer = model.agentChat.matchingMusicOffer {
-            guard model.agentChat.musicQuoteReason(candidate) == nil, let price = candidate.estimate?.usd,
+            if let reason = model.agentChat.musicQuoteReason(candidate) {
+                generationNote = reason
+                return
+            }
+            guard let price = candidate.estimate?.usd,
                   let purchase = model.agentChat.reservePurchase(offer.id, amount: price) else {
-                generationNote = "The price changed. The free track stays. Ask Chat for a new offer."
+                generationNote = model.agentChat.openOfferReason ?? "The price changed. The free track stays. Ask Chat for a new offer."
                 return
             }
             chatPurchase = (offer, price, purchase)
         }
+        if candidate.source == .generated { pricedChoice = nil }
         stopAudition()
         phase = .using(candidate.id)
         let projectId = model.project.id, clipId = model.renderedActiveClipID, dataRoot = model.app.locations.root

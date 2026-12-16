@@ -2208,6 +2208,7 @@ extension EditorModel {
             undoManager.beginUndoGrouping()
         }
         undoManager?.registerUndo(withTarget: self) { model in
+            guard !model.agentChat.turnCanPublish else { return }
             let redoing = model.undoManager?.isRedoing == true
             if redoing { snapshot.rewriteFinish?.reapply(in: model) }
             else { snapshot.rewriteFinish?.prepareToRestore(in: model, project: snapshot.resolved) }

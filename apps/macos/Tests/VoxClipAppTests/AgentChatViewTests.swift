@@ -7159,7 +7159,7 @@ struct ChatTestKeys: ProviderKeyStore {
         let editor = try open(connector, savedThread: .init(id: "full", turns: history(AgentThreadWire.maxTurns)))
         defer { editor.close() }
         let chat = editor.agentChat
-        let undo = UndoManager()
+        let undo = ProjectUndoManager()
         undo.groupsByEvent = false
         editor.undoManager = undo
         let word = try #require(editor.project.transcript?.words.first?.id)
@@ -7172,6 +7172,17 @@ struct ChatTestKeys: ProviderKeyStore {
         for await _ in entered { break }
         await chat.send("Make it shorter.")
         #expect(editor.project.agentThread?.turns.count == AgentThreadWire.maxTurns)
+        // While the turn runs, editor Undo waits (#138).
+        #expect(editor.undoReason == "Stop the running turn to undo.")
+        undo.undo()
+        #expect(editor.project.edits.cutWordIds.contains(word))
+        // Stop the running turn so the queued row stays held behind Run on at the turn limit, then Undo fits via retention.
+        chat.stop()
+        release.yield(())
+        release.finish()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(editor.undoReason == nil)
         undo.undo()
         #expect(!editor.project.edits.cutWordIds.contains(word))
         let turns = editor.project.agentThread?.turns ?? []
@@ -7179,10 +7190,6 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(turns.filter { $0.state == .queued && $0.request.text == "Make it shorter." }.count == 1)
         #expect(editor.chatHistoryNotice == nil)
         #expect(throws: Never.self) { _ = try JSONProjectStore.encodeForSave(editor.project) }
-        release.yield(())
-        release.finish()
-        await running.value
-        await chat.waitUntilIdle()
     }
 
     /// r18 (T4's twin): a chat-decision Undo restores the snapshot's own rows: a stale running row no run owns and two queued
@@ -7690,8 +7697,10 @@ struct ChatTestKeys: ProviderKeyStore {
         undo.endUndoGrouping()
         let answering = Task { await chat.answer("Yes", to: card.turn) }
         for await _ in entered { break }
+        // While the answer runs, editor Undo waits (#138) so the answer's row stays and the card stays blocked.
+        #expect(editor.undoReason == "Stop the running turn to undo.")
         undo.undo()
-        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(editor.project.edits.cutWordIds.contains(word))
         let reason = card.scope.clipID == nil ? "Claude is working on the full take." : "Claude is working on this clip."
         #expect(chat.questionReason(for: card) == reason)
         #expect(chat.answerableQuestions.isEmpty)
@@ -7734,8 +7743,9 @@ struct ChatTestKeys: ProviderKeyStore {
         let finding = Task { await chat.send("Find clips across the take.") }
         for await _ in entered { break }
         #expect(chat.workingRows.map(\.scopeLabel) == ["All"])
+        #expect(editor.undoReason == "Stop the running turn to undo.")
         undo.undo()
-        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(editor.project.edits.cutWordIds.contains(word))
         #expect(chat.questionReason(for: card) == "Claude is working on the full take.")
         release.yield(())
         release.finish()
@@ -7995,11 +8005,12 @@ struct ChatTestKeys: ProviderKeyStore {
         release.yield(())
         release.finish()
         for await _ in enteredSecond { break }
-        // r22 B5 (CC4): the card names where its own answer works, before and after Undo.
+        // r22 B5 (CC4) & #138: the card names where its own answer works, and Undo waits while the answer runs.
         let workingOn = "Claude is working on \(chat.scopeLabel(.clip("fq-clip-2")))."
         #expect(chat.questionReason(for: card) == workingOn)
+        #expect(editor.undoReason == "Stop the running turn to undo.")
         undo.undo()
-        #expect(chat.openQuestions.contains { $0.turn == card.turn })
+        #expect(editor.project.edits.cutWordIds.contains(word))
         #expect(chat.questionReason(for: card) == workingOn)
         #expect(chat.answerableQuestions.isEmpty)
         #expect(!(await chat.answer("No", to: card.turn)))
