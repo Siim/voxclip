@@ -19,7 +19,11 @@ import VoxClipMedia
     }
 
     unowned let editor: EditorModel
-    private(set) var status: AgentChatSession.Status = .idle
+    private var sessionStatus: AgentChatSession.Status = .idle
+    var status: AgentChatSession.Status {
+        if case .unavailable(let refusal) = sessionStatus, provider.flatMap(editor.app.detectedStatus) != refusal { return .idle }
+        return sessionStatus
+    }
     private(set) var activity = AgentChatActivity.idle() {
         didSet { if oldValue.approvalBanner != activity.approvalBanner { approvalHoldRevision &+= 1 } }
     }
@@ -236,6 +240,7 @@ import VoxClipMedia
     private(set) var chosenStyleKit: StyleKit?
     private(set) var attachments: [AgentTurn.Context] = []
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
+    @ObservationIgnored private var pendingDraft: (sequence: UInt64, text: String, selection: NSRange?, selected: [AgentTurn.Context])?
     private(set) var focusRevision = 0
     private(set) var modeMenuRevision = 0
     @ObservationIgnored private var consumedModeMenuRevision = 0
@@ -349,7 +354,7 @@ import VoxClipMedia
         let shown = editor.app.effectiveModel(for: provider) == model ? editor.app.harnessModelName(provider) : model
         let binding = requestBinding(for: id, model: model) ?? AgentChatBinding(
             connectorID: connector, model: model, cliPath: editor.app.string("llm.cliPath.\(provider.id)"),
-            baseURL: editor.app.string("llm.baseUrl.\(provider.id)", fallback: provider.baseUrl ?? ""),
+            baseURL: editor.app.connectorEndpoint(provider).baseURL,
             effort: provider.decisionEffort ?? .high, estimatedUSD: Self.estimate(model: model), billing: billing(provider), defaultMode: mode)
         switch connector {
         case .ollama, .lmstudio, .appleFoundation: return .ready(binding)
@@ -653,6 +658,8 @@ import VoxClipMedia
         return editor.app.providers.first { $0.id == id }
     }
 
+    var endpoint: AppModel.ConnectorEndpoint? { provider.map(editor.app.connectorEndpoint) }
+
     var providers: [ProviderChoice] { editor.app.providers.filter(Self.supports) }
 
     /// The binding the app shows and gates on (#112), its one owner: the session's pinned binding while busy, the provider's
@@ -708,9 +715,9 @@ import VoxClipMedia
             return .failure(.init(reason: unsupportedReason(provider)))
         }
         if let reason = localChatReason(provider) { return .failure(.init(reason: reason)) }
-        let model = editor.app.effectiveModel(for: provider)
-        let binding = AgentChatBinding(connectorID: id, model: model, cliPath: editor.app.string("llm.cliPath.\(provider.id)"),
-                                       baseURL: editor.app.string("llm.baseUrl.\(provider.id)", fallback: provider.baseUrl ?? ""),
+        let endpoint = editor.app.connectorEndpoint(provider)
+        let model = endpoint.model
+        let binding = AgentChatBinding(connectorID: id, model: model, cliPath: endpoint.cliPath, baseURL: endpoint.baseURL,
                                        effort: provider.decisionEffort ?? .high, estimatedUSD: Self.estimate(model: model), billing: billing(provider),
                                        defaultMode: mode)
         return .success((binding, provider))
@@ -993,7 +1000,7 @@ import VoxClipMedia
     func providerReason(_ provider: ProviderChoice) -> String? {
         // The busy period's agent is pinned until it ends (#112); held work doesn't lock the picker.
         agentChangeReason ?? localChatReason(provider)
-            ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+            ?? editor.app.detectedStatus(provider).flatMap { connectorReason($0, provider: provider) }
     }
 
     /// Before detection a CLI's billing is unknown, never assumed to be its plan (#112).
@@ -1004,19 +1011,14 @@ import VoxClipMedia
 
     func refreshProviders(all: Bool = false) async {
         guard !TestProcess.isRunning, !closed else { return }
-        let app = editor.app
         for provider in all ? providers : [provider].compactMap({ $0 }) {
             if Task.isCancelled || closed { return }
-            let result = await app.connectorStatus(provider)
-            guard !closed else { return }
-            providerProbed(provider, result: result)
+            await refreshProvider(provider)
         }
     }
 
-    /// A probe of `provider` finished: a ready answer about the chat's own agent supersedes the last check's Unavailable, so
-    /// Send and Run on come back (#112), which can make a question answerable, so the observer looks again (#114 A2).
-    func providerProbed(_ provider: ProviderChoice, result: ConnectorStatus?) {
-        if result == .ready, provider.id == self.provider?.id, case .unavailable = status { status = .idle }
+    func refreshProvider(_ provider: ProviderChoice, using connector: (any LLMConnector)? = nil) async {
+        guard await editor.app.connectorStatus(provider, using: connector) != nil, !closed else { return }
         announceAnswerableQuestion()
     }
 
@@ -1045,18 +1047,7 @@ import VoxClipMedia
             // A local server with no model selected can't chat, whatever its probe says; Send stays off and the draft stays.
             return connectorReason(.noModels, provider: provider)
         }
-        if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
-        if case .unavailable(let status) = self.status, unavailableIsCurrent { return connectorReason(status, provider: provider) }
-        return nil
-    }
-
-    /// Whether the last check's Unavailable status was about the agent the chat would use now.
-    private var unavailableIsCurrent: Bool {
-        // Keys only: billing isn't part of the key, so a check that changed it still gates on its own agent (#112).
-        guard let checked = session?.lastBinding else { return true }
-        if let pinnedBinding { return checked.key == pinnedBinding.key }
-        guard case .success(let (binding, _)) = currentBinding() else { return false }
-        return checked.key == binding.key
+        return editor.app.detectedStatus(provider).flatMap { connectorReason($0, provider: provider) }
     }
 
     static func supports(_ provider: ProviderChoice) -> Bool {
@@ -1069,7 +1060,7 @@ import VoxClipMedia
 
     func connectorReason(_ status: ConnectorStatus, provider: ProviderChoice) -> String? {
         switch status {
-        case .ready: nil
+        case .ready, .cancelled: nil
         case .cliTooOld(let version, _): "\(provider.shortName) \(version) can't use VoxClip's chat tools. Update \(provider.shortName), or switch to Claude Code."
         case .cliMissing: "\(provider.shortName) isn't installed. \(provider.cli?.installHint ?? "Set it up in Settings › AI.")"
         case .cliSignedOut: "\(provider.shortName) isn't signed in. \(provider.cli?.signInHint ?? "Sign in from Settings › AI.")"
@@ -1250,7 +1241,7 @@ import VoxClipMedia
     @discardableResult
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil,
               preserveWhitespace: Bool = false, styleKit: StyleKit? = nil, startsNewTurn: Bool = false,
-              answering: AgentChatSession.TurnKey? = nil, onAccepted: () -> Void = {}) async -> Bool {
+              answering: AgentChatSession.TurnKey? = nil, fromComposer: Bool = false, onAccepted: () -> Void = {}) async -> Bool {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session else { return false }
         // A send starts from a fresh passing line, cleared before the project syncs: the sync's own aim check can post a
@@ -1260,9 +1251,15 @@ import VoxClipMedia
         syncProject()
         sending += 1
         defer { sending -= 1 }
-        let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
+        var request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
+        if fromComposer, !busy, openQuestions.isEmpty {
+            let sequence = session.nextSequence()
+            request.acceptance = sequence
+            pendingDraft = (sequence, draft, draftSelection, selectionAttachments)
+        }
+        defer { if let sequence = request.acceptance, pendingDraft?.sequence == sequence { pendingDraft = nil } }
         let refusal: AgentChatSession.Refusal?
-        if steer { refusal = await session.submitSteer(request) }
+        if steer { refusal = await session.submitSteer(request, onAccepted: onAccepted) }
         else {
             refusal = await session.submit(request, startsNewTurn: startsNewTurn, answering: answering) {
                 onAccepted()
@@ -1271,7 +1268,11 @@ import VoxClipMedia
         }
         // Refused before the chat accepted it: back into the composer or into the quote, so the request is never lost.
         if let refusal {
-            showRefusal(request, reason: refusal.reason)
+            if fromComposer {
+                self.aim = request.aim
+                postNotice(refusal.reason)
+                editor.announce(refusal.reason)
+            } else { showRefusal(request, reason: refusal.reason) }
             return false
         }
         announceAnswerableQuestion()
@@ -1329,6 +1330,18 @@ import VoxClipMedia
         guard !items.isEmpty else { return }
         var said: [String] = []
         for item in items {
+            if let pendingDraft, pendingDraft.sequence == item.sequence, item.sourceTurnID == nil,
+               item.reason == AgentChatSession.checkFailedReason, composerTakes(item.request) {
+                draft = pendingDraft.text
+                draftSelection = pendingDraft.selection
+                attachments = item.request.context
+                selectionAttachments = pendingDraft.selected
+                aim = item.request.aim
+                chosenSkill = item.request.skill
+                chosenStyleKit = item.request.styleKit
+                said.append(item.reason)
+                continue
+            }
             let entry = QuoteEntry(key: item.key, request: item.request, reason: item.reason, sequence: item.sequence,
                                    sourceTurnID: item.sourceTurnID)
             place(entry)
@@ -1451,15 +1464,15 @@ import VoxClipMedia
         let kit = chosenStyleKit
         let preserveWhitespace = skillQuery != nil
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? kit.map { "Apply @\($0.mentionName)." } ?? "" : draft
-        let context = attachments
-        draft = ""
-        draftSelection = nil
-        chosenSkill = nil
-        chosenStyleKit = nil
-        attachments = []
-        selectionAttachments = []
-        await send(message, steer: steer && skill == nil && kit == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace,
-                   styleKit: kit)
+        await send(message, steer: steer && skill == nil && kit == nil, context: attachments, skill: skill, preserveWhitespace: preserveWhitespace,
+                   styleKit: kit, fromComposer: true) {
+            draft = ""
+            draftSelection = nil
+            chosenSkill = nil
+            chosenStyleKit = nil
+            attachments = []
+            selectionAttachments = []
+        }
     }
 
     func focusComposer(includeSelection: Bool) {
@@ -1746,6 +1759,7 @@ import VoxClipMedia
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
                 }, agentWorkers: editor.makeIt.agentWorkers)
             session.readReviewLevel = { [weak self] in self?.editor.app.agentReviewLevel ?? .balanced }
+            session.beginStatusProbe = { [weak self] in self?.editor.app.beginChatProbe($0) }
             session.readContext = { [weak self] in self?.liveContext ?? .init() }
             self.syncedSessionProjectRevision = session.projectRevision
             self.syncedSessionBase = session.project
@@ -1771,7 +1785,7 @@ import VoxClipMedia
                 guard let self, let session, self.session === session else { return }
                 let previousStatus = self.status
                 let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
-                self.status = session.status
+                self.sessionStatus = session.status
                 self.next = session.next
                 // The one observer of the answerable questions looks again after everything below (#114 A2), and only then:
                 // a sync nested in the project update below doesn't say a question before the quote (r18 V5).

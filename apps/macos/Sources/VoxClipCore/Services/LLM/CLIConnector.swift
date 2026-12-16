@@ -70,8 +70,8 @@ public actor CLIConnector: LLMConnector {
         } catch LLMError.cliMissing { return .cliMissing }
         catch LLMError.cliSignedOut { return .cliSignedOut }
         catch LLMError.cliTooOld(let version, let missing) { return .cliTooOld(version: version, missing: missing) }
-        catch LLMError.cancelled { return .unavailable(reason: "") }
-        catch is CancellationError { return .unavailable(reason: "") }
+        catch LLMError.cancelled { return .cancelled }
+        catch is CancellationError { return .cancelled }
         catch let failure as LLMError {
             if case .unavailable(let reason) = failure { return .unavailable(reason: reason) }
             return await unavailableStatus(failure)

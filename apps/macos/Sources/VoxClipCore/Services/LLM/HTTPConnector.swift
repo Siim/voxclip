@@ -52,18 +52,23 @@ public actor HTTPConnector: LLMConnector {
 
     public func status() async -> ConnectorStatus {
         do {
+            try Task.checkCancellation()
             try catalog.validateKeylessAuth(for: id)
             if keyDestination != nil {
                 try validateKeyDestination(baseURL)
-                return try await apiKey() == nil ? .needsKey : .ready
+                let key = try await apiKey()
+                try Task.checkCancellation()
+                return key == nil ? .needsKey : .ready
             }
             let path = id == .ollama ? "/api/version" : "/v1/models"
             _ = try await fetch(path: path, timeout: 3)
             let listed = try await refreshModels(timeout: 3)
+            try Task.checkCancellation()
             return listed.isEmpty ? .noModels : .ready
         } catch let failure as LLMError {
+            if Task.isCancelled { return .cancelled }
             switch failure {
-            case .cancelled: return .unavailable(reason: "")
+            case .cancelled: return .cancelled
             case .missingKey, .unauthorized:
                 if keyDestination != nil { return .needsKey }
                 return .unavailable(reason: "VoxClip is missing its AI configuration. Reinstall VoxClip.")
@@ -73,10 +78,11 @@ public actor HTTPConnector: LLMConnector {
             case .notRunning(let url): return .notRunning(url: url)
             case .modelNotFound("") where id == .ollama || id == .lmstudio:
                 return .unavailable(reason: "\(catalog.connector(id)[ai: "label"].aiString ?? id.rawValue)'s server address in Settings isn't valid.")
-            default: return .unavailable(reason: failure.userMessage(label: catalog.connector(id)[ai: "label"].aiString ?? id.rawValue, includeEditsSaved: false) ?? "")
+            default: return .unavailable(reason: failure.userMessage(label: catalog.connector(id)[ai: "label"].aiString ?? id.rawValue, includeEditsSaved: false) ?? "VoxClip couldn't check this connector.")
             }
-        } catch is CancellationError { return .unavailable(reason: "") }
+        } catch is CancellationError { return .cancelled }
         catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { return .cancelled }
             if id == .ollama || id == .lmstudio { return .notRunning(url: baseURL.absoluteString) }
             if keyDestination != nil { return .needsKey }
             return .unavailable(reason: "VoxClip is missing its AI configuration. Reinstall VoxClip.")

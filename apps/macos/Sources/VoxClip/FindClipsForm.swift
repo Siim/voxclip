@@ -102,7 +102,7 @@ import VoxClipCore
         case .cliTooOld: "Too old"
         case .noModels: "No model loaded"
         case .unavailable: "Unavailable"
-        case nil: "Checking…"
+        case nil, .cancelled: "Checking…"
         }
     }
 

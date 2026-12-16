@@ -6,6 +6,12 @@ import Testing
 
 @Suite(.serialized, .httpStubs, .timeLimit(.minutes(1)), .offlineFixtures)
 struct HTTPConnectorTests {
+    @Test func cancelledServerProbeIsNotAnEmptyFailure() async throws {
+        let harness = try HTTPHarness(.lmstudio, replies: [.transport(.cancelled)])
+        defer { harness.finish() }
+        #expect(await harness.connector.status() == .cancelled)
+    }
+
     @Test func paidDispatchStartsAtTheHTTPTransport() async throws {
         let id = ConnectorID.anthropic
         let refused = try HTTPHarness(id, replies: [], key: nil)

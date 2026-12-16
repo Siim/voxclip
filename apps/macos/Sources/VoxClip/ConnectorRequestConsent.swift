@@ -161,12 +161,14 @@ extension AppModel {
                                    action: ConnectorConsentAction, wordCount: Int = 0, rewrite: DirectorScope? = nil,
                                    confirmation: ConnectorConfirmation? = nil, verb: String? = nil, testingModel: String? = nil,
                                    isCurrent: @escaping @MainActor () -> Bool = { true }) async throws -> Bool {
+        let endpoint = connectorEndpoint(provider)
         let serverHost = localServerHost(provider)
         guard let status = await connectorStatus(provider, using: connector) else { return false }
         try Task.checkCancellation()
         var needsKey = false
         switch status {
         case .ready: break
+        case .cancelled: return false
         case .needsKey: needsKey = true
         case .noModels: throw LLMError.noModels
         case .cliMissing: throw LLMError.cliMissing
@@ -175,7 +177,7 @@ extension AppModel {
         case .notRunning(let url): throw LLMError.notRunning(url: url)
         case .unavailable(let reason): throw LLMError.unavailable(reason: reason)
         }
-        func stillCurrent() -> Bool { !Task.isCancelled && isCurrent() && localServerHost(provider) == serverHost }
+        func stillCurrent() -> Bool { !Task.isCancelled && isCurrent() && connectorEndpoint(provider) == endpoint }
         guard stillCurrent(), let kind = llmSendKind(connector.id) else { return false }
         let firstUse = (provider.privacy == "thirdPartyCloud" || serverHost != nil) && !bool("llm.cloudConsent.\(provider.id)")
         let price: String
