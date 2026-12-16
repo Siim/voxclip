@@ -9,6 +9,11 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 public sealed class AppSettingsTests
 {
     [Theory]
+    [InlineData("ui.explorer.view", "\"activity\"")]
+    [InlineData("ui.explorer.view", "\"library\"")]
+    [InlineData("ui.explorer.activity.needsYou", "false")]
+    [InlineData("ui.explorer.activity.inProgress", "true")]
+    [InlineData("ui.explorer.activity.ready", "false")]
     [InlineData("ui.layout.trackHeight", "\"small\"")]
     [InlineData("ui.layout.trackHeight", "\"medium\"")]
     [InlineData("ui.layout.trackHeight", "\"large\"")]
@@ -33,6 +38,8 @@ public sealed class AppSettingsTests
     }
 
     [Theory]
+    [InlineData("ui.explorer.view", "\"other\"")]
+    [InlineData("ui.explorer.activity.ready", "1")]
     [InlineData("ui.layout.trackHeight", "\"huge\"")]
     [InlineData("ui.layout.trackHeight", "null")]
     [InlineData("ui.layout.trackHeight", "36")]

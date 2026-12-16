@@ -6,6 +6,13 @@ import Testing
 /// known, validated and have no shared default. The pre-v2 right-column width stays a
 /// known key; the app retires it at launch (WorkspaceLayoutTests).
 @Suite(.offlineFixtures) struct ShellLayoutSettings {
+    @Test func explorerChoices() throws {
+        for (key, value) in ["ui.explorer.view": JSONValue.string("activity"), "ui.explorer.activity.needsYou": .bool(false), "ui.explorer.activity.inProgress": .bool(true), "ui.explorer.activity.ready": .bool(false)] {
+            #expect(SettingsDocument.isKnownKey(key))
+            try SettingsDocument(values: [key: value]).validate()
+            #expect(throws: VoxClipError.self) { try SettingsDocument(values: [key: .string("other")]).validate() }
+        }
+    }
     @Test func layoutSizesAreKnownAndValidated() throws {
         for key in ["ui.layout.explorerWidth", "ui.layout.rightWidth", "ui.layout.timelineHeight"] {
             #expect(SettingsDocument.isKnownKey(key))

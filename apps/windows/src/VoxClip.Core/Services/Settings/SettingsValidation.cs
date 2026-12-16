@@ -45,6 +45,8 @@ internal static class SettingsValidation
             switch (pair.Key)
             {
                 case "ui.layout.trackHeight": Choice(value, "small", "medium", "large"); break;
+                case "ui.explorer.view": Choice(value, "library", "activity"); break;
+                case "ui.explorer.activity.needsYou": case "ui.explorer.activity.inProgress": case "ui.explorer.activity.ready": Boolean(value); break;
                 case "clipStyle.default": ClipStyleDefault(value); break;
                 case ClipsMode.Key: Choice(value, ClipsMode.Claude, ClipsMode.Pick); break;
                 case ClipsMode.CountKey: Require(value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) && ClipsMode.Counts.Contains(count)); break;
