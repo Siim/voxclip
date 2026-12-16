@@ -5,6 +5,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 
 - Agent chat keeps a stopped turn after Undo Locate, holds a request that pauses while its pictures are prepared, keeps a waiting answer, steer, and receipt across a write hold, continues every held turn, and marks a resume running only once the editor accepts it (#145).
+- Closing or switching projects while Claude Code starts a learning no longer counts a failed launch against the video's cap (#145).
 - Agent chat drops a request you cancel while it is still checking, even when Stop lands in the same moment, keeps Run on only while a waiting row is still there after a Revert, and a Revert no longer sends one waiting request twice (#145).
 - On Windows, double-clicking a closed cut's seam in Edited mode restores that cut.
 - Review changes and replay alternate versions directly in the chat reply without opening or resizing the timeline on Mac and Windows (#135).

@@ -301,7 +301,7 @@ public sealed class LearningsSettingsTests
         Assert.Equal(["Line 9: Duck the bed.  ← learned, approved today"], editor.LearnedNotes(fixture.Model.Learnings).Select(note => note.Text));
     }
 
-    private sealed class PricedChat(Action<string, string, string, decimal>? record = null) : ILearningsChat
+    private sealed class PricedChat(Action<string, string, string, decimal>? record = null, ILearningsChat? owner = null) : ILearningsChat
     {
         public MakeItBudget? Cap { get; set; } = new(5m);
         public List<decimal> Charges { get; } = [];
@@ -323,12 +323,17 @@ public sealed class LearningsSettingsTests
         private bool closed;
         public object? HoldCharge(AgentSkillDraft.Dispatch dispatch, Action capture, Action withdrawn)
         {
+            if (owner != null) return owner.HoldCharge(dispatch, capture, withdrawn);
             if (closed) return null;
             var charge = (dispatch, capture, withdrawn);
             held.Add(charge);
             return charge;
         }
-        public void ReleaseCharge(object charge) => held.Remove(((AgentSkillDraft.Dispatch, Action, Action))charge);
+        public void ReleaseCharge(object charge)
+        {
+            if (owner != null) owner.ReleaseCharge(charge);
+            else held.Remove(((AgentSkillDraft.Dispatch, Action, Action))charge);
+        }
         public void Close()
         {
             foreach (var charge in held.ToArray())
@@ -393,12 +398,60 @@ public sealed class LearningsSettingsTests
         Assert.NotNull(learnings.HoldCharge(idle, () => settled.Add("idle captured"), () => settled.Add("idle withdrawn")));
         Assert.NotNull(learnings.HoldCharge(going, () => settled.Add("going captured"), () => settled.Add("going withdrawn")));
         chat.CloseSession();
+        Assert.Equal(["idle withdrawn"], settled);
+        going.MarkSent();
         Assert.Equal(["idle withdrawn", "going captured"], settled);
         Assert.True(idle.WasWithdrawn && !idle.BeginSend());
         Assert.Null(learnings.HoldCharge(new AgentSkillDraft.Dispatch(), () => settled.Add("late"), () => settled.Add("late")));
         var before = project;
         learnings.RecordCharge(project.Id, "t1", "music-bed", 0.03m);
         Assert.Same(before, project);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LeaveWaitsForLearningLaunch(bool started)
+    {
+        using var fixture = Open(usesApiKey: true);
+        var editor = new EditorViewModel(fixture.Project);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.Chat = chat;
+        var priced = new PricedChat(((ILearningsChat)chat).RecordCharge, chat) { Cap = editor.VideoSpendBudget };
+        fixture.Model.Register(fixture.Project.Id, priced);
+        var launch = new TaskCompletionSource<AgentSkillDraft.Dispatch>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (request, model, _) =>
+            {
+                var dispatch = request.SkillDraftDispatch!;
+                Assert.True(dispatch.BeginSend());
+                launch.SetResult(dispatch);
+                await release.Task.WaitAsync(Cancellation);
+                if (!started) { dispatch.FailedToStart(); throw new IOException("Launch failed"); }
+                dispatch.MarkSent();
+                return Edit(JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!["approve"]!["edit"]!, model);
+            },
+        }, ConnectorId.ClaudeCode, authMethod: "api_key");
+        fixture.Model.Connector = _ => connector;
+        await fixture.Model.ApproveAsync(fixture.Learning, Cancellation);
+        var price = fixture.Model.Quote!.Value.Prepared.MaximumUsd!.Value;
+        var cap = editor.VideoSpendBudget.Remaining;
+        var confirming = fixture.Model.ConfirmQuoteAsync(Cancellation);
+        var dispatch = await launch.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Project? saved = null;
+        var leaving = new ProjectLeaveBoundary(editor).BeginAsync(() => { saved = editor.Project; return Task.CompletedTask; });
+        var savedEarly = saved != null;
+        release.SetResult();
+        await Task.WhenAll(confirming, leaving).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.NotNull(saved);
+        static int Receipts(Project project) => (project.AgentThread?.Turns ?? []).SelectMany(turn => turn.Events).Count(item => item.Kind == AgentEventKind.Bought);
+        Assert.Equal(Receipts(fixture.Project) + (started ? 1 : 0), Receipts(saved));
+        Assert.False(savedEarly);
+        Assert.Equal(cap - (started ? price : 0), editor.VideoSpendBudget.Remaining);
+        Assert.Equal(!started, dispatch.WasWithdrawn);
+        if (!started) Assert.Equal(LearningsSettingsModel.ClosedBeforeSent, fixture.Model.Learnings.Single().Reason);
     }
 
     /// <summary>r25 E2 (JJ3): the main window switches from A to B while A's priced Approve is going out. The leave boundary
@@ -424,7 +477,11 @@ public sealed class LearningsSettingsTests
         Assert.NotNull(learnings.HoldCharge(going, Capture, () => { }));
 
         Project? saved = null;
-        await new ProjectLeaveBoundary(editorA).BeginAsync(() => { saved = editorA.Project; return Task.CompletedTask; });
+        var leaving = new ProjectLeaveBoundary(editorA).BeginAsync(() => { saved = editorA.Project; return Task.CompletedTask; });
+        Assert.Null(saved);
+        Assert.Null(learnings.HoldCharge(new AgentSkillDraft.Dispatch(), () => { }, () => { }));
+        going.MarkSent();
+        await leaving;
         Assert.NotNull(saved);
         Assert.Equal(before + 1, Receipts(saved));
         Assert.Equal(EditorViewModel.ChatLeavingReason, learnings.WriteReason);

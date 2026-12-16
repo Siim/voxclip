@@ -282,6 +282,12 @@ public sealed partial class EditorViewModel : ObservableObject
     }
 
     public bool IsLeaving => isLeaving;
+    internal async Task BeginLeavingAsync()
+    {
+        if (Chat is { } chat) await chat.SettleChargesAsync();
+        BeginLeaving();
+    }
+
     internal void BeginLeaving()
     {
         CaptionDrag.Cancel();

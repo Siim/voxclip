@@ -506,9 +506,10 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
                 if (ui is null) Capture();
                 else ui.Post(_ => Capture(), null);
             });
-            // The chat holds the charge until it settles (r24 D3): if its page closes first, a request that hasn't started going
-            // out is withdrawn and never goes out, and one already going out has its receipt recorded then.
-            var held = chat.HoldCharge(dispatch, Capture, () => cancellation.Cancel());
+            var held = chat.HoldCharge(dispatch, Capture, () =>
+            {
+                if (approval == cancellation) cancellation.Cancel();
+            });
             try
             {
                 if (held is null)
