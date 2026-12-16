@@ -581,8 +581,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Shell.Callout = editor?.FindClips.Callout;
         Shell.NoneFound = editor?.FindClips.NoneFound;
         home.ViewModel.HasOpenProject = editor is not null;
-        Shell.Update(editor?.ViewModel, ShowingHome, home.ViewModel.RecentProjects, ProjectPath);
         TryProjectGroupSuggestion();
+        // The Library view's rows come from one projection: Recent and the groups footer list each project once.
         SyncProjectGroups();
         ProjectsRailCurrent.DataContext = home.ViewModel.RecentProjects.FirstOrDefault(recent => recent.Path.Equals(ProjectPath, StringComparison.OrdinalIgnoreCase));
         FitProjects(Root.ActualWidth);
@@ -1041,6 +1041,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     {
         if (!row.IsEnabled) return;
         if (row.Kind == SidebarKind.Recent && row.Recent is { } recent) await OpenPathAsync(recent.Path, ShellPath.RecentRow);
+        else if (row.Kind == SidebarKind.RecentHeader) SetShelfExpanded(ShelfExpansion.RecentKey, !Shell.RecentExpanded);
         else if (row.Key == "action:make") editor?.MakeClipFromPane();
         else if (row.Key == "action:find") editor?.ShowFindClips(clipToolsButton);
     }

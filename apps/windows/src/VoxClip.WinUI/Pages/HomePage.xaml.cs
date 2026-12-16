@@ -164,7 +164,7 @@ public sealed partial class HomePage : Page
         {
             // An unreadable project keeps its tile so the user can show it in Explorer or remove it. It isn't read again
             // until the project file changes.
-            if (!row.IsLoaded) row.Fail();
+            if (!row.IsLoaded) row.Fail(missingFile: !File.Exists(row.Path));
             App.Services.Log.Write(Core.Services.Logging.LogLevel.Warn, "home", $"action=Recent project code={(exception is VoxClipException known ? known.WireCode : exception.GetType().Name)}");
         }
     }

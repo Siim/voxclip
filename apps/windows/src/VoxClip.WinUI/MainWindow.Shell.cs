@@ -135,6 +135,7 @@ public sealed partial class MainWindow
         ProjectsRailToggle.Visibility = rail ? Visibility.Visible : Visibility.Collapsed;
         ProjectsRailShortcuts.Visibility = rail && !Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         ProjectsFooter.Visibility = !ShowingHome && Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        ProjectsTitleBand.Visibility = !rail && Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         if (!Nav.IsPaneOpen)
         {
             ClipStyleHost.Visibility = Visibility.Collapsed;

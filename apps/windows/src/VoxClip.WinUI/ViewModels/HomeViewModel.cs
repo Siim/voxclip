@@ -312,7 +312,35 @@ public sealed class RecentProject(string path, string name) : ObservableObject
     }
 
     /// <summary>The project file can't be read: keep the row so the user can show it in Explorer or remove it.</summary>
-    public void Fail() { unavailable = true; loaded = false; stalled = false; TranscriptLanguage = null; Changed(); }
+    /// <paramref name="missingFile"/> separates "Project missing" (no file) from "Can't read project" (a file that doesn't read
+    /// or decode); a decoder error is never proof the file is gone.
+    public void Fail(bool missingFile = false) { unavailable = true; fileMissing = missingFile; loaded = false; stalled = false; TranscriptLanguage = null; Changed(); }
+
+    /// <summary>WinUI has no middle trimming, so the Library row cuts its title to this many characters in the middle, keeping a
+    /// file name's suffix (design.md §3.4); the end trimming stays as a fallback for wide characters.</summary>
+    public const int ShelfTitleLimit = 22;
+    private bool fileMissing;
+    private bool needsReview;
+    /// <summary>The open project has chat changes or questions waiting; set by the window for the open project only.</summary>
+    public bool NeedsReview { get => needsReview; set { if (SetProperty(ref needsReview, value)) Changed(); } }
+    /// <summary>The Library row's title, cut in the middle.</summary>
+    public string ShelfTitle => ProjectShelf.MiddleTruncated(Title, ShelfTitleLimit);
+    /// <summary>What the panel knows about the files: the project's, then its video's.</summary>
+    public ShelfFileState ShelfFile => unavailable ? (fileMissing ? ShelfFileState.ProjectMissing : ShelfFileState.ProjectUnreadable)
+        : !loaded ? ShelfFileState.Available : missing ? ShelfFileState.VideoMissing : unreadable ? ShelfFileState.VideoUnreadable : ShelfFileState.Available;
+    /// <summary>"2:36 · Today · 3 clips", "Loading…" once the read stalls.</summary>
+    public string ShelfMeta => !loaded ? (stalled && !unavailable ? "Loading…" : "") : ProjectShelf.Meta(Duration, IsOpen ? "Open now" : When(modifiedAt, now), clipCount);
+    /// <summary>The row's one second line: a file warning, Needs review, Transcribing, or the meta (the Core's precedence).</summary>
+    public ShelfLine ShelfLine => ProjectShelf.Status(ShelfFile, NeedsReview,
+        Transcription is { } running ? new ShelfJob(ShelfJobKind.Transcribing, running.Fraction) : null, ShelfMeta);
+    public string ShelfLineText => ShelfLine.Text;
+    /// <summary>Warnings and Needs review use status.warning with a glyph; job and meta stay secondary.</summary>
+    public bool ShelfLineIsWarning => ShelfLine.Kind is ShelfLineKind.Warning or ShelfLineKind.Review;
+    public bool ShelfLineIsPlain => !ShelfLineIsWarning;
+    /// <summary>A project file that can't open shows a broken-file glyph, never an empty tile.</summary>
+    public bool ShowsFileGlyph => unavailable;
+    public bool ShowsPoster => !ShowsFileGlyph;
+    public string ShelfAutomationId => "explorer.row." + GroupReference.Id;
 
     /// <summary>"Today", "Yesterday", the weekday within a week, then "Oct 19", or "Oct 19, 2025" in another year.</summary>
     public static string When(DateTimeOffset modified, DateTimeOffset now)
@@ -332,6 +360,8 @@ public sealed class RecentProject(string path, string name) : ObservableObject
     {
         foreach (var name in new[] { nameof(Meta), nameof(Detail), nameof(DetailTime), nameof(DetailStatus), nameof(Duration), nameof(ClipCount), nameof(Transcribing), nameof(Status), nameof(Media),
             nameof(Warning), nameof(ShowsWarning), nameof(ShowsMeta), nameof(ShowsCancel), nameof(DetailIsWarning), nameof(DetailIsPlain),
-            nameof(OpenName), nameof(CancelName), nameof(AccessibleName), nameof(Description) }) OnPropertyChanged(name);
+            nameof(OpenName), nameof(CancelName), nameof(AccessibleName), nameof(Description), nameof(ShelfTitle), nameof(ShelfFile), nameof(ShelfMeta),
+            nameof(ShelfLine), nameof(ShelfLineText), nameof(ShelfLineIsWarning), nameof(ShelfLineIsPlain), nameof(ShowsFileGlyph), nameof(ShowsPoster),
+            nameof(ShelfAutomationId) }) OnPropertyChanged(name);
     }
 }

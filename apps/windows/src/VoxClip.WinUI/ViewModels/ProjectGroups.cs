@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.App.ViewModels;
@@ -170,6 +171,8 @@ internal sealed class ProjectGroups
     public static ProjectGroupReference? MembershipTarget(SidebarRow row) =>
         row.Kind == SidebarKind.Recent ? row.Recent?.GroupReference : null;
 
+    internal static string? ProjectIdAt(string path) => ReadProjectId(path);
+
     private static string? ReadProjectId(string path)
     {
         try
@@ -224,5 +227,100 @@ internal sealed class ProjectGroups
             sections.Add(new($"{day:yyyy-MM-dd}|{path}", $"{Path.GetFileName(path)} · {day.ToString("MMM d", CultureInfo.InvariantCulture)}", folder.Select(project => project.Reference).ToList()));
         }
         return sections;
+    }
+}
+
+/// <summary>The Library view's expansion state (design.md §3.4): a local view preference per stable ID, shared by every window,
+/// never keyed by a display name. Recent and Groups start open, Import history and manual groups closed, and the sections inside
+/// Import history open.</summary>
+internal static class ShelfExpansion
+{
+    public const string RecentKey = "ui.explorer.recent";
+    public const string GroupsKey = "ui.explorer.groups";
+    public const string HistoryKey = "ui.explorer.history";
+    public static string GroupKey(string id) => "ui.explorer.group." + id;
+    public static string HistorySectionKey(string id) => "ui.explorer.history." + id;
+    public static bool Recent(AppSettings settings) => Read(settings, RecentKey, true);
+    public static bool Groups(AppSettings settings) => Read(settings, GroupsKey, true);
+    public static bool History(AppSettings settings) => Read(settings, HistoryKey, false);
+    public static bool Group(AppSettings settings, string id) => Read(settings, GroupKey(id), false);
+    public static bool HistorySection(AppSettings settings, string id) => Read(settings, HistorySectionKey(id), true);
+
+    private static bool Read(AppSettings settings, string key, bool fallback) =>
+        settings.Values.TryGetValue(key, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : fallback;
+}
+
+/// <summary>Which footer entry the Library view shows under Recent.</summary>
+internal enum ShelfEntryKind { GroupsHeader, NameField, Group, Member, Note, RemoveTarget, HistoryHeader, HistorySection }
+
+/// <summary>One footer entry, keyed so a refresh can keep it.</summary>
+internal sealed record ShelfEntry(ShelfEntryKind Kind, string Key, string Title, int Count = 0, bool Expanded = false, string? SectionId = null,
+    ShelfReference? Project = null, bool Manual = false);
+
+/// <summary>The footer under Recent (design.md §3.4): the GROUPS header with its count and +, the name field only after +, each
+/// group with its true count and, when open, its members; the remove target only while a group is open; then Import history,
+/// collapsed, with its non-empty automatic sections.</summary>
+internal static class ShelfFooter
+{
+    public static IReadOnlyList<ShelfEntry> Entries(ShelfProjection shelf, bool groupsExpanded, bool creating)
+    {
+        var entries = new List<ShelfEntry> { new(ShelfEntryKind.GroupsHeader, "groups", "Groups", shelf.Groups.Count, groupsExpanded) };
+        if (groupsExpanded)
+        {
+            if (creating) entries.Add(new(ShelfEntryKind.NameField, "groups:new", "Group name"));
+            foreach (var group in shelf.Groups)
+            {
+                entries.Add(new(ShelfEntryKind.Group, "group:" + group.Id, group.Name, group.Count, group.Expanded, group.Id, Manual: true));
+                if (group.Expanded) Members(entries, group, manual: true);
+            }
+            if (shelf.Groups.Any(group => group.Expanded)) entries.Add(new(ShelfEntryKind.RemoveTarget, "groups:remove", "Drop here to remove from group"));
+        }
+        if (shelf.HistoryCount == 0) return entries;
+        entries.Add(new(ShelfEntryKind.HistoryHeader, "history", "Import history", shelf.HistoryCount, shelf.HistoryExpanded));
+        if (!shelf.HistoryExpanded) return entries;
+        foreach (var section in shelf.History)
+        {
+            entries.Add(new(ShelfEntryKind.HistorySection, "history:" + section.Id, section.Name, section.Count, section.Expanded, section.Id));
+            if (section.Expanded) Members(entries, section, manual: false);
+        }
+        return entries;
+    }
+
+    private static void Members(List<ShelfEntry> entries, ShelfSection section, bool manual)
+    {
+        var owner = (manual ? "group:" : "history:") + section.Id;
+        if (section.Count == 0) entries.Add(new(ShelfEntryKind.Note, owner + ":empty", "Drop a project here or use its context menu.", SectionId: section.Id));
+        foreach (var project in section.Rows)
+            entries.Add(new(ShelfEntryKind.Member, owner + ":" + project.Id, "", SectionId: section.Id, Project: project, Manual: manual));
+        if (section.ShownElsewhere > 0) entries.Add(new(ShelfEntryKind.Note, owner + ":shown", $"{section.ShownElsewhere} shown above", SectionId: section.Id));
+    }
+}
+
+/// <summary>The Library view's projection and member rows on Windows (design.md §3.4, the Core's <see cref="ProjectShelf"/>).</summary>
+internal static class Shelf
+{
+    /// <summary>Home lists Recent without the open project, at most 12, and the open project's Project and Full take rows claim it;
+    /// the editor lists all of Recent, the open project included.</summary>
+    public static ShelfProjection Project(AppSettings settings, ProjectGroups groups, IReadOnlyList<ProjectGroup> automatic, IEnumerable<RecentProject> recent,
+        ProjectGroupReference? open, bool showingHome)
+    {
+        static ShelfReference Reference(ProjectGroupReference project) => new(project.Id, project.Path);
+        var listed = recent.Where(item => !showingHome || open?.Path is not { } path || !item.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
+            .Select(item => Reference(item.GroupReference)).ToArray();
+        return ProjectShelf.Project(new(showingHome && open is not null ? Reference(open) : null, listed, showingHome ? ShellViewModel.RecentLimit : null,
+            groups.Entries.Select(group => new ShelfGroupInput(group.Id, group.Name, group.Projects.Select(Reference).ToArray(), ShelfExpansion.Group(settings, group.Id))).ToArray(),
+            automatic.Select(section => new ShelfGroupInput(section.Id, section.Name, section.Projects.Select(Reference).ToArray(), ShelfExpansion.HistorySection(settings, section.Id))).ToArray(),
+            ShelfExpansion.History(settings)));
+    }
+
+    /// <summary>A member's second line: its recent row's line when loaded, else Unsaved project, Project missing (no file, or a
+    /// file with another project ID) or Can't read project (a file that doesn't read or decode).</summary>
+    public static ShelfLine MemberLine(RecentProject? recent, ProjectGroupReference project, string? resolvedPath, Func<string, string?>? projectIdAtPath = null)
+    {
+        if (resolvedPath is not null) return recent?.ShelfLine ?? new(ShelfLineKind.Meta, "");
+        if (project.Path is not { } path) return ProjectShelf.Status(ShelfFileState.Unsaved, false, null, "");
+        var state = !File.Exists(path) ? ShelfFileState.ProjectMissing
+            : (projectIdAtPath ?? ProjectGroups.ProjectIdAt)(path) is null ? ShelfFileState.ProjectUnreadable : ShelfFileState.ProjectMissing;
+        return ProjectShelf.Status(state, false, null, "");
     }
 }
