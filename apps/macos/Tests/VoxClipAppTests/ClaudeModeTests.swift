@@ -1984,6 +1984,7 @@ extension ClaudeModeTests {
         editor.claudeModeTranscribed(started: false)
         await editor.claudeMode.task?.value
         let ready = try #require(editor.claudeModeReady.first)
+        #expect(try await reviewButtonEnabled(editor), "Review is enabled while a kept Ready clip remains")
         if remove {
             fixture.undo.beginUndoGrouping()
             editor.removeClip(ready.clipID)
@@ -1994,6 +1995,7 @@ extension ClaudeModeTests {
         #expect(editor.claudeModeReady.isEmpty)
         #expect(editor.claudeModeNextStep == "Next: ✦ Make it postable on a clip.")
         #expect(editor.claudeModeReviewUnavailable == "No ready clips to review.")
+        #expect(try await reviewButtonEnabled(editor) == false, "Review is disabled with no kept Ready clip")
 
         let card = ClaudeModeCard(editor: editor).frame(width: 224).environment(editor.app)
         let host = NSHostingView(rootView: card)
@@ -2004,6 +2006,51 @@ extension ClaudeModeTests {
         editor.makeIt.shownClipID = nil
         editor.reviewClaudeMode()
         #expect(editor.makeIt.shownClipID == nil)
+    }
+
+    /// The card's Review control, read from the offscreen AppKit tree. A layout marker can say "disabled" while the button stays enabled.
+    private func reviewButtonEnabled(_ editor: EditorModel) async throws -> Bool {
+        let host = NSHostingView(rootView: ClaudeModeCard(editor: editor).frame(width: 224).environment(editor.app))
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 224, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        host.frame = NSRect(x: 0, y: 0, width: 224, height: 400)
+        for _ in 0..<5 { await Task.yield(); host.layoutSubtreeIfNeeded() }
+        window.displayIfNeeded()
+        host.displayIfNeeded()
+        func controls(_ view: NSView) -> [NSButton] {
+            ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap(controls)
+        }
+        let appKit = controls(host).filter {
+            $0.accessibilityIdentifier() == "voxclip.director.claudeMode.review" || $0.title == "Review"
+        }
+        if !appKit.isEmpty {
+            let flags = Set(appKit.map(\.isEnabled))
+            try #require(flags.count == 1, "Review controls disagree: \(appKit.map(\.isEnabled))")
+            return flags.contains(true)
+        }
+        let elements = DebugRightColumn.accessibilityElements(host)
+        let matches = elements.filter { element in
+            element.accessibilityIdentifier() == "voxclip.director.claudeMode.review"
+                || (element.accessibilityRole() == .button && element.accessibilityLabel() == "Review")
+        }
+        let named = elements.compactMap { element -> String? in
+            let id = element.accessibilityIdentifier()
+            let label = element.accessibilityLabel()
+            guard id != nil || label != nil || element.accessibilityRole() == .button else { return nil }
+            return "\(element.accessibilityRole()?.rawValue ?? "-"):\(id ?? label ?? "?")"
+        }
+        func classes(_ view: NSView, _ depth: Int) -> [String] {
+            guard depth < 6 else { return [] }
+            return [String(describing: type(of: view))] + view.subviews.flatMap { classes($0, depth + 1) }
+        }
+        let kinds = Array(Set(classes(host, 0))).prefix(8).joined(separator: ",")
+        try #require(!matches.isEmpty, "Review missing among \(elements.count) elements, named \(named.prefix(8).joined(separator: " | ")), views \(kinds)")
+        let flags = Set(matches.map { $0.isAccessibilityEnabled() })
+        try #require(flags.count == 1, "Review elements disagree")
+        return flags.contains(true)
     }
 
     @Test(.timeLimit(.minutes(1))) func removingAStreamedClipLeavesOnlyTheOtherClipReady() async throws {

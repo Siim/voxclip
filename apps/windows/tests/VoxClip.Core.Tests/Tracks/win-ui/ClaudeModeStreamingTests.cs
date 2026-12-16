@@ -360,6 +360,7 @@ public sealed class ClaudeModeStreamingTests
         await StartAsync(editor, claude);
         await editor.ClaudeMode.WaitAsync();
         var ready = Assert.Single(editor.ClaudeModeReady);
+        Assert.Null(editor.ClaudeModeReviewUnavailable);
         if (remove) Assert.True(editor.Remove(ready.ClipId));
         else editor.Undo();
         Assert.Empty(editor.ClaudeModeReady);
