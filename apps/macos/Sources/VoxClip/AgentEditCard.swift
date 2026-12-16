@@ -106,7 +106,7 @@ extension AgentChatViewModel {
         showingAlternateID = alternateID
         let alt = alternates[index]
         editor.announce("Version \(alt.id) of \(alternates.count), \(alt.label)")
-        if editor.changePreviewReason(for: row.cursor) == nil {
+        if alt.hasBoundPatch, editor.changePreviewReason(for: row.cursor) == nil {
             editor.playChangePreview(row.cursor, change: row.change, alternateID: alternateID, forceAfter: true)
         } else if editor.changePreviewCursor == row.cursor {
             editor.endChangePreview()
@@ -159,6 +159,7 @@ extension AgentChatViewModel {
     }
 
     func keepCardReason(_ row: ReviewRow) -> String? {
+        if activeAlternate(for: row)?.hasBoundPatch == false { return "Generate this version before keeping it." }
         if let reason = publishReason(to: "change this proposal", over: ProposalCursor(turnID: row.turnID, changeID: row.change.id)) {
             return reason
         }
@@ -202,6 +203,10 @@ extension AgentChatViewModel {
         return AgentChangeContext.build(change, in: project)
     }
 
+    func canSwitchVersions(_ row: ReviewRow) -> Bool {
+        row.change.alternates?.contains { !$0.hasBoundPatch } == true || editor.changePreviewReason(for: row.cursor) == nil
+    }
+
     func compareChangeCard(_ row: ReviewRow) {
         let altID = activeAlternateID(for: row)
         guard editor.changePreviewReason(for: row.cursor) == nil else { return }
@@ -211,7 +216,7 @@ extension AgentChatViewModel {
     func handleChangeKey(_ key: String, editingText: Bool = false, focusInCard: Bool = false, isRepeat: Bool = false) -> Bool {
         guard !editingText, let row = openChange else { return false }
         if key == "tab" {
-            guard focusInCard, row.change.hasAlternates, editor.changePreviewReason(for: row.cursor) == nil else { return false }
+            guard focusInCard, row.change.hasAlternates, canSwitchVersions(row) else { return false }
             return isRepeat ? true : cycleChangeAlternate(row)
         }
         if isRepeat && key != "up" && key != "down" { return false }
@@ -231,6 +236,7 @@ extension AgentChatViewModel {
 
 @MainActor struct AgentEditCard: View {
     private enum CardFocus: Hashable {
+        case generate, raiseCap
         case row(String), replay, close, compare, nextVersion, revise, undo, keep, undoConfirmation
     }
 
@@ -260,6 +266,9 @@ extension AgentChatViewModel {
                         }
                         if hasAlternates {
                             alternatesBody(alternates: alternates, activeID: activeID)
+                            if let id = chat.activeAlternate(for: row)?.offerId, let action = chat.paidVersions.action(for: id) {
+                                purchaseControls(id: id, action: action)
+                            }
                         }
                         let context = chat.selectedContext(row)
                         line("Before", context.before)
@@ -340,6 +349,25 @@ extension AgentChatViewModel {
         }
     }
 
+    private func purchaseControls(id: String, action: PaidVersionService.Action) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if chat.turns.contains(where: { $0.offers.contains { $0.id == id && $0.state == .bought } }), action.reason == nil {
+                Text("Already paid. Place the saved audio at no extra cost.").foregroundStyle(.secondary)
+            }
+            ChatAction(title: action.title, reason: action.reason, showsReason: action.reason != "") {
+                Task { await chat.paidVersions.generateVersion(offerID: id) }
+            }
+            .buttonStyle(.borderedProminent)
+            .focused($focusedControl, equals: .generate)
+            if let extra = action.topUp {
+                ChatAction(title: "Raise cap by \(EditorModel.makeItDollars(extra)) & Generate", reason: nil) {
+                    Task { await chat.paidVersions.generateVersion(offerID: id, topUp: extra) }
+                }
+                .focused($focusedControl, equals: .raiseCap)
+            }
+        }
+    }
+
     private func alternatesBody(alternates: [AgentChange.Alternate], activeID: String?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(alternates, id: \.id) { alt in
@@ -354,6 +382,9 @@ extension AgentChatViewModel {
                         Text(alt.label)
                             .foregroundStyle(selected ? Color.primary : Color.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        if let suffix = chat.paidVersions.suffix(for: alt) {
+                            Text(suffix).font(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer(minLength: 0)
                     }
                     .frame(minHeight: 24)
@@ -405,7 +436,7 @@ extension AgentChatViewModel {
                         }
                     }
                     .buttonStyle(.plain)
-                    .disabled(compareReason != nil)
+                    .disabled(!chat.canSwitchVersions(row))
                     .focused($focusedControl, equals: .nextVersion)
                     .help("Switch to the next version (Tab)")
                     .accessibilityLabel("Next version, Tab")
@@ -438,6 +469,7 @@ extension AgentChatViewModel {
         text += String(total)
         text += ", "
         text += alt.label
+        if let suffix = chat.paidVersions.suffix(for: alt) { text += ", " + suffix }
         return text
     }
 

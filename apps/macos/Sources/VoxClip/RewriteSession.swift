@@ -218,11 +218,7 @@ struct RewriteChange: Equatable, Sendable {
         let region = client.region
         takeRegion = region
         let model: EditorModel = editor
-        let dataRoot: URL = model.app.locations.root
-        let paidRoot: URL = dataRoot.appendingPathComponent("VoiceLab", isDirectory: true)
-        let scratchRoot: URL = dataRoot.appendingPathComponent("VoiceLabScratch", isDirectory: true)
-        let storage = VoiceLabTakeStorage(projectId: model.project.id,
-            paidRoot: paidRoot, scratchRoot: scratchRoot)
+        let storage = VoiceTakeService.makeStorage(projectID: model.project.id, dataRoot: model.app.locations.root)
         takeStorage = storage
         if phraseMicrophone.transcriber == nil {
             let engine = model.project.transcript?.engine
@@ -230,8 +226,7 @@ struct RewriteChange: Equatable, Sendable {
             phraseMicrophone.transcriber = OnDeviceTakeTranscriber(locations: model.app.locations, whisper: whisper)
         }
         // §8.5 timing recovery's free fallback: an on-device transcriber already installed, never a download.
-        let localTiming = VoiceLabLocalTimingSource.onDevice(locations: model.app.locations,
-            scratch: scratchRoot.appendingPathComponent("timing", isDirectory: true))
+        let localTiming = VoiceTakeService.makeLocalTiming(locations: model.app.locations, scratchRoot: storage.scratchRoot)
         let run = VoiceLabTakeRun(client: client, store: store, speaker: speaker, storage: storage, dispatchIfCurrent: { [weak self] _, start in
             guard let generation = await self?.generation else { throw VoiceLabError.consentRequired }
             try await generation.dispatchWithCurrentCost(start)
@@ -245,17 +240,14 @@ struct RewriteChange: Equatable, Sendable {
         wireInitialVoice()
         generation?.onFailure = { [weak self] error in self?.logFailure(error, stage: "generation") }
         generation?.prepareDurationRender = durationRenderPreparer()
-        takeBackend = { [weak self] count, dispatch in
-            let runs = (0..<count).map { _ in
-                VoiceLabTakeRun(client: client, store: store, speaker: speaker, storage: storage, dispatchIfCurrent: dispatch,
-                                 localTiming: localTiming, acceptedCharge: { [weak self] amount in
-                                     await self?.reportAutomaticTakeCharge(amount)
-                                 }) { [weak self] in
-                    await self?.generationIsCurrent(region: region) ?? false
-                }
-            }
-            return ClipTakePlan.Backend(runs: runs)
-        }
+        takeBackend = VoiceTakeService.makeTakeBackend(client: client, store: store, speaker: speaker,
+                                                       storage: storage, localTiming: localTiming,
+                                                       acceptedCharge: { [weak self] amount in
+                                                           await self?.reportAutomaticTakeCharge(amount)
+                                                       },
+                                                       isCurrent: { [weak self] in
+                                                           await self?.generationIsCurrent(region: region) ?? false
+                                                       })
         includedVoicesSeen = includedVoice
         generation?.validatePlacement = { [weak self] window in
             guard let self else { throw CancellationError() }

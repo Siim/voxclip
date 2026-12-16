@@ -8689,6 +8689,25 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(after.events.contains { $0.kind == .bought })
     }
 
+    @Test func paidReceiptAloneDoesNotUnlockCardShortcuts() async throws {
+        let editor = try await PaidVersionServiceTests.editorForReplay(music: false)
+        defer { editor.close(); try? FileManager.default.removeItem(at: editor.app.locations.root) }
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+        let id = try #require(chat.activeAlternate(for: row)?.offerId)
+        chat.recordPurchase(offerID: id, assetID: "saved", title: "Take", usd: 0.05)
+        let bought = try #require(chat.openChange)
+        #expect(chat.keepCardReason(bought) == "Generate this version before keeping it.")
+        #expect(editor.changePreviewReason(for: row.cursor) == "Generate to hear this version first.")
+        _ = chat.handleChangeKey("k")
+        _ = chat.handleChangeKey("\\")
+        #expect(chat.openChange?.state == .needsYou)
+        #expect(editor.changePreviewCursor == nil)
+        #expect(chat.handleChangeKey("tab", focusInCard: true))
+        #expect(chat.activeAlternateID(for: bought) == "B")
+    }
+
     @Test func alternateVersionsCardTabCompareKeepAndDoneRow() throws {
         let editor = try open()
         defer { editor.close() }

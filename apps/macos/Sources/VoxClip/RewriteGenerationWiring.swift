@@ -180,43 +180,11 @@ extension RewriteSession {
     /// decoded once, by the first phrase. `model` reads the plan's model at the time each input is made.
     func takeInputMaker(final: Project, recordID: String, modelID: String, envelope: AudioEnvelope,
                         checksGeneratedSpeaker: Bool, model: @escaping @MainActor () -> String) throws -> @MainActor (ClipTakePlan.Phrase) async throws -> VoiceLabTakeInput {
-        guard let audio = project.media.source.audio else { throw RewriteSessionError.noSourceAudio }
-        let sampleRate: Double = Double(audio.sampleRate)
-        let sampleCount: Double = project.media.source.durationSeconds * sampleRate
-        let frames: Int64 = Int64(EditingPrimitives.jsRound(sampleCount))
-        let outputScope = scope, sourceURL = editor.sourceURL
-        let timingInputs = RewriteReview.Inputs(transcript: Self.corrected(final), project: final,
-            scope: scope, envelope: envelope, prices: nil, synthesisModel: modelID)
-        // What every phrase's input shares is measured once per plan; the source's own levels are decoded once, by the
-        // first phrase, so a long take's price doesn't decode the whole movie once per phrase.
-        let timingItems = RewriteReview.timingTranscript(timingInputs)
-        let correctedItems = Self.corrected(final)
-        let speakingRate = try VoiceLabPhraseTiming.speakingRate(transcript: timingItems)
-        let pauseProfile = VoiceLabPauseProfile.measure(items: timingItems, envelope: envelope, start: 0, end: .greatestFiniteMagnitude)
-        let sourceLevels = RewriteSourceLevels()
-        // The plan's own model once the user changes it with paid takes kept (`ClipTakePlan.changeModel`).
-        return { [weak self] phrase in
-            let modelID = model()
-            let silence = try VoiceLabWindowPlanner.lendableSilence(project: final, scope: outputScope, window: phrase.window)
-            let timing = try VoiceLabPaceMatching.measure(text: phrase.text, rate: speakingRate, window: phrase.window,
-                incomingSilence: silence.incoming, outgoingSilence: silence.outgoing,
-                sourceSampleRate: audio.sampleRate, supportsPace: modelID != "eleven_v4", hardJoinSmoothing: true,
-                audioTags: phrase.audioTags, modelID: modelID,
-                sourceItems: timingItems, sourceEnvelope: envelope,
-                rateMultiplier: VoiceLabWordingFit.multiplier(self?.rateSamples(modelID) ?? []))
-            let levels = try await sourceLevels.levels(source: sourceURL, frames: frames, sampleRate: audio.sampleRate)
-            let source = try await VoiceLabSourceAudio.rewriteSource(source: sourceURL, frames: frames, sampleRate: audio.sampleRate,
-                window: phrase.window, incomingSilence: silence.incoming, outgoingSilence: silence.outgoing, items: correctedItems,
-                envelope: levels)
-            var input = VoiceLabTakeInput(text: phrase.text, modelID: modelID, recordID: recordID,
-                language: final.transcript?.language ?? "en", seed: UInt32.random(in: 0...UInt32.max),
-                contentKey: final.media.source.contentKey, source: source.excerpt, sourceEnvelope: source.envelope,
-                sourceSampleRate: audio.sampleRate, items: correctedItems, cutWordIDs: Set(final.edits.cutWordIds),
-                window: phrase.window, incomingSilence: silence.incoming, outgoingSilence: silence.outgoing,
-                providerConsent: true, pace: timing.pace, audioTags: phrase.audioTags, checksGeneratedSpeaker: checksGeneratedSpeaker)
-            input.pauseProfile = pauseProfile
-            return input
-        }
+        try VoiceTakeService.makeInputMaker(basis: final, scope: scope, sourceURL: editor.sourceURL,
+                                            recordID: recordID, modelID: modelID, envelope: envelope,
+                                            checksGeneratedSpeaker: checksGeneratedSpeaker,
+                                            rateSamples: { [weak self] activeModel in self?.rateSamples(activeModel) ?? [] },
+                                            model: model)
     }
 
     /// Why `basis`'s takes plan is stale, or nil while it is current: the plan's currency (`prepareTakes`'s isCurrent) and
