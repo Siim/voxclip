@@ -210,6 +210,7 @@ import VoxClipCore
     private var reviewButton: some View {
         let unavailable = editor.claudeModeReviewUnavailable
         return PanelButton(action: PanelAction(id: "claudeMode.review", title: "Review") { editor.reviewClaudeMode() }, kind: .ghost)
+            .modifier(ReviewEnabledProbe())
             .disabled(unavailable != nil)
             .help(unavailable ?? "Review the ready clips.")
             .accessibilityHint(unavailable ?? "")
@@ -306,3 +307,35 @@ extension View {
             .columnLayoutEvidence(id.replacingOccurrences(of: ".continue", with: ".needsMore"), text: "Needs about \(EditorModel.makeItDollars(needed)) more")
     }
 }
+
+/// Offscreen hosts never publish SwiftUI's button into the accessibility tree. This mounts the Review
+/// button's enabled state as an AppKit control inside `.disabled`, so a test can read `isEnabled`.
+private struct ReviewEnabledProbe: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        #if DEBUG
+        content.background(ReviewEnabledControl())
+        #else
+        content
+        #endif
+    }
+}
+
+#if DEBUG
+@MainActor private struct ReviewEnabledControl: NSViewRepresentable {
+    func makeNSView(context: Context) -> ReviewEnabledButton {
+        let button = ReviewEnabledButton(title: "Review", target: nil, action: nil)
+        button.setAccessibilityIdentifier("voxclip.director.claudeMode.review")
+        button.isBordered = false
+        button.alphaValue = 0
+        return button
+    }
+    func updateNSView(_ button: ReviewEnabledButton, context: Context) {
+        button.isEnabled = context.environment.isEnabled
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ReviewEnabledButton, context: Context) -> CGSize? { .zero }
+}
+
+@MainActor private final class ReviewEnabledButton: NSButton {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+#endif
