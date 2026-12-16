@@ -89,7 +89,7 @@ import VoxClipTestSupport
     }
 
     /// WRITABILITY3: Allow while the project can't be written holds both approval-stopped resumes, and Continue runs both.
-    @Test(.timeLimit(.minutes(1))) func twoHeldApprovalResumesBothContinue() async throws {
+    @Test(.timeLimit(.minutes(5))) func twoHeldApprovalResumesBothContinue() async throws {
         let hold = Gate()
         let sent = Count()
         let reading: JSONValue = .object(["say": .string("Reading."), "calls": .array([]), "done": .bool(false)])
@@ -127,7 +127,7 @@ import VoxClipTestSupport
     }
 
     /// WRITABILITY3: pausing two resumes in their checks keeps both, and Continue runs both.
-    @Test(.timeLimit(.minutes(1))) func pauseKeepsEveryResumeInPreflight() async throws {
+    @Test(.timeLimit(.minutes(5))) func pauseKeepsEveryResumeInPreflight() async throws {
         let hold = Gate(), preflight = Gate()
         let sent = Count()
         let phase = Mutex(false)

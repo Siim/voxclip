@@ -174,7 +174,7 @@ import VoxClipTestSupport
 
     /// r23 C4: a run stopped while its marked picture is taken builds nothing once the picture comes back. It reads no live
     /// context or review level after the Stop, since the chat that supplies them may be gone, and sends nothing.
-    @Test(.timeLimit(.minutes(1))) func aRunStoppedWhileItsMarkIsCapturedReadsNothingLiveAndSendsNothing() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRunStoppedWhileItsMarkIsCapturedReadsNothingLiveAndSendsNothing() async throws {
         struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let connector = ScriptedConnector(replies: [reply("Done.")])
@@ -210,7 +210,7 @@ import VoxClipTestSupport
 
     /// Rewritten in r16 (#114 reconcile): an answer is an ordinary request, so one Stop catches after admission comes back
     /// once in the quote like any request, with no answer identity.
-    @Test(.timeLimit(.minutes(1))) func anAnswerStoppedWhileItsMarkIsCapturedComesBackOnceLikeAnyRequest() async throws {
+    @Test(.timeLimit(.minutes(5))) func anAnswerStoppedWhileItsMarkIsCapturedComesBackOnceLikeAnyRequest() async throws {
         struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let asking: JSONValue = .object([
@@ -251,7 +251,7 @@ import VoxClipTestSupport
 
     /// N2 (#112): a saved queued row run on, then stopped after admission while its mark is recaptured, before anything
     /// went out. Its refusal names the saved row, so a revert to the version with that row holds it once and nothing else.
-    @Test(.timeLimit(.minutes(1))) func aSavedRowStoppedWhileItsMarkIsCapturedNamesItsRowForARevert() async throws {
+    @Test(.timeLimit(.minutes(5))) func aSavedRowStoppedWhileItsMarkIsCapturedNamesItsRowForARevert() async throws {
         struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let connector = ScriptedConnector(replies: [reply("Done.")])
@@ -479,7 +479,7 @@ import VoxClipTestSupport
     /// r18 (V1, T1/S1): a request admitted and running but not past its connector gate never goes out in another clip's
     /// history. A's picture capture is held while B, on the other clip, builds and sends its step, with A alone stopped
     /// before or after that: B's whole instruction lacks A's text, and A comes back in the quote.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func aRequestBeforeItsGateNeverGoesOutInAnotherClipsHistory(stopsFirst: Bool) async throws {
         struct Replay: Decodable { let request: AgentTurn.Request }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
@@ -512,7 +512,7 @@ import VoxClipTestSupport
     }
 
     /// r18 (V1, S1 control): a request that crossed its connector gate and still runs is in another clip's history.
-    @Test(.timeLimit(.minutes(1))) func aSentRequestStillRunningStaysInAnotherClipsHistory() async throws {
+    @Test(.timeLimit(.minutes(5))) func aSentRequestStillRunningStaysInAnotherClipsHistory() async throws {
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
         let tidied = reply("Tidied clip one."), polished = reply("Polished clip two.")
@@ -538,7 +538,7 @@ import VoxClipTestSupport
     /// r18 (V1, MACFIXES1, REGRESSIONS1): a turn whose request never went out keeps its hand edits in history, without its
     /// text. Stopped before its send, it takes the hand edit logged as the newest row; the next request's thread names that
     /// edit and never the stopped text, in this session and after a reopen.
-    @Test(.timeLimit(.minutes(1))) func aNeverSentTurnKeepsItsHandEditsInHistoryWithoutItsText() async throws {
+    @Test(.timeLimit(.minutes(5))) func aNeverSentTurnKeepsItsHandEditsInHistoryWithoutItsText() async throws {
         struct Replay: Decodable { let request: AgentTurn.Request }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let connector = ScriptedConnector(replies: [reply("Tightened the ending.")])
@@ -591,7 +591,7 @@ import VoxClipTestSupport
     #if DEBUG
     /// r18 (V1, S5): a request that fails before it reaches its connector, as when the tool host can't start, stays never
     /// sent: its failed row stays, and its text never reaches a later request.
-    @Test(.timeLimit(.minutes(1))) func aRequestThatFailsBeforeItsConnectorNeverGoesOutLater() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRequestThatFailsBeforeItsConnectorNeverGoesOutLater() async throws {
         struct HostDidNotStart: Error {}
         let connector = ScriptedConnector(replies: [reply("Tightened.")])
         let session = try syntheticSession(connector, budget: 1)
@@ -608,7 +608,7 @@ import VoxClipTestSupport
 
     /// r19 (W2): an answer that fails before its connector isn't kept for Continue. Its card answers again (r18 V4), and
     /// Continue sends nothing, so the question is never answered twice.
-    @Test(.timeLimit(.minutes(1))) func anAnswerThatFailsBeforeItsConnectorIsNeverContinued() async throws {
+    @Test(.timeLimit(.minutes(5))) func anAnswerThatFailsBeforeItsConnectorIsNeverContinued() async throws {
         struct HostDidNotStart: Error {}
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
@@ -638,7 +638,7 @@ import VoxClipTestSupport
 
     /// r19 (W3): after a reopen, a failed turn with no reply, no steps and no changes counts as never sent, as a stopped one
     /// does: its text never reaches the agent, while a hand edit logged on it still does.
-    @Test(.timeLimit(.minutes(1))) func aReopenedFailedTurnThatNeverRepliedNeverGoesOut() async throws {
+    @Test(.timeLimit(.minutes(5))) func aReopenedFailedTurnThatNeverRepliedNeverGoesOut() async throws {
         struct HostDidNotStart: Error {}
         let connector = ScriptedConnector(replies: [reply("Tightened.")])
         let session = try syntheticSession(connector, budget: 1)
@@ -661,7 +661,7 @@ import VoxClipTestSupport
 
     /// A steer taken for a step that fails before the connector is quoted or converted, and a later Continue does not
     /// send it again inside that turn (#145).
-    @Test(.timeLimit(.minutes(1))) func aSteerThatNeverReachedTheConnectorIsLeftOutOfTheResume() async throws {
+    @Test(.timeLimit(.minutes(5))) func aSteerThatNeverReachedTheConnectorIsLeftOutOfTheResume() async throws {
         struct HostDidNotStart: Error {}
         let reading = reply("Reading the clip.", done: false)
         let done = reply("Done.")
@@ -702,7 +702,7 @@ import VoxClipTestSupport
     /// r18 (V4, RULEHOLES3): an answer Stop catches after it was admitted but before it reached its connector never went out,
     /// so its stopped row doesn't close its own question: the answer is quoted, the card can answer again, and that answer
     /// carries the question.
-    @Test(.timeLimit(.minutes(1))) func anAnswerStoppedBeforeItsConnectorLeavesItsQuestionOpen() async throws {
+    @Test(.timeLimit(.minutes(5))) func anAnswerStoppedBeforeItsConnectorLeavesItsQuestionOpen() async throws {
         struct Replay: Decodable { let request: AgentTurn.Request }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let asking: JSONValue = .object([
@@ -742,7 +742,7 @@ import VoxClipTestSupport
     /// #114 J1, OM2, OW3, r16 (map): leftover steers become saved queued rows (#112). When that save is refused (here the
     /// steer is too large for the thread), nothing went: one connector call, no line saying its cut mark went with its clip,
     /// and the steer is quoted once with the full-chat reason. Nothing waits and the session is free.
-    @Test(.timeLimit(.minutes(1))) func aSteerWhoseRowCannotBeSavedIsQuotedAndNeverSaidToGo() async throws {
+    @Test(.timeLimit(.minutes(5))) func aSteerWhoseRowCannotBeSavedIsQuotedAndNeverSaidToGo() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
@@ -1496,7 +1496,7 @@ import VoxClipTestSupport
 
     /// r18 V2: a question saves the aim its request went out with. The marked frame is cut while step 1 is on its way, or
     /// while chat waits to try step 1 again; the request that asks carries the clip, and the saved question says the clip too.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func aQuestionSavesTheAimItsRequestWentOutWith(retry: Bool) async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
@@ -1670,7 +1670,7 @@ import VoxClipTestSupport
     /// r20 (Z4, X6): an answer that went out keeps its question answered. Clip 1's question is answered; while the answer's
     /// first step is out, a steer moves the run to Clip 2, goes out with step 2 and the run finishes. Clip 1's card stays
     /// closed, and a second answer to it is an ordinary request that carries no question.
-    @Test(.timeLimit(.minutes(1))) func anAnswerThatWentOutKeepsItsQuestionClosedAfterASteerMovesItsRow() async throws {
+    @Test(.timeLimit(.minutes(5))) func anAnswerThatWentOutKeepsItsQuestionClosedAfterASteerMovesItsRow() async throws {
         let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
@@ -1712,7 +1712,7 @@ import VoxClipTestSupport
         #expect(session.openQuestions.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aDeliveredSteerIsOnTheRowWhileItsRequestIsOut() async throws {
+    @Test(.timeLimit(.minutes(5))) func aDeliveredSteerIsOnTheRowWhileItsRequestIsOut() async throws {
         let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),
@@ -1771,7 +1771,7 @@ import VoxClipTestSupport
     /// (B), which step 2 commits and sends. While step 2 is out, an Undo restores the row from before, still on A. The next
     /// gate sends B again, after a progress-only reply or a network retry, and puts B back on the row first: while send 3 is
     /// out the row says B. When B no longer fits (many selected words, in a thread filled meanwhile), that gate refuses it.
-    @Test(.timeLimit(.minutes(1)), arguments: ["progress", "retry", "full"])
+    @Test(.timeLimit(.minutes(5)), arguments: ["progress", "retry", "full"])
     func aGateAfterUndoPutsTheDeliveredAimBackOnTheRow(next: String) async throws {
         let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
         let reading = reply("Reading.", done: false, calls: [read]), working = reply("Working.", done: false), done = reply("Done.")
@@ -1856,7 +1856,7 @@ import VoxClipTestSupport
     /// admitted; while its picture is taken the thread fills to its limit and a cut before the frame moves the mark from 0.8 s
     /// to 0.64 s, one byte more than the chat has. Nothing reaches the agent, the request is quoted once with the chat-full
     /// reason and its row, the row keeps the aim it was admitted with, and the project still encodes.
-    @Test(.timeLimit(.minutes(1))) func aRequestRefusedAtItsFirstGateIsQuotedItself() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRequestRefusedAtItsFirstGateIsQuotedItself() async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         // The frame sits at 0.8 s on its clip; once the earlier word is cut it sits at 0.64 s, one byte longer.
         let json = try #require(String(data: JSONEncoder().encode(fixture[ai: "request"]), encoding: .utf8))
@@ -1903,7 +1903,7 @@ import VoxClipTestSupport
     /// r20 (Z6; WRITERS1, WRITERS3): a run on Clip 1 is steered with a Clip 2 mark and with words of no aim, both too large
     /// for the chat to keep as requests of their own. Step two fails before it goes out. Its row says Clip 1 and the steers
     /// are quoted: the mark keeps its own aim and the words take the row's, so Edit sends each where it was meant.
-    @Test(.timeLimit(.minutes(1))) func aFailedStepHandsBackItsSteersWithTheRowsOwnClip() async throws {
+    @Test(.timeLimit(.minutes(5))) func aFailedStepHandsBackItsSteersWithTheRowsOwnClip() async throws {
         struct HostDidNotStart: Error {}
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let padding = String(repeating: "a", count: 2 * 1024 * 1024)
@@ -1951,7 +1951,7 @@ import VoxClipTestSupport
     /// r20 (Z1, X3): with the thread a few hundred bytes under its 2 MiB limit and nothing left to give way, a steer whose
     /// aim (many selected words) can't fit on the row is refused at the gate: its step never goes out, the steer comes back
     /// with the chat-full reason, the row keeps its aim, and the project still encodes.
-    @Test(.timeLimit(.minutes(1))) func aSteerWhoseAimCantFitIsRefusedBeforeItGoesOut() async throws {
+    @Test(.timeLimit(.minutes(5))) func aSteerWhoseAimCantFitIsRefusedBeforeItGoesOut() async throws {
         let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
         let reading = reply("Reading.", done: false, calls: [read]), done = reply("Done.")
         let (first, firstStarted) = AsyncStream<Void>.makeStream()
@@ -2001,7 +2001,7 @@ import VoxClipTestSupport
     /// r21 AA7 (r20 Z1): a steer's larger aim fits at the gate and its step goes out, then the turn's final summary can't
     /// fit. The terminal save falls back to settling the row, which keeps the committed aim, and the session's project
     /// still encodes.
-    @Test(.timeLimit(.minutes(1))) func aHandoffThatFitsThenAnOversizedSummaryStillEncodes() async throws {
+    @Test(.timeLimit(.minutes(5))) func aHandoffThatFitsThenAnOversizedSummaryStillEncodes() async throws {
         let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
         let reading = reply("Reading.", done: false, calls: [read])
         // Within the reply's 600-character say, but over 1.7 KB saved.

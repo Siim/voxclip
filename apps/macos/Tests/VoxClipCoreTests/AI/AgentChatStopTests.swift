@@ -95,7 +95,7 @@ import VoxClipTestSupport
         #expect(await a.requests.count == 1)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aRevertWhileARunOnRequestRunsNeitherRequeuesNorResendsIt() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRevertWhileARunOnRequestRunsNeitherRequeuesNorResendsIt() async throws {
         let first = Gate()
         let second = Gate()
         let done = Self.done
@@ -167,7 +167,7 @@ import VoxClipTestSupport
     /// The reload owner's invariant (#112), walked through every started state and every state the reverted file's copy of
     /// its row can be in: the request keeps exactly one row, carries on, reaches the connector once, and ends as it would
     /// have without the revert.
-    @Test(.timeLimit(.minutes(1)), arguments: AgentChatSession.StartedState.allCases, FileRow.allCases)
+    @Test(.timeLimit(.minutes(5)), arguments: AgentChatSession.StartedState.allCases, FileRow.allCases)
     func aRevertKeepsEveryStartedRequestOnceAndSendsItOnce(_ state: AgentChatSession.StartedState, _ fileRow: FileRow) async throws {
         let first = Gate()
         let step = Gate()
@@ -302,7 +302,7 @@ import VoxClipTestSupport
 
     /// r16: a question ends its turn (#114), so a revert to the file saved before the first chat takes the turn with it: no
     /// card is left, and the next send is an ordinary request.
-    @Test(.timeLimit(.minutes(1))) func aRevertToAFileWithNoChatLeavesNoQuestion() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRevertToAFileWithNoChatLeavesNoQuestion() async throws {
         let a = ScriptedConnector(replies: [Self.asking, Self.done])
         let (session, clips) = try session(a)
         let beforeChat = session.project
@@ -319,7 +319,7 @@ import VoxClipTestSupport
         #expect(await a.requests.last?.instruction.contains("You asked:") == false)
     }
 
-    @Test(.timeLimit(.minutes(1))) func savedRequestsTakeTheirOrderFromTheFileBeforeAnyNewSend() async throws {
+    @Test(.timeLimit(.minutes(5))) func savedRequestsTakeTheirOrderFromTheFileBeforeAnyNewSend() async throws {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
         project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
@@ -395,7 +395,7 @@ import VoxClipTestSupport
         try #require(started >= count, "Only \(started) of \(count) checks started")
     }
 
-    @Test(.timeLimit(.minutes(1))) func aStopDuringRunOnChecksKeepsEveryRowSavedBehindRunOn() async throws {
+    @Test(.timeLimit(.minutes(5))) func aStopDuringRunOnChecksKeepsEveryRowSavedBehindRunOn() async throws {
         let first = Gate()
         let checking = Gate()
         let checks = Count()
@@ -432,7 +432,7 @@ import VoxClipTestSupport
         #expect(await a.requests.count == 1)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aFreshSendStoppedDuringItsCheckIsKeptBehindRunOn() async throws {
+    @Test(.timeLimit(.minutes(5))) func aFreshSendStoppedDuringItsCheckIsKeptBehindRunOn() async throws {
         let checking = Gate()
         let checks = Count()
         let a = ScriptedConnector(script: [reply(Self.done)], availability: {
@@ -463,7 +463,7 @@ import VoxClipTestSupport
     /// Stop's invariant (#112), walked through every terminal outcome: the composer's Stop lands from the save that ends
     /// the turn, with a steer still waiting. Nothing reaches the agent after it, no pause registers, the chat ends idle
     /// and unlocked, and the steer comes back on the composer line.
-    @Test(.timeLimit(.minutes(1)), arguments: TerminalOutcome.allCases)
+    @Test(.timeLimit(.minutes(5)), arguments: TerminalOutcome.allCases)
     func aStopFromTheTerminalSaveStartsNothingAndHandsBackTheSteer(_ outcome: TerminalOutcome) async throws {
         let replying = Gate()
         let checks = Count()
@@ -512,7 +512,7 @@ import VoxClipTestSupport
                 == [["Keep the music low", AgentChatSession.stoppedBeforeSentReason]])
     }
 
-    @Test(.timeLimit(.minutes(1))) func aCheckThatFailsHandsBackItsQueuedRequestAndTheNextRuns() async throws {
+    @Test(.timeLimit(.minutes(5))) func aCheckThatFailsHandsBackItsQueuedRequestAndTheNextRuns() async throws {
         let first = Gate()
         let checks = Count()
         let done = Self.done

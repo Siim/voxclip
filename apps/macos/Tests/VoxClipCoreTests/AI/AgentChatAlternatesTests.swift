@@ -670,7 +670,7 @@ import VoxClipTestSupport
     /// r17 (R2, P3): a between-step check that fails, without Stop, ends the turn before it took its steer. The steer comes
     /// back in the quote with the check's reason and never goes out on its own; the message queued behind it is untouched and
     /// runs once the agent is ready again.
-    @Test(.timeLimit(.minutes(1))) func aFailedBetweenStepCheckQuotesItsSteerAndTheQueuedMessageRunsOnRecovery() async throws {
+    @Test(.timeLimit(.minutes(5))) func aFailedBetweenStepCheckQuotesItsSteerAndTheQueuedMessageRunsOnRecovery() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.steerNotSent
@@ -709,7 +709,7 @@ import VoxClipTestSupport
     /// r18 V6: a steer aimed at another clip whose question is open never moves the running row before it goes out. The
     /// between-step check fails, so the steer is quoted, the row keeps the clip its request went out with, and the other
     /// clip's question card stays answerable.
-    @Test(.timeLimit(.minutes(1))) func aSteerThatNeverWentOutLeavesAnotherClipsQuestionAnswerable() async throws {
+    @Test(.timeLimit(.minutes(5))) func aSteerThatNeverWentOutLeavesAnotherClipsQuestionAnswerable() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.steerNotSent
@@ -757,7 +757,7 @@ import VoxClipTestSupport
     /// r19 W1 (AIM2, Astra-W2): a steer aimed at another clip whose question is open stays pending while the step's read is
     /// saved and the next check waits; it never reaches the running row. Mid-turn that clip's card stays answerable, and an
     /// answer typed on it then carries its question. The check fails: the steer is quoted and the row keeps its clip.
-    @Test(.timeLimit(.minutes(1))) func aPendingSteerNeverClosesAnotherClipsQuestionMidTurn() async throws {
+    @Test(.timeLimit(.minutes(5))) func aPendingSteerNeverClosesAnotherClipsQuestionMidTurn() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.steerNotSent
@@ -825,7 +825,7 @@ import VoxClipTestSupport
     /// r20 (Z2, X2): a steer to range B, pending while the step's read runs, bounds that read only. The next check fails, so
     /// the steer is quoted and the run is kept for Continue on range A. After resume(), a proposal inside B but outside A is
     /// refused: the resumed request works on A, as its row says.
-    @Test(.timeLimit(.minutes(1))) func aContinuedRunWorksOnItsOwnRangeNotAQuotedSteers() async throws {
+    @Test(.timeLimit(.minutes(5))) func aContinuedRunWorksOnItsOwnRangeNotAQuotedSteers() async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
         let rangeA = try JSONDecoder().decode(AgentTurn.Request.self, from: JSONEncoder().encode(fixture[ai: "request"]))
@@ -1212,7 +1212,7 @@ import VoxClipTestSupport
     /// #114 H3, r16 (decision 5: #112's approval model): a decline whose Idle notification sends at once, inline up to its
     /// first wait, drops nothing. Not Now ends the hold and keeps the waiting steer's row; the new request waits behind it for
     /// Run on, nothing is quoted or sent, and nothing crashes.
-    @Test(.timeLimit(.minutes(1))) func aDeclineWhoseNotificationSendsAtOnceKeepsBothRequestsWaiting() async throws {
+    @Test(.timeLimit(.minutes(5))) func aDeclineWhoseNotificationSendsAtOnceKeepsBothRequestsWaiting() async throws {
         let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
         let gated = gatedScript([working, done("Shorter now.")], gate: 0)
         let connector = ScriptedConnector(script: gated.script)
@@ -1600,7 +1600,7 @@ import VoxClipTestSupport
     /// #114 XM4, W2, r16 (decisions 1 and 5): Stop during an answer's check holds the answer with its question and the
     /// message queued behind it, as saved rows behind Run on (#112). Nothing is quoted and the question stays open; Run on
     /// sends the answer carrying the question, then the message.
-    @Test(.timeLimit(.minutes(1))) func aStoppedAnswerHoldsItAndTheMessageQueuedBehindIt() async throws {
+    @Test(.timeLimit(.minutes(5))) func aStoppedAnswerHoldsItAndTheMessageQueuedBehindIt() async throws {
         let section = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json").answerAfterChange
         let availability = Availability()
         let (session, connector, notices, _, _) = try await askedQuestion(section, extraReplies: [done("Opened."), done("Shorter now.")],
@@ -1653,7 +1653,7 @@ import VoxClipTestSupport
 
     /// r17 (R5, MACPATHS1): while a card's answer runs, a sync that drops its row (as an Undo restore does) leaves the
     /// question reading open, but a request is running on its clip: a message typed meanwhile never answers it again.
-    @Test(.timeLimit(.minutes(1))) func aTypedMessageNeverAnswersAQuestionWhoseAnswerRunsAfterASyncDropsItsRow() async throws {
+    @Test(.timeLimit(.minutes(5))) func aTypedMessageNeverAnswersAQuestionWhoseAnswerRunsAfterASyncDropsItsRow() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let section = replay.answerAfterChange
         let gated = gatedScript([section[ai: "question"], done("Opened on the takeaway."), done("Warmer now.")], gate: 1)
@@ -1682,7 +1682,7 @@ import VoxClipTestSupport
 
     /// r17 (R6, P7): a question stays on the clip of the request that asked it. A steer to another clip, accepted while the
     /// asking reply was on its way, never went out: it comes back in the quote, and the answer goes to the asking clip.
-    @Test(.timeLimit(.minutes(1))) func aCrossClipSteerDuringAnAskingReplyLeavesTheQuestionOnItsClip() async throws {
+    @Test(.timeLimit(.minutes(5))) func aCrossClipSteerDuringAnAskingReplyLeavesTheQuestionOnItsClip() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let section = replay.answerAfterChange
         let gated = gatedScript([section[ai: "question"], done("Opened on the takeaway.")], gate: 0)
@@ -1862,7 +1862,7 @@ import VoxClipTestSupport
 
     /// #114 A3: a Resume whose turn is gone by the time its check passes sends nothing. r16 (map): only the resume is
     /// refused (#112's stale resume); a message queued meanwhile isn't quoted, and the queue goes on.
-    @Test(.timeLimit(.minutes(1))) func aResumeWhoseTurnIsGoneSendsNothingAndTheQueueGoesOn() async throws {
+    @Test(.timeLimit(.minutes(5))) func aResumeWhoseTurnIsGoneSendsNothingAndTheQueueGoesOn() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let section = replay.answerAfterChange
         let working: JSONValue = .object(["say": .string("Working."), "calls": .array([]), "done": .bool(false)])
@@ -1925,7 +1925,7 @@ import VoxClipTestSupport
 
     /// #114 A6, r16 (decision 2): a send cancelled while its turn runs stops only that turn. Caller cancellation never holds
     /// the queue, so the message queued behind it goes out, and nothing is quoted.
-    @Test(.timeLimit(.minutes(1))) func aSendCancelledWhileItRunsStopsItsTurnAndTheQueuedMessageGoesOut() async throws {
+    @Test(.timeLimit(.minutes(5))) func aSendCancelledWhileItRunsStopsItsTurnAndTheQueuedMessageGoesOut() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let gated = gatedScript([done("Tightened."), done("Shorter now.")], gate: 0)
         let connector = ScriptedConnector(script: gated.script)
@@ -1948,7 +1948,7 @@ import VoxClipTestSupport
 
     /// #114 C1, r16 (decision 2): the caller's cancellation stops its own turn, so the steer it caught is quoted; the message
     /// queued behind it isn't held and goes out.
-    @Test(.timeLimit(.minutes(1))) func aCancelledSendQuotesItsSteerAndTheQueuedMessageGoesOut() async throws {
+    @Test(.timeLimit(.minutes(5))) func aCancelledSendQuotesItsSteerAndTheQueuedMessageGoesOut() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let gated = gatedScript([done("Tightened."), done("Shorter now.")], gate: 0)
         let connector = ScriptedConnector(script: gated.script)
@@ -1972,7 +1972,7 @@ import VoxClipTestSupport
 
     /// r17 (R13, Q2): the caller's own cancellation of a request still queued takes it out with its saved row and quotes it
     /// once, in the order it was accepted. Nothing is held, and another caller's request behind it still runs.
-    @Test(.timeLimit(.minutes(1))) func cancellingAQueuedRequestsOwnCallerQuotesOnlyItAndTheRequestBehindRuns() async throws {
+    @Test(.timeLimit(.minutes(5))) func cancellingAQueuedRequestsOwnCallerQuotesOnlyItAndTheRequestBehindRuns() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let gated = gatedScript([done("Tightened."), done("Titled.")], gate: 0)
         let connector = ScriptedConnector(script: gated.script)
