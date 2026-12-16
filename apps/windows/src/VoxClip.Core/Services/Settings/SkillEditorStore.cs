@@ -26,6 +26,46 @@ public sealed class SkillEditorStore(string shared, string data)
 
     public SkillLibrary Library() => SkillLibrary.Load(shared, data);
 
+    private string Drafts => Path.Combine(Root, ".drafts");
+    private string DraftFile(Guid id) => Path.Combine(Drafts, $"{id:D}.md");
+
+    public void KeepPaidDraft(Guid id, string markdown)
+    {
+        var file = DraftFile(id);
+        CheckLinks(file);
+        Write(file, markdown);
+    }
+
+    public IReadOnlyList<(Guid Id, string Markdown)> PaidDrafts()
+    {
+        var drafts = new List<(Guid, string)>();
+        try
+        {
+            CheckLinks(Drafts);
+            foreach (var file in Directory.EnumerateFiles(Drafts, "*.md"))
+            {
+                if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "D", out var id)) continue;
+                try
+                {
+                    CheckLinks(file);
+                    drafts.Add((id, File.ReadAllText(file)));
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return drafts;
+    }
+
+    public void RemovePaidDraft(Guid id)
+    {
+        var file = DraftFile(id);
+        CheckLinks(file);
+        File.Delete(file);
+    }
+
     public DateTime? Modified(SkillLibrary.Entry entry) => Modified(Path.Combine(entry.IsOverride ? Root : ShippedRoot, entry.Folder, "SKILL.md"));
 
     public IReadOnlyList<Version> History(string name)
