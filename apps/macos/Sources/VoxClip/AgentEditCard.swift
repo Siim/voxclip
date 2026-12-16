@@ -262,7 +262,7 @@ extension AgentChatViewModel {
                     VStack(alignment: .leading, spacing: 5) {
                         headerView(alternates: alternates, activeID: activeID)
                         if row.displayState == .revising {
-                            Text("Revising…").foregroundStyle(.secondary).accessibilityIdentifier("agent-change-revising")
+                            Text("Revising…").foregroundStyle(DesignValues.marginMeta).accessibilityIdentifier("agent-change-revising")
                         }
                         if hasAlternates {
                             alternatesBody(alternates: alternates, activeID: activeID)
@@ -273,9 +273,15 @@ extension AgentChatViewModel {
                         let context = chat.selectedContext(row)
                         line("Before", context.before)
                         line(activeID.map { "After \($0)" } ?? "After", context.after)
-                        if let reason = checkReason { Text("Review: \(reason)").foregroundStyle(.orange) }
+                        if let reason = checkReason {
+                            Text("Review: \(reason)")
+                                .foregroundStyle(DesignValues.marginDecision)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(DesignValues.marginDecisionSurface, in: RoundedRectangle(cornerRadius: 4))
+                                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(DesignValues.marginEdge, lineWidth: 1) }
+                        }
                         // Why an action is unavailable, said once here rather than under each pinned button (#114 X9).
-                        ForEach(reasons, id: \.self) { reason in Text(reason).foregroundStyle(.secondary) }
+                        ForEach(reasons, id: \.self) { reason in Text(reason).foregroundStyle(DesignValues.marginMeta) }
                         if let undoPlan {
                             VStack(alignment: .leading, spacing: 3) {
                                 AgentUndoConfirmation(chat: chat, plan: undoPlan,
@@ -296,7 +302,7 @@ extension AgentChatViewModel {
         }
         .font(.caption)
         .padding(8)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+        .marginCard(in: RoundedRectangle(cornerRadius: 8))
         .padding(.horizontal, 6)
         .accessibilityIdentifier("agent-change-card")
         .task(id: chat.changeFocusRequest) {
@@ -375,15 +381,16 @@ extension AgentChatViewModel {
                 Button { chat.selectChangeAlternate(row, id: alt.id) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected ? DesignValues.marginAim : DesignValues.marginMeta)
                         Text(alt.id)
                             .fontWeight(.semibold)
-                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                            .foregroundStyle(selected ? DesignValues.marginInk : DesignValues.marginMeta)
                             .frame(width: 14, alignment: .leading)
                         Text(alt.label)
-                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                            .foregroundStyle(selected ? DesignValues.marginInk : DesignValues.marginMeta)
                             .fixedSize(horizontal: false, vertical: true)
                         if let suffix = chat.paidVersions.suffix(for: alt) {
-                            Text(suffix).font(.caption).foregroundStyle(.secondary)
+                            Text(suffix).font(.caption).foregroundStyle(DesignValues.marginMeta)
                         }
                         Spacer(minLength: 0)
                     }
@@ -454,10 +461,7 @@ extension AgentChatViewModel {
                     .focused($focusedControl, equals: .undo)
                     .help("Undo this change (X)")
                     .accessibilityLabel("Undo, X")
-                ChatAction(title: keepTitle, reason: chat.keepCardReason(row), showsReason: false) { chat.keepChangeCard(row) }
-                    .focused($focusedControl, equals: .keep)
-                    .help(keepSpoken)
-                    .accessibilityLabel(keepSpoken)
+                keepButton(title: keepTitle, spoken: keepSpoken)
             }
         }
     }
@@ -478,10 +482,31 @@ extension AgentChatViewModel {
         return "Before and After, \(selected) selected, backslash"
     }
 
+    private func keepButton(title: String, spoken: String) -> some View {
+        let reason = chat.keepCardReason(row)
+        let enabled = reason == nil
+        return Button { chat.keepChangeCard(row) } label: {
+            Text(title).fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(.plain)
+        .controlSize(.small)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .frame(minHeight: 24)
+        .foregroundStyle(enabled ? DesignValues.marginOnAction : DesignValues.marginMeta)
+        .background(enabled ? DesignValues.marginAction : DesignValues.marginCard, in: Capsule())
+        .overlay { Capsule().strokeBorder(DesignValues.marginEdge, lineWidth: enabled ? 0 : 1) }
+        .disabled(!enabled)
+        .focused($focusedControl, equals: .keep)
+        .help(spoken)
+        .accessibilityLabel(spoken)
+    }
+
     private func side(_ title: String, selected: Bool) -> some View {
         Text(title).fontWeight(selected ? .semibold : .regular)
+            .foregroundStyle(selected ? DesignValues.marginAim : DesignValues.marginMeta)
             .padding(.horizontal, 4).padding(.vertical, 1)
-            .background(selected ? Color.primary.opacity(0.13) : .clear, in: Capsule())
+            .background(selected ? DesignValues.marginAimSurface : Color.clear, in: Capsule())
+            .overlay { Capsule().strokeBorder(DesignValues.marginEdge, lineWidth: selected ? 1 : 0) }
     }
 
     private func line(_ label: String, _ segments: [AgentChangeContext.Segment]) -> some View {
@@ -489,14 +514,17 @@ extension AgentChatViewModel {
         for segment in segments {
             if !styled.characters.isEmpty { styled += AttributedString(" ") }
             var text = AttributedString(segment.text)
-            if segment.mark == .removed { text.foregroundColor = .red }
+            if segment.mark == .removed {
+                text.foregroundColor = DesignValues.marginRemoval
+                text.strikethroughStyle = .single
+            }
             styled += text
         }
         let spoken = segments.map { segment in
             segment.mark == .removed ? "removed \(segment.text)" : segment.mark == .added ? "added \(segment.text)" : segment.text
         }.joined(separator: " ")
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(label).foregroundStyle(.secondary).fixedSize()
+            Text(label).foregroundStyle(DesignValues.marginMeta).fixedSize()
             Text(segments.isEmpty ? AttributedString("—") : styled).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .ignore)

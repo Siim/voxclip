@@ -47,6 +47,20 @@ import VoxClipCore
 
     static func color(_ path: String) -> Color { Color(nsColor: nsColor(path)) }
 
+    /// Opaque Margin roles (design §§14–16). Content uses these; material stays on chrome.
+    static var marginSurface: Color { color("margin.surface") }
+    static var marginCard: Color { color("margin.card") }
+    static var marginInk: Color { color("margin.ink") }
+    static var marginAction: Color { color("margin.action") }
+    static var marginOnAction: Color { color("margin.onAction") }
+    static var marginAim: Color { color("margin.aim") }
+    static var marginAimSurface: Color { color("margin.aimSurface") }
+    static var marginDecision: Color { color("margin.decision") }
+    static var marginDecisionSurface: Color { color("margin.decisionSurface") }
+    static var marginRemoval: Color { color("margin.removal") }
+    static var marginMeta: Color { color("margin.meta") }
+    static var marginEdge: Color { color("margin.edge") }
+
     private static let accentAsset = NSColor(named: "AccentColor")
 
     /// True while the accent is VoxClip's own Ink: the AccentColor asset under the
@@ -222,6 +236,12 @@ enum VCType: CaseIterable, Sendable {
 }
 
 extension View {
+    /// Opaque Margin fill plus its control edge. The shape is the card, a chip or the comparison.
+    func marginCard<S: InsettableShape>(in shape: S) -> some View {
+        background(DesignValues.marginCard, in: shape)
+            .overlay { shape.strokeBorder(DesignValues.marginEdge, lineWidth: 1) }
+    }
+
     /// Apply at every SwiftUI hosting root: a DEBUG build without the asset tints its
     /// controls with DesignValues.debugTint, a bundled build uses the AccentColor asset.
     func sceneAccent() -> some View {
