@@ -268,7 +268,7 @@ import VoxClipCore
     }
     @objc private func showMainWindow(_ sender: Any?) { MainWindowController.shared.show() }
     @objc private func openRecent(_ item: NSMenuItem) {
-        if let url = item.representedObject as? URL { openFile(url, app: model) }
+        if let url = item.representedObject as? URL { model.shell.invokeRecentShortcut(url) }
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()

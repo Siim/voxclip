@@ -1,7 +1,28 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import Observation
 import VoxClipCore
+
+private final class ShelfFileWatch: @unchecked Sendable {
+    private let sources: [DispatchSourceFileSystemObject]
+
+    init(files: Set<URL>, changed: @escaping @Sendable () -> Void) {
+        var watched = Set<URL>()
+        sources = files.compactMap { file in
+            let target = FileManager.default.fileExists(atPath: file.path) ? file : file.deletingLastPathComponent()
+            guard target.path != "/", watched.insert(target).inserted else { return nil }
+            let descriptor = open(target.path, O_EVTONLY | O_CLOEXEC)
+            guard descriptor >= 0 else { return nil }
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete, .attrib, .revoke], queue: .global(qos: .utility))
+            source.setEventHandler(handler: changed)
+            source.setCancelHandler { close(descriptor) }
+            source.resume()
+            return source
+        }
+    }
+    deinit { for source in sources { source.cancel() } }
+}
 
 /// What Home shows for one recent project (design §7 and §5.4).
 struct RecentProject: Equatable, Sendable {
@@ -81,7 +102,8 @@ struct RecentProject: Equatable, Sendable {
         }.path
     }
     @ObservationIgnored private var knownIDs: [URL: String] = [:]
-    @ObservationIgnored private var loadedDates: [URL: Date] = [:]
+    @ObservationIgnored private var watches: [URL: ShelfFileWatch] = [:]
+    @ObservationIgnored private var invalidations: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored private var cardKeys: [URL: CardKey] = [:]
     @ObservationIgnored private var tasks: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored private unowned let app: AppModel
@@ -125,6 +147,8 @@ struct RecentProject: Equatable, Sendable {
         for url in previous.subtracting(listed) {
             tasks.removeValue(forKey: url)?.cancel()
             generations[url] = nil
+            watches[url] = nil
+            invalidations.removeValue(forKey: url)?.cancel()
             diagnoses[url] = nil
             parents[url] = nil
             forget(url)
@@ -143,9 +167,10 @@ struct RecentProject: Equatable, Sendable {
             generations[url] = token
             active += 1
             let wordsVisible = app.bool("general.showPlaceholderWords", fallback: true)
-            tasks[url] = Task { [weak self] in
+            tasks[url] = Task { [weak self, app] in
                 guard let self else { return }
                 defer {
+                    withExtendedLifetime(app) {}
                     active -= 1
                     if generations[url] == token { tasks[url] = nil }
                     drain()
@@ -164,7 +189,7 @@ struct RecentProject: Equatable, Sendable {
     /// Drops everything cached for a project; the failure state is the caller's to set or clear.
     private func forget(_ url: URL) {
         items[url] = nil; frames[url] = nil; cards[url] = nil; rowCards[url] = nil; drawn[url] = nil; unreadable.remove(url)
-        loadedDates[url] = nil; cardKeys[url] = nil
+        cardKeys[url] = nil
     }
 
     /// Reads failed rows again (the app became active or the panel appeared), so a restored file clears its warning.
@@ -176,10 +201,37 @@ struct RecentProject: Equatable, Sendable {
     func knownProjectID(_ url: URL) -> String? { knownIDs[url.standardizedFileURL] }
 
     func cancel() {
+        watches.removeAll()
+        invalidations.values.forEach { $0.cancel() }
+        invalidations.removeAll()
         queue.removeAll()
         generations.removeAll()
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
+    }
+
+    private func watch(_ url: URL, media: URL? = nil) async {
+        guard let generation = generations[url] else { return }
+        let files = Set([url, media].compactMap { $0 })
+        let watch = await Task.detached(priority: .utility) { [weak self] in
+            ShelfFileWatch(files: files) { [weak self] in
+                Task { @MainActor in self?.invalidate(url, generation: generation) }
+            }
+        }.value
+        if generations[url] == generation && !Task.isCancelled { watches[url] = watch }
+    }
+
+    private func invalidate(_ url: URL, generation: UUID) {
+        guard generations[url] == generation else { return }
+        invalidations[url]?.cancel()
+        invalidations[url] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self, generations[url] == generation, listed.contains(url) else { return }
+            tasks.removeValue(forKey: url)?.cancel()
+            invalidations[url] = nil
+            if !queue.contains(url) { queue.append(url) }
+            drain()
+        }
     }
 
     private func load(_ url: URL, date: Date?, wordsVisible: Bool) async {
@@ -207,6 +259,8 @@ struct RecentProject: Equatable, Sendable {
         }.result
         guard !Task.isCancelled else { return }
         guard case .success(let decoded) = result else {
+            await watch(url)
+            guard !Task.isCancelled else { return }
             guard case .failure(let error) = result else { return }
             let code = (error as? CocoaError)?.code
             let missing = code == .fileReadNoSuchFile || code == .fileNoSuchFile
@@ -219,6 +273,7 @@ struct RecentProject: Equatable, Sendable {
         failed[url] = nil
         let project = decoded.project
         let media = try? await app.projectStore.resolveSource(for: project, projectURL: url)
+        await watch(url, media: media ?? URL(fileURLWithPath: project.media.source.absolutePath))
         guard !Task.isCancelled else { return }
         let item = RecentProject(url: url, title: decoded.title, duration: project.media.source.durationSeconds,
             keptClips: project.edits.clips.filter { $0.origin == .manual || $0.selected }.count, modified: date ?? project.modifiedAt,
@@ -229,7 +284,6 @@ struct RecentProject: Equatable, Sendable {
         items[url] = item
         diagnoses[url] = ShelfDiagnosis(read: "read", decode: "valid", media: media == nil ? "notFound" : "ready")
         knownIDs[url] = project.id
-        loadedDates[url] = date
         frames[url] = nil
         unreadable.remove(url)
         await drawCard(item, wordsVisible: wordsVisible)

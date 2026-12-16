@@ -58,6 +58,16 @@ struct ShelfUndo {
 }
 
 extension WorkspaceShell {
+    func invokeRecentShortcut(_ url: URL) {
+        let row = shelfRow(url: url)
+        if row.file == .projectMissing || row.file == .projectUnreadable {
+            if !sidebarShown { toggleSidebar() }
+            if !explorerExpanded(.recent) { setExplorerExpanded(.recent, true) }
+            shelfFocus = .recent(url)
+        }
+        invokeShelf(row, id: recentIdentifier(url))
+    }
+
     func recentIdentifier(_ url: URL) -> String {
         let ref = groupReference(for: url)
         let key = ref.hasProjectID ? ref.id : url.standardizedFileURL.path
@@ -241,6 +251,7 @@ extension WorkspaceShell {
                 .help(source == "recent" ? "Remove from Recent" : group.map { "Remove from " + $0.name } ?? "Remove from Import history")
             if let error = shell.repairError { Text(error).accessibilityIdentifier(key + ".error") }
         }
+        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
         .font(.system(size: VCTokens.sizeShelfRowText)).padding(.vertical, 6)
         .disabled(shell.recoverySaving).accessibilityElement(children: .contain)
         .accessibilityLabel("Recovery for " + row.title).accessibilityIdentifier(key)

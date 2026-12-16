@@ -594,9 +594,6 @@ import VoxClipCore
 
 @MainActor private enum HomeRecentRemoval {
     static func remove(_ url: URL, app: AppModel) {
-        app.recent.removeAll { $0 == url }
-        app.forgetRecentOpenedAt(url)
-        NSDocumentController.shared.clearRecentDocuments(nil)
-        for remaining in app.recent.reversed() { NSDocumentController.shared.noteNewRecentDocumentURL(remaining) }
+        Task { await app.shell.recover(app.shell.shelfRow(url: url), source: "recent", remove: true) }
     }
 }

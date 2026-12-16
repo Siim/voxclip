@@ -106,13 +106,50 @@ import Testing
         recents.refresh(app.recent)
         try await waitUntil { recents.items[file] != nil }
         try FileManager.default.removeItem(at: file)
-        // refresh skips a project whose load is still drawing its card, so ask again until it reloads.
-        try await waitUntil { recents.refresh(app.recent); return recents.fileState(file) == .projectMissing }
+        try await waitUntil { recents.fileState(file) == .projectMissing }
         #expect(recents.fileState(file) == .projectMissing)
         #expect(app.shell.shelfRow(url: file).line == ShelfLine(kind: .warning, text: "Project missing"))
         try data.write(to: file)
-        try await waitUntil { recents.refresh(app.recent); return recents.fileState(file) != .projectMissing && recents.fileState(file) != nil }
+        try await waitUntil { recents.fileState(file) != .projectMissing && recents.fileState(file) != nil }
         #expect(recents.fileState(file) != .projectMissing && recents.fileState(file) != nil)
+    }
+
+    @Test func locateVerifiesAndRepairsWithoutOpening() async throws {
+        let app = makeApp()
+        let shell = app.shell
+        let project = try fixtureProject()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { app.recentProjects.cancel(); try? FileManager.default.removeItem(at: folder) }
+        let old = folder.appendingPathComponent("old.voxclip")
+        let copy = folder.appendingPathComponent("copy.voxclip")
+        let found = folder.appendingPathComponent("found.voxclip")
+        let bytes = try JSONProjectStore.encode(project)
+        try bytes.write(to: copy)
+        try bytes.write(to: found)
+        let reference = ShelfReference(id: project.id, path: old.path)
+        var groups = ProjectGroups(nil)
+        for name in ["Field recordings", "Studio diary"] {
+            let created = groups.create(name)
+            let group = try #require(created)
+            _ = groups.add(reference, to: group)
+        }
+        app.projectGroups = groups
+        app.recent = [copy, old]
+        let record = ProjectGroups.Imported(reference: reference, created: Date(timeIntervalSince1970: 123), folder: folder.path)
+        app.set(ProjectGroups.importsKey, ProjectGroups.encodeImports([record]))
+        app.recentProjects.refresh(app.recent)
+        try await waitUntil { app.recentProjects.fileState(old) == .projectMissing && app.recentProjects.items[copy] != nil }
+        let row = shell.shelfRow(url: old)
+        _ = shell.invokeShelf(.recent(old))
+        #expect(shell.repairID == shell.recentIdentifier(old))
+        await shell.recover(row, source: "recent", candidate: found)
+        #expect(app.recent == [copy, found])
+        #expect(app.projectGroups.entries.flatMap(\.projects).map(\.path) == [found.path, found.path])
+        #expect(app.projectImports.first?.reference.path == found.path && shell.document == nil)
+        await shell.undoRecovery()
+        #expect(app.recent == [copy, old] && app.projectGroups == groups && app.projectImports == [record])
+        #expect(try Data(contentsOf: found) == bytes)
     }
 
     #if DEBUG
@@ -625,6 +662,7 @@ import Testing
         try await render(repair, name: "p3-03-unreadable-no-parent-dark-224", width: 224)
         await repair.recover(missingRow, source: "recent", remove: true)
         try await render(repair, name: "p3-04-remove-undo-light-224", width: 224, appearance: .aqua)
+        await repair.undoRecovery()
         var noVideo = projects[0]
         noVideo.media.source.absolutePath = work.appendingPathComponent("gone.mp4").path
         let video = work.appendingPathComponent("Video.voxclip")
@@ -632,15 +670,18 @@ import Testing
         stale.recent = [video]
         try await render(repair, name: "p3-05-media-relink-dark-320", width: 320)
         let original = ShelfBookmark(focus: nil, offset: nil)
+        var sharedGroups = groups
+        if let diary { _ = sharedGroups.add(.init(id: projects[1].id, path: urls[1].path), to: diary) }
+        app.projectGroups = sharedGroups
         _ = app.shell.shelfFilter.update("field", bookmark: original)
         try await render(app.shell, name: "p3-06-filter-memberships-light-320", width: 320, appearance: .aqua)
+        app.projectGroups = groups
         _ = app.shell.shelfFilter.update("no such film", bookmark: original)
         try await render(app.shell, name: "p3-07-zero-clear-dark-224", width: 224)
         _ = app.shell.shelfFilter.update("", bookmark: original)
         if let field { app.shell.setShelfGroupExpanded(field, true) }
         try await render(app.shell, name: "p3-08-restored-group-light-220", width: 220, appearance: .aqua)
         if let field { app.shell.setShelfGroupExpanded(field, false) }
-        await repair.undoRecovery()
         stale.recent = [missing[0]]
         repair.invokeShelf(missingRow, id: repair.recentIdentifier(missing[0]))
         repair.sidebarOverlay = true

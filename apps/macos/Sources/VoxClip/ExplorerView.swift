@@ -157,7 +157,6 @@ import VoxClipCore
         .listStyle(.sidebar)
         .background(ShelfScrollReader(scroll: scroll))
         .task(id: refreshKey) {
-            shell.app.recentProjects.shelfExtras = history
             shell.app.recentProjects.refresh(shell.app.recent)
         }
         // Automatic sections follow the local calendar: midnight, a clock or time-zone change and window activation.
@@ -1193,7 +1192,7 @@ private struct ExplorerVoiceGlyph: View {
                 .help("Projects")
             ForEach(shell.app.recent.prefix(3), id: \.self) { url in
                 let title = recents.items[url]?.title ?? url.deletingPathExtension().lastPathComponent
-                Button { Task { await shell.openRecent(url) } } label: {
+                Button { shell.invokeRecentShortcut(url) } label: {
                     MediaThumbnail(status: recents.status(url), sources: recents.sources(url, row: true), surface: .row,
                                    unread: recents.items[url] == nil, cornerRadius: 3).frame(width: 26, height: 18)
                 }
@@ -1262,7 +1261,12 @@ private struct ExplorerVoiceGlyph: View {
         } else {
             content
         }
-        if shell.repairID == identifier {
+        if row.file == .videoMissing || row.file == .videoUnreadable {
+            Button("Locate…", action: open)
+                .buttonStyle(.borderless)
+                .help("Locate the source video in the editor.")
+                .accessibilityIdentifier(identifier + ".recovery.relink")
+        } else if shell.repairID == identifier {
             let source = occurrence?.source ?? groupID.map { "group." + $0 } ?? (scope.hasPrefix("history.") && shell.app.projectImports.contains { $0.reference == row.reference } ? "imports" : "recent")
             ShelfRepair(shell: shell, row: row, source: source, identifier: identifier)
         }
