@@ -119,7 +119,7 @@ import VoxClipCore
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in shell.app.recentProjects.recheckFailed() }
         .onAppear { shell.app.recentProjects.recheckFailed() }
         .onChange(of: shell.shelfKnownLocations, initial: true) { _, known in
-            shell.editGroups { $0.repairPaths(from: known) }
+            shell.repairGroupPaths { $0.repairPaths(from: known) }
         }
         .scrollContentBackground(.hidden)
         .background(DesignValues.color("bg.window"))
@@ -167,18 +167,20 @@ import VoxClipCore
     @ObservedObject var document: VoxClipDocument
     let editor: EditorModel
     let listFocused: Bool
+    @FocusState private var fullTakeFocused: Bool
 
     var body: some View {
         Group {
             Section {
                 if shell.explorerExpanded(.take) {
                     // Needs review is the open project's live state only (#150 package 1).
-                    let row = FullTakeRow(editor: editor, selectedFocused: shell.selection == .fullTake && listFocused,
+                    let row = FullTakeRow(editor: editor, shell: shell, selectedFocused: shell.selection == .fullTake && listFocused,
                                           needsReview: (editor.existingAgentChat?.needsYouCount ?? 0) > 0)
                         .modifier(ShelfHover())
                         .tag(SidebarItem.fullTake).id(SidebarItem.fullTake)
                     if let current = shell.currentGroupedProject {
-                        row.draggable(shell.dragPayload(ProjectGroupDrag(project: current.reference, title: shell.projectTitle)))
+                        row.focusable().focused($fullTakeFocused)
+                            .draggable(shell.dragPayload(ProjectGroupDrag(project: current.reference, title: shell.projectTitle)) { fullTakeFocused = true })
                     } else { row }
                     // The connector's group suggestion sits under the project it acts on (design.md §3.4).
                     if let offer = shell.projectGroupOffer, offer.connectorID == shell.app.string("llm.connector") {
@@ -455,6 +457,7 @@ private struct OptionalFocus: ViewModifier {
 /// Full Take's 28 pt row: 36×20 frame, title and edited length, or progress and Cancel.
 @MainActor struct FullTakeRow: View {
     let editor: EditorModel
+    var shell: WorkspaceShell? = nil
     var selectedFocused = false
     /// The open project has chat changes or questions waiting (design.md §3.4: review before job before meta).
     var needsReview = false
@@ -481,6 +484,9 @@ private struct OptionalFocus: ViewModifier {
         .modifier(ExplorerRowForeground(emphasized: emphasized))
         .help(exportStatus.label)
         .contextMenu {
+            if let shell, let current = shell.currentGroupedProject {
+                ProjectGroupMembershipMenu(shell: shell, project: current.reference)
+            }
             if exportStatus == .failed { Button("Retry export") { editor.retryExport(target: .fullEdit) }.disabled(!editor.canExport) }
         }
         .accessibilityElement(children: .combine)
@@ -492,7 +498,7 @@ private struct OptionalFocus: ViewModifier {
         var parts: [String] = ["Full take"]
         if line.kind != .meta, !line.text.isEmpty { parts.append(line.text.lowercased()) }
         if transcribed { parts.append("\(duration) after cuts") } else if !transcribing { parts.append("not transcribed") }
-        if let export, !export.isEmpty { parts.append(export) }
+        if let export, !export.isEmpty, !(line.kind == .job && line.text.caseInsensitiveCompare(export) == .orderedSame) { parts.append(export) }
         if aiModified { parts.append("AI modified") }
         return parts.joined(separator: ", ")
     }
@@ -1164,6 +1170,7 @@ private struct ExplorerVoiceGlyph: View {
 /// broken-file glyph, never an empty tile; a one-line title cut in the middle so a file name keeps its suffix; and one
 /// second line with the status or "duration · day · N clips". Always 40 pt. A row that can't open stays focusable.
 @MainActor struct ProjectShelfRow: View {
+    @FocusState private var sourceFocused: Bool
     let row: ShelfRowModel
     let shell: WorkspaceShell
     let emphasized: Bool
@@ -1174,10 +1181,20 @@ private struct ExplorerVoiceGlyph: View {
     /// "Remove", for a missing member of a manual group.
     var remove: (label: String, action: () -> Void)? = nil
 
-    /// `explorer.row.<scope>.<project ID>`.
-    private var identifier: String { "explorer.row.\(scope).\(row.reference.id)" }
+    private var identifier: String {
+        let key = scope == "recent" ? row.reference.path ?? row.reference.id : row.reference.id
+        return "explorer.row.\(scope).\(key)"
+    }
 
     var body: some View {
+        if row.drag.hasProjectID {
+            content.draggable(shell.dragPayload(ProjectGroupDrag(project: row.drag, groupID: groupID, title: row.title)) { sourceFocused = true })
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         HStack(spacing: 4) {
             Button(action: open) {
                 HStack(spacing: VCTokens.spacingRowGap) {
@@ -1192,6 +1209,7 @@ private struct ExplorerVoiceGlyph: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focused($sourceFocused)
             .accessibilityLabel(row.spokenLabel)
             .accessibilityValue(row.spokenValue)
             .accessibilityIdentifier(identifier)
@@ -1216,7 +1234,6 @@ private struct ExplorerVoiceGlyph: View {
         .modifier(ShelfHover())
         .help(row.reference.path ?? row.title)
         .columnLayoutEvidence(identifier, text: row.title)
-        .draggable(shell.dragPayload(ProjectGroupDrag(project: row.drag, groupID: groupID, title: row.title)))
     }
 
     private func open() {

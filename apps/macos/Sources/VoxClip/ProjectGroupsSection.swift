@@ -21,11 +21,14 @@ struct ProjectGroupDrag: Codable, Transferable, Equatable {
 
     var body: some View {
         let groups = shell.app.projectGroups.entries
-        if groups.isEmpty {
+        if !project.hasProjectID {
+            Button("Add to Group") {}.disabled(true)
+            Text("Open the project to verify it.")
+        } else if groups.isEmpty {
             Button("Add to Group") {}.disabled(true)
             Text(Self.noGroupsHint)
         }
-        ForEach(groups) { group in
+        ForEach(project.hasProjectID ? groups : []) { group in
             if let member = group.projects.first(where: { ProjectGroups.matches($0, project) }) {
                 Button("Remove from \(group.name)") { shell.editGroups { $0.remove(member.id, from: group.id) } }
             } else {
@@ -43,7 +46,7 @@ struct ProjectGroupDrag: Codable, Transferable, Equatable {
     let shell: WorkspaceShell
     let projection: ShelfProjection
     @State private var newName = ""
-    @FocusState private var nameFocused: Bool
+    @FocusState private var createFocus: GroupEditFocus?
     @FocusState private var addFocused: Bool
 
     var body: some View {
@@ -52,16 +55,17 @@ struct ProjectGroupDrag: Codable, Transferable, Equatable {
             Section {
                 if shell.explorerExpanded(.groups) {
                     if let notice = shell.groupNotice { GroupNoticeRow(shell: shell, notice: notice).modifier(ShelfRowInsets(level: 0)) }
+                    if let feedback = shell.groupFeedback { ShelfNote(text: feedback).modifier(ShelfRowInsets(level: 0)) }
                     if shell.creatingGroup { nameField(groups) }
                     ForEach(projection.groups) { section in
                         GroupHeaderRow(shell: shell, section: section).modifier(ShelfRowInsets(level: 0))
                         if section.expanded { members(section, manual: true) }
                     }
                     // Only while a member of a manual group is dragged (design.md §3.4).
-                    if let drag = shell.projectDrag, let source = drag.groupID { removeTarget(drag, source: source) }
+                    if let drag = shell.projectDrag, let source = drag.groupID, groups.entries.contains(where: { $0.id == source }) { removeTarget(drag, source: source) }
                 }
             } header: {
-                ExplorerHeader(shell: shell, section: .groups, count: projection.groups.count, add: { shell.beginCreatingGroup() }, addFocus: $addFocused)
+                ExplorerHeader(shell: shell, section: .groups, count: projection.groups.count, add: { newName = ""; shell.beginCreatingGroup(); createFocus = .name }, addFocus: $addFocused)
                     .modifier(ShelfSectionGap())
             }
             .collapsible(false)
@@ -92,24 +96,31 @@ struct ProjectGroupDrag: Codable, Transferable, Equatable {
     /// Create stays disabled with its reason until the name is nonempty and unique.
     private func nameField(_ groups: ProjectGroups) -> some View {
         let valid: Bool = groups.validName(newName) != nil
-        let typed: Bool = !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 2) {
             HStack {
-                TextField("Group name", text: $newName).font(.system(size: VCTokens.sizeShelfRowText)).focused($nameFocused).onSubmit(create)
+                TextField("Group name", text: $newName)
+                    .focused($createFocus, equals: .name)
+                    .modifier(GroupInput(focused: createFocus == .name))
+                    .onSubmit(create)
                     .onExitCommand { revertCreate(focusAdd: true) }
                     .accessibilityLabel("New group name")
                     .accessibilityIdentifier("voxclip.explorer.groupName")
                     .columnLayoutEvidence("explorer.groupName", text: "Group name")
                 Button { create() } label: { Label("Create group", systemImage: "plus") }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .labelStyle(.iconOnly).buttonStyle(.plain)
+                    .foregroundStyle(DesignValues.color(valid ? "tint.text" : "text.secondary"))
+                    .frame(width: 24, height: 24)
+                    .focused($createFocus, equals: .action)
                     .disabled(!valid)
                     .help(valid ? "Create group" : GroupNameReason.text)
             }
-            if typed, !valid { GroupNameReason() }
+            if !valid { GroupNameReason() }
         }
         .frame(minHeight: ExplorerMetrics.rowHeight)
-        .onAppear { nameFocused = true }
-        .onChange(of: nameFocused) { _, focused in if !focused, shell.creatingGroup { revertCreate(focusAdd: false) } }
+        .onAppear { newName = ""; createFocus = .name }
+        .onChange(of: createFocus) { _, focus in
+            if focus == nil, shell.creatingGroup { revertCreate(focusAdd: false) }
+        }
         .selectionDisabled()
         .modifier(ShelfRowInsets(level: 0))
     }
@@ -133,11 +144,19 @@ struct ProjectGroupDrag: Codable, Transferable, Equatable {
             if shell.dropTarget == .remove {
                 GroupDropLabel(outcome: groups.dropOutcome(drag.project, title: drag.title ?? "", source: source, target: nil))
             } else {
-                Label(idle, systemImage: "minus.circle")
-                    .font(.system(size: VCTokens.sizeShelfLabelText)).foregroundStyle(DesignValues.color("text.secondary"))
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: ExplorerMetrics.rowHeight, alignment: .leading).contentShape(Rectangle())
+                HStack(spacing: 6) {
+                    Image(systemName: "minus.circle").font(.system(size: VCTokens.sizeShelfRowText)).accessibilityHidden(true)
+                    Text(idle).font(.system(size: VCTokens.sizeShelfLabelText)).lineLimit(2)
+                }
+                    .foregroundStyle(DesignValues.color("text.secondary"))
+                    .padding(.horizontal, VCTokens.sizeShelfSelectionInset)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: ExplorerMetrics.libraryRowHeight)
+                    .contentShape(Rectangle())
+                    .overlay(RoundedRectangle(cornerRadius: VCTokens.radiusControl)
+                        .strokeBorder(DesignValues.color("line.strong"), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
                     .columnLayoutEvidence("explorer.removeTarget", text: idle)
+                    .padding(.horizontal, -VCTokens.sizeShelfSelectionInset)
             }
         }
         .dropDestination(for: ProjectGroupDrag.self) { items, _ in
@@ -147,7 +166,7 @@ struct ProjectGroupDrag: Codable, Transferable, Equatable {
         } isTargeted: { targeted in shell.setDropTarget(.remove, targeted: targeted) }
         .accessibilityIdentifier("voxclip.explorer.removeTarget")
         .selectionDisabled()
-        .modifier(ShelfRowInsets(level: 1))
+        .modifier(ShelfRowInsets(level: 0))
     }
 
     @ViewBuilder private func members(_ section: ShelfSection, manual: Bool) -> some View {
@@ -174,6 +193,20 @@ struct ProjectGroupDrag: Codable, Transferable, Equatable {
 }
 
 /// "Enter a unique group name.", under a create or rename field whose name can't be used.
+private enum GroupEditFocus: Hashable { case name, action }
+
+private struct GroupInput: ViewModifier {
+    let focused: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: VCTokens.radiusControl)
+        content.textFieldStyle(.plain).font(.system(size: VCTokens.sizeShelfRowText))
+            .padding(.horizontal, 8).frame(height: ExplorerMetrics.rowHeight)
+            .background(shape.fill(DesignValues.color("bg.input")))
+            .overlay(shape.strokeBorder(DesignValues.color(focused ? "focus.ring" : "line.strong"), lineWidth: focused ? 2 : 1))
+    }
+}
+
 private struct GroupNameReason: View {
     static let text = "Enter a unique group name."
     var body: some View {
@@ -188,28 +221,36 @@ private struct GroupNameReason: View {
     let shell: WorkspaceShell
     let section: ShelfSection
     @State private var name = ""
-    @FocusState private var focused: Bool
+    @FocusState private var focused: GroupEditFocus?
     /// NSF2FunctionKey.
     private static let f2 = KeyEquivalent(Character(Unicode.Scalar(UInt32(0xF705))!))
 
     var body: some View {
-        let targeted: Bool = shell.dropTarget == .group(section.id)
         Group {
             if shell.renamingGroup == section.id {
                 renameField
-            } else if targeted, let drag = shell.projectDrag {
+            } else {
+                dropHeader
+            }
+        }
+        .selectionDisabled()
+    }
+
+    private var dropHeader: some View {
+        Group {
+            if shell.dropTarget == .group(section.id), let drag = shell.projectDrag {
                 GroupDropLabel(outcome: shell.app.projectGroups.dropOutcome(drag.project, title: drag.title ?? "", source: drag.groupID, target: section.id))
             } else {
                 header
             }
         }
         .dropDestination(for: ProjectGroupDrag.self) { items, _ in
+            guard shell.renamingGroup != section.id else { return false }
             shell.drop(items, title: items.first?.title ?? "", on: section.id)
             shell.endProjectDrag()
             return true
         } isTargeted: { targeted in shell.setDropTarget(.group(section.id), targeted: targeted) }
         .contextMenu { GroupHeaderMenu(shell: shell, groupID: section.id) }
-        .selectionDisabled()
     }
 
     private var header: some View {
@@ -255,10 +296,9 @@ private struct GroupNameReason: View {
         let typed: Bool = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                ShelfChevron(expanded: section.expanded).foregroundStyle(DesignValues.color("text.secondary"))
-                Image(systemName: "folder").font(.system(size: VCTokens.sizeShelfLabelText)).foregroundStyle(DesignValues.color("text.secondary"))
-                    .frame(width: 16).accessibilityHidden(true)
-                TextField("Group name", text: $name).font(.system(size: VCTokens.sizeShelfRowText)).focused($focused)
+                TextField("Group name", text: $name)
+                    .focused($focused, equals: .name)
+                    .modifier(GroupInput(focused: focused == .name))
                     .onSubmit { _ = shell.commitGroupRename(name) }
                     .onExitCommand { shell.cancelGroupRename() }
                     .accessibilityLabel("Name for \(section.name)")
@@ -266,6 +306,7 @@ private struct GroupNameReason: View {
                     .columnLayoutEvidence("explorer.groupRename.\(section.id)", text: section.name)
                 Button { _ = shell.commitGroupRename(name) } label: { Label("Rename group", systemImage: "checkmark") }
                     .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(!valid)
+                    .focused($focused, equals: .action)
                     .help(valid ? "Rename group" : GroupNameReason.text)
             }
             if typed, !valid { GroupNameReason() }
@@ -273,9 +314,9 @@ private struct GroupNameReason: View {
         .frame(minHeight: ExplorerMetrics.rowHeight)
         .onAppear {
             name = section.name
-            focused = true
+            focused = .name
         }
-        .onChange(of: focused) { _, now in if !now, shell.renamingGroup == section.id { shell.cancelGroupRename() } }
+        .onChange(of: focused) { _, now in if now == nil, shell.renamingGroup == section.id { shell.cancelGroupRename() } }
     }
 }
 
@@ -317,7 +358,7 @@ private struct GroupNameReason: View {
         .selectionDisabled()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("voxclip.explorer.groupNotice")
-        .onAppear { AccessibilityNotification.Announcement(notice.text).post() }
+        .onChange(of: notice.id, initial: true) { _, _ in AccessibilityNotification.Announcement(notice.text).post() }
     }
 }
 
@@ -327,19 +368,24 @@ private struct GroupNameReason: View {
 
     var body: some View {
         let symbol: String = outcome.glyph == "plus" ? "plus.circle.fill" : outcome.glyph == "minus" ? "minus.circle.fill" : "checkmark.circle"
+        let prefix = outcome.glyph == "plus" ? "Add to " : outcome.glyph == "minus" ? "Remove from " : "Already in "
         HStack(spacing: 6) {
             Image(systemName: symbol).font(.system(size: VCTokens.sizeShelfRowText)).foregroundStyle(DesignValues.color("tint.text"))
                 .accessibilityHidden(true)
-            Text(outcome.label).font(.system(size: VCTokens.sizeShelfRowText)).foregroundStyle(DesignValues.color("text.primary"))
-                .lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 0) {
+                Text(prefix).fixedSize()
+                Text(String(outcome.label.dropFirst(prefix.count))).lineLimit(1).truncationMode(.tail)
+            }
+            .font(.system(size: VCTokens.sizeShelfRowText)).foregroundStyle(DesignValues.color("text.primary"))
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 6)
-        .frame(height: ExplorerMetrics.rowHeight)
+        .padding(.horizontal, VCTokens.sizeShelfSelectionInset)
+        .frame(height: outcome.glyph == "minus" ? ExplorerMetrics.libraryRowHeight : ExplorerMetrics.rowHeight)
         .background(RoundedRectangle(cornerRadius: VCTokens.radiusControl).fill(DesignValues.color("tint.selection")))
-        .overlay(RoundedRectangle(cornerRadius: VCTokens.radiusControl).stroke(DesignValues.color("tint.text"), lineWidth: 1))
-        .accessibilityElement(children: .combine)
+        .overlay(RoundedRectangle(cornerRadius: VCTokens.radiusControl).strokeBorder(DesignValues.color("tint.text"), lineWidth: 1))
+        .accessibilityElement(children: .ignore).accessibilityLabel(outcome.label)
         .columnLayoutEvidence("explorer.dropTarget", text: outcome.label)
+        .padding(.horizontal, -VCTokens.sizeShelfSelectionInset)
     }
 }
 

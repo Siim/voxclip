@@ -98,8 +98,8 @@ extension WorkspaceShell {
     func shelfHistoryExpanded(_ id: String) -> Bool { app.bool("ui.explorer.history.\(id)", fallback: true) }
     func setShelfHistoryExpanded(_ id: String, _ expanded: Bool) { app.set("ui.explorer.history.\(id)", .bool(expanded)) }
 
-    /// Groups + shows the name field; nothing else does (package 2 brings inline editing).
     func beginCreatingGroup() {
+        renamingGroup = nil
         setExplorerExpanded(.groups, true)
         creatingGroup = true
     }
@@ -145,6 +145,7 @@ extension WorkspaceShell {
 
     /// A Recent row: the file opens as listed.
     func shelfRow(url: URL) -> ShelfRowModel {
+        let url = url.standardizedFileURL
         let recents = app.recentProjects, item = recents.items[url]
         let meta = item.map { ProjectShelf.meta(duration: durationLabel($0.duration), day: RecentProjects.relativeDay($0.modified), clips: $0.keptClips) } ?? ""
         return ShelfRowModel(reference: groupReference(for: url), title: ProjectShelf.title(saved: item?.title, path: url.path),

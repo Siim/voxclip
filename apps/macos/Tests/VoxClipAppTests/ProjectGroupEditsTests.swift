@@ -15,6 +15,7 @@ import VoxClipCore
         struct Drop: Decodable { let name: String; let project: ShelfReference; let title: String; let source: String?; let target: String?; let expect: DropExpect }
         let schema: String
         let groups: JSONValue
+        let collisions: JSONValue
         let menus: [Menu]
         let names: [Name]
         let edits: [Edit]
@@ -73,6 +74,53 @@ import VoxClipCore
         #expect(app.shell.groupNotice == nil)
     }
 
+    @Test func duplicateDropDoesNotReplaceUndoOrRestartItsDeadline() throws {
+        let app = makeApp()
+        let original = ProjectGroups(try vector().groups)
+        app.projectGroups = original
+        app.shell.deleteGroup("g2")
+        let notice = try #require(app.shell.groupNotice)
+        let drag = ProjectGroupDrag(project: .init(id: "a", path: "/p/a.voxclip"), groupID: "g1")
+        #expect(!app.shell.drop([drag], title: "A", on: "g1"))
+        #expect(app.shell.groupNotice?.id == notice.id)
+        app.shell.undoGroupEdit()
+        #expect(app.projectGroups == original)
+    }
+
+    @Test func undoCannotOverwriteAnotherWindow() throws {
+        let app = makeApp()
+        app.projectGroups = ProjectGroups(try vector().groups)
+        app.shell.deleteGroup("g2")
+        var external = app.projectGroups
+        _ = external.create("Another window")
+        app.projectGroups = external
+        #expect(app.shell.groupNotice == nil)
+        app.shell.undoGroupEdit()
+        #expect(app.projectGroups == external)
+    }
+
+    @Test func automaticPathRepairRebasesUndo() throws {
+        let app = makeApp()
+        app.projectGroups = ProjectGroups(try vector().groups)
+        app.shell.deleteGroup("g2")
+        app.shell.repairGroupPaths { $0.updatePath(for: "a", to: "/new/a.voxclip") }
+        #expect(app.shell.groupNotice?.canUndo == true)
+        app.shell.undoGroupEdit()
+        #expect(app.projectGroups.entries.map(\.id) == ["g1", "g2", "g3"])
+        #expect(app.projectGroups.entries.first?.projects.first?.path == "/new/a.voxclip")
+    }
+
+    @Test func changingEditingModeClosesRename() throws {
+        let app = makeApp()
+        app.projectGroups = ProjectGroups(try vector().groups)
+        app.shell.beginRenamingGroup("g2")
+        app.shell.beginCreatingGroup()
+        #expect(app.shell.renamingGroup == nil)
+        app.shell.beginRenamingGroup("g2")
+        app.shell.deleteGroup("g2")
+        #expect(app.shell.renamingGroup == nil)
+    }
+
     @Test func dropsFollowTheSharedTable() throws {
         let vector = try vector()
         let original = ProjectGroups(vector.groups)
@@ -97,11 +145,15 @@ import VoxClipCore
         }
     }
 
-    @Test func duplicateGroupIDsKeepTheFirst() throws {
-        let value: JSONValue = .array([
-            .object(["id": .string("g1"), "name": .string("Field recordings"), "projects": .array([])]),
-            .object(["id": .string("g1"), "name": .string("Copy"), "projects": .array([])]),
-        ])
-        #expect(ProjectGroups(value).entries.map(\.name) == ["Field recordings"])
+    @Test func duplicateGroupIDsSurviveAnUnrelatedEdit() throws {
+        let stored = try vector().collisions
+        var groups = ProjectGroups(stored)
+        #expect(groups.entries.map(\.id) == ["g1", "g1-3", "g1-2"])
+        let created = groups.create("Other")
+        #expect(created != nil)
+        let saved = ProjectGroups(groups.value).entries
+        #expect(saved.map(\.name) == ["Field recordings", "Copy", "Reserved", "Other"])
+        #expect(saved.map { $0.projects.map(\.id) } == [["a"], ["b"], [], []])
+        #expect(Array(saved.prefix(3)) == ProjectGroups(stored).entries)
     }
 }

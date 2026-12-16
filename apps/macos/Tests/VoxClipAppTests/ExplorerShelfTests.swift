@@ -5,8 +5,8 @@ import Testing
 @testable import VoxClipCore
 @testable import VoxClip
 
-/// The Projects panel's Library view (design.md §3.4, issue #150 package 1): expansion kept per stable ID in local
-/// settings, each project once per view, rows that say in words why a project can't open, and the Home panel without
+/// The Projects panel's Library view (design.md §3.4, issue #150): expansion kept per stable ID in local
+/// settings, Recent by file and members by project, rows that say in words why a project can't open, and the Home panel without
 /// the permanent group chrome. Synthetic paths and names only.
 @Suite("Projects panel Library view", .offlineFixtures)
 @MainActor struct ExplorerShelfTests {
@@ -36,7 +36,7 @@ import Testing
         var groups = ProjectGroups(nil)
         let created = groups.create("Field recordings")
         let field = try #require(created)
-        _ = groups.add(.init(id: urls[1].path, path: urls[1].path), to: field)
+        _ = groups.add(.init(id: "b", path: urls[1].path), to: field)
         app.projectGroups = groups
         var projection = shell.shelfProjection()
         #expect(projection.recent.compactMap(\.path) == urls.map(\.path))
@@ -139,13 +139,44 @@ import Testing
         app.recentProjects.refresh(app.recent)
         try await waitUntil { app.recentProjects.items[original] != nil && app.recentProjects.items[copy] != nil }
         #expect(app.shell.shelfRecentRowURLs(app.shell.shelfProjection()) == [original, copy])
+        let panel = Panel(app.shell)
+        defer { panel.close() }
+        for order in [[original, copy], [copy, original]] {
+            app.recent = order
+            await panel.settle(until: "explorer.row.recent.\(order.last!.path)")
+            for file in order {
+                #expect(panel.texts["explorer.row.recent.\(file.path)"] != nil)
+                #expect(app.shell.groupReference(for: file).id == project.id)
+            }
+        }
         let document = VoxClipDocument(project: project, demo: false)
         document.fileURL = copy
         await app.shell.attachForTesting(document, selection: .fullTake, preview: nil)
         defer { app.shell.editor?.close() }
+        #expect(app.shell.document?.fileURL == copy)
         #expect(app.shell.shelfRecentRowURLs(app.shell.shelfProjection()) == [original])
     }
     #endif
+
+    @Test func failedRecentRecoversOnlyAnUnambiguousSavedIdentity() throws {
+        let app = makeApp()
+        let file = url("Absent")
+        var groups = ProjectGroups(nil)
+        let firstID = groups.create("First"), otherID = groups.create("Other")
+        let first = try #require(firstID), other = try #require(otherID)
+        _ = groups.add(.init(id: "original", path: file.path), to: first)
+        app.projectGroups = groups
+        #expect(app.shell.groupReference(for: file).id == "original")
+        let project = try fixtureProject()
+        app.recordProjectImport(project, at: file, folder: file.deletingLastPathComponent())
+        let ambiguous = app.shell.groupReference(for: file)
+        let addedAmbiguous = groups.add(ambiguous, to: other)
+        #expect(!addedAmbiguous)
+        app.projectGroups = ProjectGroups(nil)
+        #expect(app.shell.groupReference(for: file).id == project.id)
+        let addedUnknown = groups.add(app.shell.groupReference(for: url("Never loaded")), to: other)
+        #expect(!addedUnknown)
+    }
 
     @Test func aFailedRecentKeepsItsProjectIDAndIsRechecked() async throws {
         let app = makeApp()
@@ -173,6 +204,9 @@ import Testing
     }
 
     @Test func fullTakeSpeaksItsLineFirst() {
+        #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .job, text: "Exporting 42%"), transcribed: true, transcribing: false,
+                                       duration: "2 minutes", export: "Exporting 42%", aiModified: true)
+                == "Full take, exporting 42%, 2 minutes after cuts, AI modified")
         // The warning or job first, then the edited length, export state and AI, from the same line the row shows.
         #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .warning, text: "Can't read video"), transcribed: true, transcribing: false,
                                        duration: "2 minutes", export: "Edited since export", aiModified: true)
@@ -274,14 +308,14 @@ import Testing
         var groups = ProjectGroups(nil)
         let created = groups.create("Field recordings")
         let field = try #require(created)
-        _ = groups.add(.init(id: small.path, path: small.path), to: field)
+        _ = groups.add(.init(id: "small", path: small.path), to: field)
         app.projectGroups = groups
         app.shell.setShelfGroupExpanded(field, true)
         let panel = Panel(app.shell)
         defer { panel.close() }
-        await panel.settle(until: "explorer.row.group.\(field).\(small.path)")
+        await panel.settle(until: "explorer.row.group.\(field).small")
         #expect(panel.texts["explorer.row.recent.\(small.path)"] == "Small Hours")
-        #expect(panel.texts["explorer.row.group.\(field).\(small.path)"] == "Small Hours")
+        #expect(panel.texts["explorer.row.group.\(field).small"] == "Small Hours")
         #expect(panel.texts["explorer.row.\(small.path)"] == nil)
     }
 
@@ -293,7 +327,7 @@ import Testing
         var groups = ProjectGroups(nil)
         let fieldID = groups.create("Field recordings"), diaryID = groups.create("Studio diary")
         let field = try #require(fieldID), diary = try #require(diaryID)
-        _ = groups.add(.init(id: small.path, path: small.path), to: field)
+        _ = groups.add(.init(id: "small", path: small.path), to: field)
         app.projectGroups = groups
         app.shell.setShelfGroupExpanded(field, true)
         return (app, field, diary, small)
@@ -303,7 +337,7 @@ import Testing
         let (app, field, _, small) = try groupsApp()
         let panel = Panel(app.shell)
         defer { panel.close() }
-        await panel.settle(until: "explorer.row.group.\(field).\(small.path)")
+        await panel.settle(until: "explorer.row.group.\(field).small")
         let texts = panel.texts
         #expect(texts["voxclip.explorer.group.\(field)"] == "Field recordings")
         #expect(texts["explorer.groupName"] == nil && texts["explorer.groupRename.\(field)"] == nil)
@@ -319,6 +353,8 @@ import Testing
         shell.beginCreatingGroup()
         await panel.settle(until: "explorer.groupName")
         #expect(panel.texts["explorer.groupName"] == "Group name")
+        #expect(panel.texts["explorer.groupNameReason"] == "Enter a unique group name.")
+        #expect(abs((panel.frames["explorer.groupName"]?.minX ?? 0) - 16) < 1)
         // Escape, or a click elsewhere, reverts.
         shell.cancelCreatingGroup()
         await panel.settle(whileShowing: "explorer.groupName")
@@ -346,19 +382,26 @@ import Testing
         let shell = app.shell
         let panel = Panel(shell)
         defer { panel.close() }
-        await panel.settle(until: "explorer.row.group.\(field).\(small.path)")
+        await panel.settle(until: "explorer.row.group.\(field).small")
         #expect(panel.texts["explorer.removeTarget"] == nil)
         // A Recent row's drag can't be removed from anything.
-        shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: small.path, path: small.path), title: "Small Hours"))
+        shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: "small", path: small.path), title: "Small Hours"))
         try? await Task.sleep(for: .milliseconds(100))
         panel.host.layoutSubtreeIfNeeded()
         #expect(panel.texts["explorer.removeTarget"] == nil)
-        shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: small.path, path: small.path), groupID: field, title: "Small Hours"))
+        shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: "small", path: small.path), groupID: field, title: "Small Hours"))
         await panel.settle(until: "explorer.removeTarget")
         #expect(panel.texts["explorer.removeTarget"] == "Drop here to remove from Field recordings")
+        let idle = try #require(panel.frames["explorer.removeTarget"])
+        #expect(abs(idle.minX - 8) < 1 && abs(idle.maxX - 216) < 1)
         shell.dropTarget = .remove
         await panel.settle(until: "explorer.dropTarget")
         #expect(panel.texts["explorer.dropTarget"] == "Remove from Field recordings")
+        let targeted = try #require(panel.frames["explorer.dropTarget"])
+        #expect(targeted.height == idle.height && targeted.minX == idle.minX)
+        shell.deleteGroup(field)
+        await panel.settle(whileShowing: "explorer.dropTarget")
+        #expect(panel.texts["explorer.dropTarget"] == nil)
         shell.endProjectDrag()
         await panel.settle(whileShowing: "explorer.removeTarget")
         #expect(panel.texts["explorer.removeTarget"] == nil && panel.texts["explorer.dropTarget"] == nil)
@@ -369,7 +412,7 @@ import Testing
         let shell = app.shell
         let panel = Panel(shell)
         defer { panel.close() }
-        let drag = ProjectGroupDrag(project: .init(id: small.path, path: small.path), title: "Small Hours")
+        let drag = ProjectGroupDrag(project: .init(id: "small", path: small.path), title: "Small Hours")
         shell.beginProjectDrag(drag)
         shell.dropTarget = .group(diary)
         await panel.settle(until: "explorer.dropTarget")

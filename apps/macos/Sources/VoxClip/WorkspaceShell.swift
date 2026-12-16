@@ -184,6 +184,8 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     /// Groups + shows the group name field until a group is created or Escape (design.md §3.4).
     var creatingGroup = false
     var groupNotice: GroupNotice?
+    var groupFeedback: String?
+    @ObservationIgnored var groupNoticeTask: Task<Void, Never>?
     /// The manual group whose name is being edited in its header.
     var renamingGroup: String?
     /// A project row being dragged inside the panel; a member's drag reveals the remove target.
@@ -191,6 +193,8 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     /// The group or remove target a drag is over.
     var dropTarget: GroupDropTarget?
     @ObservationIgnored var dragWatch: Task<Void, Never>?
+    @ObservationIgnored var dragEscapeMonitor: Any?
+    @ObservationIgnored var restoreDragSource: (() -> Void)?
     /// Below 904 the right column shows over the editor's trailing edge on request: Show
     /// Viewer (⌥⌘I) and the right-column toggle. Escape or Hide Viewer hides it again.
     var rightOverlay = false
@@ -323,7 +327,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     func documentRestorationChanged(_ changed: VoxClipDocument) {
         guard changed === document else { return }
         if let url = changed.fileURL {
-            editGroups { $0.updatePath(for: changed.project.id, to: url.standardizedFileURL.path) }
+            repairGroupPaths { $0.updatePath(for: changed.project.id, to: url.standardizedFileURL.path) }
             if let folder = changed.projectImportFolder {
                 app.recordProjectImport(changed.project, at: url, folder: folder)
                 changed.projectImportFolder = nil

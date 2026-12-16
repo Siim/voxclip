@@ -4,6 +4,10 @@ import VoxClipCore
 /// A group member: the project ID and its last known file (the Core's shelf reference, design.md §3.4).
 typealias ProjectGroupReference = ShelfReference
 
+extension ShelfReference {
+    var hasProjectID: Bool { !id.isEmpty && id != path }
+}
+
 enum GroupProjectFile: Equatable {
     case available(String)
     case unsaved
@@ -43,7 +47,8 @@ enum GroupDropTarget: Equatable {
 struct GroupNotice: Equatable {
     let id = UUID()
     let text: String
-    let undo: ProjectGroups?
+    var undo: ProjectGroups?
+    var after: ProjectGroups
     var canUndo: Bool { undo != nil }
 }
 
@@ -60,12 +65,21 @@ struct ProjectGroups: Equatable {
 
     init(_ value: JSONValue?) {
         guard case let .array(groups) = value else { return }
-        // A repeated group ID keeps its first entry, so every group has one row and one key.
+        var reserved = Set(groups.compactMap { group -> String? in
+            guard case let .object(fields) = group, case let .string(id) = fields["id"],
+                  case .string = fields["name"], case .array = fields["projects"] else { return nil }
+            return id
+        })
         var seen: Set<String> = []
         entries = groups.compactMap { (group: JSONValue) -> ProjectGroup? in
             guard case let .object(fields) = group, case let .string(id) = fields["id"],
-                  case let .string(name) = fields["name"], case let .array(projects) = fields["projects"], seen.insert(id).inserted else { return nil }
-            return ProjectGroup(id: id, name: name, projects: projects.compactMap { project in
+                  case let .string(name) = fields["name"], case let .array(projects) = fields["projects"] else { return nil }
+            var key = id
+            if !seen.insert(id).inserted {
+                var suffix = 2
+                repeat { key = "\(id)-\(suffix)"; suffix += 1 } while !reserved.insert(key).inserted
+            }
+            return ProjectGroup(id: key, name: name, projects: projects.compactMap { project in
                 guard case let .object(fields) = project, case let .string(id) = fields["id"] else { return nil }
                 if case let .string(path) = fields["path"] { return ProjectGroupReference(id: id, path: path) }
                 return ProjectGroupReference(id: id, path: nil)
@@ -103,6 +117,10 @@ struct ProjectGroups: Equatable {
     /// What dropping `project`, dragged out of group `source` or from anywhere else, on group `target` does; a nil target is
     /// the remove target, which takes it out of its source group only. A drop that changes nothing says so.
     func dropOutcome(_ project: ProjectGroupReference, title: String, source: String?, target: String?) -> GroupDropOutcome {
+        guard project.hasProjectID else {
+            let reason = "Open the project to verify it."
+            return GroupDropOutcome(label: reason, glyph: nil, changes: false, notice: reason)
+        }
         guard let target else {
             let group: ProjectGroup? = source.flatMap { id in entries.first { $0.id == id } }
             let member: Bool = group?.projects.contains { Self.matches($0, project) } ?? false
@@ -144,7 +162,7 @@ struct ProjectGroups: Equatable {
     }
 
     mutating func add(_ project: ProjectGroupReference, to id: String) -> Bool {
-        guard let index = index(id), !entries[index].projects.contains(where: { Self.matches($0, project) }) else { return false }
+        guard project.hasProjectID, let index = index(id), !entries[index].projects.contains(where: { Self.matches($0, project) }) else { return false }
         entries[index].projects.append(project)
         return true
     }
@@ -172,7 +190,8 @@ struct ProjectGroups: Equatable {
     }
 
     static func matches(_ first: ProjectGroupReference, _ second: ProjectGroupReference) -> Bool {
-        first.id == second.id || (first.path != nil && first.path == second.path)
+        if first.hasProjectID && second.hasProjectID { return first.id == second.id }
+        return first.path != nil && first.path == second.path
     }
 
     private struct ProjectIdentity: Decodable { let id: String }
@@ -317,9 +336,11 @@ extension AppModel {
     }
 
     func groupReference(for url: URL) -> ProjectGroupReference {
-        let path: String = url.standardizedFileURL.path
-        // A row whose file failed to load keeps the project ID it last loaded with.
-        return app.recentProjects.items[url]?.importedProject?.reference ?? .init(id: app.recentProjects.knownProjectID(url) ?? path, path: path)
+        let file = url.standardizedFileURL
+        if let id = app.recentProjects.knownProjectID(file) { return .init(id: id, path: file.path) }
+        let saved = app.projectGroups.entries.flatMap(\.projects) + app.projectImports.map(\.reference)
+        let ids = Set(saved.filter { $0.hasProjectID && $0.path.map { URL(fileURLWithPath: $0).standardizedFileURL } == file }.map(\.id))
+        return .init(id: ids.count == 1 ? ids.first! : "", path: file.path)
     }
 
     func cancelCreatingGroup() { creatingGroup = false }
@@ -359,11 +380,15 @@ extension AppModel {
     }
 
     func beginProjectDrag(_ drag: ProjectGroupDrag) {
+        endProjectDrag()
         projectDrag = drag
         dropTarget = nil
     }
 
     func endProjectDrag() {
+        if let dragEscapeMonitor { NSEvent.removeMonitor(dragEscapeMonitor) }
+        dragEscapeMonitor = nil
+        restoreDragSource = nil
         dragWatch?.cancel()
         dragWatch = nil
         projectDrag = nil
@@ -376,20 +401,39 @@ extension AppModel {
 
     /// A row's drag payload. SwiftUI builds it when the drag starts and reports no end, so the drag counts as over once the
     /// mouse button is up and any drop has landed.
-    func dragPayload(_ drag: ProjectGroupDrag) -> ProjectGroupDrag {
+    func cancelProjectDrag() {
+        let restore = restoreDragSource
+        endProjectDrag()
+        restore?()
+    }
+
+    func dragPayload(_ drag: ProjectGroupDrag, restore: @escaping () -> Void = {}) -> ProjectGroupDrag {
         beginProjectDrag(drag)
-        dragWatch?.cancel()
+        let window = NSApp.keyWindow
+        let owner = window?.firstResponder
+        restoreDragSource = { [weak window, weak owner] in
+            guard let window, window.isKeyWindow, window.firstResponder == nil || window.firstResponder === owner || window.firstResponder === window else { return }
+            restore()
+        }
+        dragEscapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return event }
+            self?.cancelProjectDrag()
+            return event
+        }
         dragWatch = Task { @MainActor [weak self] in
-            while !Task.isCancelled, NSEvent.pressedMouseButtons & 1 != 0 { try? await Task.sleep(for: .milliseconds(50)) }
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, self?.projectDrag == drag else { return }
-            self?.endProjectDrag()
+            while !Task.isCancelled, self?.projectDrag == drag {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled, NSEvent.pressedMouseButtons & 1 == 0, self?.dropTarget == nil else { continue }
+                self?.cancelProjectDrag()
+                return
+            }
         }
         return drag
     }
 
     /// Deletes a group from the header's menu. Every project and Recent stay; an inline Undo line follows.
     func deleteGroup(_ id: String) {
+        renamingGroup = nil
         let before: ProjectGroups = app.projectGroups
         guard let name = before.entries.first(where: { $0.id == id })?.name, editGroups({ $0.delete(id) }) else { return }
         showGroupNotice("Deleted “\(name)”.", undo: before)
@@ -403,9 +447,10 @@ extension AppModel {
     }
 
     func undoGroupEdit() {
-        guard let before = groupNotice?.undo else { return }
+        guard let notice = groupNotice, let before = notice.undo else { return }
+        clearGroupNotice()
+        guard app.projectGroups == notice.after else { return }
         app.projectGroups = before
-        groupNotice = nil
     }
 
     /// Drops projects on a manual group (adds; the source membership stays) or, with a nil target, on the remove target
@@ -434,19 +479,44 @@ extension AppModel {
 
     /// The line under Groups goes away on the next change or after a few seconds.
     private func showGroupNotice(_ text: String, undo: ProjectGroups?) {
-        let notice = GroupNotice(text: text, undo: undo)
-        groupNotice = notice
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            if self?.groupNotice?.id == notice.id { self?.groupNotice = nil }
+        if undo == nil, groupNotice?.canUndo == true {
+            groupFeedback = text
+            return
         }
+        clearGroupNotice()
+        let notice = GroupNotice(text: text, undo: undo, after: app.projectGroups)
+        groupNotice = notice
+        groupNoticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled, self?.groupNotice?.id == notice.id { self?.clearGroupNotice() }
+        }
+    }
+
+    func clearGroupNotice() {
+        groupNoticeTask?.cancel()
+        groupNoticeTask = nil
+        groupNotice = nil
+        groupFeedback = nil
+    }
+
+    func repairGroupPaths(_ repair: (inout ProjectGroups) -> Bool) {
+        var groups = app.projectGroups
+        var notice = groupNotice
+        guard repair(&groups) else { return }
+        if var before = notice?.undo {
+            _ = repair(&before)
+            notice?.undo = before
+        }
+        notice?.after = groups
+        groupNotice = notice
+        app.projectGroups = groups
     }
 
     @discardableResult func editGroups(_ edit: (inout ProjectGroups) -> Bool) -> Bool {
         var groups = app.projectGroups
         guard edit(&groups) else { return false }
+        clearGroupNotice()
         app.projectGroups = groups
-        groupNotice = nil
         return true
     }
 }
