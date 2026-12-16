@@ -27,6 +27,8 @@ struct RecentProject: Equatable, Sendable {
     let overrides: [String: JSONValue]
     let language: String?
     var importedProject: ProjectGroups.Imported? = nil
+    /// Edited Full Take duration computed from the project's EditPlan; nil when untranscribed.
+    var editedDuration: Double? = nil
 }
 
 /// Recent-project metadata and stand-ins for Home. Each project file is decoded and
@@ -120,7 +122,7 @@ struct RecentProject: Equatable, Sendable {
 
     private func load(_ url: URL, date: Date?, wordsVisible: Bool) async {
         let styles = app.styles, defaultStyle = app.string("captions.defaultStyleId", fallback: "vox-highlight"), resources = app.captionResources
-        let decoded = await Task.detached(priority: .utility) { () -> (project: Project, title: String, words: CaptionCardText, titleWords: CaptionCardText, styleId: String, frameTime: Double)? in
+        let decoded = await Task.detached(priority: .utility) { () -> (project: Project, title: String, words: CaptionCardText, titleWords: CaptionCardText, styleId: String, frameTime: Double, editedDuration: Double?)? in
             guard let data = try? Data(contentsOf: url), let project = try? JSONProjectStore.decode(data) else { return nil }
             let title = WorkspaceShell.projectTitle(project, fileURL: url)
             let style = AppModel.cardStyle(project.captions.styleId, default: defaultStyle, in: styles)
@@ -130,7 +132,15 @@ struct RecentProject: Equatable, Sendable {
             }
             let cut = Set(project.edits.cutWordIds)
             let first = project.transcript?.words.first { $0.kind == .word && !cut.contains($0.id) }
-            return (project, title, card(true), card(false), style?.id ?? "", first?.start ?? 0)
+            let editedDuration: Double? = {
+                guard project.transcript != nil, let state = try? EditState(project: project) else { return nil }
+                let rate = Double(project.media.source.audio?.sampleRate ?? 48_000)
+                guard rate.isFinite, rate > 0,
+                      let plan = try? EditPlan.build(transcript: state.transcript, editState: state, activeClip: nil,
+                                                     duration: project.media.source.durationSeconds, sampleRate: rate) else { return nil }
+                return Double(plan.outputSamples) / plan.sampleRate
+            }()
+            return (project, title, card(true), card(false), style?.id ?? "", first?.start ?? 0, editedDuration)
         }.value
         guard !Task.isCancelled else { return }
         guard let decoded else {
@@ -150,7 +160,7 @@ struct RecentProject: Equatable, Sendable {
             contentKey: project.media.source.contentKey, media: media, hasVideo: project.media.source.video != nil,
             frameTime: decoded.frameTime, words: decoded.words, titleWords: decoded.titleWords, styleId: decoded.styleId,
             projectStyleId: project.captions.styleId, overrides: project.captions.overrides, language: project.transcript?.language,
-            importedProject: .init(project: project, url: url))
+            importedProject: .init(project: project, url: url), editedDuration: decoded.editedDuration)
         items[url] = item
         loadedDates[url] = date
         frames[url] = nil

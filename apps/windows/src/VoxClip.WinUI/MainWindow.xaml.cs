@@ -317,7 +317,22 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         var importClock = newImport && !demo ? new ClaudeModeClock() : null;
         importClock?.Begin(ClaudeModeStage.Ingest);
         var existing = App.Windows.FirstOrDefault(window => string.Equals(window.ProjectPath, fullPath, StringComparison.OrdinalIgnoreCase));
-        if (ShellNavigation.Route(via, existing is not null, editor is not null, fullPath) == ShellRoute.ShowHoldingWindow) { existing!.Activate(); existing.ShowOpenProject(); return; }
+        if (ShellNavigation.Route(via, existing is not null, editor is not null, fullPath) == ShellRoute.ShowHoldingWindow)
+        {
+            if (!demo)
+            {
+                try
+                {
+                    await App.Services.RememberOpenedAsync(fullPath, lifetime.Token);
+                    existing!.home.RefreshRecents();
+                    if (!ReferenceEquals(existing, this)) home.RefreshRecents();
+                }
+                catch (Exception exception) { ShowError(exception, "Recent projects"); }
+            }
+            existing!.Activate();
+            existing.ShowOpenProject();
+            return;
+        }
         await navigation.WaitAsync();
 #if DEBUG
         OpenStage("navigation");
@@ -365,7 +380,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             }
             else
             {
-                using var startImport = ShowingHome && home.ViewModel.ShowsStartScreen
+                using var startImport = ShowingHome && !home.ViewModel.HasStagedCardImport
                     ? CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token) : null;
                 var importToken = startImport?.Token ?? lifetime.Token;
                 if (startImport is not null)
@@ -437,7 +452,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                     if (newImport && Path.GetDirectoryName(project.Media.Source.AbsolutePath) is { } sourceFolder)
                         await RecordProjectImportAsync(project, fullPath, sourceFolder, lifetime.Token);
                     else await UpdateProjectImportPathAsync(project.Id, fullPath, lifetime.Token);
-                    await App.Services.RememberAsync(fullPath, lifetime.Token);
+                    await App.Services.RememberOpenedAsync(fullPath, lifetime.Token);
                     home.RefreshRecents();
                 }
                 catch (Exception exception) { ShowError(exception, "Recent projects"); }

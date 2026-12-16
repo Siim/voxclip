@@ -272,7 +272,14 @@ enum WorkspaceCanvasTab: String, CaseIterable {
 
     /// No project is open.
     var isHome: Bool { document == nil }
-    var showsStartScreen: Bool { isHome && cardImport.folder == nil }
+    /// True when at least one recent project is loaded or present on disk.
+    var hasHomeProjects: Bool {
+        app.recent.contains { app.recentProjects.items[$0] != nil || FileManager.default.fileExists(atPath: $0.path) }
+    }
+    /// First run (no projects) without a staged card import.
+    var showsFirstRun: Bool { cardImport.folder == nil && !hasHomeProjects }
+    /// True while First run highlights its Bring your footage card inline on drag-over (no open project).
+    var showsStartScreen: Bool { isHome && showsFirstRun }
     /// The detail area shows Home: no project is open, or the Home row or a Recent row
     /// is selected.
     var showsHome: Bool { document == nil || selection.showsHome }
@@ -440,6 +447,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         guard canOpenCardProject(at: url) else { return false }
         windowController?.window?.makeKeyAndOrderFront(nil)
         if let open = document?.fileURL, open.standardizedFileURL == url.standardizedFileURL {
+            app.noteRecent(url, opened: true)
             selection = .fullTake
             return true
         }
@@ -451,7 +459,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
             guard let next = opened as? VoxClipDocument else { return false }
             let refused: @MainActor () -> Void = { if !alreadyOpen { next.close() } }
             let rememberLocation: @MainActor () async -> Void = { [weak self] in
-                self?.app.noteRecent(url)
+                self?.app.noteRecent(url, opened: true)
                 self?.app.updateProjectImportPath(id: next.project.id, to: url)
             }
             if await replaceProject(with: next, attached: rememberLocation, refused: refused) {

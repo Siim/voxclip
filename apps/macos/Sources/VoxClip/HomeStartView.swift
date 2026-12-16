@@ -1,12 +1,14 @@
+import AppKit
 import SwiftUI
+import VoxClipCore
 
 enum HomeFileAction: CaseIterable {
     case importVideo, openProject
 
     var title: String {
         switch self {
-        case .importVideo: "Import Video…"
-        case .openProject: "Open Project…"
+        case .importVideo: "Import video…"
+        case .openProject: "Open project…"
         }
     }
 
@@ -18,270 +20,291 @@ enum HomeFileAction: CaseIterable {
     }
 }
 
-@MainActor struct HomeFileButtons: View {
-    let choose: (HomeFileAction) -> Void
-    var showsShortcut = false
-
-    var body: some View {
-        HStack(spacing: VCTokens.spacing4) {
-            if showsShortcut { openButton }
-            importButton
-            if !showsShortcut { openButton }
-        }
-        .controlSize(showsShortcut ? .regular : .large).buttonBorderShape(showsShortcut ? .roundedRectangle : .capsule)
-        .fixedSize()
-    }
-
-    private var importButton: some View {
-        Button { choose(.importVideo) } label: {
-            HStack(spacing: 6) {
-                if showsShortcut { Image(systemName: "square.and.arrow.down").accessibilityHidden(true) }
-                Text(HomeFileAction.importVideo.title)
-                if showsShortcut {
-                    Text("⌘O").font(.system(size: 10, design: .monospaced)).accessibilityHidden(true)
-                }
-            }
-        }
-        .buttonStyle(.borderedProminent).help("Import Video (⌘O)")
-    }
-
-    private var openButton: some View {
-        Button(HomeFileAction.openProject.title) { choose(.openProject) }.buttonStyle(.bordered)
-    }
-}
-
+/// First run (no projects) on Home (design.md §7, issue #151, mockup frame 07).
 @MainActor struct HomeStartView: View {
+    struct Step: Equatable {
+        let number: String
+        let title: String
+        let detail: String
+    }
+
     let dropTargeted: Bool
     let connectorReady: Bool
     let choose: (HomeFileAction) -> Void
 
-    static let headline = "Drop a video. Get a postable clip."
-    static let promise = "Claude chooses the format. You keep control of the cut."
-    static let formats = "Drop a video or folder · MOV, MP4, M4V"
+    static let eyebrow = "VoxClip Home"
+    static let headline = "Drop a video. Get a post."
+    static let promise = "Start with one take. You keep control of the cut."
+    static let bringFootageEyebrow = "01 / Source video"
+    static let bringFootageTitle = "Bring your footage."
+    static let bringFootageDetail = "Drop a video or folder here, or choose a movie from your computer."
+    static let formats = "MOV, MP4, M4V"
+    static let stepsTitle = "From take to clip"
+    static let steps: [Step] = [
+        Step(number: "01", title: "Import a take", detail: "Start from the recording you already have."),
+        Step(number: "02", title: "Review the cut", detail: "Play through the edit and adjust the parts you want."),
+        Step(number: "03", title: "Export a clip", detail: "Choose a format and save your finished video."),
+    ]
     static let claudeTitle = "Claude does it all"
     static let claudeDetail = "In Claude mode, Claude picks the structure and makes the first cut. Review it before you post."
-    private let stageHeight: CGFloat = 280
+
     private var secondary: Color { DesignValues.color("text.secondary") }
+    private var primary: Color { DesignValues.color("text.primary") }
 
     static func dropPrompt(targeted: Bool) -> (title: String, detail: String)? {
         targeted ? ("Drop your source video", "Import the take · MOV, MP4, M4V.") : nil
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .bottom, spacing: 16) {
-                    intro.fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 0)
-                    actions
-                }
-                VStack(alignment: .leading, spacing: 12) { intro; actions }
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    sourcePanel.frame(minWidth: 350, idealWidth: 490, maxWidth: .infinity)
-                    arrow
-                    clipPanel.frame(minWidth: 282, idealWidth: 350, maxWidth: 410)
-                }
-                VStack(spacing: 8) { sourcePanel; arrow.rotationEffect(.degrees(90)); clipPanel }
-            }
+        VStack(alignment: .leading, spacing: 26) {
+            header
+            bringFootageCard
+            stepsStrip
             claudeBanner
+            Label("Media and edits stay on this Mac", systemImage: "lock")
+                .font(.system(size: 11))
+                .foregroundStyle(secondary)
         }
     }
 
-    private var actions: some View { HomeFileButtons(choose: choose, showsShortcut: true) }
+    private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .bottom, spacing: 16) {
+                headerText
+                Spacer(minLength: 12)
+                openProjectButton
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                headerText
+                openProjectButton
+            }
+        }
+    }
 
-    private var intro: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Label("VoxClip Home", systemImage: "film").font(.system(size: 11, weight: .semibold)).foregroundStyle(secondary)
-            Text(Self.headline).font(.system(size: 50, weight: .bold)).tracking(-2.2)
+    private var headerText: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HomeEyebrow(text: Self.eyebrow)
+            Text(Self.headline)
+                .font(.system(size: 40, weight: .bold))
+                .tracking(-1.4)
+                .foregroundStyle(primary)
                 .accessibilityAddTraits(.isHeader)
-            Text(Self.promise).font(.system(size: 13)).foregroundStyle(secondary)
-        }
-        .frame(minHeight: 94, alignment: .bottomLeading)
-    }
-
-    private var arrow: some View {
-        Image(systemName: "arrow.right").font(.system(size: 23, weight: .medium))
-            .foregroundStyle(DesignValues.accentText).frame(width: 36, height: 30).accessibilityHidden(true)
-    }
-
-    private var sourcePanel: some View {
-        panel("01 / Source video", example: "Example · Desk interview", title: "One full take", detail: Self.formats) {
-            GeometryReader { geometry in
-                let width = min(geometry.size.width, stageHeight * 16 / 9)
-                let height = width * 9 / 16
-                ZStack {
-                    Color.black.opacity(0.9)
-                    sourceFrame(width: width, height: height)
-                    if let prompt = Self.dropPrompt(targeted: dropTargeted) {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(prompt.title).font(.system(size: 13, weight: .semibold))
-                                Text(prompt.detail).font(.system(size: 11)).foregroundStyle(secondary)
-                            }
-                        } icon: { Image(systemName: "square.and.arrow.down").foregroundStyle(DesignValues.accentText) }
-                        .padding(12)
-                        .background(DesignValues.color("bg.window"), in: .rect(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignValues.accentText, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-            }
-            .frame(height: stageHeight)
-            .clipShape(.rect(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(dropTargeted ? DesignValues.accentText : DesignValues.color("line.strong"), style: StrokeStyle(lineWidth: dropTargeted ? 2 : 1, dash: [6, 4])))
+            Text(Self.promise)
+                .font(.system(size: 13))
+                .foregroundStyle(secondary)
         }
     }
 
-    private func sourceFrame(width: CGFloat, height: CGFloat) -> some View {
-        Image("HomeSource").resizable().frame(width: width, height: height)
-            .accessibilityLabel("Photo of a fictional creator speaking to camera in a sunlit room")
-            .overlay { LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .bottom).accessibilityHidden(true) }
-            .overlay {
-                let cropHeight = height * 0.88
-                RoundedRectangle(cornerRadius: 4).strokeBorder(.white.opacity(0.7))
-                    .frame(width: cropHeight * 9 / 16, height: cropHeight).accessibilityHidden(true)
-            }
-            .overlay(alignment: .topLeading) {
-                Label("Drop your video here", systemImage: "square.and.arrow.down")
-                    .font(.system(size: 10, weight: .medium)).padding(6)
-                    .foregroundStyle(.white).background(.black.opacity(0.8), in: .rect(cornerRadius: 5)).padding(8)
-            }
-            .overlay(alignment: .bottomTrailing) { imageBadge("08:42").padding(8) }
-    }
-
-    private var clipPanel: some View {
-        panel("02 / Postable clip", example: "Example · 0:38", title: "Ready to review", detail: "Face-following 9:16 crop · Bold captions") {
-            HStack(spacing: 11) {
-                portrait
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Claude chose a story").font(.system(size: 16, weight: .semibold))
-                    Text("Different moments from the same take, cut into one clip.")
-                        .font(.system(size: 11)).foregroundStyle(secondary)
-                    VStack(spacing: 4) {
-                        branch("✓ Story", selected: true)
-                        branch("Showreel")
-                        branch("Single stretch")
-                    }
-                    .padding(.top, 5)
-                    .accessibilityElement(children: .contain).accessibilityLabel("Three formats Claude can choose")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 9)
-            }
-            .frame(height: stageHeight)
-            .background(DesignValues.color("bg.surface"), in: .rect(cornerRadius: 8))
-            .clipShape(.rect(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignValues.color("line.edge")))
+    private var openProjectButton: some View {
+        Button { choose(.openProject) } label: {
+            Label(HomeFileAction.openProject.title, systemImage: "folder")
         }
+        .buttonStyle(.bordered)
+        .fixedSize()
     }
 
-    private var portrait: some View {
-        Image("HomePortrait").resizable().frame(width: stageHeight * 9 / 16, height: stageHeight)
-            .accessibilityLabel("Vertical crop of the same take")
-            .overlay { LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .center, endPoint: .bottom).accessibilityHidden(true) }
-            .overlay(alignment: .topLeading) { imageBadge("9:16").padding(8) }
-            .overlay(alignment: .bottomTrailing) { imageBadge("0:38").padding(8) }
-            .overlay(alignment: .bottom) {
-                VStack(spacing: 2) {
-                    Text("ASK A BETTER").foregroundStyle(.white).shadow(color: .black, radius: 3, y: 2)
-                    Text("QUESTION").foregroundStyle(.black).padding(.horizontal, 4)
-                        .background(Color(red: 0.96, green: 0.83, blue: 0.47), in: .rect(cornerRadius: 2))
-                        .rotationEffect(.degrees(-2))
-                }
-                .font(.system(size: 24, weight: .black)).fontWidth(.condensed).lineLimit(1).minimumScaleFactor(0.7)
-                .padding(.horizontal, 8).padding(.bottom, stageHeight * 0.16)
-                .accessibilityElement(children: .ignore).accessibilityLabel("Caption: Ask a better question")
+    private var bringFootageCard: some View {
+        let strokeColor = dropTargeted ? DesignValues.accentText : DesignValues.color("line.edge")
+        let borderStyle = dropTargeted ? StrokeStyle(lineWidth: 2, dash: [6, 4]) : StrokeStyle(lineWidth: 1)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                exampleStill
+                    .frame(minWidth: 340, maxWidth: 520, minHeight: 276, maxHeight: 296)
+                footageCopy
+                    .frame(minWidth: 280, maxWidth: .infinity, alignment: .leading)
             }
-    }
-
-    private func imageBadge(_ title: String) -> some View {
-        Text(title).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white)
-            .padding(.horizontal, 5).padding(.vertical, 4).background(.black.opacity(0.8), in: .rect(cornerRadius: 3))
-    }
-
-    private func branch(_ title: String, selected: Bool = false) -> some View {
-        Text(title).font(.system(size: 10, design: .monospaced))
-            .foregroundStyle(selected ? DesignValues.accentText : secondary)
-            .padding(.horizontal, 6).padding(.vertical, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DesignValues.color(selected ? "bg.sunken" : "bg.window"), in: .rect(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DesignValues.color(selected ? "line.strong" : "line.edge")))
-    }
-
-    private func panel<Stage: View>(_ name: String, example: String, title: String, detail: String, @ViewBuilder stage: () -> Stage) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(name).font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
-                Text(example).font(.system(size: 10, design: .monospaced)).foregroundStyle(secondary)
-            }
-            stage()
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 12, weight: .semibold))
-                Text(detail).font(.system(size: 11)).foregroundStyle(secondary)
+            VStack(alignment: .leading, spacing: 0) {
+                exampleStill
+                    .frame(height: 240)
+                footageCopy
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(13)
-        .background(DesignValues.color("bg.window"), in: .rect(cornerRadius: VCTokens.radiusSheet))
-        .overlay(RoundedRectangle(cornerRadius: VCTokens.radiusSheet).strokeBorder(DesignValues.color("line.edge")))
+        .background(DesignValues.color("bg.window"))
+        .clipShape(.rect(cornerRadius: VCTokens.radiusLg))
+        .overlay {
+            RoundedRectangle(cornerRadius: VCTokens.radiusLg)
+                .strokeBorder(strokeColor, style: borderStyle)
+        }
         .accessibilityElement(children: .contain)
+    }
+
+    private var exampleStill: some View {
+        ZStack {
+            DesignValues.color("stage")
+            exampleImage
+                .accessibilityLabel("Photo of a fictional creator speaking to camera in a sunlit room")
+            LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .center, endPoint: .bottom)
+                .accessibilityHidden(true)
+            if let prompt = Self.dropPrompt(targeted: dropTargeted) {
+                dropPromptOverlay(prompt)
+            }
+        }
+        .clipped()
+        .overlay(alignment: .bottomLeading) {
+            MediaChip(text: "EXAMPLE FOOTAGE", icon: "film")
+                .padding(12)
+        }
+    }
+
+    @ViewBuilder private var exampleImage: some View {
+        if let image = Self.resolvedExampleImage() {
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFill()
+        } else {
+            Image("HomeSource")
+                .resizable()
+                .scaledToFill()
+        }
+    }
+
+    private static func resolvedExampleImage() -> NSImage? {
+        if let bundled = NSImage(named: "HomeSource") { return bundled }
+        #if DEBUG
+        if let shared = try? SharedResources.locate().root {
+            let asset = shared.deletingLastPathComponent()
+                .appendingPathComponent("apps/macos/Resources/HomeArt.xcassets/HomeSource.imageset/HomeSource@2x.png")
+            if let loaded = NSImage(contentsOf: asset) { return loaded }
+        }
+        #endif
+        return nil
+    }
+
+    private func dropPromptOverlay(_ prompt: (title: String, detail: String)) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(prompt.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(primary)
+                Text(prompt.detail).font(.system(size: 11)).foregroundStyle(secondary)
+            }
+        } icon: {
+            Image(systemName: "square.and.arrow.down").foregroundStyle(DesignValues.accentText)
+        }
+        .padding(12)
+        .background(DesignValues.color("bg.window"), in: .rect(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(DesignValues.accentText, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var footageCopy: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(Self.bringFootageEyebrow)
+                .textCase(.uppercase)
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.55)
+                .foregroundStyle(secondary)
+            Text(Self.bringFootageTitle)
+                .font(.system(size: 26, weight: .bold))
+                .tracking(-0.5)
+                .foregroundStyle(primary)
+                .accessibilityAddTraits(.isHeader)
+            Text(Self.bringFootageDetail)
+                .font(.system(size: 13))
+                .foregroundStyle(secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button { choose(.importVideo) } label: {
+                Label(HomeFileAction.importVideo.title, systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .help("Import video (⌘O)")
+            .padding(.top, 4)
+            Text(Self.formats)
+                .font(.system(size: 11))
+                .foregroundStyle(secondary)
+        }
+        .padding(28)
+    }
+
+    private var stepsStrip: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(Self.stepsTitle)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(primary)
+                .accessibilityAddTraits(.isHeader)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 24) {
+                    ForEach(Self.steps, id: \.number) { step in
+                        stepColumn(step).frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(Self.steps, id: \.number) { step in
+                        stepColumn(step).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+    }
+
+    private func stepColumn(_ step: Step) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Rectangle()
+                .fill(DesignValues.color("line.default"))
+                .frame(height: 1)
+                .padding(.bottom, 6)
+            Text(step.number)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(DesignValues.color("tint.text"))
+            Text(step.title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(primary)
+            Text(step.detail)
+                .font(.system(size: 12))
+                .foregroundStyle(secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var claudeBanner: some View {
         HStack(spacing: 10) {
-            Label(Self.claudeTitle, systemImage: "sparkles").font(.system(size: 12, weight: .semibold)).fixedSize()
-            Spacer(minLength: 0)
-            Text(Self.claudeDetail).font(.system(size: 11)).foregroundStyle(secondary)
-            Spacer(minLength: 0)
+            Label(Self.claudeTitle, systemImage: "sparkles")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(primary)
+                .fixedSize()
+            Text(Self.claudeDetail)
+                .font(.system(size: 11))
+                .foregroundStyle(secondary)
+                .lineLimit(2)
+            Spacer(minLength: 8)
             Text(connectorReady ? "Connected" : "Connect to enable")
-                .font(.system(size: 10)).foregroundStyle(secondary).fixedSize()
-                .padding(.horizontal, 6).padding(.vertical, 4)
+                .font(.system(size: 10))
+                .foregroundStyle(secondary)
+                .fixedSize()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
                 .background(DesignValues.color("bg.sunken"), in: .rect(cornerRadius: 4))
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .frame(minHeight: 48)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(DesignValues.color("bg.window"), in: .rect(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignValues.color("line.edge")))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(DesignValues.color("line.edge"))
+        }
     }
 }
 
-@MainActor struct HomeStartTools: View {
-    private let tools = [
-        ("waveform", "Voice Lab · Beta", "Rewrite the words in your own voice"),
-        ("captions.bubble", "Captions", "Add video to enable"),
-        ("slider.horizontal.3", "Looks", "Add video to enable"),
-        ("music.note", "Music", "Add video to enable"),
-        ("viewfinder", "Face-following 9:16", "Add video to enable"),
-        ("bubble.left", "Timeline agent chat", "Coming · not available yet"),
-    ]
+/// Shared uppercase eyebrow with accessible normal-case title ("VoxClip Home").
+@MainActor struct HomeEyebrow: View {
+    let text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Editor tools").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                Text("Add a video to unlock tools · timeline chat is coming")
-                    .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary"))
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 6)], spacing: 6) {
-                ForEach(tools, id: \.0) { symbol, title, detail in
-                    Label {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(title).font(.system(size: 11, weight: .semibold))
-                            Text(detail).font(.system(size: 10)).foregroundStyle(DesignValues.color("text.secondary"))
-                        }
-                    } icon: { Image(systemName: symbol).foregroundStyle(DesignValues.color("text.secondary")) }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-                    .background(DesignValues.color("bg.window"), in: .rect(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DesignValues.color("line.edge")))
-                    .accessibilityElement(children: .combine)
-                }
-            }
-            Label("Media and edits stay on this Mac", systemImage: "lock")
-                .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary"))
+        HStack(spacing: 6) {
+            Image(systemName: "film")
+                .font(.system(size: 11, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(text)
+                .textCase(.uppercase)
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.55)
         }
+        .foregroundStyle(DesignValues.color("text.secondary"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
     }
 }

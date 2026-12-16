@@ -91,13 +91,23 @@ public sealed class HomeViewModelTests
     }
 
     [Fact]
-    public void StartScreenUsesTheTakeToClipCopy()
+    public void StartScreenUsesFirstRunAndWorkspaceCopy()
     {
         var home = new HomeViewModel();
-        Assert.Equal("Drop a video. Get a postable clip.", home.StartHeadline);
-        Assert.Equal("Claude chooses the format. You keep control of the cut.", home.StartPromise);
-        Assert.Equal("Open Project…", home.StartOpenLabel);
-        Assert.Equal("Import Video…", home.StartImportLabel);
+        Assert.Equal("VoxClip Home", home.Eyebrow);
+        Assert.Equal("Your workspace", home.WorkspaceHeadline);
+        Assert.Equal("Pick up a cut or start with a new take.", home.WorkspaceSubtitle);
+        Assert.Equal("Drop a video. Get a post.", home.StartHeadline);
+        Assert.Equal("Start with one take. You keep control of the cut.", home.StartPromise);
+        Assert.Equal("Bring your footage.", home.BringFootageTitle);
+        Assert.Equal("Drop a video or folder here, or choose a movie from your computer.", home.BringFootageDetail);
+        Assert.Equal("Open project…", home.StartOpenLabel);
+        Assert.Equal("Import video…", home.StartImportLabel);
+        Assert.Equal("From take to clip", home.StepsTitle);
+        Assert.Equal(["01", "02", "03"], home.StartSteps.Select(step => step.Number));
+        Assert.Equal(["Import a take", "Review the cut", "Export a clip"], home.StartSteps.Select(step => step.Title));
+        Assert.Equal("Claude does it all", home.ClaudeTitle);
+        Assert.Equal("In Claude mode, Claude picks the structure and makes the first cut. Review it before you post.", home.ClaudeDetail);
     }
 
     [Fact]
@@ -144,6 +154,11 @@ public sealed class HomeViewModelTests
         home.HasOpenProject = true;
         Assert.False(home.IsSourceDropTarget);
         Assert.Equal("Drop your video here", home.SourceDropTitle);
+        home.HasOpenProject = false;
+        home.RecentProjects.Add(new RecentProject("Small Hours.voxclip", "Small Hours"));
+        Assert.False(home.ShowsFirstRun);
+        Assert.True(home.ShowsWorkspace);
+        Assert.False(home.IsSourceDropTarget);
     }
 
     private static readonly DateTimeOffset Now = new(2026, 10, 26, 18, 0, 0, TimeSpan.Zero);
@@ -191,20 +206,34 @@ public sealed class HomeViewModelTests
         var tile = Tile(take);
         var duration = EditorViewModel.Duration(take.Media.Source.DurationSeconds);
         Assert.Equal("First year at the café", tile.Title);
-        Assert.Equal($"{duration} · Today · 2 clips", tile.Meta);
+        Assert.Equal("2 clips · Today", tile.Meta);
         Assert.Equal($"{duration} · Today", tile.Detail);
         // Design §3.4: only the duration is set in Cascadia Mono.
         Assert.Equal((duration, " · Today"), (tile.DetailTime, tile.DetailStatus));
-        Assert.Equal($"{duration}, 2 clips, opened Today", tile.Description);
+        Assert.Equal($"{duration}, 2 clips, edited Today", tile.Description);
+        Assert.Equal("Edited today", tile.ContinueOpenedLine);
+        Assert.StartsWith("FULL TAKE / ", tile.FullTakeTag);
+        Assert.Contains("2 clips · ", tile.ContinueSummary);
+        Assert.EndsWith(" edited", tile.ContinueSummary);
         Assert.Equal("First year at the café", tile.ToString());
         Assert.IsType<MediaStatus.None>(tile.Status);
         Assert.True(tile.ShowsMeta && !tile.ShowsWarning && !tile.ShowsCancel && tile.DetailIsPlain);
 
+        tile.LastOpenedAt = Now.AddHours(-1);
+        Assert.Equal("Last opened today", tile.ContinueOpenedLine);
+        Assert.Equal($"{duration}, 2 clips, last opened Today", tile.Description);
+
         tile.IsOpen = true;
-        Assert.Equal($"{duration} · Open now · 2 clips", tile.Meta);
-        Assert.Equal($"{duration} · Yesterday · 1 clip", Tile(Take("One", Now.AddDays(-1), (ClipOrigin.Manual, true))).Meta);
-        Assert.Equal($"{duration} · Today · No clips yet", Tile(Take("None", Now, (ClipOrigin.Ai, false))).Meta);
+        Assert.Equal("2 clips · Open now", tile.Meta);
+        Assert.Equal("Open now", tile.ContinueOpenedLine);
+        Assert.Equal("1 clip · Yesterday", Tile(Take("One", Now.AddDays(-1), (ClipOrigin.Manual, true))).Meta);
+        Assert.Equal("No clips yet · Today", Tile(Take("None", Now, (ClipOrigin.Ai, false))).Meta);
         Assert.Equal("file-name", Tile(Take(" ", Now)).Title);
+
+        var untranscribed = Take("Raw take", Now) with { Transcript = null };
+        var rawTile = Tile(untranscribed);
+        Assert.Equal($"No clips yet · {duration}", rawTile.ContinueSummary);
+        Assert.DoesNotContain("edited", rawTile.ContinueSummary);
     }
 
     /// <summary>Design §7 and §5.4.4 a: the duration chip sits on a loaded tile in the normal state, after the hold; every other
@@ -364,16 +393,16 @@ public sealed class HomeViewModelTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void RecentTitleLoadsRefilterStartScreen(bool sortByName)
+    public void RecentTitleLoadsRefilterWorkspaceGrid(bool sortByName)
     {
         var home = new HomeViewModel();
-        foreach (var title in new[] { "Alpha", "Bravo", "Charlie", "Delta" })
+        foreach (var title in new[] { "Featured", "Alpha", "Bravo", "Charlie" })
             home.RecentProjects.Add(new RecentProject($"{title}.voxclip", title));
         var recent = new RecentProject("Zulu.voxclip", "Zulu");
         home.RecentProjects.Add(recent);
         if (sortByName) home.Sort = RecentSort.Name;
         else home.Query = "vark";
-        Assert.DoesNotContain(recent, home.Shown);
+        if (!sortByName) Assert.DoesNotContain(recent, home.Shown);
 
         recent.Load(Fixture("interview-take.voxclip") with { Title = "Aardvark" }, false, Now);
 
@@ -381,52 +410,53 @@ public sealed class HomeViewModelTests
     }
 
     [Fact]
-    public void StartScreenCapsRecentsAfterSearchingAndSorting()
+    public void WorkspaceFeaturesMostRecentProjectAndSearchesAllProjectsWithClearRecovery()
     {
         var home = new HomeViewModel();
-        foreach (var title in new[] { "Zulu", "Delta", "Echo", "Bravo", "Aardvark" })
+        foreach (var title in new[] { "Small Hours", "Room between takes", "One good cut", "At the blue hour" })
             home.RecentProjects.Add(new RecentProject($"{title}.voxclip", title));
 
-        Assert.Equal(["Zulu", "Delta", "Echo", "Bravo"], home.Shown.Select(project => project.Title));
-        home.Query = " VARK ";
-        Assert.Equal("Aardvark", Assert.Single(home.Shown).Title);
-        home.Query = "";
+        Assert.True(home.ShowsWorkspace);
+        Assert.False(home.ShowsFirstRun);
+        Assert.True(home.ShowsContinueEditing);
+        Assert.Equal("Small Hours", home.FeaturedTitle);
+        Assert.Equal(["Room between takes", "One good cut", "At the blue hour"], home.Shown.Select(project => project.Title));
+
+        home.Query = " SMALL ";
+        Assert.False(home.ShowsContinueEditing);
+        Assert.Equal("Small Hours", Assert.Single(home.Shown).Title);
+
+        home.Query = "absent";
+        Assert.Empty(home.Shown);
+        Assert.True(home.HasNoMatch);
+        Assert.Equal("No projects match “absent”.", home.NoMatch);
+
+        home.ClearQuery();
+        Assert.Equal("", home.Query);
+        Assert.False(home.HasNoMatch);
+        Assert.True(home.ShowsContinueEditing);
+        Assert.Equal("Small Hours", home.FeaturedTitle);
+        Assert.Equal(["Room between takes", "One good cut", "At the blue hour"], home.Shown.Select(project => project.Title));
+
         home.Sort = RecentSort.Name;
-        Assert.Equal(["Aardvark", "Bravo", "Delta", "Echo"], home.Shown.Select(project => project.Title));
-        home.HasOpenProject = true;
-        Assert.Equal(5, home.Shown.Count);
-        home.HasOpenProject = false;
-        Assert.Equal(4, home.Shown.Count);
+        Assert.Equal("Small Hours", home.FeaturedTitle);
+        Assert.Equal(["At the blue hour", "One good cut", "Room between takes"], home.Shown.Select(project => project.Title));
     }
 
     [Fact]
-    public void StartScreenCountIncludesRecentsHiddenBySearchOrCap()
+    public void SingleProjectShowsContinueEditingWithoutEmptyGrid()
     {
         var home = new HomeViewModel();
-        Assert.Equal("On this PC", home.RecentProjectCountLabel);
-        home.RecentProjects.Add(new RecentProject("First.voxclip", "First"));
-        Assert.Equal("1 project on this PC", home.RecentProjectCountLabel);
-        for (var index = 2; index <= 5; index++)
-            home.RecentProjects.Add(new RecentProject($"Take {index}.voxclip", $"Take {index}"));
+        home.RecentProjects.Add(new RecentProject("Small Hours.voxclip", "Small Hours"));
+        Assert.True(home.ShowsContinueEditing);
+        Assert.Equal("Small Hours", home.FeaturedTitle);
+        Assert.Empty(home.Shown);
+        Assert.False(home.ShowsRecentSection);
 
-        Assert.Equal("5 projects on this PC", home.RecentProjectCountLabel);
-        home.Query = "absent";
-        Assert.True(home.HasNoMatch);
-        Assert.Equal("5 projects on this PC", home.RecentProjectCountLabel);
-    }
-
-    [Fact]
-    public void StartScreenEmptyRecentsIsDistinctFromNoSearchMatches()
-    {
-        var home = new HomeViewModel();
-        Assert.True(home.ShowsStartEmptyRecents);
-        home.HasStagedCardImport = true;
-        Assert.False(home.ShowsStartEmptyRecents);
-        home.HasStagedCardImport = false;
-        home.RecentProjects.Add(new RecentProject("First.voxclip", "First"));
-        home.Query = "absent";
-        Assert.True(home.HasNoMatch);
-        Assert.False(home.ShowsStartEmptyRecents);
+        home.Query = "Small";
+        Assert.False(home.ShowsContinueEditing);
+        Assert.True(home.ShowsRecentSection);
+        Assert.Equal("Small Hours", Assert.Single(home.Shown).Title);
     }
 
     [Fact]
@@ -436,9 +466,10 @@ public sealed class HomeViewModelTests
         Assert.True(home.IsFirstRun);
         foreach (var title in new[] { "Why we closed Mondays", "Pricing our beans", "Morning routine Q&A" }) home.RecentProjects.Add(Tile(Take(title, Now)));
         Assert.False(home.IsFirstRun);
-        Assert.Equal(["Why we closed Mondays", "Pricing our beans", "Morning routine Q&A"], home.Shown.Select(tile => tile.Title));
+        Assert.Equal("Why we closed Mondays", home.FeaturedTitle);
+        Assert.Equal(["Pricing our beans", "Morning routine Q&A"], home.Shown.Select(tile => tile.Title));
 
-        var kept = home.Shown[1];
+        var kept = home.Shown[0];
         home.Query = "PRICING";
         Assert.Same(kept, Assert.Single(home.Shown));
         Assert.False(home.HasNoMatch);
@@ -449,8 +480,28 @@ public sealed class HomeViewModelTests
         home.Query = "";
         home.Sort = RecentSort.Name;
         Assert.Equal("Name", home.SortLabel);
-        Assert.Equal(["Morning routine Q&A", "Pricing our beans", "Why we closed Mondays"], home.Shown.Select(tile => tile.Title));
+        Assert.Equal(["Morning routine Q&A", "Pricing our beans"], home.Shown.Select(tile => tile.Title));
         Assert.Same(kept, home.Shown[1]);
+    }
+
+    [Fact]
+    public void HomePageXamlPreservesSearchAutomationIdAndWorkspaceBindings()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "apps", "windows", "src", "VoxClip.WinUI", "Pages", "HomePage.xaml"))) root = root.Parent;
+        Assert.NotNull(root);
+        var xaml = File.ReadAllText(Path.Combine(root!.FullName, "apps", "windows", "src", "VoxClip.WinUI", "Pages", "HomePage.xaml"));
+        Assert.Contains("AutomationProperties.AutomationId=\"voxclip.home.search\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("ViewModel.WorkspaceHeadline", xaml, StringComparison.Ordinal);
+        Assert.Contains("ViewModel.ShowsContinueEditing", xaml, StringComparison.Ordinal);
+        Assert.Contains("ViewModel.StartSteps", xaml, StringComparison.Ordinal);
+        Assert.Contains("Click=\"ClearSearchClicked\"", xaml, StringComparison.Ordinal);
+        // The search controls bar must stay visible when only one project exists (HasProjects, not ShowsRecentSection).
+        var searchBarIndex = xaml.IndexOf("x:Name=\"RecentControls\"", StringComparison.Ordinal);
+        Assert.True(searchBarIndex > 0);
+        var headerSlice = xaml[Math.Max(0, searchBarIndex - 900)..searchBarIndex];
+        Assert.Contains("Visibility=\"{x:Bind ViewModel.HasProjects, Mode=OneWay}\"", headerSlice, StringComparison.Ordinal);
+        Assert.DoesNotContain("<Grid ColumnSpacing=\"{StaticResource VcSpacingRowGap}\" Margin=\"0,4,0,0\" Visibility=\"{x:Bind ViewModel.ShowsRecentSection, Mode=OneWay}\"", headerSlice, StringComparison.Ordinal);
     }
 
     [Fact]
