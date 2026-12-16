@@ -1691,7 +1691,8 @@ import Testing
         defer { editor.close() }
         let other = WorkspaceShell(app: shell.app)
         for section in ExplorerSection.allCases {
-            #expect(shell.explorerExpanded(section) == (section != .voices && section != .exports))
+            // Voices, Exports and Import history (#150) start collapsed.
+            #expect(shell.explorerExpanded(section) == ![.voices, .exports, .history].contains(section))
             shell.setExplorerExpanded(section, false)
             #expect(!other.explorerExpanded(section) && shell.app.settings.values[section.key] == .bool(false))
             shell.setExplorerExpanded(section, true)

@@ -166,7 +166,15 @@ struct EditorRenderSnapshot {
     var effectTrackingProgress: String?
     @ObservationIgnored var effectRetrackTask: Task<Void, Never>?
     @ObservationIgnored var effectRetrackGeneration: UInt64 = 0
-    @ObservationIgnored lazy var agentChat = AgentChatViewModel(editor: self)
+    @ObservationIgnored private var loadedAgentChat: AgentChatViewModel?
+    var agentChat: AgentChatViewModel {
+        if let loadedAgentChat { return loadedAgentChat }
+        let chat = AgentChatViewModel(editor: self)
+        loadedAgentChat = chat
+        return chat
+    }
+    /// The chat once something has opened it; the Projects panel reads its review state without starting a session.
+    var existingAgentChat: AgentChatViewModel? { loadedAgentChat }
     @ObservationIgnored private var videoSpendProjectID: String
     @ObservationIgnored private var videoSpendBudgets: [String: MakeItBudget] = [:]
 

@@ -3,9 +3,9 @@ import VoxClipCore
 
 /// Explorer sections are view preferences, shared between windows; no project edit.
 enum ExplorerSection: String, CaseIterable {
-    case take, clips, outline, suggested, voices, exports, recent
+    case take, clips, outline, suggested, voices, exports, recent, groups, history
     var key: String { "ui.explorer.\(rawValue)" }
-    var title: String { rawValue.capitalized }
+    var title: String { self == .history ? "Import history" : rawValue.capitalized }
     func accessibilityLabel(count: Int, title: String? = nil) -> String { "\(title ?? self.title), \(count) \(count == 1 ? "item" : "items")" }
 }
 
@@ -33,8 +33,118 @@ struct ExplorerOutlineEntry: Identifiable, Equatable {
     }
 }
 
+/// One project row of the Library view (design.md §3.4): the same template for Recent, group members and import sections.
+struct ShelfRowModel: Equatable {
+    /// The reference as listed; `drag` carries its resolved path.
+    let reference: ShelfReference
+    let title: String
+    let line: ShelfLine
+    /// The file a click opens; nil when the project can't be opened from this row.
+    let url: URL?
+    /// A group or import row checks the project ID before it opens (path repair).
+    var expectedProjectID: String? = nil
+    var item: RecentProject? = nil
+    var media: MediaStatus = .loading
+    /// The open project: a click selects its Full Take.
+    var isOpen = false
+    var file: ShelfFileState = .available
+    var drag: ShelfReference { reference }
+
+    /// "title, state", keeping the Recent rows' spoken video states.
+    var spokenLabel: String {
+        if file == .unsaved { return "\(title), unsaved project, unavailable" }
+        if let state = media.spokenState, line.kind != .review { return "\(title), \(state)" }
+        return line.kind == .meta || line.text.isEmpty ? title : "\(title), \(line.text.lowercased())"
+    }
+    /// "duration, opened day".
+    @MainActor var spokenValue: String { item.map { "\(durationLabel($0.duration)), opened \(RecentProjects.relativeDay($0.modified))" } ?? "" }
+}
+
 extension WorkspaceShell {
-    func explorerExpanded(_ section: ExplorerSection) -> Bool { app.bool(section.key, fallback: section != .voices && section != .exports) }
+    /// Mac Home and the editor list at most 12 recent projects.
+    static let shelfRecentLimit = 12
+
+    /// Manual groups start collapsed; their state is kept per group ID, never per name.
+    func shelfGroupExpanded(_ id: String) -> Bool { app.bool("ui.explorer.group.\(id)", fallback: false) }
+    func setShelfGroupExpanded(_ id: String, _ expanded: Bool) { app.set("ui.explorer.group.\(id)", .bool(expanded)) }
+    /// Automatic sections under Import history start expanded once Import history is open.
+    func shelfHistoryExpanded(_ id: String) -> Bool { app.bool("ui.explorer.history.\(id)", fallback: true) }
+    func setShelfHistoryExpanded(_ id: String, _ expanded: Bool) { app.set("ui.explorer.history.\(id)", .bool(expanded)) }
+
+    /// Groups + shows the name field; nothing else does (package 2 brings inline editing).
+    func beginCreatingGroup() {
+        setExplorerExpanded(.groups, true)
+        creatingGroup = true
+    }
+
+    /// Recent without the open project's file.
+    var shelfRecentURLs: [URL] {
+        let open = document?.fileURL?.standardizedFileURL
+        return app.recent.filter { $0.standardizedFileURL != open }
+    }
+
+    /// Where group members were last seen: the open project and the loaded recents.
+    var shelfKnownLocations: [ShelfReference] {
+        [currentGroupedProject?.reference].compactMap { $0 } + app.recent.compactMap { app.recentProjects.items[$0]?.importedProject?.reference }
+    }
+
+    /// This week and the folder · day sections, over the imports, the loaded recents and the open project.
+    func shelfAutomaticSections(now: Date) -> [ProjectGroup] {
+        let current = currentGroupedProject
+        let recent = app.recent.compactMap { app.recentProjects.items[$0]?.importedProject }
+        let projects = current.map { selected in [selected] + recent.filter { !ProjectGroups.matches(selected.reference, $0.reference) } } ?? recent
+        return ProjectGroups.automatic(ProjectGroups.automaticProjects(imports: app.projectImports, recent: projects), now: now)
+    }
+
+    /// The view's rows, each project once: in the editor the open take claims its project first.
+    func shelfProjection(now: Date = .now) -> ShelfProjection {
+        let groups = app.projectGroups.entries.map { ShelfGroupInput(id: $0.id, name: $0.name, members: $0.projects, expanded: shelfGroupExpanded($0.id)) }
+        let history = shelfAutomaticSections(now: now).map { ShelfGroupInput(id: $0.id, name: $0.name, members: $0.projects, expanded: shelfHistoryExpanded($0.id)) }
+        return ProjectShelf.project(ShelfInput(open: showsHome ? nil : currentGroupedProject?.reference, recent: shelfRecentURLs.map(groupReference(for:)),
+                                               recentLimit: Self.shelfRecentLimit, groups: groups, history: history,
+                                               historyExpanded: explorerExpanded(.history)))
+    }
+
+    /// A Recent row: the file opens as listed.
+    func shelfRow(url: URL) -> ShelfRowModel {
+        let recents = app.recentProjects, item = recents.items[url]
+        let meta = item.map { ProjectShelf.meta(duration: durationLabel($0.duration), day: RecentProjects.relativeDay($0.modified), clips: $0.keptClips) } ?? ""
+        return ShelfRowModel(reference: groupReference(for: url), title: ProjectShelf.title(saved: item?.title, path: url.path),
+                             line: ProjectShelf.status(file: recents.fileState(url) ?? .available, needsReview: false, job: nil, meta: meta),
+                             url: url, item: item, media: recents.status(url), file: recents.fileState(url) ?? .available)
+    }
+
+    /// A group or import member: its file is found by project ID; a missing or unsaved member says so and doesn't open.
+    func shelfRow(_ reference: ShelfReference) -> ShelfRowModel {
+        if let current = currentGroupedProject, ProjectGroups.matches(current.reference, reference) {
+            let job: ShelfJob? = editor.flatMap { editor in
+                if editor.progress != nil { return .transcribing(fraction: editor.progressFraction) }
+                if case .exporting(let percent) = editor.exportRowStatus(target: .fullEdit) { return .exporting(fraction: Double(percent) / 100) }
+                return nil
+            }
+            let meta = editor.map { $0.transcribed ? durationLabel($0.editedDuration(nil)) : "Not transcribed" } ?? ""
+            return ShelfRowModel(reference: current.reference, title: projectTitle,
+                                 line: ProjectShelf.status(file: .available, needsReview: (editor?.existingAgentChat?.needsYouCount ?? 0) > 0, job: job, meta: meta),
+                                 url: document?.fileURL, item: document?.fileURL.flatMap { app.recentProjects.items[$0] }, media: editor?.mediaStatus ?? .none, isOpen: true)
+        }
+        switch ProjectGroups.memberFile(reference, resolvedPath: ProjectGroups.resolvePath(reference, known: shelfKnownLocations)) {
+        case .available(let path):
+            let row = shelfRow(url: URL(fileURLWithPath: path))
+            return ShelfRowModel(reference: ShelfReference(id: reference.id, path: path), title: row.title, line: row.line, url: row.url,
+                                 expectedProjectID: reference.id, item: row.item, media: row.media, file: row.file)
+        case .unsaved:
+            return ShelfRowModel(reference: reference, title: ProjectShelf.title(saved: nil, path: nil),
+                                 line: ProjectShelf.status(file: .unsaved, needsReview: false, job: nil, meta: ""), url: nil, file: .unsaved)
+        case .missing:
+            let state = reference.path.map { ProjectGroups.unavailableState(atPath: $0) } ?? .projectMissing
+            return ShelfRowModel(reference: reference, title: ProjectShelf.title(saved: nil, path: reference.path),
+                                 line: ProjectShelf.status(file: state, needsReview: false, job: nil, meta: ""), url: nil, file: state)
+        }
+    }
+}
+
+extension WorkspaceShell {
+    func explorerExpanded(_ section: ExplorerSection) -> Bool { app.bool(section.key, fallback: ![.voices, .exports, .history].contains(section)) }
     func setExplorerExpanded(_ section: ExplorerSection, _ expanded: Bool) { app.set(section.key, .bool(expanded)) }
 
     var outlineEntries: [ExplorerOutlineEntry] {

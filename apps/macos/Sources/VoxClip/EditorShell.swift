@@ -580,6 +580,17 @@ struct EditorShellState: Equatable {
     private lazy var homeCommands = CommandPaletteLauncher(shell: shell)
     /// Shows and hides the Explorer: in its header while it shows, else at the start of the work area's title row.
     let explorerToggle = ShellIconButton(symbol: "sidebar.left", identifier: "voxclip.shell.toggleExplorer")
+    /// **New** in the Projects title band (design.md §3.4): the movie picker that starts a project. ⌘O stays Open.
+    let explorerNew: NSButton = {
+        let button = NSButton(title: "New", image: NSImage(systemSymbolName: "plus", accessibilityDescription: nil) ?? NSImage(), target: nil, action: nil)
+        button.identifier = NSUserInterfaceItemIdentifier("voxclip.explorer.new")
+        button.bezelStyle = .accessoryBarAction
+        button.imagePosition = .imageLeading
+        button.font = .systemFont(ofSize: VCTokens.sizeShelfRowText, weight: .medium)
+        button.setAccessibilityLabel("New project")
+        button.toolTip = "New project from a video"
+        return button
+    }()
 
     init(shell: WorkspaceShell) {
         self.shell = shell
@@ -658,6 +669,8 @@ struct EditorShellState: Equatable {
         explorerHeader.trailingInset = 8
         explorerToggle.target = self
         explorerToggle.action = #selector(toggleExplorer)
+        explorerNew.target = self
+        explorerNew.action = #selector(newProject)
         homeSearch.placeholderString = "Search projects"
         homeSearch.controlSize = .small
         homeSearch.font = VCType.callout.nsFont()
@@ -756,7 +769,7 @@ struct EditorShellState: Equatable {
         // Named for what the toggle does: it hides the Explorer shown over the editor too.
         explorerToggle.describe((explorerShows || applied?.sidebarOverlay == true ? EditorIconAction.hideSidebar : .showSidebar).name, shortcut: "⌃⌘S")
         if explorerShows {
-            explorerHeader.set(leading: [], trailing: [explorerToggle])
+            explorerHeader.set(leading: [], trailing: [explorerNew, explorerToggle])
             titleRow?.leadingInset = 0
             editorWork?.placeTabRow(explorerToggle: nil)
             if titleRow === homeBand { homeBand?.set(leading: [], trailing: [homeSearch, homeCommands]) }
@@ -769,6 +782,7 @@ struct EditorShellState: Equatable {
     }
 
     @objc private func toggleExplorer() { shell.toggleSidebar() }
+    @objc private func newProject() { chooseFile(app: shell.app, moviesOnly: true) }
 
     /// The window buttons leave the title rows in full screen and come back after it, and
     /// neither runs `apply`.

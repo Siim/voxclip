@@ -181,6 +181,8 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     /// (impl-plan §3.5): the Explorer toggle, View > Show Sidebar and Find Clips. Escape or
     /// a click on a row hides it again.
     var sidebarOverlay = false
+    /// Groups + shows the group name field until a group is created or Escape (design.md §3.4).
+    var creatingGroup = false
     /// Below 904 the right column shows over the editor's trailing edge on request: Show
     /// Viewer (⌥⌘I) and the right-column toggle. Escape or Hide Viewer hides it again.
     var rightOverlay = false
