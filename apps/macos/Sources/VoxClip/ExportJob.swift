@@ -535,6 +535,7 @@ extension EditorModel {
                 }
                 await app.log.write(LogEntry(level: .info, category: "export", message: "success targets=\(exports.count)"))
                 let failures = exportFileFailures.filter { !$0.hasSuffix("the post text couldn't be saved.") }.count
+                recordSummary(export: failures > 0 ? .failed : .succeeded)
                 announce((failures > 0 ? "Saved \(exports.count) of \(total) videos" : "Saved \(exports.count) video\(exports.count == 1 ? "" : "s")") + " to \(FileManager.default.displayName(atPath: folder.path))")
                 if openFolderAfter { NSWorkspace.shared.activateFileViewerSelecting(exports.map(\.outputURL)) }
                 if !Task.isCancelled, voxConvo.finished != nil { await postVoxConvo(voxConvo) }
@@ -559,6 +560,7 @@ extension EditorModel {
                     catch { await app.log.write(LogEntry(level: .error, category: "export", message: "Could not save failed export state")) }
                 }
                 exportError = await app.safeError(error, context: .export, messageContext: "export")
+                recordSummary(export: .failed)
                 if let exportError, !exportError.isEmpty { announce(exportError) }
             }
         }

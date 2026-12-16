@@ -153,6 +153,46 @@ import Testing
     }
 
     #if DEBUG
+    @Test func activityUsesLiveJobsWithoutSavingThem() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        let project = try fixtureProject()
+        let document = VoxClipDocument(project: project, demo: false)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("activity-\(UUID()).voxclip")
+        let bytes = try ProjectJSON.encoder().encode(project)
+        try bytes.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        document.fileURL = file
+        let shell = app.shell
+        #expect(shell.projectsView == .library)
+        shell.projectsView = .activity
+        #expect(WorkspaceShell(app: app).projectsView == .activity)
+        await shell.attachForTesting(document, selection: .fullTake, preview: nil)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        #expect(app.projectSummaries.projects[project.id]?.lastOpenedAt != nil)
+        editor.mediaResolved = true
+        editor.mediaUnreadable = false
+        let previousChat = editor.existingAgentChat
+        editor.exporting = true
+        #expect(shell.activityLanes.first?.kind == .inProgress)
+        editor.recordSummary()
+        #expect(app.projectSummaries.projects[project.id]?.lastExportState != .unfinished)
+        editor.exporting = false
+        editor.recordSummary(export: .failed)
+        #expect(shell.activityLanes.first?.kind == .needsYou)
+        editor.recordSummary(export: .succeeded)
+        #expect(shell.activityLanes.first?.kind == .ready)
+        #expect(editor.existingAgentChat === previousChat)
+        await app.summaryWrite?.value
+        let persisted = try await ProjectSummaryFile(dataDirectory: root).load()
+        #expect(persisted.projects[project.id]?.lastExportState == .succeeded)
+        #expect(persisted.projects[project.id]?.lastOpenedAt != nil)
+        #expect(try Data(contentsOf: file) == bytes)
+    }
+
     @Test func theOpenMemberRowCancelsItsTranscription() async throws {
         let app = makeApp()
         let project = try fixtureProject()
@@ -627,6 +667,47 @@ import Testing
             for _ in 0..<200 where urls.contains(where: { app.recentProjects.items[$0] == nil || app.recentProjects.frames[$0] == nil }) {
                 try await Task.sleep(for: .milliseconds(50))
             }
+        }
+
+        if ProcessInfo.processInfo.environment["VOXCLIP_ACTIVITY_ONLY"] == "1" {
+            let activityApp = makeApp()
+            activityApp.recent = urls
+            try await loaded(activityApp)
+            let activityShell = activityApp.shell
+            let waiting = projects[1]
+            activityApp.projectSummaries.recordSave(ProjectSummary(projectID: waiting.id, title: waiting.title ?? "Room between takes",
+                editedDurationSeconds: 30, sourceDurationSeconds: 30, clipCount: 0, pendingDecisionCount: 1, lastOpenedAt: .now,
+                lastModifiedAt: waiting.modifiedAt, lastExportState: .none, lastTranscriptionState: .succeeded, hasAIVoice: false))
+            #expect(activityShell.reviewWaiting.count == 1)
+            try await render(activityShell, name: "p4-01-home-library-switch-review-jump-dark-224", width: 224)
+            let live = VoxClipDocument(project: projects[0], demo: false)
+            live.fileURL = urls[0]
+            await activityShell.attachForTesting(live, selection: .home, preview: nil)
+            let editor = try #require(activityShell.editor)
+            defer { editor.close() }
+            editor.exporting = true
+            editor.activeExportKey = ExportLedger.key(.fullEdit, aspect: editor.project.export.aspect)
+            editor.exportProgress = ExportProgress(phase: .encoding, fraction: 0.62)
+            activityShell.projectsView = .activity
+            #expect(activityShell.reviewWaiting.isEmpty)
+            #expect(activityShell.activityLanes.map { $0.rows.count } == [1, 1, 2])
+            try await render(activityShell, name: "p4-02-home-activity-dark-224", width: 224)
+            try await render(activityShell, name: "p4-03-home-activity-light-224", width: 224, appearance: .aqua)
+            activityShell.selection = .fullTake
+            try await render(activityShell, name: "p4-04-editor-activity-live-override-dark-224", width: 224)
+            activityShell.selection = .home
+            let bookmark = ShelfBookmark(focus: nil, offset: nil)
+            _ = activityShell.shelfFilter.update("room", bookmark: bookmark)
+            try await render(activityShell, name: "p4-05-activity-filtered-dark-224", width: 224)
+            _ = activityShell.shelfFilter.update("mountains", bookmark: bookmark)
+            try await render(activityShell, name: "p4-06-activity-filter-empty-dark-224", width: 224)
+            _ = activityShell.shelfFilter.update("", bookmark: bookmark)
+            activityShell.sidebarOverlay = true
+            try await render(activityShell, name: "p4-07-activity-overlay-dark-224", width: 224)
+            activityShell.sidebarOverlay = false
+            activityApp.recent.append(work.appendingPathComponent("DJI_20261205024901_0060_D.voxclip"))
+            try await render(activityShell, name: "p4-08-activity-min-width-dark-220", width: 220)
+            return
         }
 
         // Home: four recents, two groups (one open), Import history collapsed.

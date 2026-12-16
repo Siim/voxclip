@@ -70,6 +70,7 @@ import VoxClipCore
     private var content: some View {
         VStack(spacing: 0) {
             ShelfTitle(shell: shell, showsNew: overlay)
+            ShelfViewSwitch(shell: shell)
             filterBar
             if let undo = shell.recoveryUndo {
                 HStack {
@@ -81,6 +82,23 @@ import VoxClipCore
                 Text("Projects need attention").accessibilityIdentifier("voxclip.explorer.recovery")
             }
             keys(list)
+            let waiting = shell.reviewWaiting
+            if let first = waiting.first {
+                Divider()
+                Button { Task { await shell.jumpToWaitingReview(first.row) } } label: {
+                    HStack {
+                        Image(systemName: "clock").foregroundStyle(DesignValues.color("status.warning"))
+                        Text("Review waiting")
+                        Spacer()
+                        Text("\(waiting.count)")
+                        Image(systemName: "chevron.right")
+                    }.padding(.horizontal, 16).frame(height: 32).contentShape(Rectangle())
+                }.buttonStyle(.plain).font(.system(size: VCTokens.sizeShelfRowText))
+                    .accessibilityLabel("Review waiting, \(waiting.count) \(waiting.count == 1 ? "project" : "projects")")
+                    .accessibilityHint("Open the next project waiting for review")
+                    .accessibilityIdentifier("voxclip.explorer.reviewWaiting")
+                    .columnLayoutEvidence("explorer.reviewWaiting", text: "Review waiting")
+            }
             ShelfImportRow(shell: shell)
             if !shell.showsHome, let editor = shell.editor {
                 ExplorerLibrarySections(shell: shell, editor: editor)
@@ -131,7 +149,7 @@ import VoxClipCore
         let members: [ShelfReference] = shell.app.projectGroups.entries.flatMap(\.projects)
         let memberURLs: [URL] = members.compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
         let refreshKey: [URL] = shell.app.recent + memberURLs + history
-        return List(selection: Binding(get: { shell.shelfFocus ?? shell.selection }, set: { row in
+        return List(selection: Binding(get: { shell.shelfFocus ?? shell.activitySelection ?? shell.selection }, set: { row in
             if case .recent = row { shell.shelfFocus = row }
             else if case .shelf = row { shell.shelfFocus = row }
             else {
@@ -139,7 +157,7 @@ import VoxClipCore
                 if let row { shell.choose(row) }
             }
         })) {
-            if !shell.shelfFilter.query.isEmpty { results } else {
+            if shell.projectsView == .library && !shell.shelfFilter.query.isEmpty { results } else {
             if shell.showsHome {
                 Label("Home", systemImage: "house").font(.system(size: VCTokens.sizeShelfRowText)).frame(height: ExplorerMetrics.rowHeight)
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -147,11 +165,13 @@ import VoxClipCore
                     .accessibilityIdentifier("voxclip.explorer.home").tag(SidebarItem.home)
                     .modifier(ShelfRowInsets(level: 0))
             }
+            if shell.projectsView == .activity { activity } else {
             if !shell.showsHome, let document = shell.document, let editor = shell.editor {
                 ProjectSection(shell: shell, document: document, editor: editor, listFocused: listFocused)
             }
             RecentSection(shell: shell, projection: projection, highlightedRecent: listFocused ? highlightedRecent : nil)
             ProjectGroupsSection(shell: shell, projection: projection)
+            }
             }
         }
         .listStyle(.sidebar)
@@ -210,6 +230,46 @@ import VoxClipCore
     }
 
     /// Return, Escape, the arrow keys and Delete (design §6.2 and §3.7).
+    @ViewBuilder private var activity: some View {
+        let lanes = shell.activityLanes
+        if lanes.isEmpty {
+            if shell.shelfFilter.query.isEmpty {
+                Text("Start with a take — Choose New or drop a video into the window.").selectionDisabled()
+            } else {
+                Text("No projects match “\(shell.shelfFilter.query)”.").selectionDisabled()
+                Button("Clear") { filterText = "" }.accessibilityIdentifier("voxclip.explorer.filterClear").selectionDisabled()
+            }
+        }
+        ForEach(lanes) { lane in
+            let expanded = shell.app.bool(lane.key, fallback: true)
+            let identifier = "explorer.header.activity." + lane.id
+            Button { shell.app.set(lane.key, .bool(!expanded)) } label: {
+                HStack {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").frame(width: 12)
+                    Text(lane.title.uppercased())
+                    Spacer()
+                    Text("\(lane.rows.count)")
+                }.font(.system(size: VCTokens.sizeShelfLabelText, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(height: 28).contentShape(Rectangle())
+            }.buttonStyle(.plain).selectionDisabled().modifier(ShelfRowInsets(level: 0))
+                .accessibilityLabel("\(lane.title), \(lane.rows.count)").accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("voxclip.explorer.activity." + lane.id).columnLayoutEvidence(identifier, text: lane.title)
+            if expanded {
+                ForEach(lane.rows) { hit in
+                    ProjectShelfRow(row: hit.row, shell: shell, emphasized: listFocused && shell.shelfFocus == .shelf(hit.id), scope: "activity", occurrence: hit)
+                        .contextMenu { ProjectGroupMembershipMenu(shell: shell, project: hit.row.reference) }
+                        .tag(SidebarItem.shelf(hit.id)).modifier(ShelfRowInsets(level: 0))
+                }
+            }
+        }
+        let count = lanes.reduce(0) { $0 + $1.rows.count }
+        if count > 0, shell.shelfFilter.query.isEmpty {
+            Text("\(count) \(count == 1 ? "project" : "projects") in this workspace")
+                .font(.system(size: VCTokens.sizeShelfLabelText)).foregroundStyle(.secondary)
+                .selectionDisabled().accessibilityIdentifier("voxclip.explorer.activity.count")
+        }
+    }
+
     private func keys(_ list: some View) -> some View {
         list
             .onKeyPress(.return) {
@@ -241,7 +301,7 @@ import VoxClipCore
                 if shell.explorerExpanded(.take) {
                     // Needs review is the open project's live state only (#150 package 1).
                     let row = FullTakeRow(editor: editor, shell: shell, selectedFocused: shell.selection == .fullTake && listFocused,
-                                          needsReview: (editor.existingAgentChat?.needsYouCount ?? 0) > 0)
+                                          needsReview: editor.pendingDecisions > 0)
                         .modifier(ShelfHover())
                         .tag(SidebarItem.fullTake).id(SidebarItem.fullTake)
                     if let current = shell.currentGroupedProject {
@@ -1303,6 +1363,13 @@ private struct ExplorerVoiceGlyph: View {
                     .accessibilityLabel("Cancel transcribing \(row.title)")
                     .accessibilityIdentifier("\(identifier).cancel")
                     .columnLayoutEvidence("\(identifier).cancel", text: "Cancel")
+            }
+            if scope == "activity", row.isOpen, let editor = shell.editor, editor.progress == nil,
+               editor.exporting || editor.existingAgentChat?.isRunning == true {
+                Button("Cancel") {
+                    if editor.exporting { editor.exportTask?.cancel() } else { editor.existingAgentChat?.stop() }
+                }.buttonStyle(.borderless).font(.system(size: VCTokens.sizeShelfLabelText))
+                    .accessibilityLabel("Cancel work on \(row.title)").accessibilityIdentifier(identifier + ".cancel")
             }
             if let remove {
                 Button(action: remove.action) {

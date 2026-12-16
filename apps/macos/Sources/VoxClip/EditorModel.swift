@@ -1278,6 +1278,7 @@ struct EditorRenderSnapshot {
         }
         let agentThreadChanged = renderedAgentThread != project.agentThread
         if agentThreadChanged {
+            Task { @MainActor [weak self] in self?.recordDecisionChange() }
             renderedAgentThread = project.agentThread
         }
         let edits = project.edits

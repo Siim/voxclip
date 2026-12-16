@@ -954,6 +954,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         document = next
         model.wantsTranscriptFocus = true
         editor = model
+        model.recordSummary(opened: true)
         if model.claudeModeOn { model.keepSpokenRetakes() }
         selection = next.project.edits.activeClipId.map(SidebarItem.clip) ?? .fullTake
         syncTabs()
@@ -972,6 +973,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     }
 
     private func detach(_ closing: VoxClipDocument, _ model: EditorModel) {
+        model.recordSummary()
         groupSuggestionObservation = nil
         groupSuggestionTask?.cancel()
         groupSuggestionTask = nil

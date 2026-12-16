@@ -131,6 +131,7 @@ extension InlineTranscription {
         }
         guard isCurrent(request) else { return }
         pendingCost = nil; model.progress = nil; model.progressFraction = nil; model.progressStage = nil
+        if cancelledNote == nil { model.recordSummary(transcription: succeeded ? .succeeded : .failed) }
         if succeeded { pendingAlignment = nil; phase = .hidden }
         else if cancelledNote != nil && request.alignmentRetry == nil { phase = again ? .hidden : .folded }
         else { phase = .choosing }
