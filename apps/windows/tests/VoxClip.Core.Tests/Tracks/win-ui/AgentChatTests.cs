@@ -9095,7 +9095,7 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task ParallelClipsShowWorkingRowsQueuedBubblesWithRemoveAndPerTurnStop()
+    public Task ParallelClipsShowWorkingRowsQueuedBubblesWithRemoveAndPerTurnStop() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
@@ -9173,7 +9173,7 @@ public sealed class AgentChatTests
             releaseClip1.TrySetResult();
             releaseClip2.TrySetResult();
         }
-    }
+    });
 
     [Fact]
     public async Task ParallelTurnsOnOtherClipsSkipPreviewRebuildAndKeepActiveTimelineFast()
