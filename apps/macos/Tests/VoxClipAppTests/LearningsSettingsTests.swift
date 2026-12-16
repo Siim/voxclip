@@ -407,7 +407,8 @@ import VoxClipTestSupport
     /// settles it before the last save, so the receipt is written into the project then: the saved file and a reopen hold
     /// it exactly once, and the request's own end writes nothing more. The Mac's chat belongs to one project, so JJ3's switch
     /// race (a late receipt landing in the next project) can't happen here; the receipt writer still names its project.
-    @Test(.timeLimit(.minutes(1))) func aPricedApproveGoingOutAsTheProjectClosesIsSavedOnce() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aPricedApproveGoingOutAsTheProjectClosesIsSavedOnce(started: Bool) async throws {
         actor Probe {
             private var open = false
             private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -423,47 +424,52 @@ import VoxClipTestSupport
         }
         let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
             .appending(path: "fixtures/agent-chat/replays/learnings.json")))
-        // The handoff: the request is already going out, and its sent mark is still on the way.
         let probe = Probe()
-        let handedOff = Mutex(false)
-        let connector = ScriptedConnector(id: .anthropic, script: [
-            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+        let launch = Mutex<AgentSkillDraft.Dispatch?>(nil)
+        let connector = ScriptedConnector(authMethod: "api_key", script: [
             { request, model in
-                guard request.skillDraftDispatch?.beginSend() != false else { throw CancellationError() }
-                handedOff.withLock { $0 = true }
+                guard let dispatch = request.skillDraftDispatch, dispatch.beginSend() else { throw CancellationError() }
+                launch.withLock { $0 = dispatch }
                 await probe.wait()
-                request.skillDraftDispatch?.markSent()
+                guard started else { dispatch.failedToStart(); throw LLMError.cliFailed("Launch failed") }
+                dispatch.markSent()
                 return RawCompletion(object: replay[ai: "approve"][ai: "edit"], model: model, stop: .complete)
             },
         ])
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5", root: root)
+        let fixture = try fixture(authMethod: "api_key", connector: connector, root: root)
         let app = fixture.app
         fixture.editor.mediaResolved = true
         fixture.editor.refresh()
-        app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
-        app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
-        await fixture.chat.send("Approve the key for this thread.")
-        guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
-        await fixture.chat.respond(approval, allow: true)
+        let needed = try #require(app.learnings.neededApproval(fixture.learning))
+        await app.learnings.allow(fixture.learning, offer: needed.offer)
         await app.learnings.approve(fixture.learning)?.value
+        let price = try #require(app.learnings.quote?.prepared.maximumUSD)
+        let cap = fixture.editor.videoSpendBudget.remaining
         let approving = try #require(app.learnings.confirmQuote())
-        try #require(await TestDeadline.until(timeout: .seconds(10)) { handedOff.withLock { $0 } })
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { launch.withLock { $0 != nil } })
         let receipts = { (project: Project) in (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }.count }
         let before = receipts(fixture.editor.project)
 
-        // The close starts, as the workspace starts it, and then the project saves for the last time.
+        let dispatch = try #require(launch.withLock { $0 })
+        let leave = Task { await fixture.chat.settleChargesAsync() }
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { dispatch.isWithdrawRequested })
+        #expect(receipts(fixture.editor.project) == before)
+        await probe.release()
+        await leave.value
         fixture.editor.isLeaving = true
         let saved = try ProjectJSON.decode(ProjectJSON.encode(fixture.editor.project))
-        #expect(receipts(saved) == before + 1, "the receipt is in the last save")
-        await probe.release()
+        let expected = before + (started ? 1 : 0)
+        #expect(receipts(saved) == expected, "the receipt is in the last save")
         await approving.value
-        #expect(receipts(fixture.editor.project) == before + 1, "the request's end writes no second receipt")
+        if !started { #expect(app.learnings.learnings.first?.reason == LearningsModel.closedBeforeSent) }
+        #expect(receipts(fixture.editor.project) == expected, "the request's end writes no second receipt")
         fixture.editor.close()
         let reopened = EditorModel(document: VoxClipDocument(project: saved, demo: true), app: app, preview: DemoPreviewEngine())
         defer { reopened.close() }
-        #expect(receipts(reopened.project) == before + 1)
+        #expect(receipts(reopened.project) == expected)
+        #expect(reopened.videoSpendBudget.remaining == cap - (started ? price : 0))
     }
 
     /// r26 F1 (CHARGES1, WRITABILITY1, KK1): a project switch locks project A before it starts leaving. A priced Approve
@@ -525,6 +531,9 @@ import VoxClipTestSupport
         }
         switch when {
         case .sentWhileOpening, .settledAtLeave:
+            let release = Task { await probe.release() }
+            await fixture.chat.settleChargesAsync()
+            await release.value
             fixture.editor.isLeaving = true
         case .openFailed:
             fixture.editor.projectSwitchLocked = false

@@ -889,7 +889,7 @@ import VoxClipMedia
                 self.recordCharge(project: self.learningProject, turnID: turnID, label: "Save as skill", usd: amount)
             }
             let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
-            let held = holdCharge(.init(dispatch: dispatch, capture: capture, withdrawn: { [weak self] in self?.paidSkillDraft?.cancel() }))
+            let held = holdCharge(.init(dispatch: dispatch, capture: capture, withdrawn: { [weak self] in self?.paidSkillDraft?.cancel() }, skillDraft: true))
             defer {
                 if let held { releaseCharge(held) }
                 if dispatch.wasSent { capture() }
@@ -2419,19 +2419,21 @@ import VoxClipMedia
     }
 
     /// A paid request sent for this chat from outside it, such as a learning's Approve, until it is captured or ends (r24 D3).
-    struct PendingCharge {
+    struct PendingCharge: Sendable {
         let dispatch: AgentSkillDraft.Dispatch
         /// Captures the charge and records its receipt on this chat's project.
         let capture: @MainActor () -> Void
         /// The request was withdrawn before it went out: nothing was charged.
         let withdrawn: @MainActor () -> Void
+        var skillDraft = false
     }
+    @ObservationIgnored private var settlingCharges = false
     @ObservationIgnored private var pendingCharges: [UUID: PendingCharge] = [:]
 
     /// Holds `charge` until it settles; the close settles it if the chat closes first. Nil once the chat closed: nothing may
     /// be sent for it.
     func holdCharge(_ charge: PendingCharge) -> UUID? {
-        guard !closed, !editor.isLeaving else { return nil }
+        guard !closed, !editor.isLeaving, !settlingCharges else { return nil }
         let id = UUID()
         pendingCharges[id] = charge
         return id
@@ -2439,14 +2441,29 @@ import VoxClipMedia
 
     func releaseCharge(_ id: UUID) { pendingCharges[id] = nil }
 
-    /// Settles every paid request sent for this chat from outside it (r24 D3), at the leave boundary before the last save
-    /// (r25 E2) and at the latest when the chat closes. One that hasn't started going out is withdrawn and never goes out,
-    /// so nothing is charged; one already going out may be charged, so its receipt is written into this project now.
+    func settleChargesAsync() async {
+        settlingCharges = true
+        defer { settlingCharges = false }
+        let charges = pendingCharges.values
+        pendingCharges.removeAll()
+        for charge in charges {
+            if await charge.dispatch.settleForLeave() { charge.withdrawn() } else { charge.capture() }
+        }
+    }
+
     func settleCharges() {
         let charges = pendingCharges.values
         pendingCharges.removeAll()
         for charge in charges {
-            if charge.dispatch.withdraw() { charge.withdrawn() } else { charge.capture() }
+            if charge.dispatch.withdraw() || charge.dispatch.wasWithdrawn { charge.withdrawn() }
+            else if charge.dispatch.wasSent || charge.skillDraft { charge.capture() }
+            else {
+                charge.dispatch.requestWithdraw { withdrawn in
+                    Task { @MainActor in
+                        if withdrawn { charge.withdrawn() } else { charge.capture() }
+                    }
+                }
+            }
         }
     }
 
