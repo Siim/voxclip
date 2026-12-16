@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- The Projects panel is calmer and lists each project once: a Projects title with New, one header style with turning chevrons that remember their state, rows with a thumbnail, one title line and one status line that says in words when a project or its video is missing or can't be read, groups that start collapsed with counts, past imports under one Import history, and a quiet Import video action instead of the drop box.
 - Agent chat's "Checking the recording…" hold always ends, even after a Revert followed by a tab switch, lets a request already running keep its changes, and no longer shows after Locate in a project with several files (#112).
 - Agent chat keeps a receipt captured during a project switch or while Locate saves, holds new work with "Checking the recording…" until a changed recording source is checked, and on Windows keeps the located path on the next Run on and saves a mode change on a chat that only has waiting requests (#112).
 - Agent chat pauses while its project can't be written: a missing recording stops work in flight at once and holds every start behind Run on with the reason, waiting requests, receipts and stop rows still save, and Locate clears the hold; leaving a project settles a priced learning before the last save so its receipt lands once in its own file; a CLI that never starts charges nothing; new turn IDs can't collide across versions of a file (#112).
