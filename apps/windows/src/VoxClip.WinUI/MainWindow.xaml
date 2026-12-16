@@ -15,7 +15,7 @@
                 <Border Height="1" Margin="0,8" Background="{ThemeResource VcLineDefaultBrush}"/>
             </DataTemplate>
             <DataTemplate x:Key="ProjectRow" x:DataType="vm:SidebarRow">
-                <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}">
+                <ContentControl IsTabStop="False" CanDrag="True" DragStarting="OpenProjectDragStarting" DropCompleted="RecentGroupDropCompleted" HorizontalContentAlignment="Stretch" ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}">
                     <StackPanel Padding="0,10,0,6">
                         <TextBlock Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
                         <TextBlock Text="{x:Bind Detail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="Normal" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
@@ -23,7 +23,7 @@
                 </ContentControl>
             </DataTemplate>
             <DataTemplate x:Key="FullTakeRow" x:DataType="vm:SidebarRow">
-                <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="{x:Bind RowHeight, Mode=OneWay}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}" ToolTipService.ToolTip="Full take (Ctrl+2)">
+                <ContentControl IsTabStop="False" CanDrag="True" DragStarting="OpenProjectDragStarting" DropCompleted="RecentGroupDropCompleted" HorizontalContentAlignment="Stretch" MinHeight="{x:Bind RowHeight, Mode=OneWay}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}" ToolTipService.ToolTip="Full take (Ctrl+2)">
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <controls:MediaThumbnail Width="24" Height="24" CornerRadius="3" Surface="Sidebar" Media="{x:Bind Media, Mode=OneWay}"/>
@@ -225,7 +225,7 @@
                             </StackPanel>
                         </StackPanel>
                         <HyperlinkButton Grid.Column="2" Content="Cancel" Height="32" Padding="6,0" VerticalAlignment="Center" Tag="{x:Bind Recent.Path}" Click="CancelRecentTranscriptionClicked" Tapped="RowButtonTapped"
-                            Visibility="{x:Bind Recent.ShowsCancel, Mode=OneWay}" AutomationProperties.Name="{x:Bind Recent.CancelName, Mode=OneWay}"/>
+                            Visibility="{x:Bind Recent.ShowsCancel, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind Recent.CancelAutomationId, Mode=OneWay}" AutomationProperties.Name="{x:Bind Recent.CancelName, Mode=OneWay}"/>
                     </Grid>
                 </ContentControl>
             </DataTemplate>

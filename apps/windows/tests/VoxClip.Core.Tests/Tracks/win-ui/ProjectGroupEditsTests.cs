@@ -43,6 +43,29 @@ public sealed class ProjectGroupEditsTests
     }
 
     [Fact]
+    public void DuplicateDropKeepsUndoAndRepairRebasesButExternalEditsInvalidateIt()
+    {
+        var groups = ProjectGroups.Decode(Vector().GetProperty("groups"));
+        var before = groups.Encode();
+        var text = GroupEdits.Delete(groups, "g2")!;
+        var notice = new ShelfNotice(text, before, groups.Encode());
+        var drop = GroupEdits.Drop(groups, [new(new("a", "/p/a.voxclip"), "g1", "A")], "g1");
+        Assert.False(drop.Changed);
+        Assert.Same(notice, notice.Feedback(drop.Notice!));
+        Assert.Equal(3, ProjectGroups.Decode(notice.Undo!.Value).Entries.Count);
+        Assert.True(notice.AppliesTo(groups));
+        var repaired = notice.Repair(model => model.UpdatePath("a", "/new/a.voxclip"));
+        groups.UpdatePath("a", "/new/a.voxclip");
+        Assert.True(repaired.AppliesTo(groups));
+        var restored = ProjectGroups.Decode(repaired.Undo!.Value);
+        Assert.Equal(["g1", "g2", "g3"], restored.Entries.Select(group => group.Id));
+        Assert.Equal("/new/a.voxclip", Assert.Single(restored.Entries[0].Projects).Path);
+        groups.Create("Another window");
+        Assert.False(repaired.AppliesTo(groups));
+        Assert.False(repaired.AppliesTo(restored));
+    }
+
+    [Fact]
     public void DeleteAndMoveSayHowToUndo()
     {
         var vector = Vector();
@@ -92,15 +115,16 @@ public sealed class ProjectGroupEditsTests
     }
 
     [Fact]
-    public void DuplicateGroupIdsKeepTheFirstAndTheFooterNeverRepeatsAKey()
+    public void DuplicateGroupIdsSurviveAnUnrelatedEditAndTheFooterNeverRepeatsAKey()
     {
-        var stored = JsonSerializer.SerializeToElement(new[]
-        {
-            new { id = "g1", name = "Field recordings", projects = Array.Empty<object>() },
-            new { id = "g1", name = "Copy", projects = Array.Empty<object>() },
-        });
+        var stored = Vector().GetProperty("collisions");
         var groups = ProjectGroups.Read(new AppSettings("voxclip-settings/1").With(ProjectGroups.Key, stored));
-        Assert.Equal(["Field recordings"], groups.Entries.Select(group => group.Name));
+        Assert.NotNull(groups.Create("Other"));
+        var saved = ProjectGroups.Decode(groups.Encode());
+        Assert.Equal(["g1", "g1-3", "g1-2"], saved.Entries.Take(3).Select(group => group.Id));
+        Assert.Equal(["Field recordings", "Copy", "Reserved", "Other"], saved.Entries.Select(group => group.Name));
+        Assert.Equal("a", Assert.Single(saved.Entries[0].Projects).Id);
+        Assert.Equal("b", Assert.Single(saved.Entries[1].Projects).Id);
         var parts = new ShelfFooterParts<object>();
         var children = new List<object>();
         parts.Sync(children, [("group:g1", "a"), ("group:g1", "b")], _ => new object(), (_, _) => { });

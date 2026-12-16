@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
@@ -228,11 +229,11 @@ public sealed class ShellViewModel
         row.AccessibleName = row.Title;
         return row;
     }
-    /// <summary>The pane's selected row (design.md §3.4): Home on Home; in the editor the open project's Recent row, matched by
-    /// project ID so a stale path never selects another project. The clip strip keeps its own selection.</summary>
-    public SidebarRow? PaneRow(bool showingHome, string? openProjectId) => showingHome ? Home
+    private string? activePath;
+    public SidebarRow? PaneRow(bool showingHome, string? openProjectId, string? path = null) => showingHome ? Home
         : openProjectId is null ? null
-        : ProjectRows.FirstOrDefault(row => row.Kind == SidebarKind.Recent && row.Recent?.Import?.Reference.Id == openProjectId);
+        : ProjectRows.FirstOrDefault(row => row.Kind == SidebarKind.Recent && row.Recent is { } recent
+            && recent.Import?.Reference.Id == openProjectId && recent.Path.Equals(path ?? activePath, StringComparison.OrdinalIgnoreCase));
     /// <summary>The open take's thumbnail for the Full take row; the window sets it as the frame and card arrive.</summary>
     public MediaTile? TakeMedia { get; set; }
     /// <summary>Clip and suggestion thumbnails by clip id, set by the window as frames and cards arrive.</summary>
@@ -262,6 +263,7 @@ public sealed class ShellViewModel
 
     public void Update(EditorViewModel? editor, bool showingHome, IEnumerable<RecentProject> recent, string? openPath, ShelfProjection? shelf = null)
     {
+        activePath = openPath;
         var next = new List<SidebarRow>();
         var home = Home;
         home.Title = "Home";
@@ -289,11 +291,16 @@ public sealed class ShellViewModel
             full.ExportState = fullExport.State; full.ExportProgress = fullExport.Progress;
             if (transcribing is null && fullExport.State is ClipExportState.Exported or ClipExportState.Exporting) full.MetaStatus += " · " + fullExport.Label;
             full.CancelName = $"Cancel transcribing {editor.Title}";
-            var state = TakeMedia?.Spoken is { Length: > 0 } spoken ? $", {spoken}" : "";
-            full.AccessibleName = editor.HasTranscript ? $"Full take, {Spoken(editor.FullTakeDuration)} after cuts{state}"
-                : "Full take" + (state.Length > 0 ? state : ", not transcribed");
+            var state = TakeMedia?.Status is MediaStatus.Missing or MediaStatus.Unreadable ? TakeMedia.Spoken
+                : editor.Chat?.NeedsYouCount > 0 ? "needs review"
+                : transcribing is not null ? TakeMedia?.Spoken
+                : fullExport.State == ClipExportState.Exporting ? fullExport.Label : TakeMedia?.Spoken;
+            full.AccessibleName = "Full take";
+            if (!string.IsNullOrEmpty(state)) full.AccessibleName += ", " + state;
+            if (editor.HasTranscript) full.AccessibleName += $", {Spoken(editor.FullTakeDuration)} after cuts";
+            else if (transcribing is null) full.AccessibleName += ", not transcribed";
             full.Media = TakeMedia;
-            if (fullExport.Label.Length > 0) full.AccessibleName += ", " + fullExport.Label;
+            if (fullExport.Label.Length > 0 && fullExport.Label != state) full.AccessibleName += ", " + fullExport.Label;
             if (editor.ContainsAiSpeech())
             {
                 full.MetaStatus += " · AI modified";
@@ -528,7 +535,7 @@ public sealed class ShellViewModel
         ReconcileRows(ProjectRows, next.Where(row => row.Kind is SidebarKind.Home or SidebarKind.RecentHeader or SidebarKind.Recent || row.Key == GroupOfferKey
             || showingHome && row.Kind is SidebarKind.Project or SidebarKind.FullTake).ToArray());
         ReconcileRows(ClipStripRows, next.Where(row => row.Kind is SidebarKind.Clip or SidebarKind.Suggestion).ToArray());
-        ReconcileRows(ClipToolRows, next.Where(row => row.Kind is SidebarKind.FullTake or SidebarKind.OutlineHeader or SidebarKind.Outline or SidebarKind.OmittedRecordingLine or SidebarKind.Action
+        ReconcileRows(ClipToolRows, next.Where(row => row.Key != GroupOfferKey && row.Kind is SidebarKind.FullTake or SidebarKind.OutlineHeader or SidebarKind.Outline or SidebarKind.OmittedRecordingLine or SidebarKind.Action
             or SidebarKind.SuggestedHeader or SidebarKind.Empty or SidebarKind.Finding or SidebarKind.NoneFound or SidebarKind.Callout).ToArray());
     }
 

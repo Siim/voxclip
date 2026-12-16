@@ -330,6 +330,9 @@ public sealed class ShellViewModelTests
         var full = shell.Rows.Single(row => row.Kind == SidebarKind.FullTake);
         Assert.Equal(EditorViewModel.Duration(editor.FullTakeDuration), full.Meta);
         Assert.Equal($"Full take, {ShellViewModel.Spoken(editor.FullTakeDuration)} after cuts", full.AccessibleName);
+        shell.TakeMedia = new MediaTile("take", null, null, new MediaStatus.Missing());
+        shell.Update(editor, false, [], null);
+        Assert.Equal($"Full take, video not found, {ShellViewModel.Spoken(editor.FullTakeDuration)} after cuts", full.AccessibleName);
         Assert.InRange(editor.FullTakeDuration, 1, editor.Project.Media.Source.DurationSeconds);
     }
 

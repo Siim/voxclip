@@ -8,8 +8,8 @@ using Xunit;
 
 namespace VoxClip.Ui.Tests;
 
-/// <summary>The Projects panel's Library view on Windows (design.md §3.4, issue #150 package 1): expansion kept per stable ID
-/// in local settings, each project once per view, rows that say in words why a project can't open, and a footer without the
+/// <summary>The Projects panel's Library view on Windows (design.md §3.4): expansion kept per stable ID
+/// in local settings, Recent by file and members by project, rows that say why a project can't open, and a footer without the
 /// permanent group chrome. Synthetic paths and names only.</summary>
 public sealed class ProjectShelfViewTests
 {
@@ -36,6 +36,8 @@ public sealed class ProjectShelfViewTests
         var recents = new[] { Recent("a"), Recent("b"), Recent("c") };
         var groups = ProjectGroups.Read(new AppSettings("voxclip-settings/1"));
         var field = Assert.IsType<string>(groups.Create("Field recordings"));
+        Assert.False(groups.Add(field, recents[1].GroupReference));
+        recents[1].Load(HomeViewModelTests.Fixture("interview-take.voxclip") with { Title = "b" }, false, DateTimeOffset.Now);
         Assert.True(groups.Add(field, recents[1].GroupReference));
         var settings = new AppSettings("voxclip-settings/1");
         var collapsed = Shelf.Project(settings, groups, [], recents, open: null, showingHome: true);
@@ -87,6 +89,13 @@ public sealed class ProjectShelfViewTests
         Assert.Equal([recents[0].Path], homeOpen.Recent.Select(item => item.Path));
         var editor = Shelf.Project(settings, groups, [], recents, open, showingHome: false);
         Assert.Equal(recents.Select(item => item.Path), editor.Recent.Select(item => item.Path));
+        foreach (var order in new[] { recents, recents.Reverse().ToArray() })
+        {
+            shell.Update(null, false, order, open.Path);
+            Assert.Same(recents[1], shell.PaneRow(false, open.Id)?.Recent);
+            Assert.Equal(order.Select(item => "explorer.row.recent." + item.Path),
+                shell.ProjectRows.Where(row => row.Kind == SidebarKind.Recent).Select(row => row.Recent!.ShelfAutomationId));
+        }
     }
 
     [Fact]
@@ -305,8 +314,11 @@ public sealed class ProjectShelfViewTests
         // Renaming another group changes this group's part, so its checks never use old names.
         var entry = ShelfFooter.Entries(shelf, true, false).Single(item => item.Key == "group:" + field);
         var before = ShelfFooter.Signature(entry, groups);
+        var editing = entry with { Renaming = true };
+        var editSignature = ShelfFooter.Signature(editing, groups);
         Assert.True(groups.Rename(diary, "Night walks"));
         Assert.NotEqual(before, ShelfFooter.Signature(entry, groups));
+        Assert.Equal(editSignature, ShelfFooter.Signature(editing, groups));
     }
 
     [Fact]
@@ -318,7 +330,7 @@ public sealed class ProjectShelfViewTests
         var history = new ShelfEntry(ShelfEntryKind.Member, "history:week:y", "", SectionId: "week", Project: new("y", null));
         Assert.Equal("explorer.row.history.week.y", ShelfFooter.RowAutomationId(history));
         var recent = Recent("a");
-        Assert.Equal("explorer.row.recent." + recent.GroupReference.Id, recent.ShelfAutomationId);
+        Assert.Equal("explorer.row.recent." + recent.Path, recent.ShelfAutomationId);
     }
 
     [Fact]
@@ -346,6 +358,7 @@ public sealed class ProjectShelfViewTests
         var offer = Assert.Single(rows, row => row.Key == ShellViewModel.GroupOfferKey);
         // In the editor it follows the open project's Recent row.
         Assert.Same(recents[1], rows[rows.IndexOf(offer) - 1].Recent);
+        Assert.DoesNotContain(shell.ClipToolRows, row => row.Key == ShellViewModel.GroupOfferKey);
         Assert.Equal("Add to Interviews", offer.Title);
         Assert.True(offer.IsEnabled);
         shell.GroupOffer = new("Interviews", IsMember: true);
@@ -365,7 +378,7 @@ public sealed class ProjectShelfViewTests
         // A reordered member row keeps listening: WinUI raises the new Loaded before the old Unloaded.
         Assert.Contains("if (!host.IsLoaded) model.PropertyChanged -= Changed;", footer, StringComparison.Ordinal);
         // Focus goes back to a rebuilt header only when nothing else took it on purpose.
-        Assert.Contains("FocusStillInFooter(part)", footer, StringComparison.Ordinal);
+        Assert.Contains("FocusStillInFooter(part,", footer, StringComparison.Ordinal);
         // Turning high contrast on or off redraws the code-built footer too.
         Assert.Contains("RedrawFooter()", Source("MainWindow.xaml.cs") + Source("MainWindow.Shell.cs") + footer, StringComparison.Ordinal);
         Assert.Contains("HighContrastChanged", Source("MainWindow.xaml.cs") + Source("MainWindow.Shell.cs") + footer, StringComparison.Ordinal);
@@ -373,6 +386,37 @@ public sealed class ProjectShelfViewTests
         Assert.DoesNotContain("\"Rename group\", () =>", footer, StringComparison.Ordinal);
         Assert.DoesNotContain("GroupButton(\"↑\"", footer, StringComparison.Ordinal);
         Assert.Contains("Create a group with + next to Groups.", footer, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FailedRowsRetryOnActivationRegardlessOfStamp()
+    {
+        Assert.Contains("home.RecheckFailedRecents()", Source("MainWindow.xaml.cs"), StringComparison.Ordinal);
+        Assert.Contains("row.ShowsFileGlyph", Source("Pages/HomePage.xaml.cs"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RenameAndDisclosureHaveSeparateTargetsAndFocusStaysWithinTheEditor()
+    {
+        var footer = Source("MainWindow.ProjectGroups.cs");
+        Assert.DoesNotContain("header.DoubleTapped", footer, StringComparison.Ordinal);
+        Assert.Contains("name.DoubleTapped", footer, StringComparison.Ordinal);
+        Assert.Equal(2, footer.Split("layout.LostFocus +=", StringSplitOptions.None).Length - 1);
+        Assert.Contains("!layout.IsLoaded", footer, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ProjectAndFullTakeAreKeyboardMenuAndDragSources()
+    {
+        Assert.Contains("IsDestination(row) || row.Kind == SidebarKind.Project", Source("Controls/ExplorerPane.cs"), StringComparison.Ordinal);
+        var xaml = Source("MainWindow.xaml");
+        Assert.Equal(2, xaml.Split("DragStarting=\"OpenProjectDragStarting\"", StringSplitOptions.None).Length - 1);
+        Assert.Contains("Recent.CancelAutomationId", xaml, StringComparison.Ordinal);
+        var footer = Source("MainWindow.ProjectGroups.cs");
+        Assert.Contains("member.AutomationId + \".cancel\"", footer, StringComparison.Ordinal);
+        Assert.Contains("VcTintOnBrush", footer, StringComparison.Ordinal);
+        Assert.Contains("await EditGroups", footer, StringComparison.Ordinal);
+        Assert.Contains("outcome.Label)", footer, StringComparison.Ordinal);
     }
 
     private static string Source(string path)

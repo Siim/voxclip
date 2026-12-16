@@ -5,14 +5,33 @@ using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.App.ViewModels;
 
-internal sealed record ProjectGroupReference(string Id, string? Path);
+internal sealed record ProjectGroupReference(string Id, string? Path)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Verified => !string.IsNullOrWhiteSpace(Id) && !Id.Equals(Path, StringComparison.OrdinalIgnoreCase);
+}
 internal sealed record ProjectGroup(string Id, string Name, List<ProjectGroupReference> Projects);
 internal sealed record ImportedProject(ProjectGroupReference Reference, DateTimeOffset Created, string? Folder);
 internal sealed record ProjectGroupOffer(string ProjectId, string ConnectorId, string Name);
 internal sealed record GroupMenuItem(string Title, bool Enabled, string? Reason);
 internal sealed record GroupDropOutcome(string Label, string? Glyph, bool Changes, string? Notice);
 internal sealed record GroupDropItem(ProjectGroupReference Project, string? Source, string Title);
-internal sealed record ShelfNotice(string Text, JsonElement? Undo);
+internal sealed record ShelfNotice(string Text, JsonElement? Undo, JsonElement? After = null)
+{
+    public bool AppliesTo(ProjectGroups current) => After is null || JsonElement.DeepEquals(After.Value, current.Encode());
+
+    public ShelfNotice Feedback(string text) => Undo is null ? new(text, null) : this;
+
+    public ShelfNotice Repair(Func<ProjectGroups, bool> repair)
+    {
+        if (Undo is not { } before || After is not { } after) return this;
+        var oldGroups = ProjectGroups.Decode(before);
+        var newGroups = ProjectGroups.Decode(after);
+        repair(oldGroups);
+        repair(newGroups);
+        return this with { Undo = oldGroups.Encode(), After = newGroups.Encode() };
+    }
+}
 
 /// <summary>Group edits from the header's context menu and from drops (design.md §3.4), shared with the Mac through
 /// shared/fixtures/project-groups/group-edits.json.</summary>
@@ -74,16 +93,27 @@ internal sealed class ProjectGroups
 
     public static ProjectGroups Read(AppSettings settings) => settings.Values.TryGetValue(Key, out var value) ? Decode(value) : new([]);
 
-    /// <summary>Groups from their stored JSON. Entries without an ID, name or project list are skipped, and a repeated group ID keeps
-    /// its first entry, so every group has one row and one key.</summary>
+    /// <summary>Keep every valid group, reserving stored IDs before assigning keys to collisions.</summary>
     public static ProjectGroups Decode(JsonElement value)
     {
         try
         {
             var stored = value.Deserialize<List<ProjectGroup>>(Json) ?? [];
+            var valid = stored.Where(group => group is { Id: not null, Name: not null, Projects: not null }).ToList();
+            var reserved = valid.Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            return new(stored.Where(group => group is { Id: not null, Name: not null, Projects: not null } && seen.Add(group.Id)).Select(group => group with
+            string UniqueId(string id)
             {
+                if (seen.Add(id)) return id;
+                for (var suffix = 2; ; suffix++)
+                {
+                    var candidate = $"{id}-{suffix}";
+                    if (reserved.Add(candidate)) return candidate;
+                }
+            }
+            return new(valid.Select(group => group with
+            {
+                Id = UniqueId(group.Id),
                 Projects = group.Projects.Where(project => project is { Id: not null }).ToList(),
             }).ToList());
         }
@@ -153,7 +183,7 @@ internal sealed class ProjectGroups
     public bool Add(string id, ProjectGroupReference project)
     {
         var index = Index(id);
-        if (index < 0 || entries[index].Projects.Any(existing => Matches(existing, project))) return false;
+        if (!project.Verified || index < 0 || entries[index].Projects.Any(existing => Matches(existing, project))) return false;
         entries[index].Projects.Add(project);
         return true;
     }
@@ -204,6 +234,7 @@ internal sealed class ProjectGroups
     /// drop that changes nothing says so.</summary>
     public GroupDropOutcome DropOutcome(ProjectGroupReference project, string title, string? source, string? target)
     {
+        if (!project.Verified) return new("Open the project to verify it.", null, false, "Open the project to verify it.");
         if (target is null)
         {
             var from = source is null ? null : entries.FirstOrDefault(group => group.Id == source);
@@ -224,8 +255,8 @@ internal sealed class ProjectGroups
         _ => null,
     };
 
-    public static bool Matches(ProjectGroupReference first, ProjectGroupReference second) => first.Id == second.Id
-        || (first.Path is not null && first.Path.Equals(second.Path, StringComparison.OrdinalIgnoreCase));
+    public static bool Matches(ProjectGroupReference first, ProjectGroupReference second) => first.Verified && second.Verified
+        ? first.Id == second.Id : first.Path is not null && first.Path.Equals(second.Path, StringComparison.OrdinalIgnoreCase);
 
     internal static string? ProjectIdAt(string path) => ReadProjectId(path);
 
@@ -323,6 +354,7 @@ internal static class ShelfFooter
     /// field, so + never rebuilds it.</summary>
     public static string Signature(ShelfEntry entry, ProjectGroups groups, string? member = null) => entry.Kind switch
     {
+        ShelfEntryKind.Group when entry.Renaming => "rename:" + entry.SectionId,
         ShelfEntryKind.Group => $"{entry}|{groups.Entries.ToList().FindIndex(group => group.Id == entry.SectionId)}/{groups.Entries.Count}"
             + $"|{string.Join('/', groups.Entries.Select(group => group.Name))}",
         ShelfEntryKind.Member => $"{entry}|{member}",

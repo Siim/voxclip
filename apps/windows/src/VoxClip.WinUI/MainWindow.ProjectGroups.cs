@@ -26,11 +26,14 @@ public sealed partial class MainWindow
     private readonly ShelfMemberModels shelfMembers = new();
     private string? projectGroupsSnapshot;
     private string projectGroupName = "";
+    private Action? validateGroupDraft;
+    private int groupEditGeneration;
     /// <summary>Groups + shows the name field until a group is created or Escape (design.md §3.4).</summary>
     private bool creatingProjectGroup;
     private readonly ProjectGroupSidebarState groupSidebar = new();
     /// <summary>A project row dragged inside the pane; a member's drag shows the remove target.</summary>
     private GroupDrag? activeGroupDrag;
+    private Action? hideGroupCue;
     /// <summary>The manual group whose name is being edited in its header, and the text typed so far.</summary>
     private string? renamingGroupId;
     private string renameDraft = "";
@@ -136,36 +139,49 @@ public sealed partial class MainWindow
         finally { if (ReferenceEquals(groupSuggestionRequest, request)) groupSuggestionRequest = null; }
     }
 
-    private void ChangeProjectGroups(Func<ProjectGroups, bool> change) => EditGroups(groups => (change(groups), null, false));
+    private void ChangeProjectGroups(Func<ProjectGroups, bool> change) => _ = EditGroups(groups => (change(groups), null, false));
+
+    private void RepairProjectGroups(Func<ProjectGroups, bool> repair) => _ = EditGroups(groups => (repair(groups), null, false), repair);
 
     /// <summary>Writes one group edit under the write lock. A change clears the line under GROUPS; the edit may return a new line,
     /// with Undo (restoring the groups as they were) when <c>Undo</c> is true.</summary>
-    private async void EditGroups(Func<ProjectGroups, (bool Changed, string? Line, bool Undo)> change)
+    private async Task EditGroups(Func<ProjectGroups, (bool Changed, string? Line, bool Undo)> change, Func<ProjectGroups, bool>? repair = null)
     {
         try
         {
             await projectGroupWrites.WaitAsync(lifetime.Token);
-            var changed = false;
-            ShelfNotice? notice = null;
             try
             {
                 var groups = ProjectGroups.Read(App.Services.Settings);
+                if (groupNotice?.AppliesTo(groups) == false) ShowGroupNotice(null);
                 var before = groups.Encode();
                 var (didChange, line, undo) = change(groups);
-                changed = didChange;
-                if (didChange) await App.Services.SetAsync(ProjectGroups.Key, groups.Encode(), lifetime.Token);
-                if (line is not null) notice = new(line, undo && didChange ? before : null);
+                if (didChange)
+                {
+                    var after = groups.Encode();
+                    if (repair is not null) groupNotice = groupNotice?.Repair(repair);
+                    await App.Services.SetAsync(ProjectGroups.Key, after, lifetime.Token);
+                    if (repair is null) ShowGroupNotice(line is null ? null : new(line, undo ? before : null, after));
+                }
+                else if (line is not null)
+                {
+                    var notice = groupNotice?.Feedback(line) ?? new ShelfNotice(line, null);
+                    if (!ReferenceEquals(groupNotice, notice)) ShowGroupNotice(notice);
+                    else groupFeedback = line;
+                }
             }
             finally { projectGroupWrites.Release(); }
-            if (changed || notice is not null) ShowGroupNotice(notice);
             SyncProjectGroups();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception exception) { ShowError(exception, "Project groups"); }
     }
 
+    private string? groupFeedback;
+
     private void ShowGroupNotice(ShelfNotice? notice)
     {
+        groupFeedback = null;
         groupNotice = notice;
         groupNoticeTimer?.Stop();
         if (notice is null) return;
@@ -179,20 +195,26 @@ public sealed partial class MainWindow
 
     private void GroupNoticeExpired(DispatcherQueueTimer sender, object args)
     {
-        groupNotice = null;
+        ShowGroupNotice(null);
         SyncProjectGroups();
     }
 
     /// <summary>The line's Undo: writes the groups back as they were before the delete or move.</summary>
     private async void UndoGroupEdit()
     {
-        if (groupNotice?.Undo is not { } before) return;
+        var requested = groupNotice;
+        if (requested?.Undo is not { } before) return;
         try
         {
             await projectGroupWrites.WaitAsync(lifetime.Token);
-            try { await App.Services.SetAsync(ProjectGroups.Key, before, lifetime.Token); }
+            try
+            {
+                if (!ReferenceEquals(requested, groupNotice)) return;
+                if (requested.AppliesTo(ProjectGroups.Read(App.Services.Settings)))
+                    await App.Services.SetAsync(ProjectGroups.Key, before, lifetime.Token);
+                ShowGroupNotice(null);
+            }
             finally { projectGroupWrites.Release(); }
-            ShowGroupNotice(null);
             SyncProjectGroups();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
@@ -253,6 +275,7 @@ public sealed partial class MainWindow
         var imports = ProjectGroups.ReadImports(App.Services.Settings);
         var automatic = ProjectGroups.Automatic(ProjectGroups.AutomaticProjects(imports, imported), DateTimeOffset.Now, TimeZoneInfo.Local);
         var groups = ProjectGroups.Read(App.Services.Settings);
+        if (groupNotice?.AppliesTo(groups) == false) ShowGroupNotice(null);
         var known = GroupProjectLocations();
         var repair = groups.RepairPaths(known);
         SyncProjectGroupOffer(groups);
@@ -265,9 +288,11 @@ public sealed partial class MainWindow
         Shell.RecentExpanded = ShelfExpansion.Recent(settings);
         Shell.Update(editor?.ViewModel, ShowingHome, recent, ProjectPath, shelf);
         if (renamingGroupId is not null && groups.Entries.All(group => group.Id != renamingGroupId)) renamingGroupId = null;
-        var entries = ShelfFooter.Entries(shelf, ShelfExpansion.Groups(settings), creatingProjectGroup, activeGroupDrag?.GroupId, renamingGroupId, groupNotice);
+        var visibleNotice = groupNotice is { } notice && groupFeedback is not null ? notice with { Text = notice.Text + " " + groupFeedback } : groupNotice;
+        var entries = ShelfFooter.Entries(shelf, ShelfExpansion.Groups(settings), creatingProjectGroup, activeGroupDrag?.GroupId, renamingGroupId, visibleNotice);
         var members = ShelfMembers(entries, recent, known, current, reviewing, exporting);
-        var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), entries, current, creatingProjectGroup,
+        validateGroupDraft?.Invoke();
+        var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), entries, current, creatingProjectGroup, groupEditGeneration,
             recents = recent.Select(item => item.Path), locations = groups.Entries.Concat(automatic)
                 .SelectMany(group => group.Projects).Select(project => ProjectGroups.ResolvePath(project, known)) });
         if (snapshot == projectGroupsSnapshot) return;
@@ -277,7 +302,7 @@ public sealed partial class MainWindow
         foreach (var entry in entries) byKey.TryAdd(entry.Key, entry);
         footerParts.Sync(ProjectGroupsHost.Children, entries.Select(entry => (entry.Key, FooterSignature(entry, groups, members))).ToArray(),
             _ => new Border(), (key, part) => RebuildFooterPart((Border)part, byKey[key], members));
-        if (repair) ChangeProjectGroups(updated => updated.RepairPaths(GroupProjectLocations()));
+        if (repair) RepairProjectGroups(updated => updated.RepairPaths(known));
     }
 
     private void MarkOpenProject(RecentProject item, bool reviewing, ShelfJob? exporting)
@@ -319,7 +344,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>What a footer part's view depends on beyond the live models it binds; a part rebuilds only when this changes.</summary>
-    private static string FooterSignature(ShelfEntry entry, ProjectGroups groups, IReadOnlyDictionary<string, ShelfMember> members) =>
+    private string FooterSignature(ShelfEntry entry, ProjectGroups groups, IReadOnlyDictionary<string, ShelfMember> members) =>
+        (entry.Kind == ShelfEntryKind.NameField || entry.Renaming ? $"edit:{groupEditGeneration}:" : "") +
         ShelfFooter.Signature(entry, groups, members.TryGetValue(entry.Key, out var member)
             ? $"{member.Path}|{member.IsOpen}|{(member.Model is { } model ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(model) : 0)}" : null);
 
@@ -328,9 +354,10 @@ public sealed partial class MainWindow
     private void RebuildFooterPart(Border part, ShelfEntry entry, IReadOnlyDictionary<string, ShelfMember> members)
     {
         var focus = part.Child is { } old ? FocusWithin(old) : null;
+        var owner = Root.XamlRoot is null ? null : FocusManager.GetFocusedElement(Root.XamlRoot);
         part.Child = ShelfEntryView(entry, members);
         // A rename or name field focuses itself; the others give focus back to their header.
-        if (focus is { } state && entry is not { Renaming: true } && entry.Kind != ShelfEntryKind.NameField) KeepFooterFocus(part, state);
+        if (focus is { } state && entry is not { Renaming: true } && entry.Kind != ShelfEntryKind.NameField) KeepFooterFocus(part, state, owner);
     }
 
     private FocusState? FocusWithin(UIElement scope)
@@ -341,12 +368,13 @@ public sealed partial class MainWindow
         return null;
     }
 
-    private void KeepFooterFocus(Border part, FocusState state)
+    private void KeepFooterFocus(Border part, FocusState state, object? owner)
     {
+        var replacement = part.Child;
         void Focus()
         {
             // Never take focus from a control that took it on purpose (a name field, the list, the editor).
-            if (FocusStillInFooter(part) && FocusManager.FindFirstFocusableElement(part) is Control control) control.Focus(state);
+            if (FocusStillInFooter(part, replacement, owner) && FocusManager.FindFirstFocusableElement(part) is Control control) control.Focus(state);
         }
         if (part.Child is FrameworkElement { IsLoaded: false } child)
         {
@@ -360,13 +388,11 @@ public sealed partial class MainWindow
         else Focus();
     }
 
-    /// <summary>Focus is nowhere, or still inside the footer (the part, or the footer it was rebuilt in).</summary>
-    private bool FocusStillInFooter(Border part)
+    private bool FocusStillInFooter(Border part, UIElement replacement, object? owner)
     {
-        if (Root.XamlRoot is null || FocusManager.GetFocusedElement(Root.XamlRoot) is not DependencyObject focused) return true;
-        for (var node = focused; node is not null; node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
-            if (ReferenceEquals(node, part) || ReferenceEquals(node, ProjectGroupsHost)) return true;
-        return false;
+        if (Root.XamlRoot is null || !ReferenceEquals(part.Child, replacement)) return false;
+        var focused = FocusManager.GetFocusedElement(Root.XamlRoot);
+        return focused is null || ReferenceEquals(focused, owner);
     }
 
     /// <summary>The footer's brushes follow its theme: a theme change redraws every part in place.</summary>
@@ -448,6 +474,8 @@ public sealed partial class MainWindow
         newGroupButton = add;
         add.Click += (_, _) =>
         {
+            groupEditGeneration++;
+            projectGroupName = "";
             renamingGroupId = null;
             creatingProjectGroup = true;
             if (!entry.Expanded) SetShelfExpanded(ShelfExpansion.GroupsKey, true);
@@ -467,6 +495,7 @@ public sealed partial class MainWindow
     private FrameworkElement GroupNameField()
     {
         var name = new TextBox { PlaceholderText = "Group name", Text = projectGroupName, MinWidth = 0, FontSize = RowText };
+        var generation = groupEditGeneration;
         AutomationProperties.SetName(name, "Group name");
         AutomationProperties.SetAutomationId(name, "voxclip.explorer.groupName");
         var create = GroupButton("Create group", () => CreateGroup());
@@ -481,10 +510,11 @@ public sealed partial class MainWindow
         }
         void CheckName()
         {
+            if (generation != groupEditGeneration || !creatingProjectGroup) return;
             projectGroupName = name.Text;
             var valid = ProjectGroups.Read(App.Services.Settings).ValidName(name.Text) is not null;
             SetGroupAction(create, valid, GroupNameReasonText);
-            reason.Visibility = !valid && name.Text.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            reason.Visibility = !valid ? Visibility.Visible : Visibility.Collapsed;
         }
         void Revert(bool focusAdd)
         {
@@ -509,8 +539,18 @@ public sealed partial class MainWindow
         };
         var layout = new Grid { ColumnSpacing = 4 };
         // A click elsewhere reverts; moving to Create keeps the row.
-        name.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!FocusIsWithin(layout)) Revert(focusAdd: false); });
-        name.Loaded += (_, _) => name.Focus(FocusState.Programmatic);
+        layout.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!layout.IsLoaded || !creatingProjectGroup || generation != groupEditGeneration) return;
+            if (!FocusIsWithin(layout)) Revert(focusAdd: false);
+        });
+        layout.Loaded += (_, _) =>
+        {
+            if (generation != groupEditGeneration || !creatingProjectGroup) return;
+            validateGroupDraft = CheckName;
+            name.Focus(FocusState.Programmatic);
+        };
+        layout.Unloaded += (_, _) => { if (!layout.IsLoaded && validateGroupDraft == CheckName) validateGroupDraft = null; };
         CheckName();
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -547,7 +587,7 @@ public sealed partial class MainWindow
         var copy = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         copy.Children.Add(new FontIcon { Glyph = RemoveGlyph, FontSize = LabelText, Foreground = secondary });
         copy.Children.Add(new TextBlock { Text = entry.Title, FontSize = LabelText, TextWrapping = TextWrapping.Wrap, Foreground = secondary });
-        var remove = new Border { Child = copy, Padding = new Thickness(0, 4, 0, 4), MinHeight = 28,
+        var remove = new ContentControl { Content = copy, IsTabStop = true, Padding = new Thickness(0, 4, 0, 4), MinHeight = 28,
             Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         AutomationProperties.SetAutomationId(remove, "voxclip.explorer.removeFromGroup");
         AutomationProperties.SetName(remove, entry.Title);
@@ -580,17 +620,18 @@ public sealed partial class MainWindow
     }
 
     /// <summary>A group, Import history or an import section: chevron, glyph, the name in body type and the true count. 28 epx.</summary>
-    private Button ShelfDisclosure(string title, string? glyph, int count, bool expanded, string automationId, bool compact, Action toggle, bool divider = false)
+    private FrameworkElement ShelfDisclosure(string title, string? glyph, int count, bool expanded, string automationId, bool compact, Action toggle, bool divider = false, string? groupId = null)
     {
         var secondary = ShelfBrush("VcTextSecondaryBrush");
         var layout = new Grid { ColumnSpacing = 6 };
         foreach (var width in new[] { new GridLength(12), GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             layout.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
-        layout.Children.Add(new FontIcon
+        var chevron = new FontIcon
         {
             Glyph = ChevronGlyph, FontSize = 9, Foreground = secondary, RenderTransformOrigin = new Windows.Foundation.Point(0.5, 0.5),
             RenderTransform = new Microsoft.UI.Xaml.Media.RotateTransform { Angle = expanded ? 90 : 0 },
-        });
+        };
+        if (groupId is null) layout.Children.Add(chevron);
         if (glyph is not null)
         {
             var icon = new FontIcon { Glyph = glyph, FontSize = 12, Foreground = secondary };
@@ -610,7 +651,7 @@ public sealed partial class MainWindow
         layout.Children.Add(number);
         var button = new Button
         {
-            Content = layout, MinHeight = 28, Padding = new Thickness(4, 0, 4, 0),
+            Content = groupId is null ? layout : chevron, MinHeight = 28, Padding = new Thickness(4, 0, 4, 0),
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
         if (Application.Current.Resources.TryGetValue("SubtleButtonStyle", out var subtle)) button.Style = subtle as Style;
@@ -624,6 +665,14 @@ public sealed partial class MainWindow
         AutomationProperties.SetItemStatus(button, $"{(expanded ? "Expanded" : "Collapsed")}, {count} {(count == 1 ? "item" : "items")}");
         AutomationProperties.SetAutomationId(button, automationId);
         button.Click += (_, _) => toggle();
+        if (groupId is not null)
+        {
+            layout.ColumnDefinitions[0].Width = GridLength.Auto;
+            button.MinWidth = 24;
+            layout.Children.Insert(0, button);
+            name.DoubleTapped += (_, args) => { args.Handled = true; BeginGroupRename(groupId); };
+            return GroupHeader(layout, button, groupId);
+        }
         return button;
     }
 
@@ -683,23 +732,19 @@ public sealed partial class MainWindow
     /// <summary>A manual group's header (design.md §3.4): a click toggles it, F2 or a double-click renames it in place, and its context
     /// menu (also from the keyboard) holds Rename, Move Up, Move Down and Delete Group. It is a drop target that adds; nothing else
     /// shows inside an open group.</summary>
-    private FrameworkElement GroupSection(ShelfEntry entry)
+    private FrameworkElement GroupSection(ShelfEntry entry) => ShelfDisclosure(entry.Title, FolderGlyph, entry.Count, entry.Expanded,
+        "voxclip.explorer.group." + entry.SectionId, compact: false,
+        () => SetShelfExpanded(ShelfExpansion.GroupKey(entry.SectionId!), !entry.Expanded), groupId: entry.SectionId);
+
+    private FrameworkElement GroupHeader(Grid layout, Button header, string id)
     {
-        var id = entry.SectionId!;
-        var header = ShelfDisclosure(entry.Title, FolderGlyph, entry.Count, entry.Expanded, "voxclip.explorer.group." + id, compact: false,
-            () => SetShelfExpanded(ShelfExpansion.GroupKey(id), !entry.Expanded));
         header.KeyDown += (_, args) =>
         {
             if (args.Key != Windows.System.VirtualKey.F2) return;
             args.Handled = true;
             BeginGroupRename(id);
         };
-        header.DoubleTapped += (_, args) =>
-        {
-            args.Handled = true;
-            BeginGroupRename(id);
-        };
-        header.ContextRequested += (sender, args) =>
+        layout.ContextRequested += (sender, args) =>
         {
             ShowGroupHeaderMenu((FrameworkElement)sender, id);
             args.Handled = true;
@@ -709,11 +754,13 @@ public sealed partial class MainWindow
             focusGroupHeader = null;
             header.Loaded += (_, _) => header.Focus(FocusState.Keyboard);
         }
-        return DropTarget(header, target: id);
+        return DropTarget(layout, id, header);
     }
 
     private void BeginGroupRename(string id)
     {
+        groupEditGeneration++;
+        projectGroupName = "";
         creatingProjectGroup = false;
         renamingGroupId = id;
         renameDraft = ProjectGroups.Read(App.Services.Settings).Entries.FirstOrDefault(group => group.Id == id)?.Name ?? "";
@@ -726,6 +773,7 @@ public sealed partial class MainWindow
     {
         var id = entry.SectionId!;
         var name = new TextBox { Text = renameDraft, MinWidth = 0, FontSize = RowText };
+        var generation = groupEditGeneration;
         AutomationProperties.SetName(name, $"Name for {entry.Title}");
         AutomationProperties.SetAutomationId(name, "voxclip.explorer.groupRename." + id);
         var save = new Button { Content = new SymbolIcon(Symbol.Accept), Padding = new Thickness(4), MinWidth = 24, MinHeight = 24, VerticalAlignment = VerticalAlignment.Center };
@@ -735,6 +783,7 @@ public sealed partial class MainWindow
         string? Valid() => ProjectGroups.Read(App.Services.Settings).ValidName(name.Text, id);
         void Check()
         {
+            if (generation != groupEditGeneration || renamingGroupId != id) return;
             renameDraft = name.Text;
             var valid = Valid() is not null;
             SetGroupAction(save, valid, GroupNameReasonText);
@@ -769,12 +818,21 @@ public sealed partial class MainWindow
             }
         };
         var layout = new Grid { ColumnSpacing = 4, MinHeight = 28 };
-        name.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!FocusIsWithin(layout)) End(focusHeader: false); });
-        name.Loaded += (_, _) =>
+        layout.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
+            if (!layout.IsLoaded || renamingGroupId != id || generation != groupEditGeneration) return;
+            if (!FocusIsWithin(layout)) End(focusHeader: false);
+        });
+        void FocusName(object sender, RoutedEventArgs args)
+        {
+            name.Loaded -= FocusName;
+            if (generation != groupEditGeneration || renamingGroupId != id) return;
             name.Focus(FocusState.Programmatic);
             name.SelectAll();
-        };
+        }
+        name.Loaded += FocusName;
+        layout.Loaded += (_, _) => { if (generation == groupEditGeneration) validateGroupDraft = Check; };
+        layout.Unloaded += (_, _) => { if (!layout.IsLoaded && validateGroupDraft == Check) validateGroupDraft = null; };
         Check();
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -815,10 +873,10 @@ public sealed partial class MainWindow
             case "Rename": BeginGroupRename(id); break;
             case "Move Up" or "Move Down":
                 var by = title == "Move Up" ? -1 : 1;
-                EditGroups(groups => GroupEdits.Move(groups, id, by) is { } moved ? (true, moved, true) : (false, null, false));
+                _ = EditGroups(groups => GroupEdits.Move(groups, id, by) is { } moved ? (true, moved, true) : (false, null, false));
                 break;
             case "Delete Group":
-                EditGroups(groups => GroupEdits.Delete(groups, id) is { } deleted ? (true, deleted, true) : (false, null, false));
+                _ = EditGroups(groups => GroupEdits.Delete(groups, id) is { } deleted ? (true, deleted, true) : (false, null, false));
                 break;
         }
     }
@@ -876,6 +934,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(row, project.Path ?? ProjectShelf.Title(null, null));
         // Cancel sits beside the row, not inside its button; the title column narrows and the title cuts again.
         var cancel = new HyperlinkButton { Content = "Cancel", Height = 32, Padding = new Thickness(6, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, Tag = path };
+        AutomationProperties.SetAutomationId(cancel, member.AutomationId + ".cancel");
         cancel.Click += (_, _) =>
         {
             if (cancel.FocusState != FocusState.Unfocused) row.Focus(cancel.FocusState);
@@ -954,6 +1013,12 @@ public sealed partial class MainWindow
             ShowGroupMenu(row, args, project);
     }
 
+    private void OpenProjectDragStarting(UIElement sender, DragStartingEventArgs args)
+    {
+        if (CurrentGroupedProject is { } current) StartGroupDrag(args, current.Reference, null, editor?.ViewModel.Title);
+        else args.Cancel = true;
+    }
+
     private void RecentGroupDragStarting(UIElement sender, DragStartingEventArgs args)
     {
         if (sender is FrameworkElement { Tag: RecentProject recent }) StartGroupDrag(args, recent.GroupReference, null, recent.Title);
@@ -966,6 +1031,14 @@ public sealed partial class MainWindow
     {
         var menu = new MenuFlyout();
         var groups = ProjectGroups.Read(App.Services.Settings).Entries;
+        if (!project.Verified)
+        {
+            menu.Items.Add(new MenuFlyoutItem { Text = "Add to Group", IsEnabled = false });
+            menu.Items.Add(new MenuFlyoutItem { Text = "Open the project to verify it.", IsEnabled = false });
+            menu.ShowAt(target);
+            args.Handled = true;
+            return;
+        }
         if (groups.Count == 0)
         {
             menu.Items.Add(new MenuFlyoutItem { Text = "Add to Group", IsEnabled = false });
@@ -985,9 +1058,12 @@ public sealed partial class MainWindow
     /// <summary>A project row's drag starts: a member's drag shows the remove target under Groups.</summary>
     private void StartGroupDrag(DragStartingEventArgs args, ProjectGroupReference project, string? groupId, string? title)
     {
+        if (!project.Verified) { args.Cancel = true; return; }
         args.Data.RequestedOperation = DataPackageOperation.Copy;
         var drag = new GroupDrag(project, groupId, title);
-        args.Data.SetData(GroupDragFormat, JsonSerializer.Serialize(drag));
+        var payload = JsonSerializer.Serialize(drag);
+        args.Data.SetData(GroupDragFormat, payload);
+        args.Data.Properties[GroupDragFormat] = payload;
         if (groupId is not null) args.Data.SetData(GroupDragFormat + ".member", groupId);
         activeGroupDrag = drag;
         if (groupId is not null) DispatcherQueue.TryEnqueue(SyncProjectGroups);
@@ -996,6 +1072,8 @@ public sealed partial class MainWindow
     /// <summary>The drag ended: the remove target goes, and a cancelled drag gives focus back to its row.</summary>
     private void EndGroupDrag(Control? source, DataPackageOperation result)
     {
+        hideGroupCue?.Invoke();
+        hideGroupCue = null;
         var member = activeGroupDrag?.GroupId is not null;
         activeGroupDrag = null;
         if (member) SyncProjectGroups();
@@ -1018,10 +1096,13 @@ public sealed partial class MainWindow
     /// <summary>A manual group header, or the remove target with a null <paramref name="target"/>. While a drag is over it, it gets a
     /// tint.text outline, a tint.selection fill, a + or − glyph and what the drop does ("Add to …", "Remove from …", or
     /// "Already in …"); leaving or cancelling restores it at once. A drop that changes nothing says so in the line under GROUPS.</summary>
-    private Grid DropTarget(FrameworkElement content, string? target)
+    private Grid DropTarget(FrameworkElement content, string? target, FrameworkElement? focusTarget = null)
     {
-        var glyph = new FontIcon { FontSize = RowText, Foreground = ShelfBrush("VcTintTextBrush") };
+        var accessible = focusTarget ?? content;
+        var originalName = AutomationProperties.GetName(accessible);
+        var glyph = new FontIcon { FontSize = RowText, Foreground = ShelfBrush(Ui.HighContrast ? "VcTintOnBrush" : "VcTintTextBrush") };
         var label = new TextBlock { FontSize = RowText, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+        if (Ui.HighContrast) label.Foreground = ShelfBrush("VcTintOnBrush");
         var cue = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Padding = new Thickness(6, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
         cue.Children.Add(glyph);
         cue.Children.Add(label);
@@ -1034,21 +1115,29 @@ public sealed partial class MainWindow
         host.Children.Add(content);
         host.Children.Add(overlay);
         bool Accepts(DataPackageView data) => data.Contains(GroupDragFormat) && (target is not null || data.Contains(GroupDragFormat + ".member"));
-        GroupDropOutcome? Outcome() => activeGroupDrag is { } drag
-            ? ProjectGroups.Read(App.Services.Settings).DropOutcome(drag.Project, drag.Title ?? "", drag.GroupId, target) : null;
         void Show(DragEventArgs args)
         {
-            if (Outcome() is not { } outcome) return;
+            var drag = activeGroupDrag;
+            if (drag is null && args.DataView.Properties.TryGetValue(GroupDragFormat, out var value) && value is string payload)
+            {
+                try { drag = JsonSerializer.Deserialize<GroupDrag>(payload); }
+                catch (JsonException) { return; }
+            }
+            if (drag?.Project is not { Verified: true } project) return;
+            var outcome = ProjectGroups.Read(App.Services.Settings).DropOutcome(project, drag.Title ?? "", drag.GroupId, target);
+            hideGroupCue?.Invoke();
+            hideGroupCue = Hide;
             glyph.Glyph = outcome.Glyph switch { "plus" => AddGlyph, "minus" => RemoveGlyph, _ => CheckGlyph };
             label.Text = outcome.Label;
             overlay.Visibility = Visibility.Visible;
             content.Opacity = 0;
             args.DragUIOverride.Caption = outcome.Label;
             args.DragUIOverride.IsCaptionVisible = true;
-            AutomationProperties.SetName(overlay, outcome.Label);
+            AutomationProperties.SetName(accessible, outcome.Label);
         }
         void Hide()
         {
+            AutomationProperties.SetName(accessible, originalName);
             overlay.Visibility = Visibility.Collapsed;
             content.Opacity = 1;
         }
@@ -1070,11 +1159,15 @@ public sealed partial class MainWindow
             {
                 if (await args.DataView.GetDataAsync(GroupDragFormat) is string text
                     && JsonSerializer.Deserialize<GroupDrag>(text) is { Project: not null } drag && (target is not null || drag.GroupId is not null))
-                    EditGroups(groups => GroupEdits.Drop(groups, [new(drag.Project, drag.GroupId, drag.Title ?? ProjectShelf.Title(null, drag.Project.Path))], target)
+                    await EditGroups(groups => GroupEdits.Drop(groups, [new(drag.Project, drag.GroupId, drag.Title ?? ProjectShelf.Title(null, drag.Project.Path))], target)
                         is var (changed, notice) ? (changed, notice, false) : (false, null, false));
             }
             catch (Exception exception) { ShowError(exception, "Drop project"); }
-            finally { deferral.Complete(); }
+            finally
+            {
+                try { EndGroupDrag(null, DataPackageOperation.Copy); }
+                finally { deferral.Complete(); }
+            }
         };
         return host;
     }
