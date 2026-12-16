@@ -5,6 +5,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 
 - On the change card, generate a paid voice or music version in place: the price sits on the version, Generate to hear charges once inside the video's cap, and Preview and Keep stay off until that version is placed (#129).
+- Review cards and the preview comparison use opaque ink, teal, amber and coral, including in high contrast (#135).
 - Agent chat follows a steer onto its clip, waits when that clip is still busy, and a steer that never goes out is not sent again on Continue (#145).
 - Agent chat shows each request once in one Working list shared by Chat and Changes, and offers Stop and hold when one run still has waiting work (#135).
 - Agent chat keeps a stopped turn after Undo Locate, holds a request that pauses while its pictures are prepared, keeps a waiting answer, steer, and receipt across a write hold, continues every held turn, and marks a resume running only once the editor accepts it (#145).

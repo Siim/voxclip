@@ -655,6 +655,78 @@ extension Color {
             ? NSColor(srgbRed: 236.0 / 255, green: 234.0 / 255, blue: 228.0 / 255, alpha: 255.0 / 255)
             : NSColor(srgbRed: 26.0 / 255, green: 27.0 / 255, blue: 31.0 / 255, alpha: 255.0 / 255)
     })
+
+    static let vcMarginSurface = Color(nsColor: NSColor(name: NSColor.Name("vcMarginSurface")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 25.0 / 255, green: 32.0 / 255, blue: 30.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 251.0 / 255, green: 250.0 / 255, blue: 246.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginCard = Color(nsColor: NSColor(name: NSColor.Name("vcMarginCard")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 35.0 / 255, green: 44.0 / 255, blue: 40.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 255.0 / 255, green: 254.0 / 255, blue: 250.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginInk = Color(nsColor: NSColor(name: NSColor.Name("vcMarginInk")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 242.0 / 255, green: 242.0 / 255, blue: 232.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 32.0 / 255, green: 38.0 / 255, blue: 35.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginAction = Color(nsColor: NSColor(name: NSColor.Name("vcMarginAction")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 242.0 / 255, green: 242.0 / 255, blue: 232.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 32.0 / 255, green: 38.0 / 255, blue: 35.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginOnAction = Color(nsColor: NSColor(name: NSColor.Name("vcMarginOnAction")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 25.0 / 255, green: 32.0 / 255, blue: 30.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 251.0 / 255, green: 250.0 / 255, blue: 246.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginAim = Color(nsColor: NSColor(name: NSColor.Name("vcMarginAim")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 169.0 / 255, green: 221.0 / 255, blue: 208.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 22.0 / 255, green: 89.0 / 255, blue: 84.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginAimSurface = Color(nsColor: NSColor(name: NSColor.Name("vcMarginAimSurface")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 34.0 / 255, green: 62.0 / 255, blue: 56.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 220.0 / 255, green: 236.0 / 255, blue: 230.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginDecision = Color(nsColor: NSColor(name: NSColor.Name("vcMarginDecision")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 255.0 / 255, green: 204.0 / 255, blue: 132.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 117.0 / 255, green: 68.0 / 255, blue: 14.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginDecisionSurface = Color(nsColor: NSColor(name: NSColor.Name("vcMarginDecisionSurface")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 67.0 / 255, green: 47.0 / 255, blue: 23.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 255.0 / 255, green: 235.0 / 255, blue: 197.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginRemoval = Color(nsColor: NSColor(name: NSColor.Name("vcMarginRemoval")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 255.0 / 255, green: 158.0 / 255, blue: 146.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 161.0 / 255, green: 60.0 / 255, blue: 52.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginMeta = Color(nsColor: NSColor(name: NSColor.Name("vcMarginMeta")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 182.0 / 255, green: 193.0 / 255, blue: 186.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 82.0 / 255, green: 94.0 / 255, blue: 88.0 / 255, alpha: 255.0 / 255)
+    })
+
+    static let vcMarginEdge = Color(nsColor: NSColor(name: NSColor.Name("vcMarginEdge")) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 146.0 / 255, green: 159.0 / 255, blue: 150.0 / 255, alpha: 255.0 / 255)
+            : NSColor(srgbRed: 116.0 / 255, green: 127.0 / 255, blue: 118.0 / 255, alpha: 255.0 / 255)
+    })
 }
 
 enum VCTokens {

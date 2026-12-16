@@ -18,7 +18,7 @@ import VoxClipCore
                 VStack(alignment: .leading, spacing: 3) {
                     messageBox
                     Text("⇧-click the timeline to drop a time into the message")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(DesignValues.marginMeta)
                 }
                 if chat.composerStop != nil {
                     Button(chat.composerStopLabel) { chat.stopFromComposer() }.controlSize(.small)
@@ -37,9 +37,9 @@ import VoxClipCore
             if let reason = chat.disabledReason { unavailable(reason) }
             if let approval = chat.approvalBanner { keyApproval(approval) }
             if case .failed(let reason) = chat.status {
-                Text(reason).font(.caption).foregroundStyle(.orange)
+                Text(reason).font(.caption).foregroundStyle(DesignValues.marginDecision)
             } else if case .modelUnavailable(let reason) = chat.status {
-                Text(reason).font(.caption).foregroundStyle(.orange)
+                Text(reason).font(.caption).foregroundStyle(DesignValues.marginDecision)
             }
             optionRow
             if let menu { options(menu) }
@@ -69,7 +69,7 @@ import VoxClipCore
                         Button { chat.removeStyleKit() } label: {
                             Label("@\(kit.mentionName)", systemImage: "xmark").font(.caption.monospaced()).padding(5)
                         }
-                        .buttonStyle(.plain).background(.quaternary, in: Capsule())
+                        .buttonStyle(.plain).marginCard(in: Capsule())
                         .accessibilityLabel("Remove style kit \(kit.name)")
                     }
                 }
@@ -86,7 +86,7 @@ import VoxClipCore
             }
             field
         }
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        .marginCard(in: RoundedRectangle(cornerRadius: 6))
     }
 
     private var field: some View {
@@ -164,8 +164,9 @@ import VoxClipCore
             }
             .font(.caption)
             .padding(.horizontal, 6).padding(.vertical, 3)
-            .foregroundStyle(DesignValues.color("tint.text"))
-            .background(DesignValues.color("tint.wash"), in: Capsule())
+            .foregroundStyle(DesignValues.marginAim)
+            .background(DesignValues.marginAimSurface, in: Capsule())
+            .overlay { Capsule().strokeBorder(DesignValues.marginEdge, lineWidth: 1) }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Clear aim: \(label)")
@@ -206,14 +207,17 @@ import VoxClipCore
             chat.pickSkill(entry)
             focused = true
         } label: {
+            let highlighted = chat.highlightedSkill?.name == entry.name
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name).font(.callout)
-                Text(entry.reason ?? entry.description).font(.caption).foregroundStyle(.secondary)
+                    .foregroundStyle(highlighted ? DesignValues.marginAim : DesignValues.marginInk)
+                Text(entry.reason ?? entry.description).font(.caption)
+                    .foregroundStyle(highlighted ? DesignValues.marginAim : DesignValues.marginMeta)
             }
             .padding(.horizontal, 6).padding(.vertical, 3)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(chat.highlightedSkill?.name == entry.name ? Color.accentColor.opacity(0.16) : .clear,
-                        in: RoundedRectangle(cornerRadius: 6))
+            .background(highlighted ? DesignValues.marginAimSurface : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(DesignValues.marginEdge, lineWidth: highlighted ? 1 : 0) }
         }
         .buttonStyle(.plain)
         .disabled(entry.resolved == nil)
@@ -225,7 +229,8 @@ import VoxClipCore
             Label(skill.name, systemImage: "xmark").font(.caption).padding(5)
         }
         .buttonStyle(.plain)
-        .background(.quaternary, in: Capsule())
+        .foregroundStyle(DesignValues.marginInk)
+        .marginCard(in: Capsule())
         .accessibilityLabel("Remove skill \(skill.name)")
     }
 
@@ -268,7 +273,7 @@ import VoxClipCore
             if let reason = chat.allowReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(8)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        .marginCard(in: RoundedRectangle(cornerRadius: 6))
     }
 
     private var optionRow: some View {
@@ -367,14 +372,17 @@ import VoxClipCore
                     if !kits.isEmpty { Text("STYLE KITS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
                     ForEach(kits) { kit in
                         Button { chat.pickStyleKit(kit); focused = true } label: {
+                            let aimed = highlighted?.id == kit.id
                             HStack(spacing: 6) {
-                                Circle().fill(kit.id == chat.currentStyleKitID ? Color.accentColor : Color.clear).frame(width: 5, height: 5)
+                                Circle().fill(kit.id == chat.currentStyleKitID ? DesignValues.marginAim : Color.clear).frame(width: 5, height: 5)
                                 Text("@\(kit.mentionName)").font(.caption.monospaced())
-                                Text(kit.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    .foregroundStyle(aimed ? DesignValues.marginAim : DesignValues.marginInk)
+                                Text(kit.summary).font(.caption)
+                                    .foregroundStyle(aimed ? DesignValues.marginAim : DesignValues.marginMeta).lineLimit(1)
                             }
                             .padding(.horizontal, 4)
-                            .background(highlighted?.id == kit.id ? Color.accentColor.opacity(0.16) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 4))
+                            .background(aimed ? DesignValues.marginAimSurface : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(DesignValues.marginEdge, lineWidth: aimed ? 1 : 0) }
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(chat.styleKitAccessibilityName(kit))

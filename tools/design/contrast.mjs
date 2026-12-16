@@ -12,6 +12,30 @@ export const minimums = { text: 4.5, accent: 4.5, ui: 3, exception: 3 };
 // an opacity (`ai.tint@0.16`). A background may be a list composited top first (an overlay over
 // what sits under it). Foregrounds with alpha are composited over the background.
 const surfaces = ['bg.surface', 'bg.sunken', 'bg.window', 'bg.elevated'];
+// Margin cards (issue #135, System plate). Opaque in the default appearance, which Reduce
+// Transparency keeps, and again under Increase Contrast. The values already meet the minimum,
+// so Increase Contrast does not substitute a second hex.
+const marginPairs = [
+  ['text', 'margin.ink', 'margin.surface', 'ink on the opaque margin surface'],
+  ['text', 'margin.ink', 'margin.card', 'ink on the opaque margin card'],
+  ['text', 'margin.meta', 'margin.surface', 'secondary text on the opaque margin surface'],
+  ['text', 'margin.meta', 'margin.card', 'secondary text on the opaque margin card'],
+  ['text', 'margin.aim', 'margin.aimSurface', 'teal aim on its opaque wash'],
+  ['text', 'margin.aim', 'margin.surface', 'teal aim on the opaque margin surface'],
+  ['text', 'margin.aim', 'margin.card', 'teal aim on the opaque margin card'],
+  ['text', 'margin.decision', 'margin.decisionSurface', 'amber decision on its opaque wash'],
+  ['text', 'margin.decision', 'margin.surface', 'amber decision on the opaque margin surface'],
+  ['text', 'margin.decision', 'margin.card', 'amber decision on the opaque margin card'],
+  ['text', 'margin.removal', 'margin.surface', 'coral removal on the opaque margin surface'],
+  ['text', 'margin.removal', 'margin.card', 'coral removal on the opaque margin card'],
+  ['accent', 'margin.onAction', 'margin.action', 'ink action label on the opaque action fill'],
+  ['ui', 'margin.edge', 'margin.surface', 'control edge on the opaque margin surface'],
+  ['ui', 'margin.edge', 'margin.card', 'control edge on the opaque margin card'],
+  ['ui', 'margin.edge', 'margin.aimSurface', 'control edge on the teal aim wash'],
+  ['ui', 'margin.edge', 'margin.decisionSurface', 'control edge on the amber decision wash'],
+  ['ui', 'margin.action', 'margin.card', 'ink action fill against the opaque margin card'],
+  ['ui', 'margin.action', 'margin.surface', 'ink action fill against the opaque margin surface'],
+];
 // System materials the apps never paint, approximated per mode. glass.sidebar is the macOS
 // sidebar's Liquid Glass as the ADR-R29 mockups draw it over the page: light
 // rgba(237,236,231,0.80), dark rgba(46,47,51,0.78).
@@ -105,6 +129,7 @@ const tokenPairs = [
   ...['status.success', 'status.warning', 'text.tertiary'].map(foreground => ['ui', foreground, 'bg.statusBar', 'the AI status dot in the status bar']),
   ['text', 'timeline.cueText', 'timeline.cue', 'caption cue words on the CC lane'],
   ['text', 'text.tertiary', 'timeline.videoPiece', 'V1 filename strip'],
+  ...marginPairs,
 ];
 
 // Colours kept below their minimum on purpose (impl-plan item 6), with the reason. Their
@@ -130,6 +155,7 @@ const increaseContrastPairs = [
   ['ui', 'fold.dot', 'editor.band'],
   ...['timeline.lane', 'timeline.audioPiece', 'timeline.videoPiece'].map(background => ['ui', 'timeline.piece', background, 'A1 and V1 piece outlines']),
   ['ui', 'timeline.cutOutline', 'timeline.lane', 'removed range outline on A1 in Source view'],
+  ...marginPairs,
 ];
 
 // Colour tokens no pair checks, with the reason. Every other colour token must appear in a pair.

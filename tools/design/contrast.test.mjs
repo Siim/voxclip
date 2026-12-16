@@ -250,3 +250,66 @@ test('the Windows accent ramp in App.xaml is the pinned Ink ramp and leaves High
     for (const key of keys) assert.ok(rows.some(row => row.mode === mode && [row.foreground, ...row.background.split(' over ')].some(layer => layer.split('@')[0] === key)), `${mode} ${key} is measured`);
   }
 });
+
+test('margin roles keep the Warm paper and Night ink pairs on opaque surfaces', async () => {
+  // Recording identities stay the shared chips. Margin does not recolor them.
+  assert.deepEqual(token('recording.1').$value, { dark: '#3FC1C9', light: '#16848C' });
+  assert.deepEqual(token('recording.2').$value, { dark: '#F2A541', light: '#A86008' });
+  // System plate, atlas 02: foreground / background ratios, not a generic palette.
+  const atlas = {
+    'margin.surface': { dark: '#19201E', light: '#FBFAF6' },
+    'margin.card': { dark: '#232C28', light: '#FFFEFA' },
+    'margin.ink': { dark: '#F2F2E8', light: '#202623' },
+    'margin.action': { dark: '#F2F2E8', light: '#202623' },
+    'margin.onAction': { dark: '#19201E', light: '#FBFAF6' },
+    'margin.aim': { dark: '#A9DDD0', light: '#165954' },
+    'margin.aimSurface': { dark: '#223E38', light: '#DCECE6' },
+    'margin.decision': { dark: '#FFCC84', light: '#75440E' },
+    'margin.decisionSurface': { dark: '#432F17', light: '#FFEBC5' },
+    'margin.removal': { dark: '#FF9E92', light: '#A13C34' },
+    'margin.meta': { dark: '#B6C1BA', light: '#525E58' },
+    'margin.edge': { dark: '#929F96', light: '#747F76' },
+  };
+  for (const [path, hex] of Object.entries(atlas)) {
+    assert.deepEqual(token(path).$value, hex, path);
+    const highContrast = token(path).$extensions['com.voxconvo.voxclip'].windowsHighContrast;
+    assert.match(highContrast, /^SystemColor/, `${path} keeps a Windows system contrast colour`);
+  }
+  const plate = [
+    ['text', 'margin.ink', 'margin.surface', '14.75', '14.72'],
+    ['text', 'margin.meta', 'margin.surface', '6.48', '8.94'],
+    ['text', 'margin.aim', 'margin.aimSurface', '6.63', '7.68'],
+    ['text', 'margin.decision', 'margin.decisionSurface', '6.93', '8.58'],
+    ['text', 'margin.removal', 'margin.surface', '6.26', '8.33'],
+    ['ui', 'margin.edge', 'margin.surface', '3.99', '6.02'],
+    ['accent', 'margin.onAction', 'margin.action', '14.75', '14.72'],
+  ];
+  const surfaces = [
+    ['text', 'margin.ink', 'margin.card'],
+    ['text', 'margin.meta', 'margin.card'],
+    ['text', 'margin.aim', 'margin.card'],
+    ['text', 'margin.decision', 'margin.card'],
+    ['text', 'margin.removal', 'margin.card'],
+    ['ui', 'margin.edge', 'margin.card'],
+    ['ui', 'margin.edge', 'margin.aimSurface'],
+    ['ui', 'margin.edge', 'margin.decisionSurface'],
+    ['ui', 'margin.action', 'margin.card'],
+  ];
+  const rows = contrastRows(source, xaml).filter(row => row.platform === 'tokens');
+  for (const appearance of ['default', 'increaseContrast']) {
+    for (const mode of ['light', 'dark']) {
+      for (const [category, foreground, background, light, dark] of plate) {
+        const row = rows.find(candidate => candidate.appearance === appearance && candidate.mode === mode && candidate.foreground === foreground && candidate.background === background);
+        assert.ok(row?.category === category && row.passed, `${appearance} ${mode} ${foreground} on ${background}`);
+        if (appearance === 'default') assert.equal(row.ratio.toFixed(2), mode === 'light' ? light : dark, `${mode} ${foreground} on ${background}`);
+      }
+      for (const [category, foreground, background] of surfaces) {
+        const row = rows.find(candidate => candidate.appearance === appearance && candidate.mode === mode && candidate.foreground === foreground && candidate.background === background);
+        assert.ok(row?.category === category && row.minimum === minimums[category] && row.passed, `${appearance} ${mode} ${foreground} on ${background}`);
+      }
+    }
+  }
+  const design = await readFile(new URL('../../doc/design.md', import.meta.url), 'utf8');
+  assert.match(design, /margin\.surface/);
+  assert.match(design, /margin\.edge/);
+});

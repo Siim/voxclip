@@ -127,12 +127,12 @@ extension EditorModel {
             .fixedSize()
             .disabled(model.agentPreviewMode == .proposed && model.agentPreviewDisabledReason != nil)
             if let reason = model.agentPreviewDisabledReason ?? model.agentPreviewNote {
-                Text(reason).font(.caption).foregroundStyle(.secondary)
+                Text(reason).font(.caption).foregroundStyle(DesignValues.marginMeta)
             }
         }
         .controlSize(.small)
         .padding(4)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+        .marginCard(in: RoundedRectangle(cornerRadius: 6))
         .padding(8)
     }
 }

@@ -107,6 +107,18 @@
             <SolidColorBrush x:Key="VcMediaRimBrush" Color="#1AFFFFFF" />
             <SolidColorBrush x:Key="VcMediaSheenBrush" Color="#13FFFFFF" />
             <SolidColorBrush x:Key="VcFocusRingBrush" Color="#ECEAE4" />
+            <SolidColorBrush x:Key="VcMarginSurfaceBrush" Color="#19201E" />
+            <SolidColorBrush x:Key="VcMarginCardBrush" Color="#232C28" />
+            <SolidColorBrush x:Key="VcMarginInkBrush" Color="#F2F2E8" />
+            <SolidColorBrush x:Key="VcMarginActionBrush" Color="#F2F2E8" />
+            <SolidColorBrush x:Key="VcMarginOnActionBrush" Color="#19201E" />
+            <SolidColorBrush x:Key="VcMarginAimBrush" Color="#A9DDD0" />
+            <SolidColorBrush x:Key="VcMarginAimSurfaceBrush" Color="#223E38" />
+            <SolidColorBrush x:Key="VcMarginDecisionBrush" Color="#FFCC84" />
+            <SolidColorBrush x:Key="VcMarginDecisionSurfaceBrush" Color="#432F17" />
+            <SolidColorBrush x:Key="VcMarginRemovalBrush" Color="#FF9E92" />
+            <SolidColorBrush x:Key="VcMarginMetaBrush" Color="#B6C1BA" />
+            <SolidColorBrush x:Key="VcMarginEdgeBrush" Color="#929F96" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
             <SolidColorBrush x:Key="VcRecording1Brush" Color="#16848C" />
@@ -214,6 +226,18 @@
             <SolidColorBrush x:Key="VcMediaRimBrush" Color="#1AFFFFFF" />
             <SolidColorBrush x:Key="VcMediaSheenBrush" Color="#13FFFFFF" />
             <SolidColorBrush x:Key="VcFocusRingBrush" Color="#1A1B1F" />
+            <SolidColorBrush x:Key="VcMarginSurfaceBrush" Color="#FBFAF6" />
+            <SolidColorBrush x:Key="VcMarginCardBrush" Color="#FFFEFA" />
+            <SolidColorBrush x:Key="VcMarginInkBrush" Color="#202623" />
+            <SolidColorBrush x:Key="VcMarginActionBrush" Color="#202623" />
+            <SolidColorBrush x:Key="VcMarginOnActionBrush" Color="#FBFAF6" />
+            <SolidColorBrush x:Key="VcMarginAimBrush" Color="#165954" />
+            <SolidColorBrush x:Key="VcMarginAimSurfaceBrush" Color="#DCECE6" />
+            <SolidColorBrush x:Key="VcMarginDecisionBrush" Color="#75440E" />
+            <SolidColorBrush x:Key="VcMarginDecisionSurfaceBrush" Color="#FFEBC5" />
+            <SolidColorBrush x:Key="VcMarginRemovalBrush" Color="#A13C34" />
+            <SolidColorBrush x:Key="VcMarginMetaBrush" Color="#525E58" />
+            <SolidColorBrush x:Key="VcMarginEdgeBrush" Color="#747F76" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="HighContrast">
             <SolidColorBrush x:Key="VcRecording1Brush" Color="{ThemeResource SystemColorWindowTextColor}" />
@@ -321,6 +345,18 @@
             <SolidColorBrush x:Key="VcMediaRimBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="VcMediaSheenBrush" Color="#00000000" />
             <SolidColorBrush x:Key="VcFocusRingBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="VcMarginSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="VcMarginCardBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="VcMarginInkBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="VcMarginActionBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="VcMarginOnActionBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="VcMarginAimBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="VcMarginAimSurfaceBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="VcMarginDecisionBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="VcMarginDecisionSurfaceBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="VcMarginRemovalBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="VcMarginMetaBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="VcMarginEdgeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
     <x:Double x:Key="VcSpacing0">0</x:Double>
