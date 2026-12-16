@@ -93,11 +93,22 @@ extension ProviderChoice {
     var recent: [URL] = []
     /// Rewrite's recent instructions per project ID, most recent first (`rewriteSuggestions(for:)`). In memory only.
     var rewriteRecents: [String: [String]] = [:]
-    func noteRecent(_ url: URL) {
+    func lastOpenedAt(for url: URL) -> Date? {
+        RecentOpenHistory(settings.values[RecentOpenHistory.settingsKey]).openedAt(for: url.path)
+    }
+    func noteRecent(_ url: URL, at date: Date = .now) {
         if !Self.isTestSession { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
         recent.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
         recent.insert(url, at: 0)
         recent = Array(recent.prefix(20))
+        var history = RecentOpenHistory(settings.values[RecentOpenHistory.settingsKey])
+        history.record(path: url.path, at: date)
+        set(RecentOpenHistory.settingsKey, history.encoded())
+    }
+    func forgetRecentOpenedAt(_ url: URL) {
+        var history = RecentOpenHistory(settings.values[RecentOpenHistory.settingsKey])
+        history.remove(path: url.path)
+        set(RecentOpenHistory.settingsKey, history.encoded())
     }
     /// A recent project's name for File > Open Recent (design §2): the open project's
     /// title, else the title read from its file, else the file name.
@@ -105,9 +116,12 @@ extension ProviderChoice {
         if let open = shell.document?.fileURL, open.standardizedFileURL == url.standardizedFileURL { return shell.projectTitle }
         return recentProjects.items[url]?.title ?? url.deletingPathExtension().lastPathComponent
     }
-    func moveRecent(from oldURL: URL, to newURL: URL) {
+    func moveRecent(from oldURL: URL, to newURL: URL, at date: Date = .now) {
         recent.removeAll { $0.standardizedFileURL == oldURL.standardizedFileURL || $0.standardizedFileURL == newURL.standardizedFileURL }
         recent.insert(newURL, at: 0)
+        var history = RecentOpenHistory(settings.values[RecentOpenHistory.settingsKey])
+        history.move(from: oldURL.path, to: newURL.path, at: date)
+        set(RecentOpenHistory.settingsKey, history.encoded())
         if !Self.isTestSession {
             NSDocumentController.shared.clearRecentDocuments(nil)
             for url in recent.reversed() { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
