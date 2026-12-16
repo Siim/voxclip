@@ -91,7 +91,7 @@ extension HeavyMediaTests {
         let exportGraph = try await CompositionBuilder().build(render)
         let previewFrames = Self.generator(previewGraph.composition, composition: previewGraph.videoComposition)
         let exportFrames = Self.generator(exportGraph.composition, composition: exportGraph.videoComposition)
-        let previewPCM = try await Self.interleavedPCM(previewGraph, count: render.timeline.outputSamples)
+        let previewPCM = try await Self.interleavedPCM(render, preview: preview)
         let staged = try await exporter.stageEditedAudio(render, to: directory.appendingPathComponent("voice.wav"))
         let exportPCM = try await Self.sourceAudio(staged, count: Int(render.timeline.outputSamples), stereo: true)
         for (left, right) in zip(ranges, ranges.dropFirst()) where left.recordingKey != right.recordingKey {
@@ -120,20 +120,23 @@ extension HeavyMediaTests {
         defer { preview.close() }
         try await preview.load(render)
         let first = try #require(preview.player.currentItem)
-        let gain = try #require(project.media.spokenSources?.first?.gainDb)
+        let originalPCM = try await Self.interleavedPCM(render, preview: preview)
+        let source = try #require(project.media.spokenSources?.first)
+        let gain = try #require(source.gainDb)
         project.media.spokenSources?[0].gainDb = gain - 6
         let quieter = try Self.recordingRender(project)
         #expect(quieter.timeline == render.timeline && quieter.recordings != render.recordings)
         try await preview.update(quieter)
         let item = try #require(preview.player.currentItem as? LeasedPlayerItem)
         #expect(item !== first)
-        // Read the mix only after the item leaves the player: an AVAssetReader on the mix the live, tapped player item
-        // still uses can deadlock inside MediaToolbox (CI run 46272503240 hung in startReading).
-        let graph = item.renderGraph
-        preview.close()
-        let count = quieter.timeline.outputSamples
-        let previewPCM = try await Self.interleavedPCM(graph, count: count)
-        let exportPCM = try await Self.interleavedPCM(try await CompositionBuilder().build(quieter), count: count)
+        let previewPCM = try await Self.interleavedPCM(render, preview: preview)
+        let exportPCM = try await Self.interleavedPCM(quieter)
+        let spans = try CompositionVideoSpan.build(render)
+        let span = try #require(spans.first { $0.recordingKey == source.sourceKey })
+        let start = span.output.start.seconds, end = span.output.end.seconds
+        let before = ClipControlsRenderTests.rms(originalPCM, start, end)
+        let after = ClipControlsRenderTests.rms(previewPCM, start, end)
+        #expect(abs(20 * log10(after / before) + 6) < 0.01)
         let matches = previewPCM == exportPCM
         #expect(matches, "the preview plays the old gain")
     }
@@ -199,12 +202,20 @@ extension HeavyMediaTests {
         return generator
     }
 
-    @MainActor private static func interleavedPCM(_ graph: RenderGraph, count: Int64) async throws -> [Float] {
+    @MainActor private static func interleavedPCM(_ render: RenderRequest, preview: PreviewPlayerController? = nil) async throws -> [Float] {
+        var request = render
+        if let preview {
+            request.recordings = try #require(preview.installedRecordings)
+            request.forPreview = true
+        }
+        let graph = try await CompositionBuilder().build(request)
+        let count = request.timeline.outputSamples
         let range = CMTimeRange(start: .zero, duration: CMTime(value: count, timescale: 48_000))
         var samples: [Float] = []
         try await AVExporter.readMix(graph: graph, timeRange: range, sampleLimit: count) { buffer in
             samples.append(contentsOf: buffer)
         }
+        try #require(samples.count == 2 * count)
         return samples
     }
 
