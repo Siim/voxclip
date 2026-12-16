@@ -436,6 +436,100 @@ public sealed class AgentChatSessionTests
         Assert.Matches("^t[0-9]+-[0-9a-f]{8}$", session.Project.AgentThread!.Turns[^1].Id);
     }
 
+    /// <summary>r25 E7 (LL9): the same ordinal from two sessions is still two turn IDs, and a saved queue that mixes a legacy
+    /// <c>t&lt;N&gt;</c> row with a new <c>t&lt;N&gt;-hex</c> row reopens and sends each row once.</summary>
+    [Fact]
+    public async Task RepeatedOrdinalsStayUniqueAndAMixedQueueSendsEachRowOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var repeated = Enumerable.Range(0, 40).Select(_ => AgentTurnIds.Unique.Make(7)).ToArray();
+        Assert.Equal(repeated.Length, repeated.Distinct(StringComparer.Ordinal).Count());
+        Assert.All(repeated, id => Assert.Equal(7, AgentTurnIds.Ordinal(id)));
+        var connector = new ScriptedConnector([Reply("Done.", true), Reply("Done.", true)]);
+        var basis = Session(connector).Project;
+        AgentTurn Queued(string id, string text) => new(id, AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new(text, []),
+            "claude-code", "fixture", "", [], AgentTurnState.Queued, [], [], []);
+        var mixed = basis with
+        {
+            AgentThread = new("loaded", AgentMode.Propose, [Queued("t7", "Legacy line."), Queued("t8-abcd1234", "Fresh line.")]),
+        };
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(mixed));
+        var reopened = new AgentChatSession(saved, FixtureLoader.SharedRoot, connector, "fixture");
+        Assert.Null(reopened.ResumeQueued());
+        await reopened.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains(connector.Requests, request => request.Instruction.Contains("Legacy line.", StringComparison.Ordinal));
+        Assert.Contains(connector.Requests, request => request.Instruction.Contains("Fresh line.", StringComparison.Ordinal));
+    }
+
+    /// <summary>KK9: a queued row saved under the turn ID <c>q1</c> is a scheduler key. The next send must not reuse that key
+    /// and replace the saved request. Run on sends each one once.</summary>
+    [Fact]
+    public async Task ALoadedQueuedRowNamedQ1IsNotReplacedByTheNextSend()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connector = new ScriptedConnector([Reply("Done.", true), Reply("Done.", true)]);
+        var basis = Session(connector).Project;
+        var queued = new AgentTurn("q1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Keep the first invented line.", []),
+            "claude-code", "fixture", "", [], AgentTurnState.Queued, [], [], []);
+        var session = new AgentChatSession(basis with { AgentThread = new("loaded", AgentMode.Propose, [queued]) },
+            FixtureLoader.SharedRoot, connector, "fixture");
+        Assert.Null(await session.SendAsync(new AgentRequest("Send the second invented line.", []), ct).WaitAsync(TimeSpan.FromSeconds(10), ct));
+        Assert.Null(session.ResumeQueued());
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains(connector.Requests, request => request.Instruction.Contains("Keep the first invented line.", StringComparison.Ordinal));
+        Assert.Contains(connector.Requests, request => request.Instruction.Contains("Send the second invented line.", StringComparison.Ordinal));
+    }
+
+    /// <summary>REGRESSIONS3: resume admission clears the write-hold flag with the other per-admission flags. A Continue that
+    /// was held, then sent after Locate, stops as a plain stop: Continue is not offered again.</summary>
+    [Fact]
+    public async Task AResumeClearsTheWriteHoldSoALaterStopIsPlain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Reply("Reading.", false), model)),
+            async (_, model, token) =>
+            {
+                started.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return Completion(Reply("Done.", true), model);
+            },
+        });
+        var session = SyntheticSession(connector, budget: 1);
+        var missing = false;
+        session.WriteReason = () => missing ? "Locate the recording to chat." : null;
+        await session.SendAsync(new AgentRequest("Tighten this.", []), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
+
+        missing = true;
+        await session.ResumeAsync(ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Single(connector.Requests);
+        Assert.True(session.ResumeHeldForWrite);
+
+        missing = false;
+        var resuming = session.ResumeAsync(ct);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            session.Stop();
+        }
+        finally { release.TrySetResult(); }
+        await resuming.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.False(session.ResumeHeldForWrite);
+        var sent = connector.Requests.Count;
+        await session.ResumeAsync(ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(sent, connector.Requests.Count);
+    }
+
     /// <summary>r25 E1 (II7): right before a request goes out, the connector gate itself asks whether the project can be
     /// written. An Undo of Locate while the request is being prepared takes that away: the request never goes out and waits
     /// behind Run on with its queued row, not in the quote. Once the project can be written, Run on sends it once.</summary>
@@ -2367,6 +2461,49 @@ public sealed class AgentChatSessionTests
         Assert.Equal([kept.Id], notices.SourceTurnIds);
         Assert.True(AgentThreadWire.Size(final) <= AgentThreadWire.MaxBytes);
         ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+    }
+
+    /// <summary>FF4: a request refused because the chat is full is saved failed, and a Stop from that save quotes the unsent
+    /// request. The failed line does not also offer it, so Try Again cannot send it a second time.</summary>
+    [Fact]
+    public async Task AStopDuringAChatFullRefusalQuotesTheRequestOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        request = request with { Aim = request.Aim! with { SourceSeconds = 6.58 } };
+        var connector = new ScriptedConnector([Reply("Blurred.")]) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var notices = new QuotedRequests(session, joined: false);
+        var stopped = 0;
+        session.OnChange = () =>
+        {
+            if (Volatile.Read(ref stopped) == 1) return;
+            if (session.Project.AgentThread?.Turns.Any(turn => turn.Request.Text == request.Text && turn.State == AgentTurnState.Failed) == true
+                && Interlocked.Exchange(ref stopped, 1) == 0)
+                session.Stop();
+        };
+        session.MarkedFrame = (_, _) =>
+        {
+            var project = session.Project;
+            var thread = project.AgentThread!;
+            var pad = new AgentTurn("pad", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1), new("", []), "claude-code", "fixture",
+                "Padded.", [], AgentTurnState.Pending, [], [], [], CompletedAt: DateTimeOffset.FromUnixTimeSeconds(1));
+            var padded = thread with { Turns = [pad, .. thread.Turns] };
+            var size = AgentThreadWire.Size(padded);
+            padded = padded with { Turns = [pad with { Request = new(new string('x', AgentThreadWire.MaxBytes - size), []) }, .. thread.Turns] };
+            session.UpdateProject(project with
+            {
+                AgentThread = padded,
+                Edits = project.Edits with { CutWordIds = [.. project.Edits.CutWordIds, "w11"] },
+            });
+            return Task.FromResult<LlmImage?>(null);
+        };
+        await session.SubmitAsync(request, ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Empty(connector.Requests);
+        Assert.Equal([request.Text], notices);
+        Assert.Null(session.FailedRequest);
     }
 
     /// <summary>r20 (Z1, X3, Y7): with the thread a couple of KiB under its 2 MiB limit and nothing left to give way, a steer

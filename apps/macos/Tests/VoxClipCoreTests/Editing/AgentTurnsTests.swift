@@ -451,6 +451,23 @@ import Testing
         #expect(AgentTurns.recoveringAfterRelaunch(project).agentThread?.turns.map(\.state) == [.stopped, .stopped])
     }
 
+    /// MERGE4: Undo replaces the snapshot's queued rows with the chat's queue. A legacy queued row that held a receipt and
+    /// is not in that queue still counts toward spent, on a history row.
+    @Test func replacingQueuedRowsKeepsADroppedLegacyReceipt() throws {
+        var project = try Self.base()
+        var history = AgentTurn(id: "h1", createdAt: Self.at, request: .init(text: "Kept."), connector: "claude-code", model: "default",
+                                summary: "Kept.", state: .kept)
+        history.completedAt = Self.at
+        var queued = AgentTurn(id: "q-legacy", createdAt: Self.at, request: .init(text: "Keep the beat."), connector: "claude-code",
+                               model: "default", state: .queued)
+        queued.events = [.init(kind: .bought, undoName: "$1.25", target: "music", at: Self.at)]
+        project.agentThread = AgentThread(id: "th-test", turns: [history, queued])
+        let replaced = AgentTurns.replacingQueuedRows(project, with: [], thread: project.agentThread)
+        #expect(AgentTurns.spentUSD(in: replaced) == Decimal(string: "1.25", locale: Locale(identifier: "en_US_POSIX")))
+        #expect(replaced.agentThread?.turns.contains { $0.state == .queued } != true)
+        #expect(replaced.agentThread?.turns.contains { $0.state != .queued && $0.events.contains(queued.events[0]) } == true)
+    }
+
     private static func record(_ id: String, _ changes: [AgentChange], in project: Project) throws -> Project {
         try AgentTurns.record(.init(id: id, createdAt: at, request: .init(text: "Edit this"), connector: "claude-code", model: "default",
                                     summary: "Changed the edit", state: .pending, changes: changes), in: project, threadId: "th-test")

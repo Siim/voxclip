@@ -476,9 +476,17 @@ public static class AgentTurns
     {
         var thread = project.AgentThread ?? (rows.Count > 0 && fallback is not null ? fallback with { Turns = [] } : null);
         if (thread is null) return project;
+        var keptIds = rows.Where(row => row.State == AgentTurnState.Queued).Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
+        var droppedReceipts = thread.Turns
+            .Where(turn => turn.State == AgentTurnState.Queued && !keptIds.Contains(turn.Id))
+            .SelectMany(turn => turn.Events.Where(entry => entry.Kind == AgentEventKind.Bought))
+            .ToArray();
         var kept = thread.Turns.Where(turn => turn.State != AgentTurnState.Queued).ToList();
         var present = kept.Select(turn => turn.Id).ToHashSet(StringComparer.Ordinal);
         kept.AddRange(rows.Where(row => row.State == AgentTurnState.Queued && !present.Contains(row.Id)));
+        // A legacy queued row can hold a receipt. Dropping the row on Undo must not drop the spend (MERGE4).
+        var filed = kept.SelectMany(turn => turn.Events).Where(entry => entry.Kind == AgentEventKind.Bought).ToHashSet();
+        FileReceipts(kept, [.. droppedReceipts.Where(entry => !filed.Contains(entry))], sourceTurnId: null);
         return project with { AgentThread = thread with { Turns = kept } };
     }
 

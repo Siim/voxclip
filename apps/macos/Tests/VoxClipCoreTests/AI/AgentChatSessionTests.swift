@@ -2575,6 +2575,73 @@ import VoxClipTestSupport
         #expect(workers.snapshot.first?.endedAt == start.addingTimeInterval(5))
     }
 
+    /// KK9: a queued row saved under the turn ID `q1` is a scheduler key. The next send must not reuse that key and replace
+    /// the saved request. Run on sends each one once.
+    @Test func aLoadedQueuedRowNamedQ1IsNotReplacedByTheNextSend() async throws {
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let queued = AgentTurn(id: "q1", createdAt: Date(timeIntervalSince1970: 1), request: .init(text: "Keep the first invented line."),
+                               connector: "claude-code", model: "fixture", state: .queued)
+        project.agentThread = AgentThread(id: "loaded", turns: [queued])
+        let connector = ScriptedConnector(replies: [reply("Done."), reply("Done.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        defer { session.close() }
+        #expect(await session.send(.init(text: "Send the second invented line.")) == nil)
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.contains { $0.instruction.contains("Keep the first invented line.") })
+        #expect(requests.contains { $0.instruction.contains("Send the second invented line.") })
+    }
+
+    /// REGRESSIONS3: resume admission clears the write-hold flag with the other per-admission flags. A Continue that was
+    /// held, then sent after Locate, stops as a plain stop and is not resumed again.
+    @Test func aResumeClearsTheWriteHoldSoALaterStopIsPlain() async throws {
+        let started = Gate()
+        let release = Gate()
+        let reading: JSONValue = .object(["say": .string("Reading the clip."), "calls": .array([]), "done": .bool(false)])
+        let done: JSONValue = .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+        let connector = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: reading, model: model, stop: .complete) },
+            { _, model in
+                await started.open()
+                await release.wait()
+                return RawCompletion(object: done, model: model, stop: .complete)
+            },
+        ])
+        let session = try session(connector, budget: 1)
+        defer { session.close(); Task { await release.open() } }
+        var missing = false
+        session.writeReason = { missing ? "Locate the recording to chat." : nil }
+        await session.send(.init(text: "Tighten this."))
+        await session.waitUntilIdle()
+        guard case .budget = session.status else { Issue.record("Expected the step budget, got \(session.status)"); return }
+
+        missing = true
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+
+        missing = false
+        let resuming = Task { await session.resume() }
+        await started.wait()
+        session.stop()
+        await release.open()
+        await resuming.value
+        await session.waitUntilIdle()
+        let sent = await connector.requests.count
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await connector.requests.count == sent)
+    }
+
+    private actor Gate {
+        private var opened = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+        func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+    }
+
     private func reply(_ say: String, done: Bool = true, calls: [JSONValue] = []) -> JSONValue {
         .object(["say": .string(say), "calls": .array(calls), "done": .bool(done)])
     }

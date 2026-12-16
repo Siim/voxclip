@@ -1611,9 +1611,15 @@ public enum BillingRecency {
         return false
     }
 
+    /// The next `q<N>` request id that is not already a scheduler key. A queued row loaded from a file uses its turn id as
+    /// its key, and a hand-edited row can be named `q1` (KK9).
     private func allocateRequestID() -> String {
-        nextRequestOrdinal += 1
-        return "q\(nextRequestOrdinal)"
+        var id = ""
+        repeat {
+            nextRequestOrdinal += 1
+            id = "q\(nextRequestOrdinal)"
+        } while pendingRequests[id] != nil || scheduler.holds(id) || activeRuns[id] != nil || resumingRuns[id] != nil
+        return id
     }
 
     private func allocateTurnID() -> String {
@@ -1865,6 +1871,9 @@ public enum BillingRecency {
                 : AgentChatScope.resolve(request: saved.request, in: project, defaultClipID: openClipID))
             resuming.resumed = true
             resuming.sentSinceAdmission = false
+            // A new admission starts clean: a write hold from the previous Continue must not make a later Stop look like
+            // another held resume (REGRESSIONS3).
+            resuming.heldForWrite = false
             live = resuming
         } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
             let turnID = pending.turnID ?? allocateTurnID()

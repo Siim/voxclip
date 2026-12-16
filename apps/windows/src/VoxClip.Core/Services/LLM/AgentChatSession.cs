@@ -1681,7 +1681,15 @@ public sealed partial class AgentChatSession : IDisposable
         lock (gate) return activeRuns.TryGetValue(run.RequestId, out var live) && live.Stopping;
     }
 
-    private string AllocateRequestIdLocked() => $"q{++nextRequestOrdinal}";
+    /// <summary>The next <c>q&lt;N&gt;</c> request id that is not already a scheduler key. A queued row loaded from a file
+    /// uses its turn id as its key, and a hand-edited row can be named <c>q1</c> (KK9).</summary>
+    private string AllocateRequestIdLocked()
+    {
+        string id;
+        do id = $"q{++nextRequestOrdinal}";
+        while (pendingRequests.ContainsKey(id) || scheduler.Holds(id) || activeRuns.ContainsKey(id) || resumingRuns.ContainsKey(id));
+        return id;
+    }
 
     /// <summary>How new turn IDs are made (r25 E7). The app's are unique across a document's versions; tests keep sequential
     /// ones.</summary>
@@ -2050,6 +2058,9 @@ public sealed partial class AgentChatSession : IDisposable
                         resuming.Stopping = false;
                         resuming.Resumed = true;
                         resuming.SentSinceAdmission = false;
+                        // A new admission starts clean: a write hold from the previous Continue must not make a later
+                        // Stop look like another held resume (REGRESSIONS3).
+                        resuming.HeldForWrite = false;
                         resuming.RunCancellation = cts;
                         resuming.Run.Turn = project.AgentThread!.Turns.First(item => item.Id == resuming.Run.Turn.Id);
                         savedAims[resuming.Run.Turn.Id] = new(resuming.Run.Turn.Request.Aim);
@@ -2524,7 +2535,12 @@ public sealed partial class AgentChatSession : IDisposable
                         if (live.UnsentRequest is { } unsent)
                         {
                             if (live.HeldForWrite) HoldUnsentLocked(live, unsent);
-                            else RefuseLocked(unsent, StoppedBeforeSentReason, KeptRowLocked(live.Run.Turn.Id));
+                            else
+                            {
+                                // The quote holds this request, so the failed line must not offer it again (FF4).
+                                RefuseLocked(unsent, StoppedBeforeSentReason, KeptRowLocked(live.Run.Turn.Id));
+                                quotedOriginal = true;
+                            }
                         }
                         live.UnsentRequest = null;
                         foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, StoppedBeforeSentReason);

@@ -406,9 +406,15 @@ public enum AgentTurns {
     public static func replacingQueuedRows(_ project: Project, with rows: [AgentTurn], thread fallback: AgentThread?) -> Project {
         guard var thread = project.agentThread ?? (rows.isEmpty ? nil : fallback.map { AgentThread(id: $0.id, mode: $0.mode) })
         else { return project }
+        let replacementIDs = Set(rows.filter { $0.state == .queued }.map(\.id))
+        let dropped = thread.turns.filter { $0.state == .queued && !replacementIDs.contains($0.id) }
+            .flatMap(\.events).filter { $0.kind == .bought }
         thread.turns.removeAll { $0.state == .queued }
         let present = Set(thread.turns.map(\.id))
         thread.turns += rows.filter { $0.state == .queued && !present.contains($0.id) }
+        // A legacy queued row can hold a receipt. Dropping the row on Undo must not drop the spend (MERGE4).
+        let filed = thread.turns.filter { $0.state != .queued }.flatMap(\.events).filter { $0.kind == .bought }
+        file(dropped.filter { receipt in !filed.contains(receipt) }, sourceTurnId: nil, in: &thread)
         var next = project
         next.agentThread = thread
         return next
