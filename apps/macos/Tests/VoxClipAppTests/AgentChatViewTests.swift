@@ -5221,6 +5221,25 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(reopened.videoSpendBudget.remaining == cap - Decimal(string: "0.05")!)
     }
 
+    /// KK4 / WRITABILITY2 and KK5: the skill price and the row's Allow use the same write reason as the final confirmation.
+    @Test func theSkillPriceAndAllowWaitWhileTheProjectCantBeWritten() async throws {
+        let connector = ScriptedConnector(authMethod: CLISignIn.apiKey.rawValue, replies: [reply([])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let at = Date(timeIntervalSince1970: 1_795_790_000)
+        var finished = AgentTurn(id: "turn-priced", createdAt: at, request: .init(text: "Tighten on a key"), connector: "claude-code",
+                                 model: "fixture", state: .kept)
+        finished.completedAt = at
+        await chat.send("Tighten the open clip")
+        guard case .approvalRequired = chat.status else { Issue.record("Expected key approval, got \(chat.status)"); return }
+        editor.mediaUnreadable = true
+        let offer = try #require(chat.skillDraftOffer(for: finished))
+        #expect(chat.allowPriced(offer, row: finished.id) == false)
+        #expect(chat.keyApproved(offer.binding) == false)
+        #expect(chat.skillDraftPriceReason == EditorModel.chatRecordingMissingReason)
+    }
+
     @Test func declinedKeyKeepsTheReopenedSkillDraftDisabled() async throws {
         let model = "claude-sonnet-5-5"
         var finished = AgentTurn(id: "previous", createdAt: Date(timeIntervalSince1970: 0),

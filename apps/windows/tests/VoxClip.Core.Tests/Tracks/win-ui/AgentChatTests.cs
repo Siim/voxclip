@@ -6453,8 +6453,13 @@ public sealed class AgentChatTests
         Assert.NotEqual(AgentChatSession.ChatFullReason, chat.Notice?.Text);
         Assert.Equal("Continue", chat.Notice?.Action);
         Assert.Equal(RecordingMissingReason, chat.SendReason);
+        Assert.Contains(AgentChatViewModel.StoppedRecordingMissing, chat.Notice?.Text);
+        Assert.Equal(RecordingMissingReason, chat.Notice?.ActionReason);
 
         editor.SetMediaUnavailable(false);
+        Assert.Equal("Continue", chat.Notice?.Action);
+        Assert.DoesNotContain(AgentChatViewModel.StoppedRecordingMissing, chat.Notice?.Text ?? "");
+        Assert.Null(chat.Notice?.ActionReason);
         await chat.ContinueAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         await chat.WaitUntilIdleAsync(ct);
         Assert.Equal(2, connector.Requests.Count);

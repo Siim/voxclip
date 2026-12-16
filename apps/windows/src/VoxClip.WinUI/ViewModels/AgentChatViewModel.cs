@@ -15,7 +15,7 @@ namespace VoxClip.App.ViewModels;
 
 internal enum AgentChatSteps { Show, HideSuccessful, Hide }
 
-internal sealed record AgentChatNotice(string Text, string? Action = null);
+internal sealed record AgentChatNotice(string Text, string? Action = null, string? ActionReason = null);
 /// <summary>The restore warning's own row in the chat (r23 C1), apart from the passing line.</summary>
 internal sealed record AgentChatRestoreWarning(string Text);
 /// <summary>A question card under the turn that asked it. Why it can't answer now is part of the card, so its transcript row
@@ -152,7 +152,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal EditorViewModel? WorkspaceEditor
     {
         get => field;
-        init
+        set
         {
             if (field is not null) field.AskClaudeChanged -= WorkspaceAskClaudeChanged;
             field = value;
@@ -338,7 +338,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             {
                 if (session?.PauseForUnwritable() == true) PostNotice(StoppedRecordingMissing);
             }
-            else if (reason is null && Notice?.Text == StoppedRecordingMissing) ClearNotice();
+            else if (reason is null && localNotice?.Text == StoppedRecordingMissing) ClearNotice();
         }
         Refresh();
     }
@@ -783,15 +783,17 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             else chips.Add(chip);
         }
         Chips = chips;
+        var resumeReason = WriteReason;
         AgentChatNotice? sessionNotice = session?.Status switch
         {
-            Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
+            Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue", resumeReason),
             // A Continue held because the chat couldn't write its project keeps its action (r25 E1, JJ6).
-            Status.Stopped when session?.ResumeHeldForWrite == true => new("Stopped. What's done is pending.", "Continue"),
+            Status.Stopped when session?.ResumeHeldForWrite == true => new("Stopped. What's done is pending.", "Continue", resumeReason),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
             // Try Again shows only while there is a request to resend; one the quote took back is resent from there (r21 A2).
             Status.Failed failure => new(failure.Message.Replace("claude-code", "Claude Code", StringComparison.Ordinal)
-                .Replace("codex", "Codex", StringComparison.Ordinal), session?.FailedRequest is null ? null : "Try Again"),
+                .Replace("codex", "Codex", StringComparison.Ordinal), session?.FailedRequest is null ? null : "Try Again",
+                session?.FailedRequest is null ? null : resumeReason),
             Status.ModelUnavailable failure => new($"{failure.Model} isn't available. Pick another in the agent menu. Your project and paid output are intact.", "AI Settings…"),
             null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
             _ => null,

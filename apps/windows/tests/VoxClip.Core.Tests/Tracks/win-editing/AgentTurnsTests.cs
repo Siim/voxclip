@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
 using VoxClip.Tests.Support;
 using Xunit;
 
@@ -409,6 +410,24 @@ public sealed class AgentTurnsTests
         Assert.Equal([AgentTurnState.Stopped, AgentTurnState.Running, AgentTurnState.Running],
             AgentTurns.RecoveringAfterRelaunch(running, new HashSet<string> { "t2", "t3" }).AgentThread!.Turns.Select(turn => turn.State));
         Assert.All(AgentTurns.RecoveringAfterRelaunch(running).AgentThread!.Turns, turn => Assert.Equal(AgentTurnState.Stopped, turn.State));
+    }
+
+    /// <summary>MERGE4: Undo replaces the snapshot's queued rows with the chat's queue. A legacy queued row that held a
+    /// receipt and is not in that queue still counts toward spent, on a history row.</summary>
+    [Fact]
+    public void ReplacingQueuedRowsKeepsADroppedLegacyReceipt()
+    {
+        var history = Turn("h1", []) with { State = AgentTurnState.Kept, Summary = "Kept." };
+        var receipt = new AgentEvent(AgentEventKind.Bought, "$1.25", "music", At);
+        var queued = Turn("q-legacy", []) with
+        {
+            State = AgentTurnState.Queued, Summary = "", Request = new("Keep the beat.", []), Events = [receipt],
+        };
+        var project = Basis() with { AgentThread = new("th-test", AgentMode.Propose, [history, queued]) };
+        var replaced = AgentTurns.ReplacingQueuedRows(project, [], project.AgentThread);
+        Assert.Equal(1.25m, AgentOffers.Spent(replaced));
+        Assert.DoesNotContain(replaced.AgentThread!.Turns, turn => turn.State == AgentTurnState.Queued);
+        Assert.Contains(replaced.AgentThread.Turns, turn => turn.State != AgentTurnState.Queued && turn.Events.Contains(receipt));
     }
 
     private static AgentTurn Turn(string id, IReadOnlyList<AgentChange> changes) => new(id, AgentTurnKind.Agent, At,
