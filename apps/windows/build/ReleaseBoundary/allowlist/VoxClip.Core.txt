@@ -13984,6 +13984,7 @@ member VoxClip.Core.Domain.Shared.ProjectShare :: method public op_Equality(VoxC
 member VoxClip.Core.Domain.Shared.ProjectShare :: method public op_Inequality(VoxClip.Core.Domain.Shared.ProjectShare,VoxClip.Core.Domain.Shared.ProjectShare)
 member VoxClip.Core.Domain.Shared.ProjectShare :: method public set_Captions(System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
 member VoxClip.Core.Domain.Shared.ProjectShelf :: field public NeedsReview
+member VoxClip.Core.Domain.Shared.ProjectShelf :: method private FileKey(VoxClip.Core.Domain.Shared.ShelfReference)
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method private Section(VoxClip.Core.Domain.Shared.ShelfGroupInput,bool)
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public JobText(VoxClip.Core.Domain.Shared.ShelfJob)
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Meta(string,string,System.Nullable`1<int>)
