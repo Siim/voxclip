@@ -236,7 +236,11 @@ public sealed partial class EditorViewModel
         // again here; then no receipt the editor had may be missing.
         var owed = Receipts(next);
         foreach (var item in Receipts(merged)) owed.Remove(item);
-        foreach (var item in owed) merged = AgentTurns.RecordCharge(merged, item, null, next.AgentThread?.Mode ?? AgentMode.Propose);
+        foreach (var item in owed)
+        {
+            var live = next.AgentThread?.Turns.FirstOrDefault(row => row.Kind == AgentTurnKind.Run && row.State == AgentTurnState.Kept && row.Events.Contains(item));
+            merged = AgentTurns.RecordCharge(merged, item, null, next.AgentThread?.Mode ?? AgentMode.Propose, live?.Id);
+        }
         var lost = Receipts(start);
         foreach (var item in Receipts(merged)) lost.Remove(item);
         return lost.Count > 0 ? null : merged;

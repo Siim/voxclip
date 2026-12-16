@@ -2395,7 +2395,7 @@ public sealed class AgentChatTests
     /// <summary>r16 (decision 1): an answer sent while the thread needs approval waits as an ordinary queued row with its
     /// question; its card says a message for the clip is waiting, and after Allow it goes out carrying "You asked:".</summary>
     [Fact]
-    public async Task AnAnswerSentWhileApprovalIsNeededWaitsWithItsQuestion()
+    public Task AnAnswerSentWhileApprovalIsNeededWaitsWithItsQuestion() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2450,7 +2450,7 @@ public sealed class AgentChatTests
             if (chat.Approval is { } approval) await chat.RespondAsync(approval, allow: false, ct);
             if (running is not null) await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
         }
-    }
+    });
 
     [Fact]
     public async Task AnAnswerSentFromTheComposerWhoseCheckFailsIsQuotedWithItsAttachment()
@@ -2495,7 +2495,7 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task EditIgnoresTheAimChipAndBringsBackEachSteersOwnClipAndAttachment()
+    public Task EditIgnoresTheAimChipAndBringsBackEachSteersOwnClipAndAttachment() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2541,7 +2541,7 @@ public sealed class AgentChatTests
             Assert.Equal(3, connector.Requests.Count);
         }
         finally { release.TrySetResult(); }
-    }
+    });
 
     [Fact]
     public async Task EachUnsentRequestIsAnnouncedOnceNamingItsReasonEvenWithTheSameText()
@@ -3061,7 +3061,7 @@ public sealed class AgentChatTests
     /// <summary>M8 (#112): Try Again is a new send, so it takes a fresh place in the quote. Refused by its check, it is quoted
     /// after a steer quoted since the original attempt, never before it.</summary>
     [Fact]
-    public async Task ATryAgainRefusedByItsCheckIsQuotedAfterWhatCameSince()
+    public Task ATryAgainRefusedByItsCheckIsQuotedAfterWhatCameSince() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         var failA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -3110,7 +3110,7 @@ public sealed class AgentChatTests
             Assert.Equal(2, connector.Requests.Count);
         }
         finally { failA.TrySetResult(); releaseB.TrySetResult(); }
-    }
+    });
 
     [Fact]
     public async Task ANewerReadyProbeLetsTheNextSendThrough()
@@ -5431,7 +5431,7 @@ public sealed class AgentChatTests
     /// <summary>#114 Z11: “Revising…” follows the request going out. While a Revise is checked before it starts, its own row
     /// says so; while a clip-only request is checked, the row the earlier Revise aimed at doesn't.</summary>
     [Fact]
-    public async Task RevisingFollowsTheRequestBeingChecked()
+    public Task RevisingFollowsTheRequestBeingChecked() => OnUiThread(async () =>
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
         var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
@@ -5481,7 +5481,7 @@ public sealed class AgentChatTests
             release[0].TrySetResult();
             release[1].TrySetResult();
         }
-    }
+    });
 
     /// <summary>An editor and its chat wired as the page wires them, with a turn that ended on <c>answerAfterChange</c>'s
     /// question and has no rows; with <paramref name="steer"/> a steer was typed while it ran.</summary>
@@ -6124,6 +6124,20 @@ public sealed class AgentChatTests
         return written;
     }
 
+    private static async Task<Project> ReopenAutosave(PendingProjectSave writes)
+    {
+        var directory = Directory.CreateTempSubdirectory("voxclip-chat-autosave-");
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var path = Path.Combine(directory.FullName, "saved.voxclip");
+            var store = new ProjectStore();
+            await writes.FlushAsync((project, token) => store.SaveAsync(project, path, token), ct);
+            return (await store.LoadAsync(path, ct)).Project;
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private static MediaInfo Located(string path, Project project)
         => new(path, project.Media.Source.DurationSeconds, null, null, new(16, 9), null, null, false, 0, 0, 0);
 
@@ -6190,6 +6204,44 @@ public sealed class AgentChatTests
         Assert.Equal(["Saved B"], reopened.QueuedBubbles.Select(bubble => bubble.Text));
     }
 
+    [Fact]
+    public async Task LocateKeepsTheFirstReceiptOnItsLiveRow()
+    {
+        var (editor, _, _) = OpenHeldQueue(FiveQuestions() with
+        {
+            AgentThread = new("held", AgentMode.Propose, [HeldRow("q1", "Saved A", 1)]),
+        });
+        editor.SetMediaUnavailable(true);
+        var writes = new PendingProjectSave(editor.Project, editor.MarkSaved);
+        string? liveId = null;
+        var store = new global::VoxClip.Ui.Tests.RelinkViewModelTests.Store(different: false, whileSaving: () =>
+        {
+            var charged = AgentOffers.RecordCharge(editor.Project, "gone", "Learning for music-bed", 0.03m, DateTimeOffset.UtcNow, AgentMode.Propose);
+            liveId = Assert.Single(charged.AgentThread!.Turns, row => row.Events.Count > 0).Id;
+            Assert.True(editor.ReplaceChatProject(charged, "Chat purchase"));
+        });
+        var relinked = await editor.RelinkAsync(store, "project.voxclip", () => Task.FromResult<string?>("chosen.mp4"),
+            selected => Task.FromResult(Located(selected, editor.Project)), () => throw new InvalidOperationException(), TestContext.Current.CancellationToken);
+        Assert.True(relinked);
+        var saved = await ReopenAutosave(editor.WritesAfterRelink(writes, relinked));
+        Assert.Equal(liveId, Assert.Single(saved.AgentThread!.Turns, row => row.Events.Count > 0).Id);
+    }
+
+    [Fact]
+    public async Task LocateKeepsWaitingRowsInterleavedWithHistory()
+    {
+        var history = HeldRow("h1", "Finished", 2) with { State = AgentTurnState.Kept };
+        var (editor, _, _) = OpenHeldQueue(FiveQuestions() with
+        {
+            AgentThread = new("held", AgentMode.Propose, [HeldRow("q1", "Saved A", 1), history, HeldRow("q2", "Saved B", 3)]),
+        });
+        editor.SetMediaUnavailable(true);
+        Assert.True(await editor.RelinkAsync(new global::VoxClip.Ui.Tests.RelinkViewModelTests.Store(different: false), "project.voxclip",
+            () => Task.FromResult<string?>("chosen.mp4"), selected => Task.FromResult(Located(selected, editor.Project)),
+            () => throw new InvalidOperationException(), TestContext.Current.CancellationToken));
+        Assert.Equal(["q1", "h1", "q2"], editor.Project.AgentThread!.Turns.Select(row => row.Id));
+    }
+
     /// <summary>r26 F4 (LL2): a learning's receipt and a run's stop row reach the editor while Locate's own save is awaited.
     /// The relink keeps both when it installs its result, as the chat's row merge takes them, and the page's save writes
     /// them: each is in the file once, and again after a reopen.</summary>
@@ -6222,12 +6274,10 @@ public sealed class AgentChatTests
         Assert.Equal(1, Receipts(editor.Project));
         Assert.Equal(AgentTurnState.Stopped, First(editor.Project));
         writes = editor.WritesAfterRelink(writes, relinked);
-        var file = Assert.IsType<Project>(await Written(writes));
-        Assert.Equal("chosen.mp4", file.Media.Source.AbsolutePath);
-        Assert.Equal(1, Receipts(file));
-        Assert.Equal(AgentTurnState.Stopped, First(file));
-        var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(file));
+        var reopened = await ReopenAutosave(writes);
+        Assert.Equal("chosen.mp4", reopened.Media.Source.AbsolutePath);
         Assert.Equal(1, Receipts(reopened));
+        Assert.Equal(AgentTurnState.Stopped, First(reopened));
         Assert.Equal(["Saved A"], QueuedTexts(reopened));
     }
 
@@ -6250,11 +6300,13 @@ public sealed class AgentChatTests
             selected => Task.FromResult(Located(selected, editor.Project)), () => throw new InvalidOperationException(), ct));
         Assert.Equal("chosen.mp4", editor.Project.Media.Source.AbsolutePath);
 
+        var writes = new PendingProjectSave(editor.Project, editor.MarkSaved);
         await chat.ResumeQueuedAsync(ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         await chat.WaitUntilIdleAsync(ct);
         Assert.Single(connector.Requests);
         Assert.Equal("chosen.mp4", editor.Project.Media.Source.AbsolutePath);
-        var file = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
+        writes.Mark(editor.Project);
+        var file = await ReopenAutosave(writes);
         Assert.Equal("chosen.mp4", file.Media.Source.AbsolutePath);
         Assert.Contains(file.AgentThread!.Turns, turn => turn.Request.Text == "Saved A" && turn.State != AgentTurnState.Queued);
     }
@@ -6959,7 +7011,7 @@ public sealed class AgentChatTests
     /// answering the question again. Nothing else goes out until the answer's step ends. A Windows Undo keeps the rows the
     /// live thread still has, so the answer's row stays linked to the question; the Core twin drops the row.</summary>
     [Fact]
-    public async Task UndoAfterASteerMovesARunningAnswerKeepsItsCardBlocked()
+    public Task UndoAfterASteerMovesARunningAnswerKeepsItsCardBlocked() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -7015,15 +7067,15 @@ public sealed class AgentChatTests
             Assert.Equal(workingOn, chat.QuestionReason(card.Turn));
             Assert.Empty(chat.AnswerableQuestions);
             await chat.AnswerQuestionAsync(card.Turn, "Warm", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.False(session.IsAnswerWaiting(card.Turn));
+            Assert.Equal(3, connector.Requests.Count);
             chat.SetAim(AgentAim.Clip("fq-clip-1"));
             await chat.SendAsync("Make it warmer.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-            Assert.False(session.IsAnswerWaiting(card.Turn));
             // The answer has moved to Clip 2 (#145), so Clip 1 is free: the new message goes out, and it is not another answer.
             Assert.Equal(4, connector.Requests.Count);
         }
         finally { release.TrySetResult(); releaseSecond.TrySetResult(); }
         await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);
-        for (var tries = 0; tries < 500 && connector.Requests.Count < 4; tries++) await Task.Delay(10, ct);
         await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Equal(4, connector.Requests.Count);
         chat.UpdateProject();
@@ -7031,7 +7083,7 @@ public sealed class AgentChatTests
         Assert.DoesNotContain(connector.Requests, request => request.Instruction.Contains("My answer: Warm", StringComparison.Ordinal));
         Assert.Contains("Make it warmer.", connector.Requests[^1].Instruction, StringComparison.Ordinal);
         Assert.DoesNotContain("You asked:", connector.Requests[^1].Instruction, StringComparison.Ordinal);
-    }
+    });
 
     /// <summary>r21 A2 (AA1, BB6): a request the full chat refuses at its first gate comes back in the quote with its text and
     /// the chat-full reason, where Edit sends it again. Nothing reached the agent, and the failed line offers no Try Again,
@@ -9041,7 +9093,7 @@ public sealed class AgentChatTests
     /// <summary>#110's card acts on one change while another clip's turn runs: Keep, Revise and Undo stay on for Clip 1's change, the
     /// change a running Revise targets waits and reads Revising, and Clip 1's Undo survives the other turns finishing.</summary>
     [Fact]
-    public async Task ChangeCardActsOnOneChangeWhileAnotherClipsTurnRuns()
+    public Task ChangeCardActsOnOneChangeWhileAnotherClipsTurnRuns() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         const string clip1 = "fq-clip-1", clip2 = "fq-clip-2", clip3 = "fq-clip-3";
@@ -9114,7 +9166,7 @@ public sealed class AgentChatTests
             Assert.NotNull(after.Changes[0].DecidedAt);
         }
         finally { release.TrySetResult(); }
-    }
+    });
 
     /// <summary>r18 V5 (WINFIXES2): one project-changing update brings back a failed queued message and lets the question it
     /// held answer. Everything is said in the Mac's order, the quote first and the question last, even though the refresh
@@ -9276,7 +9328,7 @@ public sealed class AgentChatTests
     });
 
     [Fact]
-    public async Task ParallelTurnsOnOtherClipsSkipPreviewRebuildAndKeepActiveTimelineFast()
+    public Task ParallelTurnsOnOtherClipsSkipPreviewRebuildAndKeepActiveTimelineFast() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         const string clip1 = "fq-clip-1", clip2 = "fq-clip-2", clip3 = "fq-clip-3";
@@ -9396,7 +9448,7 @@ public sealed class AgentChatTests
             Assert.Contains("if (ViewModel.PreviewUpdateNeeded)", editorPage);
         }
         finally { release.TrySetResult(); }
-    }
+    });
 
     /// <summary>r16 (decision 1): a card answers on its own question's scope. With no chip and Clip 2 the active tab, Clip 1's
     /// card sends to Clip 1 and leaves the composer without a chip.</summary>
@@ -10045,7 +10097,7 @@ public sealed class AgentChatTests
     // Stop all cancels a request still checking its connector as well as running ones, so the label, its help and the
     // announcement count it too.
     [Fact]
-    public async Task ComposerStopCountsARequestStillInPreflight()
+    public Task ComposerStopCountsARequestStillInPreflight() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
@@ -10106,7 +10158,7 @@ public sealed class AgentChatTests
             Assert.Single(connector.Requests);
         }
         finally { releaseProbe.TrySetResult(); releaseAll.TrySetResult(); }
-    }
+    });
 
     // #135: one activity list. Two clips run, a same-clip request waits once, and Clip 1 stays while Clip 2 runs.
     [Fact]
