@@ -110,10 +110,10 @@ import Testing
         let reference = ShelfReference(id: project.id, path: document.fileURL?.path)
         func cancel() -> String? {
             let row = app.shell.shelfRow(reference)
-            let host = NSHostingView(rootView: ProjectShelfRow(row: row, shell: app.shell, emphasized: false, groupID: "g1").environment(app).frame(width: 224))
+            let host = NSHostingView(rootView: ProjectShelfRow(row: row, shell: app.shell, emphasized: false, scope: "group.g1", groupID: "g1").environment(app).frame(width: 224))
             host.frame = NSRect(x: 0, y: 0, width: 224, height: 40)
             host.layoutSubtreeIfNeeded()
-            return DebugRightColumn.texts(in: host)["explorer.row.\(project.id).cancel"]
+            return DebugRightColumn.texts(in: host)["explorer.row.group.g1.\(project.id).cancel"]
         }
         #expect(app.shell.shelfRow(reference).isOpen)
         #expect(cancel() == nil)
@@ -122,6 +122,66 @@ import Testing
         editor.progress = nil
     }
     #endif
+
+    @Test func twoRecentFilesWithOneProjectIDBothShow() async throws {
+        // Duplicate and Save As keep the project ID: Recent is keyed by file, and only the open file leaves it.
+        let app = makeApp()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("shelf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let project = try fixtureProject()
+        let data = try JSONProjectStore.encode(project)
+        let original = folder.appendingPathComponent("Small Hours.voxclip"), copy = folder.appendingPathComponent("Small Hours copy.voxclip")
+        try data.write(to: original)
+        try data.write(to: copy)
+        app.recent = [original, copy]
+        app.recentProjects.refresh(app.recent)
+        try await waitUntil { app.recentProjects.items[original] != nil && app.recentProjects.items[copy] != nil }
+        #expect(app.shell.shelfRecentRowURLs(app.shell.shelfProjection()) == [original, copy])
+        let document = VoxClipDocument(project: project, demo: false)
+        document.fileURL = copy
+        await app.shell.attachForTesting(document, selection: .fullTake, preview: nil)
+        defer { app.shell.editor?.close() }
+        #expect(app.shell.shelfRecentRowURLs(app.shell.shelfProjection()) == [original])
+    }
+
+    @Test func aFailedRecentKeepsItsProjectIDAndIsRechecked() async throws {
+        let app = makeApp()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("shelf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Small Hours.voxclip")
+        let project = try fixtureProject()
+        let data = try JSONProjectStore.encode(project)
+        try data.write(to: file)
+        app.recent = [file]
+        let recents = app.recentProjects
+        recents.refresh(app.recent)
+        try await waitUntil { recents.items[file] != nil }
+        #expect(app.shell.groupReference(for: file).id == project.id)
+        try FileManager.default.removeItem(at: file)
+        try await waitUntil { recents.refresh(app.recent); return recents.fileState(file) == .projectMissing }
+        // Membership actions from the warning row still use the project ID.
+        #expect(app.shell.groupReference(for: file).id == project.id)
+        // Activation or the panel appearing rechecks failed rows, so a restored file clears its warning.
+        try data.write(to: file)
+        recents.recheckFailed()
+        try await waitUntil { recents.fileState(file) != .projectMissing && recents.fileState(file) != nil }
+        #expect(recents.fileState(file) != .projectMissing && recents.fileState(file) != nil)
+    }
+
+    @Test func fullTakeSpeaksItsLineFirst() {
+        // The warning or job first, then the edited length, export state and AI, from the same line the row shows.
+        #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .warning, text: "Can't read video"), transcribed: true, transcribing: false,
+                                       duration: "2 minutes", export: "Edited since export", aiModified: true)
+                == "Full take, can't read video, 2 minutes after cuts, Edited since export, AI modified")
+        #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .job, text: "Transcribing 42%"), transcribed: false, transcribing: true,
+                                       duration: "0 seconds", export: nil, aiModified: false) == "Full take, transcribing 42%")
+        #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .review, text: "Needs review"), transcribed: true, transcribing: false,
+                                       duration: "36 seconds", export: nil, aiModified: false) == "Full take, needs review, 36 seconds after cuts")
+        #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .meta, text: "Not transcribed"), transcribed: false, transcribing: false,
+                                       duration: "0 seconds", export: nil, aiModified: false) == "Full take, not transcribed")
+    }
 
     @Test func theOpenProjectUsesTheSharedPrecedence() {
         // A video that can't be read beats review and the duration; review beats a running job; a job beats the duration.
@@ -174,6 +234,55 @@ import Testing
 
     // The panel checks read DEBUG evidence (DebugRightColumn), so they build only with DEBUG, as the release lane compiles tests without it.
     #if DEBUG
+    /// The Projects panel rendered offscreen, read through its DEBUG evidence.
+    @MainActor final class Panel {
+        let host: NSView
+        let window: NSWindow
+        init(_ shell: WorkspaceShell, size: NSSize = NSSize(width: 224, height: 720)) {
+            host = NSHostingView(rootView: ExplorerView(shell: shell).environment(shell.app).frame(width: size.width, height: size.height))
+            window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: size.width, height: size.height), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            host.frame = NSRect(origin: .zero, size: size)
+        }
+        var texts: [String: String] { DebugRightColumn.texts(in: host) }
+        var frames: [String: CGRect] { DebugRightColumn.markers(in: host) }
+        func settle(until key: String) async {
+            for _ in 0..<120 {
+                host.layoutSubtreeIfNeeded()
+                if texts[key] != nil { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        func settle(whileShowing key: String) async {
+            for _ in 0..<120 {
+                host.layoutSubtreeIfNeeded()
+                if texts[key] == nil { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        func close() { window.contentView = nil; window.close() }
+    }
+
+    @Test func rowIdentifiersAreScopedBySection() async throws {
+        // One project in Recent and in an open group: each row has its own identifier.
+        let app = makeApp()
+        let small = url("Small Hours")
+        app.recent = [small]
+        var groups = ProjectGroups(nil)
+        let created = groups.create("Field recordings")
+        let field = try #require(created)
+        _ = groups.add(.init(id: small.path, path: small.path), to: field)
+        app.projectGroups = groups
+        app.shell.setShelfGroupExpanded(field, true)
+        let panel = Panel(app.shell)
+        defer { panel.close() }
+        await panel.settle(until: "explorer.row.group.\(field).\(small.path)")
+        #expect(panel.texts["explorer.row.recent.\(small.path)"] == "Small Hours")
+        #expect(panel.texts["explorer.row.group.\(field).\(small.path)"] == "Small Hours")
+        #expect(panel.texts["explorer.row.\(small.path)"] == nil)
+    }
+
     @Test func homeShowsTheShelfWithoutPermanentGroupChrome() async throws {
         let app = makeApp()
         let shell = app.shell
@@ -203,7 +312,7 @@ import Testing
         #expect(texts["explorer.header.recent"] == "Recent, 2 items")
         #expect(texts["explorer.header.groups"] == "Groups, 1 item")
         // Each project row is 40 high and a long camera name stays on one line.
-        let row = try #require(frames["explorer.row.\(url("DJI_20261205024901_0060_D").path)"])
+        let row = try #require(frames["explorer.row.recent.\(url("DJI_20261205024901_0060_D").path)"])
         #expect(row.height == ExplorerMetrics.libraryRowHeight)
         #expect(frames["explorer.header.recent"]?.height == ExplorerMetrics.rowHeight)
         // The sidebar list adds no system disclosure beside the custom chevrons.

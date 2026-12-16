@@ -254,7 +254,9 @@ extension AppModel {
     }
 
     func groupReference(for url: URL) -> ProjectGroupReference {
-        app.recentProjects.items[url]?.importedProject?.reference ?? .init(id: url.standardizedFileURL.path, path: url.standardizedFileURL.path)
+        let path: String = url.standardizedFileURL.path
+        // A row whose file failed to load keeps the project ID it last loaded with.
+        return app.recentProjects.items[url]?.importedProject?.reference ?? .init(id: app.recentProjects.knownProjectID(url) ?? path, path: path)
     }
 
     @discardableResult func editGroups(_ edit: (inout ProjectGroups) -> Bool) -> Bool {

@@ -34,9 +34,9 @@ struct ProjectGroupDrag: Codable, Transferable {
 }
 
 /// Groups and Import history in the Library view (design.md §3.4). Manual groups start collapsed and only count their
-/// members; an expanded group claims its members ahead of Recent. Import history holds This week and each folder · day
+/// members; an open group lists every member, also those Recent lists. Import history holds This week and each folder · day
 /// section, hides empty ones and starts collapsed. The name field shows only after Groups +, and the remove target only
-/// while a manual group is open.
+/// while a member of a manual group is dragged.
 @MainActor struct ProjectGroupsSection: View {
     let shell: WorkspaceShell
     let projection: ShelfProjection
@@ -159,7 +159,8 @@ struct ProjectGroupDrag: Codable, Transferable {
             let removable: Bool = manual && (row.file == .projectMissing || row.file == .projectUnreadable)
             let groupID: String? = manual ? section.id : nil
             let remove: (label: String, action: () -> Void)? = removable ? removeAction(row.title, reference.id, from: section) : nil
-            ProjectShelfRow(row: row, shell: shell, emphasized: false, groupID: groupID, remove: remove)
+            let scope: String = (manual ? "group." : "history.") + section.id
+            ProjectShelfRow(row: row, shell: shell, emphasized: false, scope: scope, groupID: groupID, remove: remove)
                 .contextMenu { ProjectGroupMembershipMenu(shell: shell, project: reference) }
                 .modifier(ShelfRowInsets(level: 1))
         }
