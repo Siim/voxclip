@@ -96,13 +96,15 @@ extension WorkspaceShell {
         return ProjectGroups.automatic(ProjectGroups.automaticProjects(imports: app.projectImports, recent: projects), now: now)
     }
 
-    /// The view's rows, each project once: in the editor the open take claims its project first.
+    /// The view's rows: each section lists a project once. Only the open project leaves Recent; groups and Import history
+    /// list all their members, the open one as its current-project row.
     func shelfProjection(now: Date = .now) -> ShelfProjection {
-        let groups = app.projectGroups.entries.map { ShelfGroupInput(id: $0.id, name: $0.name, members: $0.projects, expanded: shelfGroupExpanded($0.id)) }
-        let history = shelfAutomaticSections(now: now).map { ShelfGroupInput(id: $0.id, name: $0.name, members: $0.projects, expanded: shelfHistoryExpanded($0.id)) }
-        return ProjectShelf.project(ShelfInput(open: showsHome ? nil : currentGroupedProject?.reference, recent: shelfRecentURLs.map(groupReference(for:)),
-                                               recentLimit: Self.shelfRecentLimit, groups: groups, history: history,
-                                               historyExpanded: explorerExpanded(.history)))
+        let groups: [ShelfGroupInput] = app.projectGroups.entries.map { ShelfGroupInput(id: $0.id, name: $0.name, members: $0.projects, expanded: shelfGroupExpanded($0.id)) }
+        let history: [ShelfGroupInput] = shelfAutomaticSections(now: now).map { ShelfGroupInput(id: $0.id, name: $0.name, members: $0.projects, expanded: shelfHistoryExpanded($0.id)) }
+        let recent: [ShelfReference] = shelfRecentURLs.map { groupReference(for: $0) }
+        let input = ShelfInput(open: currentGroupedProject?.reference, recent: recent, recentLimit: Self.shelfRecentLimit, groups: groups,
+                               history: history, historyExpanded: explorerExpanded(.history))
+        return ProjectShelf.project(input)
     }
 
     /// A Recent row: the file opens as listed.

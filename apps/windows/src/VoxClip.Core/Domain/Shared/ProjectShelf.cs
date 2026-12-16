@@ -53,16 +53,15 @@ public sealed record ShelfLine(ShelfLineKind Kind, string Text);
 /// <summary>A manual group or an automatic import section, with its members in order and whether it is expanded.</summary>
 public sealed record ShelfGroupInput(string Id, string Name, IReadOnlyList<ShelfReference> Members, bool Expanded);
 
-/// <summary>Everything one panel view lists: the open take (claimed first), Recent, manual groups and the automatic import
-/// sections under Import history.</summary>
+/// <summary>Everything one panel view lists: the open project (which leaves Recent), Recent, manual groups and the automatic
+/// import sections under Import history.</summary>
 public sealed record ShelfInput(ShelfReference? Open, IReadOnlyList<ShelfReference> Recent, int? RecentLimit,
     IReadOnlyList<ShelfGroupInput> Groups, IReadOnlyList<ShelfGroupInput> History, bool HistoryExpanded);
 
-/// <summary>A group or import section as the panel shows it: its true member count, the rows it shows and how many of its
-/// members are shown in an earlier section.</summary>
-public sealed record ShelfSection(string Id, string Name, int Count, bool Expanded, IReadOnlyList<ShelfReference> Rows, int ShownElsewhere);
+/// <summary>A group or import section as the panel shows it: its true member count and, when expanded, every member once.</summary>
+public sealed record ShelfSection(string Id, string Name, int Count, bool Expanded, IReadOnlyList<ShelfReference> Rows);
 
-/// <summary>One view's rows, each project at most once.</summary>
+/// <summary>One view's rows: each section lists a project once.</summary>
 public sealed record ShelfProjection(IReadOnlyList<ShelfReference> Recent, IReadOnlyList<ShelfSection> Groups,
     IReadOnlyList<ShelfSection> History, int HistoryCount, bool HistoryExpanded);
 
@@ -131,46 +130,29 @@ public static class ProjectShelf
         return (head == 0 ? "" : info.SubstringByTextElements(0, head)) + "…" + (tail == 0 ? "" : info.SubstringByTextElements(length - tail, tail));
     }
 
-    /// <summary>Lists each project once per view: the open take first, expanded groups in list order, Recent, then the
-    /// expanded import sections. Collapsed groups and sections only count. Empty import sections are left out.</summary>
+    /// <summary>Each section lists a project once, by project ID. Only the open project leaves Recent; Recent keeps its limit and
+    /// is never thinned by groups or Import history, and an expanded group or import section lists every member. Collapsed
+    /// sections only count, and empty import sections are left out.</summary>
     public static ShelfProjection Project(ShelfInput input)
     {
-        var claims = new Claims();
-        if (input.Open is { } open) claims.Claim(open);
-        var groups = input.Groups.Select(group => Section(group, group.Expanded, claims)).ToArray();
+        var listed = new HashSet<string>(StringComparer.Ordinal);
+        if (input.Open is { } open) listed.Add(open.Id);
         var recent = new List<ShelfReference>();
         foreach (var item in input.Recent)
         {
             if (input.RecentLimit is { } limit && recent.Count >= limit) break;
-            if (claims.Claim(item)) recent.Add(item);
+            if (listed.Add(item.Id)) recent.Add(item);
         }
+        var groups = input.Groups.Select(group => Section(group, group.Expanded)).ToArray();
         var history = input.History.Where(section => section.Members.Count > 0)
-            .Select(section => Section(section, input.HistoryExpanded && section.Expanded, claims)).ToArray();
+            .Select(section => Section(section, input.HistoryExpanded && section.Expanded)).ToArray();
         return new(recent, groups, history, history.Length, input.HistoryExpanded);
     }
 
-    private static ShelfSection Section(ShelfGroupInput group, bool shows, Claims claims)
+    private static ShelfSection Section(ShelfGroupInput group, bool shows)
     {
-        var unique = new Claims();
-        var members = group.Members.Where(unique.Claim).ToArray();
-        if (!shows) return new(group.Id, group.Name, members.Length, group.Expanded, [], 0);
-        var rows = members.Where(claims.Claim).ToArray();
-        return new(group.Id, group.Name, members.Length, group.Expanded, rows, members.Length - rows.Length);
-    }
-
-    /// <summary>The projects a view already shows, by ID or by last known path.</summary>
-    private sealed class Claims
-    {
-        private readonly HashSet<string> ids = new(StringComparer.Ordinal);
-        private readonly HashSet<string> paths = new(StringComparer.Ordinal);
-
-        /// <summary>Claims the project and returns true, or returns false when the view already shows it.</summary>
-        public bool Claim(ShelfReference project)
-        {
-            if (ids.Contains(project.Id) || project.Path is { } known && paths.Contains(known)) return false;
-            ids.Add(project.Id);
-            if (project.Path is { } path) paths.Add(path);
-            return true;
-        }
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var members = group.Members.Where(member => ids.Add(member.Id)).ToArray();
+        return new(group.Id, group.Name, members.Length, group.Expanded, shows ? members : []);
     }
 }

@@ -80,8 +80,8 @@ public struct ShelfGroupInput: Sendable, Equatable {
     }
 }
 
-/// Everything one panel view lists: the open take (claimed first), Recent, manual groups and the automatic import sections
-/// under Import history.
+/// Everything one panel view lists: the open project (which leaves Recent), Recent, manual groups and the automatic import
+/// sections under Import history.
 public struct ShelfInput: Sendable, Equatable {
     public var open: ShelfReference?
     public var recent: [ShelfReference]
@@ -94,18 +94,16 @@ public struct ShelfInput: Sendable, Equatable {
     }
 }
 
-/// A group or import section as the panel shows it: its true member count, the rows it shows and how many of its members
-/// an earlier section already shows.
+/// A group or import section as the panel shows it: its true member count and, when expanded, every member once.
 public struct ShelfSection: Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
     public let count: Int
     public let expanded: Bool
     public let rows: [ShelfReference]
-    public let shownElsewhere: Int
 }
 
-/// One view's rows, each project at most once.
+/// One view's rows: each section lists a project once.
 public struct ShelfProjection: Sendable, Equatable {
     public let recent: [ShelfReference]
     public let groups: [ShelfSection]
@@ -149,40 +147,25 @@ public enum ProjectShelf {
         return String(characters.prefix(limit / 2)) + "…" + String(characters.suffix((limit - 1) / 2))
     }
 
-    /// Lists each project once per view: the open take first, expanded groups in list order, Recent, then the expanded
-    /// import sections. Collapsed groups and sections only count. Empty import sections are left out.
+    /// Each section lists a project once, by project ID. Only the open project leaves Recent; Recent keeps its limit and is
+    /// never thinned by groups or Import history, and an expanded group or import section lists every member. Collapsed
+    /// sections only count, and empty import sections are left out.
     public static func project(_ input: ShelfInput) -> ShelfProjection {
-        var claims = Claims()
-        if let open = input.open { _ = claims.claim(open) }
-        let groups = input.groups.map { section($0, shows: $0.expanded, claims: &claims) }
+        var listed: Set<String> = input.open.map { [$0.id] } ?? []
         var recent: [ShelfReference] = []
         for item in input.recent {
             if let limit = input.recentLimit, recent.count >= limit { break }
-            if claims.claim(item) { recent.append(item) }
+            if listed.insert(item.id).inserted { recent.append(item) }
         }
-        let history = input.history.filter { !$0.members.isEmpty }.map { section($0, shows: input.historyExpanded && $0.expanded, claims: &claims) }
+        let groups: [ShelfSection] = input.groups.map { section($0, shows: $0.expanded) }
+        let nonempty: [ShelfGroupInput] = input.history.filter { !$0.members.isEmpty }
+        let history: [ShelfSection] = nonempty.map { section($0, shows: input.historyExpanded && $0.expanded) }
         return ShelfProjection(recent: recent, groups: groups, history: history, historyCount: history.count, historyExpanded: input.historyExpanded)
     }
 
-    private static func section(_ group: ShelfGroupInput, shows: Bool, claims: inout Claims) -> ShelfSection {
-        var unique = Claims()
-        let members = group.members.filter { unique.claim($0) }
-        guard shows else { return ShelfSection(id: group.id, name: group.name, count: members.count, expanded: group.expanded, rows: [], shownElsewhere: 0) }
-        let rows = members.filter { claims.claim($0) }
-        return ShelfSection(id: group.id, name: group.name, count: members.count, expanded: group.expanded, rows: rows, shownElsewhere: members.count - rows.count)
-    }
-
-    /// The projects a view already shows, by ID or by last known path.
-    private struct Claims {
-        private var ids: Set<String> = []
-        private var paths: Set<String> = []
-
-        /// Claims the project and returns true, or returns false when the view already shows it.
-        mutating func claim(_ project: ShelfReference) -> Bool {
-            guard !ids.contains(project.id), !(project.path.map(paths.contains) ?? false) else { return false }
-            ids.insert(project.id)
-            if let path = project.path { paths.insert(path) }
-            return true
-        }
+    private static func section(_ group: ShelfGroupInput, shows: Bool) -> ShelfSection {
+        var ids: Set<String> = []
+        let members: [ShelfReference] = group.members.filter { ids.insert($0.id).inserted }
+        return ShelfSection(id: group.id, name: group.name, count: members.count, expanded: group.expanded, rows: shows ? members : [])
     }
 }

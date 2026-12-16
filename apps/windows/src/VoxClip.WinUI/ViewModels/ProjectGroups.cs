@@ -292,15 +292,14 @@ internal static class ShelfFooter
         if (section.Count == 0) entries.Add(new(ShelfEntryKind.Note, owner + ":empty", "Drop a project here or use its context menu.", SectionId: section.Id));
         foreach (var project in section.Rows)
             entries.Add(new(ShelfEntryKind.Member, owner + ":" + project.Id, "", SectionId: section.Id, Project: project, Manual: manual));
-        if (section.ShownElsewhere > 0) entries.Add(new(ShelfEntryKind.Note, owner + ":shown", $"{section.ShownElsewhere} shown above", SectionId: section.Id));
     }
 }
 
 /// <summary>The Library view's projection and member rows on Windows (design.md §3.4, the Core's <see cref="ProjectShelf"/>).</summary>
 internal static class Shelf
 {
-    /// <summary>Home lists Recent without the open project, at most 12, and the open project's Project and Full take rows claim it;
-    /// the editor lists all of Recent, the open project included.</summary>
+    /// <summary>Home lists Recent without the open project (its Project and Full take rows show it), at most 12; the editor lists
+    /// all of Recent, the open project included. Groups and Import history list all their members.</summary>
     public static ShelfProjection Project(AppSettings settings, ProjectGroups groups, IReadOnlyList<ProjectGroup> automatic, IEnumerable<RecentProject> recent,
         ProjectGroupReference? open, bool showingHome)
     {

@@ -38,113 +38,14 @@
     { "name": "characters, not code units", "text": "🎬🎬🎬🎬🎬🎬🎬🎬", "limit": 5, "expect": "🎬🎬…🎬🎬" }
   ],
   "projections": [
-    {
-      "name": "an expanded group claims its members ahead of Recent; a collapsed group only counts",
-      "open": null, "recentLimit": 12,
-      "recent": [{ "id": "a", "path": "/p/a.voxclip" }, { "id": "b", "path": "/p/b.voxclip" }, { "id": "c", "path": "/p/c.voxclip" }],
-      "groups": [
-        { "id": "g1", "name": "Field recordings", "expanded": true, "members": [{ "id": "b", "path": "/p/b.voxclip" }, { "id": "d", "path": "/p/d.voxclip" }] },
-        { "id": "g2", "name": "Studio diary", "expanded": false, "members": [{ "id": "a", "path": "/p/a.voxclip" }, { "id": "c", "path": "/p/c.voxclip" }] }
-      ],
-      "historyExpanded": false, "history": [],
-      "expect": {
-        "recent": ["a", "c"],
-        "groups": [{ "id": "g1", "count": 2, "rows": ["b", "d"], "shownElsewhere": 0 }, { "id": "g2", "count": 2, "rows": [], "shownElsewhere": 0 }],
-        "historyCount": 0, "history": []
-      }
-    },
-    {
-      "name": "the open take claims first, and an empty Recent is hidden",
-      "open": { "id": "a", "path": "/p/a.voxclip" }, "recentLimit": 12,
-      "recent": [{ "id": "a", "path": "/p/a.voxclip" }, { "id": "b", "path": "/p/b.voxclip" }],
-      "groups": [{ "id": "g1", "name": "Field recordings", "expanded": true, "members": [{ "id": "a", "path": "/p/a.voxclip" }, { "id": "b", "path": "/p/b.voxclip" }] }],
-      "historyExpanded": false, "history": [],
-      "expect": {
-        "recent": [],
-        "groups": [{ "id": "g1", "count": 2, "rows": ["b"], "shownElsewhere": 1 }],
-        "historyCount": 0, "history": []
-      }
-    },
-    {
-      "name": "the first expanded group keeps a shared member",
-      "open": null, "recentLimit": 12, "recent": [],
-      "groups": [
-        { "id": "g1", "name": "Field recordings", "expanded": true, "members": [{ "id": "x", "path": "/p/x.voxclip" }] },
-        { "id": "g2", "name": "Studio diary", "expanded": true, "members": [{ "id": "x", "path": "/p/x.voxclip" }, { "id": "y", "path": "/p/y.voxclip" }] }
-      ],
-      "historyExpanded": false, "history": [],
-      "expect": {
-        "recent": [],
-        "groups": [{ "id": "g1", "count": 1, "rows": ["x"], "shownElsewhere": 0 }, { "id": "g2", "count": 2, "rows": ["y"], "shownElsewhere": 1 }],
-        "historyCount": 0, "history": []
-      }
-    },
-    {
-      "name": "empty automatic sections are hidden and collapsed history claims nothing",
-      "open": null, "recentLimit": 12, "recent": [{ "id": "m", "path": "/p/m.voxclip" }], "groups": [],
-      "historyExpanded": false,
-      "history": [
-        { "id": "week", "name": "This week", "expanded": true, "members": [] },
-        { "id": "k1", "name": "Desktop · Dec 5", "expanded": true, "members": [{ "id": "m", "path": "/p/m.voxclip" }, { "id": "n", "path": "/p/n.voxclip" }] }
-      ],
-      "expect": {
-        "recent": ["m"], "groups": [],
-        "historyCount": 1, "history": [{ "id": "k1", "count": 2, "rows": [], "shownElsewhere": 0 }]
-      }
-    },
-    {
-      "name": "open import history shows each project once, after Recent",
-      "open": null, "recentLimit": 12, "recent": [{ "id": "m", "path": "/p/m.voxclip" }], "groups": [],
-      "historyExpanded": true,
-      "history": [
-        { "id": "week", "name": "This week", "expanded": true, "members": [{ "id": "m", "path": "/p/m.voxclip" }, { "id": "p", "path": "/p/p.voxclip" }] },
-        { "id": "k1", "name": "Card import · Dec 4", "expanded": true, "members": [{ "id": "m", "path": "/p/m.voxclip" }, { "id": "p", "path": "/p/p.voxclip" }] },
-        { "id": "k2", "name": "Card import · Nov 29", "expanded": false, "members": [{ "id": "q", "path": "/p/q.voxclip" }] }
-      ],
-      "expect": {
-        "recent": ["m"], "groups": [],
-        "historyCount": 3,
-        "history": [
-          { "id": "week", "count": 2, "rows": ["p"], "shownElsewhere": 1 },
-          { "id": "k1", "count": 2, "rows": [], "shownElsewhere": 2 },
-          { "id": "k2", "count": 1, "rows": [], "shownElsewhere": 0 }
-        ]
-      }
-    },
-    {
-      "name": "the Recent limit counts the rows left after dedup",
-      "open": null, "recentLimit": 2,
-      "recent": [{ "id": "a", "path": "/p/a.voxclip" }, { "id": "b", "path": "/p/b.voxclip" }, { "id": "c", "path": "/p/c.voxclip" }, { "id": "d", "path": "/p/d.voxclip" }],
-      "groups": [{ "id": "g1", "name": "Field recordings", "expanded": true, "members": [{ "id": "a", "path": "/p/a.voxclip" }] }],
-      "historyExpanded": false, "history": [],
-      "expect": {
-        "recent": ["b", "c"],
-        "groups": [{ "id": "g1", "count": 1, "rows": ["a"], "shownElsewhere": 0 }],
-        "historyCount": 0, "history": []
-      }
-    },
-    {
-      "name": "an unread Recent row matches a member by its path, and a repeated member counts once",
-      "open": null, "recentLimit": null,
-      "recent": [{ "id": "/p/a.voxclip", "path": "/p/a.voxclip" }, { "id": "b", "path": "/p/b.voxclip" }, { "id": "b", "path": "/p/b.voxclip" }],
-      "groups": [{ "id": "g1", "name": "Field recordings", "expanded": true, "members": [{ "id": "a", "path": "/p/a.voxclip" }, { "id": "a", "path": "/p/a.voxclip" }, { "id": "u", "path": null }] }],
-      "historyExpanded": false, "history": [],
-      "expect": {
-        "recent": ["b"],
-        "groups": [{ "id": "g1", "count": 2, "rows": ["a", "u"], "shownElsewhere": 0 }],
-        "historyCount": 0, "history": []
-      }
-    },
-    {
-      "name": "an empty manual group still shows",
-      "open": null, "recentLimit": 12, "recent": [],
-      "groups": [{ "id": "g1", "name": "Field recordings", "expanded": true, "members": [] }],
-      "historyExpanded": true, "history": [{ "id": "week", "name": "This week", "expanded": true, "members": [] }],
-      "expect": {
-        "recent": [],
-        "groups": [{ "id": "g1", "count": 0, "rows": [], "shownElsewhere": 0 }],
-        "historyCount": 0, "history": []
-      }
-    }
+    {"name": "Recent keeps every project; an expanded group lists all its members; a collapsed group only counts", "open": null, "recentLimit": 12, "recent": [{"id": "a", "path": "/p/a.voxclip"}, {"id": "b", "path": "/p/b.voxclip"}, {"id": "c", "path": "/p/c.voxclip"}], "groups": [{"id": "g1", "name": "Field recordings", "expanded": true, "members": [{"id": "b", "path": "/p/b.voxclip"}, {"id": "d", "path": "/p/d.voxclip"}]}, {"id": "g2", "name": "Studio diary", "expanded": false, "members": [{"id": "a", "path": "/p/a.voxclip"}, {"id": "c", "path": "/p/c.voxclip"}]}], "historyExpanded": false, "history": [], "expect": {"recent": ["a", "b", "c"], "groups": [{"id": "g1", "count": 2, "rows": ["b", "d"]}, {"id": "g2", "count": 2, "rows": []}], "historyCount": 0, "history": []}},
+    {"name": "the open project leaves Recent and stays in its groups", "open": {"id": "a", "path": "/p/a.voxclip"}, "recentLimit": 12, "recent": [{"id": "a", "path": "/p/a.voxclip"}, {"id": "b", "path": "/p/b.voxclip"}], "groups": [{"id": "g1", "name": "Field recordings", "expanded": true, "members": [{"id": "a", "path": "/p/a.voxclip"}, {"id": "b", "path": "/p/b.voxclip"}]}], "historyExpanded": false, "history": [], "expect": {"recent": ["b"], "groups": [{"id": "g1", "count": 2, "rows": ["a", "b"]}], "historyCount": 0, "history": []}},
+    {"name": "two expanded groups both list a shared member", "open": null, "recentLimit": 12, "recent": [], "groups": [{"id": "g1", "name": "Field recordings", "expanded": true, "members": [{"id": "x", "path": "/p/x.voxclip"}]}, {"id": "g2", "name": "Studio diary", "expanded": true, "members": [{"id": "x", "path": "/p/x.voxclip"}, {"id": "y", "path": "/p/y.voxclip"}]}], "historyExpanded": false, "history": [], "expect": {"recent": [], "groups": [{"id": "g1", "count": 1, "rows": ["x"]}, {"id": "g2", "count": 2, "rows": ["x", "y"]}], "historyCount": 0, "history": []}},
+    {"name": "empty automatic sections are hidden and collapsed history lists no rows", "open": null, "recentLimit": 12, "recent": [{"id": "m", "path": "/p/m.voxclip"}], "groups": [], "historyExpanded": false, "history": [{"id": "week", "name": "This week", "expanded": true, "members": []}, {"id": "k1", "name": "Desktop · Dec 5", "expanded": true, "members": [{"id": "m", "path": "/p/m.voxclip"}, {"id": "n", "path": "/p/n.voxclip"}]}], "expect": {"recent": ["m"], "groups": [], "historyCount": 1, "history": [{"id": "k1", "count": 2, "rows": []}]}},
+    {"name": "open Import history lists its members even when Recent lists them too", "open": null, "recentLimit": 12, "recent": [{"id": "m", "path": "/p/m.voxclip"}], "groups": [], "historyExpanded": true, "history": [{"id": "week", "name": "This week", "expanded": true, "members": [{"id": "m", "path": "/p/m.voxclip"}, {"id": "p", "path": "/p/p.voxclip"}]}, {"id": "k1", "name": "Card import · Dec 4", "expanded": true, "members": [{"id": "m", "path": "/p/m.voxclip"}, {"id": "p", "path": "/p/p.voxclip"}]}, {"id": "k2", "name": "Card import · Nov 29", "expanded": false, "members": [{"id": "q", "path": "/p/q.voxclip"}]}], "expect": {"recent": ["m"], "groups": [], "historyCount": 3, "history": [{"id": "week", "count": 2, "rows": ["m", "p"]}, {"id": "k1", "count": 2, "rows": ["m", "p"]}, {"id": "k2", "count": 1, "rows": []}]}},
+    {"name": "the Recent limit applies to Recent alone", "open": null, "recentLimit": 2, "recent": [{"id": "a", "path": "/p/a.voxclip"}, {"id": "b", "path": "/p/b.voxclip"}, {"id": "c", "path": "/p/c.voxclip"}, {"id": "d", "path": "/p/d.voxclip"}], "groups": [{"id": "g1", "name": "Field recordings", "expanded": true, "members": [{"id": "a", "path": "/p/a.voxclip"}]}], "historyExpanded": false, "history": [], "expect": {"recent": ["a", "b"], "groups": [{"id": "g1", "count": 1, "rows": ["a"]}], "historyCount": 0, "history": []}},
+    {"name": "a section lists a project once, by ID, and an unread Recent row stays", "open": null, "recentLimit": null, "recent": [{"id": "/p/a.voxclip", "path": "/p/a.voxclip"}, {"id": "b", "path": "/p/b.voxclip"}, {"id": "b", "path": "/p/b.voxclip"}], "groups": [{"id": "g1", "name": "Field recordings", "expanded": true, "members": [{"id": "a", "path": "/p/a.voxclip"}, {"id": "a", "path": "/p/a.voxclip"}, {"id": "u", "path": null}]}], "historyExpanded": false, "history": [], "expect": {"recent": ["/p/a.voxclip", "b"], "groups": [{"id": "g1", "count": 2, "rows": ["a", "u"]}], "historyCount": 0, "history": []}},
+    {"name": "a stale member path never hides another project at that path", "open": null, "recentLimit": 12, "recent": [{"id": "b", "path": "/p/x.voxclip"}], "groups": [{"id": "g1", "name": "Field recordings", "expanded": true, "members": [{"id": "a", "path": "/p/x.voxclip"}]}], "historyExpanded": false, "history": [], "expect": {"recent": ["b"], "groups": [{"id": "g1", "count": 1, "rows": ["a"]}], "historyCount": 0, "history": []}},
+    {"name": "an empty manual group still shows", "open": null, "recentLimit": 12, "recent": [], "groups": [{"id": "g1", "name": "Field recordings", "expanded": true, "members": []}], "historyExpanded": true, "history": [{"id": "week", "name": "This week", "expanded": true, "members": []}], "expect": {"recent": [], "groups": [{"id": "g1", "count": 0, "rows": []}], "historyCount": 0, "history": []}}
   ]
 }

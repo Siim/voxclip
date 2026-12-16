@@ -5,7 +5,7 @@ using Xunit;
 
 namespace VoxClip.Core.Tests.Tracks.WinEditing;
 
-/// <summary>The Projects panel's Library view (design.md §3.4): one row per project per view, its second line, its title and
+/// <summary>The Projects panel's Library view (design.md §3.4): each section lists a project once and only the open project leaves Recent, its second line, its title and
 /// its middle truncation, replayed from the vectors the Mac Core reads too (shared/fixtures/project-groups/shelf-cases.json).</summary>
 public sealed class ProjectShelfTests
 {
@@ -20,10 +20,10 @@ public sealed class ProjectShelfTests
         group.GetProperty("members").EnumerateArray().Select(Reference).ToArray(), group.GetProperty("expanded").GetBoolean())).ToArray();
 
     private static string Sections(IEnumerable<ShelfSection> sections) => string.Join(" | ", sections.Select(section =>
-        $"{section.Id} {section.Count} [{string.Join(",", section.Rows.Select(row => row.Id))}] {section.ShownElsewhere}"));
+        $"{section.Id} {section.Count} [{string.Join(",", section.Rows.Select(row => row.Id))}]"));
 
     private static string Sections(JsonElement expected) => string.Join(" | ", expected.EnumerateArray().Select(section =>
-        $"{section.GetProperty("id").GetString()} {section.GetProperty("count").GetInt32()} [{string.Join(",", section.GetProperty("rows").EnumerateArray().Select(row => row.GetString()))}] {section.GetProperty("shownElsewhere").GetInt32()}"));
+        $"{section.GetProperty("id").GetString()} {section.GetProperty("count").GetInt32()} [{string.Join(",", section.GetProperty("rows").EnumerateArray().Select(row => row.GetString()))}]"));
 
     [Fact]
     public void StatusPrecedenceAndWords()
@@ -75,7 +75,7 @@ public sealed class ProjectShelfTests
     }
 
     [Fact]
-    public void EachProjectShowsOncePerView()
+    public void OnlyTheOpenProjectLeavesRecent()
     {
         using var cases = Cases();
         foreach (var item in cases.RootElement.GetProperty("projections").EnumerateArray())

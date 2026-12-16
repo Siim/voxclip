@@ -161,9 +161,6 @@ struct ProjectGroupDrag: Codable, Transferable {
                 .contextMenu { ProjectGroupMembershipMenu(shell: shell, project: reference) }
                 .modifier(ShelfRowInsets(level: 1))
         }
-        if section.shownElsewhere > 0 {
-            ShelfNote(text: "\(section.shownElsewhere) shown above").modifier(ShelfRowInsets(level: 1))
-        }
     }
 }
 

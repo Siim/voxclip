@@ -317,7 +317,7 @@ private struct ShelfTitle: View {
     }
 }
 
-/// A quiet 11 pt line in a section: an empty hint or "2 shown above".
+/// A quiet 11 pt line in a section, such as the empty group hint.
 struct ShelfNote: View {
     let text: String
     var body: some View {

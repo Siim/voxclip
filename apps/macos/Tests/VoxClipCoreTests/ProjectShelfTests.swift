@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import VoxClipCore
 
-/// The Projects panel's Library view (design.md §3.4): one row per project per view, its second line, its title and its
+/// The Projects panel's Library view (design.md §3.4): each section lists a project once and only the open project leaves Recent, its second line, its title and its
 /// middle truncation, replayed from the vectors both Cores read (shared/fixtures/project-groups/shelf-cases.json).
 @Suite(.offlineFixtures) struct ProjectShelfTests {
     private struct Job: Decodable { let kind: String; let fraction: Double? }
@@ -12,7 +12,7 @@ import Testing
     private struct TitleCase: Decodable { let name: String; let saved: String?; let path: String?; let expect: String }
     private struct TruncateCase: Decodable { let name: String; let text: String; let limit: Int; let expect: String }
     private struct Group: Decodable { let id: String; let name: String; let expanded: Bool; let members: [ShelfReference] }
-    private struct SectionExpect: Decodable, Equatable { let id: String; let count: Int; let rows: [String]; let shownElsewhere: Int }
+    private struct SectionExpect: Decodable, Equatable { let id: String; let count: Int; let rows: [String] }
     private struct ProjectionExpect: Decodable { let recent: [String]; let groups: [SectionExpect]; let historyCount: Int; let history: [SectionExpect] }
     private struct ProjectionCase: Decodable {
         let name: String
@@ -68,13 +68,13 @@ import Testing
         }
     }
 
-    @Test func eachProjectShowsOncePerView() throws {
+    @Test func onlyTheOpenProjectLeavesRecent() throws {
         for item in try cases().projections {
             func groups(_ list: [Group]) -> [ShelfGroupInput] { list.map { ShelfGroupInput(id: $0.id, name: $0.name, members: $0.members, expanded: $0.expanded) } }
             let projection = ProjectShelf.project(ShelfInput(open: item.open, recent: item.recent, recentLimit: item.recentLimit, groups: groups(item.groups),
                                                              history: groups(item.history), historyExpanded: item.historyExpanded))
             func sections(_ list: [ShelfSection]) -> [SectionExpect] {
-                list.map { SectionExpect(id: $0.id, count: $0.count, rows: $0.rows.map(\.id), shownElsewhere: $0.shownElsewhere) }
+                list.map { SectionExpect(id: $0.id, count: $0.count, rows: $0.rows.map(\.id)) }
             }
             #expect(projection.recent.map(\.id) == item.expect.recent, "\(item.name)")
             #expect(sections(projection.groups) == item.expect.groups, "\(item.name)")
