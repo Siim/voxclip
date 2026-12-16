@@ -30,13 +30,9 @@ extension EditorModel {
             let count = transcript.words[range].filter { $0.kind == .word }.count
             words = DirectorScope(kind: .selection(inClip: project.edits.activeClipId != nil), wordCount: count)
         }
-        var changed = try changedByVoiceLab(.acceptAll(segments: segments, assets: assets, voice: voice), localCommands: localCommands,
-                                            outputScope: output, videoAssets: videoAssets, replacing: replacement)
-        // A whole-clip revoice's record goes in with its segments, in the same undo step (ADR-R46).
-        if let wholeClip {
-            changed.voiceLab.wholeClipRevoices = (changed.voiceLab.wholeClipRevoices ?? []) + [wholeClip]
-            try VoiceLabProject.validate(changed)
-        }
+        let changed = try changedByVoiceLab(segments: segments, assets: assets, voice: voice,
+                                            outputScope: output, localCommands: localCommands,
+                                            videoAssets: videoAssets, wholeClip: wholeClip, replacing: replacement)
         replace(changed, name: wholeClip == nil && replacement == nil ? words.title : "Revoice Whole Clip")
     }
 
@@ -50,19 +46,37 @@ extension EditorModel {
         case .fullTake: output = .full
         case .selection: output = project.edits.activeClipId.map(VoiceLabOutputScope.clip) ?? .full
         }
-        return (try? changedByVoiceLab(.acceptAll(segments: segments, assets: assets, voice: voice), localCommands: localCommands,
-                                       outputScope: output, videoAssets: videoAssets)) != nil
+        return (try? changedByVoiceLab(segments: segments, assets: assets, voice: voice,
+                                       outputScope: output, localCommands: localCommands, videoAssets: videoAssets)) != nil
     }
 
     private func applyVoiceLab(_ command: VoiceLabEditCommand, localCommands: [EditCommand],
                                outputScope: VoiceLabOutputScope, name: String, videoAssets: [VoiceLabVideoAsset] = []) throws {
         replace(try changedByVoiceLab(command, localCommands: localCommands, outputScope: outputScope, videoAssets: videoAssets), name: name)
     }
+
+    private func ensureVoiceLabEditable() throws {
+        guard app.voiceLabRewriteEnabled, capabilities.edit, !capabilities.exporting, !capabilities.aiBusy else {
+            throw VoiceLabProjectError.invalidSegment
+        }
+    }
+
     private func changedByVoiceLab(_ command: VoiceLabEditCommand, localCommands: [EditCommand],
-                                   outputScope: VoiceLabOutputScope, videoAssets: [VoiceLabVideoAsset], replacing replacement: RewriteReplacement? = nil) throws -> Project {
-        guard app.voiceLabRewriteEnabled, capabilities.edit, !capabilities.exporting, !capabilities.aiBusy else { throw VoiceLabProjectError.invalidSegment }
-        let changed = try voiceLabReviewProject(localCommands: localCommands)
-        return try command.applying(to: replacement?.removing(from: changed) ?? changed, outputScope: outputScope, videoAssets: videoAssets)
+                                   outputScope: VoiceLabOutputScope, videoAssets: [VoiceLabVideoAsset],
+                                   replacing replacement: RewriteReplacement? = nil) throws -> Project {
+        try ensureVoiceLabEditable()
+        return try VoiceLabPlacement.apply(to: project, command: command, scope: outputScope,
+                                           localCommands: localCommands, videoAssets: videoAssets, replacing: replacement)
+    }
+
+    private func changedByVoiceLab(segments: [VoiceLabSegment], assets: [VoiceLabAsset], voice: VoiceLabVoiceReference?,
+                                   outputScope: VoiceLabOutputScope, localCommands: [EditCommand],
+                                   videoAssets: [VoiceLabVideoAsset], wholeClip: WholeClipRevoiceRecord? = nil,
+                                   replacing replacement: RewriteReplacement? = nil) throws -> Project {
+        try ensureVoiceLabEditable()
+        return try VoiceLabPlacement.apply(to: project, segments: segments, assets: assets, voice: voice,
+                                           scope: outputScope, localCommands: localCommands, videoAssets: videoAssets,
+                                           wholeClip: wholeClip, replacing: replacement)
     }
 
     /// The passage quote and single acceptance both use the review after its local edits, in the active output scope.
@@ -72,12 +86,6 @@ extension EditorModel {
     }
 
     func voiceLabReviewProject(localCommands: [EditCommand]) throws -> Project {
-        var changed = project
-        if !localCommands.isEmpty {
-            guard var state = editState() else { throw VoiceLabProjectError.invalidSegment }
-            for local in localCommands { state = EditReducer.reduce(state, command: local, aiResults: changed.ai.results) }
-            changed.edits = state.projectEdits
-        }
-        return changed
+        try VoiceLabPlacement.reviewProject(from: project, localCommands: localCommands)
     }
 }

@@ -297,7 +297,9 @@ import VoxClipCore
                     Text(line).font(.caption).foregroundStyle(check.ok ? Color.secondary : Color.orange)
                 }
             }
-            ForEach(turn.offers, id: \.id) { offer in
+            let versionIDs = Set(turn.changes.flatMap { $0.alternates?.compactMap(\.offerId) ?? [] })
+            let standalone = turn.offers.filter { !versionIDs.contains($0.id) }
+            ForEach(standalone, id: \.id) { offer in
                 let presentation = AgentOffers.presentation(offer, capLeft: chat.capLeft)
                 ChatAction(title: presentation.title, reason: chat.offerReason(offer)) { chat.openOffer(offer, in: shell) }
                 if let topUp = chat.topUp(for: offer), offer.state == .offered {
@@ -309,7 +311,7 @@ import VoxClipCore
                     Button("Add ElevenLabs Key…") { openVoxClipSettings(pane: "ai") }.controlSize(.small)
                 }
             }
-            if !turn.offers.isEmpty { Text("\(agent) offered this. It runs only if you click it.").font(.caption).foregroundStyle(.secondary) }
+            if !standalone.isEmpty { Text("\(agent) offered this. It runs only if you click it.").font(.caption).foregroundStyle(.secondary) }
             turnActions
         }
         .padding(9)

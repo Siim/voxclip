@@ -119,7 +119,7 @@ import VoxClipMedia
 
     /// The one passing line beside the quote: an error, a refusal, a fallback or a notice about a request that went out. A
     /// new line replaces it; a successful decision or a new send removes it, and the quote stays (#114 C3, XT1, XT2, H1).
-    private func postNotice(_ text: String) {
+    func postNotice(_ text: String) {
         line = text
         lineGeneration = nil
     }
@@ -256,6 +256,21 @@ import VoxClipMedia
     private var sending = 0
     private var closed = false
     private var allowedTopUps: [String: Decimal] = [:]
+    @ObservationIgnored lazy var paidVersions = PaidVersionService(chat: self)
+
+    func authorizeVersion(_ id: String, extra: Decimal?) {
+        allowedTopUps[id] = extra
+    }
+
+    @discardableResult func saveVersion(_ project: Project, name: String) -> Bool {
+        guard !closed, project.id == editor.project.id else { return false }
+        if project != editor.project {
+            editor.rememberAgentPreviewScopes(in: project)
+            guard editor.replace(project, name: name, joinsEarlierUndo: true, fromAgentChat: true) != nil else { return false }
+        }
+        if editor.document.fileURL != nil { editor.document.autosave(withImplicitCancellability: false) { _ in } }
+        return true
+    }
     private var musicOffer: AgentTurn.Offer?
     private(set) var hasMusicKey: Bool?
     /// The chat's one session (#112): made when the chat attaches and never replaced, only closed with the chat.
@@ -2291,8 +2306,11 @@ import VoxClipMedia
 
     func refreshOfferPrerequisites() async {
         guard !TestProcess.isRunning, !closed,
-              turns.contains(where: { $0.offers.contains(where: { $0.kind == .generateMusic && $0.state == .offered }) }) else { return }
+              turns.contains(where: { $0.offers.contains(where: { [.generateMusic, .revoice].contains($0.kind) && $0.state == .offered }) }) else { return }
         hasMusicKey = await editor.app.providerKeyStore.hasKey(for: "elevenlabs")
+        if editor.app.voiceLabRewriteEnabled, turns.contains(where: { $0.offers.contains { $0.kind == .revoice && $0.state == .offered } }) {
+            await editor.app.voiceLabSession.load(recover: false)
+        }
     }
 
     func offerReason(_ offer: AgentTurn.Offer, ignoringCap: Bool = false) -> String? {
@@ -2320,6 +2338,12 @@ import VoxClipMedia
     }
 
     func openOffer(_ offer: AgentTurn.Offer, in window: WorkspaceShell? = nil) {
+        if let row = reviewRows.first(where: { $0.change.alternates?.contains { $0.offerId == offer.id } == true }),
+           let version = row.change.alternates?.first(where: { $0.offerId == offer.id }) {
+            openReviewRow(row)
+            selectChangeAlternate(row, id: version.id)
+            return
+        }
         guard offerReason(offer) == nil else { return }
         guard let clip = offer.target.flatMap({ id in editor.project.edits.clips.first { $0.id == id } }) else { return }
         let shell = window ?? editor.app.shell
@@ -2476,7 +2500,9 @@ import VoxClipMedia
         let extra = allowedTopUps[offerID] ?? 0
         allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
         // A receipt needs no recording (r25 E1): when the whole change can't be written, the receipt still is.
-        if update(project, name: "Record chat purchase") == nil { editor.mergeChatRows(of: project, name: "Record chat purchase") }
+        if paidVersions.generatingOfferID == offerID {
+            if !saveVersion(project, name: "Record chat purchase") { editor.mergeChatRows(of: project, name: "Record chat purchase") }
+        } else if update(project, name: "Record chat purchase") == nil { editor.mergeChatRows(of: project, name: "Record chat purchase") }
     }
 
     /// A paid learning request, recorded when it is sent as a purchase on the turn that offered the rule, else on the latest
@@ -2499,9 +2525,10 @@ import VoxClipMedia
         if update(charged, name: "Record chat purchase") == nil { editor.mergeChatRows(of: charged, name: "Record chat purchase") }
     }
 
-    private func attachPurchase(offerID: String, assetID: String) {
+    func attachPurchase(offerID: String, assetID: String) {
         guard !closed, let project = AgentOffers.attachPurchase(editor.project, offerID: offerID, assetID: assetID) else { return }
-        update(project, name: "Attach chat purchase")
+        if paidVersions.generatingOfferID == offerID { saveVersion(project, name: "Attach chat purchase") }
+        else { update(project, name: "Attach chat purchase") }
     }
 }
 

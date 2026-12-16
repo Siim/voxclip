@@ -564,27 +564,7 @@ import VoxClipMedia
 
     static func preparePlan(project: Project, scope: VoiceLabOutputScope, envelope: AudioEnvelope,
                             hunks: [VoiceLabDiffHunk]) throws -> [Phrase] {
-        // The patch budget is advisory (voice-lab.md §8.2): the Rewrite panel advises and the user chooses before a plan.
-        let placed = VoiceLabWindowPlanner.placeAll(project: project, scope: scope, envelope: envelope, hunks: hunks)
-        let texts = Dictionary(RewriteSession.corrected(project).map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
-        var phrases: [Phrase] = []
-        for result in placed {
-            switch result {
-            case .refused(let index, _, let reason): throw Failure.placement(reason, index: index)
-            case .placed(let indices, let hunk, let window):
-                let words = window.leftBridgeWordIds.compactMap { texts[$0] } + hunk.newTokens + window.rightBridgeWordIds.compactMap { texts[$0] }
-                phrases.append(Phrase(id: phrases.count, indices: indices, text: words.joined(separator: " "),
-                    audioTags: VoiceLabAudioTags.shifted(hunk.audioTags, by: window.leftBridgeWordIds.compactMap { texts[$0] }.flatMap { EditingPrimitives.splitWords($0) }.count), window: window))
-            }
-        }
-        guard !phrases.isEmpty else { throw Failure.nothingToVoice }
-        guard phrases.count <= maximumPhrases else { throw Failure.tooManyPhrases(count: phrases.count) }
-        var final = project
-        final.edits.cutWordIds += hunks.filter { $0.kind == .cut }.flatMap(\.sourceWordIds)
-        try VoiceLabRenderContract.validatePlacement(final, scope: scope, windows: phrases.map(\.window))
-        let estimates = try validateSpeechAvailability(phrases, project: final, scope: scope)
-        for index in phrases.indices { phrases[index].estimatedVoicedSeconds = estimates[phrases[index].id] }
-        return phrases
+        try VoiceTakeService.planPhrases(basis: project, scope: scope, envelope: envelope, hunks: hunks)
     }
 
     /// Advisory only: measured VAD output decides per-take versus pooled QA after synthesis.
@@ -1671,14 +1651,14 @@ import VoxClipMedia
         }
         return (VoiceConsentError.voiceOwnerMismatch.errorDescription ?? "") + " Nothing sent for this phrase."
     }
-    private static func failureCopy(_ result: VoiceLabTakeRunResult) -> String {
+    static func failureCopy(_ result: VoiceLabTakeRunResult) -> String {
         switch result.failure ?? result.rows.last?.failure {
         case .consent(let error): TakeFailurePresentation.reason(for: .consent(error))
         case .provider(let error): TakeFailurePresentation.reason(for: .provider(error))
         default: "These takes didn't sound right. Edit the words or try again."
         }
     }
-    private static func failureCopy(_ rows: [VoiceLabTakeRow]) -> String {
+    static func failureCopy(_ rows: [VoiceLabTakeRow]) -> String {
         if let failure = rows.compactMap(\.failure).first(where: { failure in
             switch failure { case .consent, .provider: true; default: false }
         }) { return TakeFailurePresentation.reason(for: failure) }

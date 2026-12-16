@@ -1,0 +1,209 @@
+import AppKit
+import Foundation
+import Testing
+@testable import VoxClipCore
+@testable import VoxClipMedia
+import VoxClipTestSupport
+@testable import VoxClip
+
+@MainActor final class PaidVersionServiceTests {
+    static func replay() throws -> JSONValue {
+        let file = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/alternates.json")
+        return try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))
+    }
+
+    static func editorForReplay(music: Bool) async throws -> EditorModel {
+        let fixture = try replay()
+        let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
+        let script = fixture[ai: music ? "paidMusicABSameSlot" : "paidVoiceABSameSlot"]
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: script[ai: "replies"].aiArray), model: "fixture")
+        await session.send(.init(text: try #require(script[ai: "request"].aiString)))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        let editor = EditorModel(document: VoxClipDocument(project: session.project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        return editor
+    }
+
+    private func take(_ letter: String, on basis: Project) throws -> VoiceTakeInlineResult {
+        let node = try Self.replay()[ai: "paidVoiceABSameSlot"][ai: "placedTake" + letter]
+        let asset = try ProjectJSON.decoder().decode(VoiceLabAsset.self, from: JSONEncoder().encode(node[ai: "asset"]))
+        let segment = try ProjectJSON.decoder().decode(VoiceLabSegment.self, from: JSONEncoder().encode(node[ai: "segment"]))
+        var placed = basis
+        placed.voiceLab.assets = (basis.voiceLab.assets ?? []) + [asset]
+        placed.voiceLab.segments.append(segment)
+        return .init(placed: placed, assetID: asset.id, spentUSD: 0.05, segments: [segment], assets: [asset], voice: nil, videoAssets: [])
+    }
+
+    @Test(arguments: [false, true]) func checkoutCompareKeepUndo(music: Bool) async throws {
+        let editor = try await Self.editorForReplay(music: music)
+        let root = editor.app.locations.root
+        let originalMusic = editor.project.music
+        defer { editor.close(); try? FileManager.default.removeItem(at: root) }
+        let chat = editor.agentChat
+        let service = chat.paidVersions
+        service.prerequisites = { _ in nil }
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+        var calls = 0
+        service.voice = VoiceTakeService(generate: { basis, _, _, _, _, _, charge, persist in
+            #expect(basis.voiceLab.segments.isEmpty)
+            let result = try self.take(calls == 0 ? "A" : "B", on: basis)
+            calls += 1
+            charge(0.03)
+            #expect(chat.turns.first?.offers.filter { $0.state == .bought }.count == calls)
+            charge(0.02)
+            #expect(chat.turns.first?.events.filter { $0.kind == .bought }.count == calls)
+            #expect(chat.turns.first?.events.last?.undoName == "$0.05")
+            persist(result.assetID)
+            #expect(chat.turns.first?.offers.contains { $0.assetId == result.assetID } == true)
+            return result
+        })
+        if music {
+            let url = root.appendingPathComponent("sample.wav")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let file = try PCMFile(url: url, rate: 48_000, channels: 2, float: false)
+            try file.append(Data(repeating: 1, count: 384_000))
+            try file.finish()
+            let bytes = try Data(contentsOf: url)
+            service.music?.compose = { quote, accepted in
+                await accepted()
+                await accepted()
+                var audio = bytes
+                if quote.prompt.contains("string") { audio[audio.count - 1] = 2 }
+                return (audio, "wav")
+            }
+            try #require(service.music != nil)
+        }
+        for letter in ["A", "B"] {
+            let current = try #require(chat.openChange)
+            chat.selectChangeAlternate(current, id: letter)
+            let id = try #require(chat.activeAlternate(for: current)?.offerId)
+            #expect(service.action(for: id)?.title.hasPrefix("Generate to hear · ") == true)
+            await service.generateVersion(offerID: id)
+            let ready = try #require(chat.openChange)
+            try #require(chat.activeAlternate(for: ready)?.hasBoundPatch == true)
+            #expect(service.action(for: id) == nil)
+            #expect(editor.openRewrite == nil && editor.musicPanel.phase == .idle)
+            #expect(editor.changePreviewCursor == row.cursor)
+            let preview = try AgentTurns.previewAlternate(editor.project, turnId: row.turnID, changeId: row.change.id, alternateId: letter)
+            let offer = try #require(chat.turns.first?.offers.first { $0.id == id })
+            if music {
+                let tracks = preview.music.filter { $0.clipId == offer.target }
+                #expect(tracks.count == 1)
+                #expect(tracks.first?.duckDb == offer.musicShape?.duckDb)
+                #expect(tracks.first?.id == offer.assetId)
+                #expect(preview.music.filter { $0.clipId != offer.target } == originalMusic)
+            } else { #expect(preview.voiceLab.segments.map(\.id) == ["vl-alt-" + letter.lowercased()]) }
+        }
+        #expect(chat.turns.first?.offers.compactMap(\.assetId).count == 2)
+        #expect(chat.turns.first?.events.filter { $0.kind == .bought }.count == 2)
+        #expect(Set(chat.turns.first?.offers.compactMap(\.assetId) ?? []).count == 2)
+        let ready = try #require(chat.openChange)
+        chat.selectChangeAlternate(ready, id: "A")
+        chat.selectChangeAlternate(ready, id: "B")
+        #expect(!undo.canUndo)
+        undo.beginUndoGrouping()
+        chat.keepChangeCard(ready)
+        undo.endUndoGrouping()
+        #expect(undo.canUndo)
+        #expect(chat.reviewRows.first?.state == .kept)
+        if music {
+            let kept = try #require(chat.turns.first?.offers.last)
+            let tracks = editor.project.music.filter { $0.clipId == kept.target }
+            #expect(tracks.count == 1 && tracks.first?.id == kept.assetId)
+        }
+        else { #expect(editor.project.voiceLab.segments.map(\.id) == ["vl-alt-b"]) }
+        undo.beginUndoGrouping()
+        chat.undo(row.turnID, change: row.change.id)
+        undo.endUndoGrouping()
+        #expect(editor.project.voiceLab.segments.isEmpty && editor.project.music == originalMusic)
+        #expect(chat.turns.first?.offers.compactMap(\.assetId).count == 2)
+    }
+
+    @Test func repricingRequiresAnotherClickAndExplicitTopUp() async throws {
+        let editor = try await Self.editorForReplay(music: false)
+        defer { editor.close(); try? FileManager.default.removeItem(at: editor.app.locations.root) }
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+        let id = try #require(chat.activeAlternate(for: row)?.offerId)
+        let service = chat.paidVersions
+        #expect(service.action(for: id)?.reason != nil)
+        service.prerequisites = { _ in nil }
+        let left = try #require(chat.capLeft)
+        var attempts = 0
+        service.voice = VoiceTakeService(generate: { _, _, _, _, _, _, _, _ in
+            attempts += 1
+            throw VoiceTakeServiceError.priceChanged(updatedUSD: left + 1)
+        })
+        await service.generateVersion(offerID: id)
+        #expect(chat.capLeft == left)
+        #expect(chat.turns.first?.offers.first?.state == .offered)
+        #expect(chat.notice?.contains("Click Generate to hear again.") == true)
+        let extra = try #require(service.action(for: id)?.topUp)
+        await service.generateVersion(offerID: id)
+        #expect(attempts == 1)
+        await service.generateVersion(offerID: id, topUp: extra)
+        #expect(attempts == 2)
+    }
+
+    @Test(arguments: [false, true]) func interruptedOrRevised(withdrawn: Bool) async throws {
+        let editor = try await Self.editorForReplay(music: false)
+        defer { editor.close(); try? FileManager.default.removeItem(at: editor.app.locations.root) }
+        let chat = editor.agentChat
+        let service = chat.paidVersions
+        service.prerequisites = { _ in nil }
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+        chat.selectChangeAlternate(row, id: "B")
+        let id = try #require(chat.activeAlternate(for: row)?.offerId)
+        var charges = 0
+        service.voice = VoiceTakeService(generate: { basis, _, _, _, _, _, charge, persist in
+            let result = try self.take("B", on: basis)
+            #expect(service.generatingOfferID == id)
+            await service.generateVersion(offerID: id)
+            if withdrawn {
+                var revised = editor.project
+                var thread = try #require(revised.agentThread)
+                var turn = thread.turns[0]
+                for index in 0..<2 {
+                    var fresh = turn.offers[index]
+                    turn.offers[index].state = .declined
+                    fresh.id += "-new"
+                    turn.offers.append(fresh)
+                    turn.changes[0].alternates?[index].offerId = fresh.id
+                }
+                thread.turns[0] = turn
+                revised.agentThread = thread
+                editor.replace(revised, name: "Revise", fromAgentChat: true)
+            }
+            charges += 1
+            charge(result.spentUSD)
+            persist(result.assetID)
+            if !withdrawn { throw CancellationError() }
+            return result
+        }, hasRecoverableAsset: { _, _ in true }, recover: { _, basis in try self.take("B", on: basis) })
+        await service.generateVersion(offerID: id)
+        let current = try #require(chat.openChange)
+        #expect(chat.keepCardReason(current) != nil)
+        #expect(editor.changePreviewCursor == nil)
+        #expect(chat.turns.first?.offers.first { $0.id == id }?.assetId != nil)
+        if withdrawn {
+            #expect(chat.notice == AgentTurns.withdrawnTake)
+            #expect(chat.activeAlternate(for: current)?.offerId == id + "-new")
+            #expect(chat.activeAlternate(for: current)?.patch.isEmpty == true)
+        } else {
+            #expect(service.action(for: id)?.title == "Place paid take")
+            await service.generateVersion(offerID: id)
+            #expect(chat.openChange.flatMap { chat.activeAlternate(for: $0) }?.hasBoundPatch == true)
+        }
+        #expect(charges == 1)
+    }
+}

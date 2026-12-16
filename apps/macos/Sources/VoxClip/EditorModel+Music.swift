@@ -63,7 +63,7 @@ struct MusicPanelServices: Sendable {
             data = try await fetch(candidate)
             if candidate.source == .generated { await accepted() }
         }
-        return try await MusicAssetStore.importing(data, candidate: candidate, projectId: projectId, clipId: clipId, dataRoot: dataRoot, mood: mood)
+        return try await MusicBedService.importing(data, candidate: candidate, projectId: projectId, clipId: clipId, dataRoot: dataRoot, mood: mood)
     }
 }
 
@@ -371,7 +371,7 @@ struct MusicPanelServices: Sendable {
                         model.agentChat.recordMusicPurchase(offer, assetID: assetID, title: candidate.title, price: price, usedExtra: usedExtra)
                     }
                 }
-                var entry = try await importer.importTrack(candidate, projectId: projectId, clipId: clipId, dataRoot: dataRoot) { @MainActor in
+                let entry = try await importer.importTrack(candidate, projectId: projectId, clipId: clipId, dataRoot: dataRoot) { @MainActor in
                     if let (_, price, purchase) = chatPurchase, usedExtra == nil { usedExtra = purchase.capture(price) }
                 }
                 assetID = entry.id
@@ -379,12 +379,8 @@ struct MusicPanelServices: Sendable {
                 guard QuoteScope(model) == scope else {
                     self.phase = .failed("The clip changed. The downloaded track was not added to it."); return
                 }
-                if let current = model.currentMusic {
-                    entry.gainDb = current.gainDb; entry.ducking = current.ducking; entry.duckDb = current.duckDb
-                    entry.fadeInSeconds = current.fadeInSeconds; entry.fadeOutSeconds = current.fadeOutSeconds
-                }
-                if let timelineShape, let shaped = try? timelineShape.placing(entry, in: model.project, clipID: clipId) { entry = shaped }
-                try self.apply(entry, clipId: clipId, model: model, name: "Add music")
+                let (placed, _) = try MusicBedService.place(entry, in: model.project, clipID: clipId, musicShape: timelineShape)
+                model.replace(placed, name: "Add music")
                 self.phase = .idle
             } catch is CancellationError {
                 guard !Task.isCancelled else { return }
@@ -440,7 +436,10 @@ struct MusicPanelServices: Sendable {
 
 extension EditorModel {
     /// Music plays at normal speed under the final clip, so its quote follows the rendered duration.
-    var musicRenderSeconds: Double { renderedActiveClipID.map(makeItRenderedSeconds) ?? duration }
+    var musicRenderSeconds: Double {
+        guard let clip = renderedActiveClipID else { return duration }
+        return (try? MusicBedService.renderedSeconds(in: project, clipID: clip)) ?? makeItRenderedSeconds(clip)
+    }
 
     /// The track under the open clip, or under the full video in the full-take tab.
     var currentMusic: ProjectMusic? { MusicProject.entry(for: renderedActiveClipID, in: project) }
@@ -454,6 +453,7 @@ extension EditorModel {
     func defaultMusicServices() -> MusicPanelServices? {
         let region = ElevenLabsRegion(rawValue: app.string("transcription.elevenlabs.region", fallback: "default")) ?? .default
         let library = OpenverseMusicClient()
+        let dataRoot = app.locations.root
         let eleven = app.shared.flatMap { try? VoiceLabPriceCatalog.load(shared: $0) }.map { catalog in
             ElevenMusicClient(keys: app.secrets, catalog: catalog, spend: VoiceLabSpendLedger(locations: app.locations), region: region)
         }
@@ -473,7 +473,7 @@ extension EditorModel {
                 guard let eleven, let quote = service.quote(for: candidate) else {
                     throw VoxClipError.providerError("This price is out of date. Get a new price for this brief.", provider: "elevenlabs")
                 }
-                return try await eleven.compose(quote, accepted: accepted)
+                return try await MusicBedService(client: eleven, dataRoot: { dataRoot }).compose(quote, accepted).data
             },
             browse: { brief, seconds, page in try await service.browse(brief, clipSeconds: seconds, page: page) },
             price: { brief, seconds in await service.generation(for: brief, clipSeconds: seconds) })

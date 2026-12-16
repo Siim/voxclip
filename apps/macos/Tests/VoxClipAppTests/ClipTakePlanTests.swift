@@ -512,6 +512,9 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         let row = try #require(plan.phrases[0].takes.first?.row)
         let selectable = row.selectable
         try #require(selectable && row.qa?.verdict == .passedWithAdvisory)
+        let inline = VoiceTakeService.selectBestTake(rows: [row], originalLength: plan.phrases[0].originalLength,
+                                                     sourceSampleRate: 24_000, rendererReady: true, at: before)
+        #expect(inline?.row.id == plan.automaticTake(phrase: 0)?.id)
         #expect(plan.phrases[0].selectedID == row.id && plan.automaticTake(phrase: 0)?.id == row.id)
         let acceptance = try #require(row.acceptedJoinAdvisory)
         #expect(!row.requiresJoinAdvisoryAcceptance && acceptance.acceptedAt >= before && !plan.phrases[0].explicitlySelected)
