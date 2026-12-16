@@ -1,6 +1,7 @@
 import CoreTransferable
 import SwiftUI
 import UniformTypeIdentifiers
+import VoxClipCore
 
 struct ProjectGroupDrag: Codable, Transferable {
     let project: ProjectGroupReference
@@ -12,6 +13,7 @@ struct ProjectGroupDrag: Codable, Transferable {
 }
 
 @MainActor struct ProjectGroupMembershipMenu: View {
+    static let noGroupsHint = "Create a group with + next to Groups."
     let shell: WorkspaceShell
     let project: ProjectGroupReference
 
@@ -19,7 +21,7 @@ struct ProjectGroupDrag: Codable, Transferable {
         let groups = shell.app.projectGroups.entries
         if groups.isEmpty {
             Button("Add to Group") {}.disabled(true)
-            Text("Create a group in Projects first.")
+            Text(Self.noGroupsHint)
         }
         ForEach(groups) { group in
             if let member = group.projects.first(where: { ProjectGroups.matches($0, project) }) {
@@ -31,23 +33,15 @@ struct ProjectGroupDrag: Codable, Transferable {
     }
 }
 
+/// Groups and Import history in the Library view (design.md §3.4). Manual groups start collapsed and only count their
+/// members; an expanded group claims its members ahead of Recent. Import history holds This week and each folder · day
+/// section, hides empty ones and starts collapsed. The name field shows only after Groups +, and the remove target only
+/// while a manual group is open.
 @MainActor struct ProjectGroupsSection: View {
     let shell: WorkspaceShell
+    let projection: ShelfProjection
     @State private var newName = ""
-    @State private var collapsed: Set<String> = []
-    @State private var calendarRefresh = Date.now
-
-    private var knownLocations: [ProjectGroupReference] {
-        [shell.currentGroupedProject?.reference].compactMap { $0 }
-            + shell.app.recent.compactMap { shell.app.recentProjects.items[$0]?.importedProject?.reference }
-    }
-
-    private var automatic: [ProjectGroup] {
-        let current = shell.currentGroupedProject
-        let recent = shell.app.recent.compactMap { shell.app.recentProjects.items[$0]?.importedProject }
-        let projects = current.map { selected in [selected] + recent.filter { !ProjectGroups.matches(selected.reference, $0.reference) } } ?? recent
-        return ProjectGroups.automatic(ProjectGroups.automaticProjects(imports: shell.app.projectImports, recent: projects), now: calendarRefresh)
-    }
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
         let groups = shell.app.projectGroups
@@ -58,131 +52,123 @@ struct ProjectGroupDrag: Codable, Transferable {
                 } ?? false
                 Button { shell.acceptProjectGroupOffer(offer) } label: { Label("Add to \(offer.name)", systemImage: "plus") }
                     .buttonStyle(.bordered).disabled(present).help(present ? "This project is already in the group." : "Suggested group")
+                    .modifier(ShelfRowInsets(level: 0))
             }
-            HStack {
-                TextField("Group name", text: $newName).onSubmit(create)
-                Button { create() } label: { Label("Create group", systemImage: "plus") }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
-                    .disabled(groups.validName(newName) == nil)
-                    .help(groups.validName(newName) == nil ? "Enter a unique group name." : "Create group")
-            }
-            ForEach(automatic.prefix(1)) { section in
-                disclosure(section)
-                if !collapsed.contains(section.id) { rows(section, manual: false) }
-            }
-            ForEach(Array(groups.entries.enumerated()), id: \.element.id) { index, group in
-                disclosure(group)
-                    .dropDestination(for: ProjectGroupDrag.self) { items, _ in
-                        shell.editGroups { groups in
-                            var changed = false
-                            for item in items where groups.add(item.project, to: group.id) { changed = true }
-                            return changed
+            Section {
+                if shell.explorerExpanded(.groups) {
+                    if shell.creatingGroup { nameField(groups) }
+                    ForEach(Array(projection.groups.enumerated()), id: \.element.id) { index, section in
+                        ShelfDisclosure(title: section.name, symbol: "folder", count: section.count, expanded: section.expanded,
+                                        identifier: "voxclip.explorer.group.\(section.id)") {
+                            shell.setShelfGroupExpanded(section.id, !section.expanded)
+                        }
+                        .dropDestination(for: ProjectGroupDrag.self) { items, _ in
+                            shell.editGroups { groups in
+                                var changed = false
+                                for item in items where groups.add(item.project, to: section.id) { changed = true }
+                                return changed
+                            }
+                        }
+                        .modifier(ShelfRowInsets(level: 0))
+                        if section.expanded, let group = groups.entries.first(where: { $0.id == section.id }) {
+                            GroupControls(shell: shell, group: group, canMoveUp: index > 0, canMoveDown: index + 1 < groups.entries.count)
+                                .modifier(ShelfRowInsets(level: 1))
+                            members(section, manual: true)
                         }
                     }
-                if !collapsed.contains(group.id) {
-                    GroupControls(shell: shell, group: group, canMoveUp: index > 0, canMoveDown: index + 1 < groups.entries.count)
-                    rows(group, manual: true)
+                    if projection.groups.contains(where: \.expanded) { removeTarget }
+                }
+            } header: {
+                ExplorerHeader(shell: shell, section: .groups, count: projection.groups.count, add: { shell.beginCreatingGroup() })
+                    .modifier(ShelfSectionGap())
+            }
+            .collapsible(false)
+            .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.groups.accessibilityLabel(count: projection.groups.count))
+            if projection.historyCount > 0 {
+                ShelfDisclosure(title: ExplorerSection.history.title, symbol: "archivebox", count: projection.historyCount, expanded: projection.historyExpanded,
+                                identifier: "voxclip.explorer.history") {
+                    shell.setExplorerExpanded(.history, !projection.historyExpanded)
+                }
+                .padding(.top, VCTokens.spacingGroupGap)
+                .overlay(alignment: .top) { Rectangle().fill(DesignValues.color("line.default")).frame(height: 1).padding(.top, VCTokens.spacingGroupGap / 2) }
+                .modifier(ShelfRowInsets(level: 0))
+                if projection.historyExpanded {
+                    ForEach(projection.history) { section in
+                        ShelfDisclosure(title: section.name, symbol: section.id == "week" ? "calendar" : "folder", count: section.count, expanded: section.expanded,
+                                        identifier: "voxclip.explorer.history.\(section.id)", compact: true) {
+                            shell.setShelfHistoryExpanded(section.id, !section.expanded)
+                        }
+                        .modifier(ShelfRowInsets(level: 0))
+                        if section.expanded { members(section, manual: false) }
+                    }
                 }
             }
-            ForEach(automatic.dropFirst()) { section in
-                disclosure(section)
-                if !collapsed.contains(section.id) { rows(section, manual: false) }
-            }
-            Label("Drop here to remove from group", systemImage: "minus.circle")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading).contentShape(Rectangle())
-                    .opacity(groups.entries.isEmpty ? 0.5 : 1)
-                    .help(groups.entries.isEmpty ? "Create a group in Projects first." : "Drag a project here from its group.")
-                    .dropDestination(for: ProjectGroupDrag.self) { items, _ in
-                        shell.editGroups { groups in
-                            var changed = false
-                            for item in items {
-                                if let group = item.groupID, groups.remove(item.project.id, from: group) { changed = true }
-                            }
-                            return changed
-                        }
-                    }
         }
-        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
-        .listRowSeparator(.hidden)
-        .task(id: calendarRefresh) {
-            let midnight = ProjectGroups.nextLocalMidnight(after: calendarRefresh, timeZone: .current)
-            do {
-                try await Task.sleep(for: .seconds(max(0, midnight.timeIntervalSinceNow)))
-                calendarRefresh = .now
-            } catch is CancellationError {} catch {}
+    }
+
+    /// The field Groups + inserts: Return creates, Escape cancels; Create is disabled with its reason until the name is
+    /// unique.
+    private func nameField(_ groups: ProjectGroups) -> some View {
+        HStack {
+            TextField("Group name", text: $newName).font(.system(size: VCTokens.sizeShelfRowText)).focused($nameFocused).onSubmit(create)
+                .onExitCommand { newName = ""; shell.creatingGroup = false }
+                .columnLayoutEvidence("explorer.groupName", text: "Group name")
+            Button { create() } label: { Label("Create group", systemImage: "plus") }
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .disabled(groups.validName(newName) == nil)
+                .help(groups.validName(newName) == nil ? "Enter a unique group name." : "Create group")
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in calendarRefresh = .now }
-        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in calendarRefresh = .now }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in calendarRefresh = .now }
-        .onChange(of: knownLocations, initial: true) { _, known in
-            shell.editGroups { $0.repairPaths(from: known) }
-        }
+        .frame(minHeight: ExplorerMetrics.rowHeight)
+        .onAppear { nameFocused = true }
+        .modifier(ShelfRowInsets(level: 0))
     }
 
     private func create() {
-        if shell.editGroups({ $0.create(newName) != nil }) { newName = "" }
-    }
-
-    private func disclosure(_ group: ProjectGroup) -> some View {
-        let isCollapsed = collapsed.contains(group.id)
-        return Button {
-            if isCollapsed { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
-        } label: {
-            Text("▸ \(group.name)").font(.caption.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading).contentShape(Rectangle())
+        if shell.editGroups({ $0.create(newName) != nil }) {
+            newName = ""
+            shell.creatingGroup = false
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(group.name)
-        .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
     }
 
-    private func rows(_ group: ProjectGroup, manual: Bool) -> some View {
-        Group {
-            if group.projects.isEmpty {
-                Text(manual ? "Drop a project here or use its context menu." : "No projects yet.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            ForEach(group.projects, id: \.id) { project in
-                let path = ProjectGroups.resolvePath(project, known: knownLocations)
-                let resolved = ProjectGroupReference(id: project.id, path: path ?? project.path)
-                let drag = ProjectGroupDrag(project: resolved, groupID: manual ? group.id : nil)
-                Group {
-                    if shell.currentGroupedProject?.reference.id == project.id {
-                        Button(shell.projectTitle) { shell.choose(.fullTake) }
-                            .buttonStyle(.plain).draggable(drag)
-                    } else {
-                        switch ProjectGroups.memberFile(project, resolvedPath: path) {
-                        case .available(let path):
-                            let url = URL(fileURLWithPath: path)
-                            let recents = shell.app.recentProjects
-                            if manual || recents.items[url] != nil || shell.app.recent.contains(url) {
-                                RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url),
-                                          shell: shell, emphasized: false, groupDrag: drag)
-                            } else {
-                                Button(url.deletingPathExtension().lastPathComponent) {
-                                    Task { await shell.openRecent(url, expectedProjectID: project.id) }
-                                }
-                                    .buttonStyle(.plain).draggable(drag)
-                            }
-                        case .missing:
-                            HStack {
-                                let title = project.path.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "Project"
-                                Text("\(title) · Missing project").foregroundStyle(.secondary).draggable(drag)
-                                if manual {
-                                    Button("Remove") { shell.editGroups { $0.remove(project.id, from: group.id) } }
-                                        .buttonStyle(.borderless)
-                                        .accessibilityLabel("Remove \(title) from \(group.name)")
-                                }
-                            }
-                        case .unsaved:
-                            Text("Unsaved project · unavailable").foregroundStyle(.secondary).draggable(drag)
-                        }
+    /// Package 2 shows it only during a member drag; until then it shows only while a manual group is open.
+    private var removeTarget: some View {
+        Label("Drop here to remove from group", systemImage: "minus.circle")
+            .font(.system(size: VCTokens.sizeShelfLabelText)).foregroundStyle(DesignValues.color("text.secondary"))
+            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: ExplorerMetrics.outlineHeight, alignment: .leading).contentShape(Rectangle())
+            .help("Drag a project here from its group.")
+            .dropDestination(for: ProjectGroupDrag.self) { items, _ in
+                shell.editGroups { groups in
+                    var changed = false
+                    for item in items {
+                        if let group = item.groupID, groups.remove(item.project.id, from: group) { changed = true }
                     }
+                    return changed
                 }
-                .contextMenu { ProjectGroupMembershipMenu(shell: shell, project: project) }
             }
+            .selectionDisabled()
+            .modifier(ShelfRowInsets(level: 1))
+    }
+
+    @ViewBuilder private func members(_ section: ShelfSection, manual: Bool) -> some View {
+        if section.count == 0 {
+            ShelfNote(text: "Drop a project here or use its context menu.").modifier(ShelfRowInsets(level: 1))
         }
+        ForEach(section.rows, id: \.id) { reference in
+            let row: ShelfRowModel = shell.shelfRow(reference)
+            let removable: Bool = manual && (row.file == .projectMissing || row.file == .projectUnreadable)
+            let groupID: String? = manual ? section.id : nil
+            let remove: (label: String, action: () -> Void)? = removable ? removeAction(row.title, reference.id, from: section) : nil
+            ProjectShelfRow(row: row, shell: shell, emphasized: false, groupID: groupID, remove: remove)
+                .contextMenu { ProjectGroupMembershipMenu(shell: shell, project: reference) }
+                .modifier(ShelfRowInsets(level: 1))
+        }
+    }
+
+    private func removeAction(_ title: String, _ id: String, from section: ShelfSection) -> (label: String, action: () -> Void) {
+        let label: String = "Remove \(title) from \(section.name)"
+        let groupID: String = section.id
+        return (label, { shell.editGroups { $0.remove(id, from: groupID) } })
     }
 }
 

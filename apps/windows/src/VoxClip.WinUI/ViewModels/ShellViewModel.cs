@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 
 namespace VoxClip.App.ViewModels;
@@ -68,6 +69,15 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     public bool HasExportDetail => ExportDetail.Length > 0;
     public bool ShowsRetry => ExportState == ClipExportState.Failed && Edits;
     public double RowHeight => HasExportDetail ? 52 : Kind == SidebarKind.Clip ? 32 : 28;
+    private bool isExpanded = true;
+    /// <summary>A section header's state (design.md §3.4): its chevron turns down when expanded.</summary>
+    public bool IsExpanded
+    {
+        get => isExpanded;
+        set { if (SetProperty(ref isExpanded, value)) { OnPropertyChanged(nameof(ChevronAngle)); OnPropertyChanged(nameof(ExpandState)); } }
+    }
+    public double ChevronAngle => IsExpanded ? 90 : 0;
+    public string ExpandState => IsExpanded ? "Expanded" : "Collapsed";
     public SidebarKind Kind { get; } = kind;
     public string Key { get; } = key;
     public int WordIndex { get; set; } = -1;
@@ -200,6 +210,11 @@ public sealed class ShellViewModel
     public ObservableCollection<SidebarRow> ClipStripRows { get; } = [];
     public ObservableCollection<SidebarRow> ClipToolRows { get; } = [];
     public SidebarRow Home => Row(SidebarKind.Home, "home");
+    /// <summary>The pane's selected row (design.md §3.4): Home on Home; in the editor the open project's Recent row, matched by
+    /// project ID so a stale path never selects another project. The clip strip keeps its own selection.</summary>
+    public SidebarRow? PaneRow(bool showingHome, string? openProjectId) => showingHome ? Home
+        : openProjectId is null ? null
+        : ProjectRows.FirstOrDefault(row => row.Kind == SidebarKind.Recent && row.Recent?.Import?.Reference.Id == openProjectId);
     /// <summary>The open take's thumbnail for the Full take row; the window sets it as the frame and card arrive.</summary>
     public MediaTile? TakeMedia { get; set; }
     /// <summary>Clip and suggestion thumbnails by clip id, set by the window as frames and cards arrive.</summary>
@@ -224,7 +239,10 @@ public sealed class ShellViewModel
     }
 
     /// <summary>Rebuild the rows for this window. Existing rows are updated in place; only added or removed rows change the collection.</summary>
-    public void Update(EditorViewModel? editor, bool showingHome, IEnumerable<RecentProject> recent, string? openPath)
+    /// <summary>Recent's header expands and collapses its rows; kept in <c>ui.explorer.recent</c> by the window.</summary>
+    public bool RecentExpanded { get; set; } = true;
+
+    public void Update(EditorViewModel? editor, bool showingHome, IEnumerable<RecentProject> recent, string? openPath, ShelfProjection? shelf = null)
     {
         var next = new List<SidebarRow>();
         var home = Home;
@@ -458,17 +476,20 @@ public sealed class ShellViewModel
                 }
             }
         }
-        var recentProjects = showingHome
-            ? recent.Where(item => !item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase)).Take(RecentLimit).ToArray()
+        var recentProjects = shelf is not null ? Listed(recent, shelf)
+            : showingHome ? recent.Where(item => !item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase)).Take(RecentLimit).ToArray()
             : recent.ToArray();
         if (recentProjects.Length > 0)
         {
             next.Add(Row(SidebarKind.Separator, "separator:recent"));
+            // One header system (design.md §3.4): the quiet uppercase label, its count, and a chevron that turns.
             var header = Row(SidebarKind.RecentHeader, "recent");
-            header.Title = "Recent";
-            header.AccessibleName = "Recent";
+            header.Title = "RECENT";
+            header.Detail = recentProjects.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            header.AccessibleName = $"Recent, {recentProjects.Length} {(recentProjects.Length == 1 ? "item" : "items")}";
+            header.IsExpanded = RecentExpanded;
             next.Add(header);
-            foreach (var item in recentProjects)
+            foreach (var item in RecentExpanded ? recentProjects : [])
             {
                 var row = Row(SidebarKind.Recent, "recent:" + item.Path.ToUpperInvariant(), recent: item);
                 row.Title = item.Title;
@@ -482,6 +503,15 @@ public sealed class ShellViewModel
         ReconcileRows(ClipStripRows, next.Where(row => row.Kind is SidebarKind.Clip or SidebarKind.Suggestion).ToArray());
         ReconcileRows(ClipToolRows, next.Where(row => row.Kind is SidebarKind.FullTake or SidebarKind.OutlineHeader or SidebarKind.Outline or SidebarKind.OmittedRecordingLine or SidebarKind.Action
             or SidebarKind.SuggestedHeader or SidebarKind.Empty or SidebarKind.Finding or SidebarKind.NoneFound or SidebarKind.Callout).ToArray());
+    }
+
+    /// <summary>Recent in the Library view's order: each project once per view, so an expanded group or the open project on
+    /// Home claims its row first (design.md §3.4, the Core's <see cref="ProjectShelf"/>).</summary>
+    private static RecentProject[] Listed(IEnumerable<RecentProject> recent, ShelfProjection shelf)
+    {
+        var byId = new Dictionary<string, RecentProject>(StringComparer.Ordinal);
+        foreach (var item in recent) byId.TryAdd(item.GroupReference.Id, item);
+        return shelf.Recent.Select(project => byId.GetValueOrDefault(project.Id)).OfType<RecentProject>().ToArray();
     }
 
     /// <summary>"Suggested", or "Suggested (N)" with Keep all from two suggestions up (design §3.4); Keep all is disabled on

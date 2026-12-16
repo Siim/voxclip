@@ -123,10 +123,25 @@ public sealed partial class HomePage : Page
     }
     /// <summary>Read the project, resolve its video, set its caption card and make the poster frame, all off the UI thread
     /// (design §5.4.5). A read still pending after 300 ms sweeps the tile's sheen; nothing is ever written back.</summary>
-    private async Task LoadRecentAsync(RecentProject row, CancellationToken ct)
+    private Task LoadRecentAsync(RecentProject row, CancellationToken ct)
+    {
+        loadedAt[row.Path] = Stamp(row.Path);
+        return ReadRecentAsync(row, () => loadedAt.Remove(row.Path), ct);
+    }
+
+    /// <summary>Loads a Projects panel member's own display model (design.md §3.4): title, length, clip count and video state,
+    /// read the same way as a Recent row, without adding it to Recent; again when its file changes.</summary>
+    internal void LoadShelfMember(RecentProject row)
     {
         var stamp = Stamp(row.Path);
-        loadedAt[row.Path] = stamp;
+        if (shelfMemberStamps.TryGetValue(row, out var loaded) && loaded.Value == stamp) return;
+        shelfMemberStamps.AddOrUpdate(row, new(stamp));
+        _ = ReadRecentAsync(row, () => shelfMemberStamps.Remove(row), recentLoads.Token);
+    }
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<RecentProject, System.Runtime.CompilerServices.StrongBox<DateTime>> shelfMemberStamps = new();
+
+    private async Task ReadRecentAsync(RecentProject row, Action? canceled, CancellationToken ct)
+    {
         _ = StallAsync(row, ct);
         var (wordsVisible, defaultStyle) = cardSettings;
         try
@@ -159,12 +174,12 @@ public sealed partial class HomePage : Page
                 App.Services.Log.Write(Core.Services.Logging.LogLevel.Warn, "home", $"action=Poster frame code={exception.GetType().Name}");
             }
         }
-        catch (OperationCanceledException) { loadedAt.Remove(row.Path); }
+        catch (OperationCanceledException) { canceled?.Invoke(); }
         catch (Exception exception)
         {
-            // An unreadable project keeps its tile so the user can show it in Explorer or remove it. It isn't read again
-            // until the project file changes.
-            if (!row.IsLoaded) row.Fail();
+            // An unreadable project keeps its tile so the user can show it in Explorer or remove it, and says why, also when
+            // it loaded before (a deleted file replaces its old row). It is read again when the project file changes.
+            row.Fail(missingFile: !File.Exists(row.Path));
             App.Services.Log.Write(Core.Services.Logging.LogLevel.Warn, "home", $"action=Recent project code={(exception is VoxClipException known ? known.WireCode : exception.GetType().Name)}");
         }
     }

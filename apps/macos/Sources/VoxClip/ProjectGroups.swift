@@ -1,10 +1,8 @@
 import Foundation
 import VoxClipCore
 
-struct ProjectGroupReference: Codable, Equatable, Sendable {
-    let id: String
-    var path: String?
-}
+/// A group member: the project ID and its last known file (the Core's shelf reference, design.md §3.4).
+typealias ProjectGroupReference = ShelfReference
 
 enum GroupProjectFile: Equatable {
     case available(String)
@@ -103,7 +101,7 @@ struct ProjectGroups: Equatable {
         var changed = false
         for index in entries.indices {
             if let row = entries[index].projects.firstIndex(where: { $0.id == projectID }), entries[index].projects[row].path != path {
-                entries[index].projects[row].path = path
+                entries[index].projects[row] = ProjectGroupReference(id: projectID, path: path)
                 changed = true
             }
         }
@@ -130,6 +128,13 @@ struct ProjectGroups: Equatable {
 
     static func memberFile(_ project: ProjectGroupReference, resolvedPath: String?) -> GroupProjectFile {
         resolvedPath.map(GroupProjectFile.available) ?? (project.path == nil ? .unsaved : .missing)
+    }
+
+    /// Why a member's last known file can't open: no file there is Project missing; a file that can't be read or decoded is
+    /// Can't read project; a readable project with another ID means the member moved, so it is missing too (design.md §3.4).
+    static func unavailableState(atPath path: String, projectIDAtPath: (String) -> String? = ProjectGroups.projectID(atPath:)) -> ShelfFileState {
+        guard FileManager.default.fileExists(atPath: path) else { return .projectMissing }
+        return projectIDAtPath(path) == nil ? .projectUnreadable : .projectMissing
     }
 
     mutating func repairPaths(from known: [ProjectGroupReference],

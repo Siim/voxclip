@@ -1691,7 +1691,8 @@ import Testing
         defer { editor.close() }
         let other = WorkspaceShell(app: shell.app)
         for section in ExplorerSection.allCases {
-            #expect(shell.explorerExpanded(section) == (section != .voices && section != .exports))
+            // Voices, Exports and Import history (#150) start collapsed.
+            #expect(shell.explorerExpanded(section) == ![.voices, .exports, .history].contains(section))
             shell.setExplorerExpanded(section, false)
             #expect(!other.explorerExpanded(section) && shell.app.settings.values[section.key] == .bool(false))
             shell.setExplorerExpanded(section, true)
@@ -1829,7 +1830,7 @@ import Testing
         let row = NSHostingView(rootView: ClipRow(shell: shell, editor: editor, clip: clip, suggested: false).frame(width: 200).environment(shell.app))
         let entry = try #require(shell.outlineEntries.first)
         let outline = NSHostingView(rootView: ExplorerOutlineRow(entry: entry).frame(width: 200))
-        #expect(full.fittingSize.height == 28 && row.fittingSize.height == 28 && outline.fittingSize.height == 24)
+        #expect(full.fittingSize.height == ExplorerMetrics.libraryRowHeight && row.fittingSize.height == 28 && outline.fittingSize.height == 24)
         row.frame = NSRect(x: 0, y: 0, width: 200, height: 28)
         row.layoutSubtreeIfNeeded()
         #expect(DebugRightColumn.markers(in: row)["explorer.thumbnail"]?.size == CGSize(width: 36, height: 20))

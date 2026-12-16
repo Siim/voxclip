@@ -187,21 +187,42 @@
                     </Grid>
                 </ContentControl>
             </DataTemplate>
+            <!-- One header system (design.md §3.4): a quiet uppercase 11 pt label in text.secondary, a chevron that turns, the count. -->
             <DataTemplate x:Key="RecentHeaderRow" x:DataType="vm:SidebarRow">
-                <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" Content="{x:Bind Title}" AutomationProperties.Name="{x:Bind AccessibleName}"/>
+                <Grid ColumnSpacing="6" Margin="0,12,0,0" MinHeight="{StaticResource VcSizeShelfNavRow}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}"
+                    AutomationProperties.ItemStatus="{x:Bind ExpandState, Mode=OneWay}" AutomationProperties.AutomationId="voxclip.explorer.recent">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE76C;" FontSize="9" Foreground="{ThemeResource TextFillColorSecondaryBrush}" RenderTransformOrigin="0.5,0.5" VerticalAlignment="Center">
+                        <FontIcon.RenderTransform><RotateTransform Angle="{x:Bind ChevronAngle, Mode=OneWay}"/></FontIcon.RenderTransform>
+                    </FontIcon>
+                    <TextBlock Grid.Column="1" Text="{x:Bind Title, Mode=OneWay}" FontSize="{StaticResource VcSizeShelfLabelText}" FontWeight="SemiBold" CharacterSpacing="50"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Grid.Column="2" Text="{x:Bind Detail, Mode=OneWay}" FontSize="{StaticResource VcSizeShelfLabelText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                </Grid>
             </DataTemplate>
+            <!-- The Library row (design.md §3.4): a 36 × 20 poster or a broken-file glyph, a one-line title cut in the middle, and one
+                 second line with the status or "duration · day · N clips". 40 epx whatever the title's length. -->
             <DataTemplate x:Key="RecentRow" x:DataType="vm:SidebarRow">
-                <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="{StaticResource VcLayoutNavRowHeight}" AutomationProperties.Name="{x:Bind Recent.AccessibleName, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Recent.Path}"
+                <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="{StaticResource VcSizeShelfProjectRow}" AutomationProperties.Name="{x:Bind Recent.ShelfAccessibleName, Mode=OneWay}"
+                    AutomationProperties.AutomationId="{x:Bind Recent.ShelfAutomationId, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Recent.Path}"
                     Tag="{x:Bind Recent}" CanDrag="True" DragStarting="RecentGroupDragStarting">
-                    <Grid ColumnSpacing="12">
+                    <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <controls:MediaThumbnail Width="24" Height="24" CornerRadius="3" Surface="Sidebar" Media="{x:Bind Recent.Media, Mode=OneWay}"/>
+                        <controls:MediaThumbnail Width="{StaticResource VcSizeShelfPosterWidth}" Height="{StaticResource VcSizeShelfPosterHeight}" CornerRadius="3" Surface="Sidebar"
+                            Media="{x:Bind Recent.Media, Mode=OneWay}" Visibility="{x:Bind Recent.ShowsPoster, Mode=OneWay}"/>
+                        <Border Width="{StaticResource VcSizeShelfPosterWidth}" Height="{StaticResource VcSizeShelfPosterHeight}" CornerRadius="3" Background="{ThemeResource VcStatusWarningBackgroundBrush}"
+                            Visibility="{x:Bind Recent.ShowsFileGlyph, Mode=OneWay}">
+                            <FontIcon Glyph="&#xE8A5;" FontSize="11" Foreground="{ThemeResource VcStatusWarningBrush}"/>
+                        </Border>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                            <TextBlock Text="{x:Bind Recent.Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
-                            <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                Visibility="{x:Bind Recent.DetailIsPlain, Mode=OneWay}"><Run Text="{x:Bind Recent.DetailTime, Mode=OneWay}" FontFamily="{StaticResource VcMonoFontFamily}"/><Run Text="{x:Bind Recent.DetailStatus, Mode=OneWay}"/></TextBlock>
-                            <TextBlock Text="{x:Bind Recent.Detail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource VcStatusWarningBrush}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                Visibility="{x:Bind Recent.DetailIsWarning, Mode=OneWay}"/>
+                            <TextBlock controls:ShelfTitleFit.Text="{x:Bind Recent.Title, Mode=OneWay}" FontSize="{StaticResource VcSizeShelfRowText}" TextWrapping="NoWrap"/>
+                            <TextBlock Text="{x:Bind Recent.ShelfLineText, Mode=OneWay}" FontSize="{StaticResource VcSizeShelfLabelText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Visibility="{x:Bind Recent.ShelfLineIsPlain, Mode=OneWay}"/>
+                            <StackPanel Orientation="Horizontal" Spacing="4" Visibility="{x:Bind Recent.ShelfLineIsWarning, Mode=OneWay}">
+                                <FontIcon Glyph="&#xE7BA;" FontSize="10" Foreground="{ThemeResource VcStatusWarningBrush}"/>
+                                <TextBlock Text="{x:Bind Recent.ShelfLineText, Mode=OneWay}" FontSize="{StaticResource VcSizeShelfLabelText}" Foreground="{ThemeResource VcStatusWarningBrush}"
+                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                            </StackPanel>
                         </StackPanel>
                         <HyperlinkButton Grid.Column="2" Content="Cancel" Height="32" Padding="6,0" VerticalAlignment="Center" Tag="{x:Bind Recent.Path}" Click="CancelRecentTranscriptionClicked" Tapped="RowButtonTapped"
                             Visibility="{x:Bind Recent.ShowsCancel, Mode=OneWay}" AutomationProperties.Name="{x:Bind Recent.CancelName, Mode=OneWay}"/>
@@ -310,6 +331,19 @@
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <Button x:Name="ProjectsRailToggle" Content="◧" Width="40" Margin="4,4,0,4" Style="{ThemeResource SubtleButtonStyle}"
                     Visibility="Collapsed" Click="ExplorerClicked" AutomationProperties.Name="Toggle projects sidebar" ToolTipService.ToolTip="Projects"/>
+                <!-- The Projects title and New (design.md §3.4): New starts the video picker; it does not create an empty file. -->
+                <Grid x:Name="ProjectsTitleBand" Width="224" Padding="16,8,8,4" ColumnSpacing="8" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Projects" FontSize="{StaticResource VcSizeShelfTitleText}" FontWeight="SemiBold" VerticalAlignment="Center"
+                        AutomationProperties.HeadingLevel="Level1" AutomationProperties.AutomationId="voxclip.explorer.title"/>
+                    <Button Grid.Column="1" Style="{ThemeResource SubtleButtonStyle}" Click="ProjectsDropTargetClicked" Padding="8,2"
+                        AutomationProperties.Name="New project" AutomationProperties.AutomationId="voxclip.explorer.new" ToolTipService.ToolTip="New project from a video">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <SymbolIcon Symbol="Add"/>
+                            <TextBlock Text="New" FontSize="{StaticResource VcSizeShelfRowText}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </Grid>
                 <!-- Claude mode's cards (design §6.7; MainWindow.ClipStyle.cs): who makes the clips, the run, and Export all. -->
                 <ContentControl x:Name="ClaudeModeHost" Grid.Row="1" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
                     BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
@@ -335,11 +369,16 @@
                         <SymbolIcon Symbol="Add"/>
                     </Button>
                 </StackPanel>
-                <Grid x:Name="ProjectsFooter" Grid.Row="4" Visibility="Collapsed">
-                    <Button x:Name="ProjectsDropTarget" AutomationProperties.Name="Drop a video to start a project" Click="ProjectsDropTargetClicked"
-                        AllowDrop="True" DragEnter="ProjectsVideoDragOver" DragOver="ProjectsVideoDragOver" Drop="ProjectsVideoDropped"
-                        Margin="8" Padding="8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
-                        <TextBlock Text="Drop a video to start a project" TextWrapping="Wrap" TextAlignment="Center"/>
+                <!-- Import video (design.md §3.4): one quiet line pinned under the list in the editor; Windows Home has none. -->
+                <Grid x:Name="ProjectsFooter" Grid.Row="4" Visibility="Collapsed" Width="224" Padding="8,12" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}">
+                    <Button x:Name="ProjectsDropTarget" AutomationProperties.Name="Import video" AutomationProperties.AutomationId="voxclip.explorer.import" Click="ProjectsDropTargetClicked"
+                        AllowDrop="True" DragEnter="ProjectsVideoDragOver" DragOver="ProjectsVideoDragOver" Drop="ProjectsVideoDropped" ToolTipService.ToolTip="Import a video to start a project"
+                        Style="{ThemeResource SubtleButtonStyle}" MinHeight="{StaticResource VcSizeShelfImportRow}" Padding="8,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                        BorderThickness="1" BorderBrush="{ThemeResource VcLineStrongBrush}" CornerRadius="{StaticResource VcRadiusControlCornerRadius}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE8B5;" FontSize="{StaticResource VcSizeShelfRowText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock Text="Import video" FontSize="{StaticResource VcSizeShelfRowText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
                     </Button>
                 </Grid>
             </Grid>

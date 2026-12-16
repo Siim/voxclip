@@ -46,8 +46,8 @@ import VoxClipCore
     @Bindable var shell: WorkspaceShell
     var overlay = false
     @FocusState private var listFocused: Bool
-    @State private var projectDropTargeted = false
     @State private var highlightedRecent: URL?
+    @State private var calendarRefresh = Date.now
 
     var body: some View {
         ScrollViewReader { rows in
@@ -61,16 +61,25 @@ import VoxClipCore
                 .accessibilityLabel("Explorer")
         }
     }
+    /// The fixed Projects title, the one list, the pinned Import video action, then in the editor Voices and Exports.
     private var content: some View {
         VStack(spacing: 0) {
+            ShelfTitle(shell: shell, showsNew: overlay)
             keys(list)
+            ShelfImportRow(shell: shell)
             if !shell.showsHome, let editor = shell.editor {
                 ExplorerLibrarySections(shell: shell, editor: editor)
             }
         }
+        .background(DesignValues.color("bg.window"))
     }
     private var list: some View {
-        List(selection: Binding(get: { highlightedRecent.map(SidebarItem.recent) ?? shell.selection }, set: { row in
+        let projection = shell.shelfProjection(now: calendarRefresh)
+        let history: [URL] = projection.history.flatMap(\.rows).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let members: [ShelfReference] = shell.app.projectGroups.entries.flatMap(\.projects)
+        let memberURLs: [URL] = members.compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let refreshKey: [URL] = shell.app.recent + memberURLs + history
+        return List(selection: Binding(get: { highlightedRecent.map(SidebarItem.recent) ?? shell.selection }, set: { row in
             if case .recent(let url) = row { highlightedRecent = url }
             else {
                 highlightedRecent = nil
@@ -78,20 +87,36 @@ import VoxClipCore
             }
         })) {
             if shell.showsHome {
-                Label("Home", systemImage: "house").frame(height: ExplorerMetrics.rowHeight)
-                    .modifier(ExplorerRowForeground(emphasized: shell.selection == .home && listFocused)).tag(SidebarItem.home)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)).listRowSeparator(.hidden)
+                Label("Home", systemImage: "house").font(.system(size: VCTokens.sizeShelfRowText)).frame(height: ExplorerMetrics.rowHeight)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    .modifier(ExplorerRowForeground(emphasized: shell.selection == .home && listFocused)).modifier(ShelfHover())
+                    .accessibilityIdentifier("voxclip.explorer.home").tag(SidebarItem.home)
+                    .modifier(ShelfRowInsets(level: 0))
             }
             if !shell.showsHome, let document = shell.document, let editor = shell.editor {
                 ProjectSection(shell: shell, document: document, editor: editor, listFocused: listFocused)
             }
-            RecentSection(shell: shell, highlightedRecent: listFocused ? highlightedRecent : nil)
-            ProjectGroupsSection(shell: shell)
-            projectDropTarget
+            RecentSection(shell: shell, projection: projection, highlightedRecent: listFocused ? highlightedRecent : nil)
+            ProjectGroupsSection(shell: shell, projection: projection)
         }
-        .listStyle(.plain)
-        .task(id: shell.app.recent + shell.app.projectGroups.entries.flatMap(\.projects).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }) {
+        .listStyle(.sidebar)
+        .task(id: refreshKey) {
+            shell.app.recentProjects.shelfExtras = history
             shell.app.recentProjects.refresh(shell.app.recent)
+        }
+        // Automatic sections follow the local calendar: midnight, a clock or time-zone change and window activation.
+        .task(id: calendarRefresh) {
+            let midnight = ProjectGroups.nextLocalMidnight(after: calendarRefresh, timeZone: .current)
+            do {
+                try await Task.sleep(for: .seconds(max(0, midnight.timeIntervalSinceNow)))
+                calendarRefresh = .now
+            } catch is CancellationError {} catch {}
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in calendarRefresh = .now }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in calendarRefresh = .now }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in calendarRefresh = .now }
+        .onChange(of: shell.shelfKnownLocations, initial: true) { _, known in
+            shell.editGroups { $0.repairPaths(from: known) }
         }
         .scrollContentBackground(.hidden)
         .background(DesignValues.color("bg.window"))
@@ -116,26 +141,6 @@ import VoxClipCore
         .onChange(of: listFocused) { _, focused in if focused { shell.editor?.focusedPane = .sidebar } }
     }
 
-    private var projectDropTarget: some View {
-        Button {
-            chooseFile(app: shell.app, moviesOnly: true)
-        } label: {
-            Label("Drop a video to start a project", systemImage: "plus")
-                .font(.system(size: 11))
-                .padding(8)
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
-                    projectDropTargeted ? DesignValues.accentText : DesignValues.color("line.strong"),
-                    style: StrokeStyle(lineWidth: projectDropTargeted ? 2 : 1, dash: [4, 3])))
-        }
-        .buttonStyle(.plain)
-        .dropDestination(for: URL.self) { urls, _ in
-            ExplorerView.acceptProjectVideoDrop(urls) { url in Task { await shell.importVideo(url) } }
-        } isTargeted: { projectDropTargeted = $0 }
-        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-        .listRowSeparator(.hidden)
-    }
     /// Return, Escape, the arrow keys and Delete (design §6.2 and §3.7).
     private func keys(_ list: some View) -> some View {
         list
@@ -164,25 +169,194 @@ import VoxClipCore
         Group {
             Section {
                 if shell.explorerExpanded(.take) {
-                    let row = FullTakeRow(editor: editor, selectedFocused: shell.selection == .fullTake && listFocused)
+                    // Needs review is the open project's live state only (#150 package 1).
+                    let row = FullTakeRow(editor: editor, selectedFocused: shell.selection == .fullTake && listFocused,
+                                          needsReview: (editor.existingAgentChat?.needsYouCount ?? 0) > 0)
+                        .modifier(ShelfHover())
                         .tag(SidebarItem.fullTake).id(SidebarItem.fullTake)
                     if let current = shell.currentGroupedProject {
                         row.draggable(ProjectGroupDrag(project: current.reference))
                     } else { row }
                 }
-            } header: { ExplorerHeader(shell: shell, section: .take, count: 1) }
+            } header: { ExplorerHeader(shell: shell, section: .take, count: 1).padding(.bottom, VCTokens.spacingRowGap) }
+            // Only the custom chevron collapses a section (design.md §3.4); the sidebar list adds no second disclosure.
+            .collapsible(false)
             .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.take.accessibilityLabel(count: 1, title: shell.projectTitle))
         }
-        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
-        .listRowSeparator(.hidden)
+        .modifier(ShelfRowInsets(level: 0))
     }
 }
 
-/// A disclosure is a 24 pt target, with the same count in its visible and spoken names.
+/// The Library view's row insets: content starts 16 from the pane edge, one nesting step adds 12 (design.md §3.4). The
+/// sidebar list already insets each row by its 8 pt selection inset plus 8 of padding, so level 0 adds nothing.
+struct ShelfRowInsets: ViewModifier {
+    static let listInset: CGFloat = VCTokens.sizeShelfSelectionInset * 2
+    let level: Int
+    func body(content: Content) -> some View {
+        content
+            .listRowInsets(EdgeInsets(top: 0, leading: VCTokens.sizeShelfContentInset - Self.listInset + CGFloat(level) * VCTokens.sizeShelfNestStep,
+                                      bottom: 0, trailing: VCTokens.sizeShelfContentInset - Self.listInset))
+            .listRowSeparator(.hidden)
+    }
+}
+
+/// The 20 pt gap before a section head (the sidebar list adds 16 between sections) and 8 after it; the trailing count
+/// lines up with the rows' 16 pt edge.
+struct ShelfSectionGap: ViewModifier {
+    func body(content: Content) -> some View {
+        content.padding(.top, VCTokens.spacingSectionGap - ShelfRowInsets.listInset).padding(.bottom, VCTokens.spacingRowGap)
+            .padding(.trailing, VCTokens.spacingGroupGap)
+    }
+}
+
+/// Hover: a `bg.muted` fill with the selection's 6 pt radius, inset like it; 90 ms, instant with Reduce Motion.
+struct ShelfHover: ViewModifier {
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        content
+            .background {
+                RoundedRectangle(cornerRadius: VCTokens.radiusControl).fill(DesignValues.color("bg.muted"))
+                    .padding(.horizontal, -VCTokens.sizeShelfSelectionInset).opacity(hovered ? 1 : 0)
+            }
+            .onHover { hovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: hovered)
+    }
+}
+
+/// A disclosure chevron that turns: right when collapsed, down when expanded, in 120 ms (instant with Reduce Motion).
+struct ShelfChevron: View {
+    let expanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+            .rotationEffect(.degrees(expanded ? 90 : 0))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: expanded)
+            .frame(width: 12)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The fixed **Projects** title (16 semibold). It is not a selectable row; the breadcrumb goes Home. The compact overlay
+/// has no title band, so it carries **New** here (frame 09).
+@MainActor private struct ShelfTitle: View {
+    let shell: WorkspaceShell
+    let showsNew: Bool
+    var body: some View {
+        HStack(spacing: VCTokens.spacingRowGap) {
+            Text("Projects").font(.system(size: VCTokens.sizeShelfTitleText, weight: .semibold))
+                .foregroundStyle(DesignValues.color("text.primary"))
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("voxclip.explorer.title")
+                .columnLayoutEvidence("explorer.title", text: "Projects")
+            Spacer(minLength: 0)
+            if showsNew {
+                Button { chooseFile(app: shell.app, moviesOnly: true) } label: {
+                    Label("New", systemImage: "plus").font(.system(size: VCTokens.sizeShelfRowText, weight: .medium))
+                }
+                .buttonStyle(.accessoryBar)
+                .help("New project from a video")
+                .accessibilityLabel("New project")
+                .accessibilityIdentifier("voxclip.explorer.new")
+                .columnLayoutEvidence("explorer.new", text: "New")
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: ExplorerMetrics.rowHeight, alignment: .leading)
+        .padding(.leading, VCTokens.sizeShelfContentInset)
+        .padding(.trailing, VCTokens.sizeShelfSelectionInset)
+        .padding(.top, 4)
+    }
+}
+
+/// **Import video**: a quiet one-line action pinned under the list. A click opens the movie picker; a drop imports the
+/// first supported video and highlights the action while a file is over it.
+@MainActor private struct ShelfImportRow: View {
+    let shell: WorkspaceShell
+    @State private var targeted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        Button { chooseFile(app: shell.app, moviesOnly: true) } label: {
+            HStack(spacing: VCTokens.spacingRowGap) {
+                Image(systemName: "square.and.arrow.down").font(.system(size: VCTokens.sizeShelfRowText)).accessibilityHidden(true)
+                Text("Import video").font(.system(size: VCTokens.sizeShelfRowText)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(DesignValues.color(targeted ? "tint.text" : "text.secondary"))
+            .padding(.horizontal, VCTokens.sizeShelfSelectionInset)
+            .frame(height: VCTokens.sizeShelfImportRow)
+            .background(RoundedRectangle(cornerRadius: VCTokens.radiusControl).fill(DesignValues.color("tint.selection")).opacity(targeted ? 1 : 0))
+            .overlay(RoundedRectangle(cornerRadius: VCTokens.radiusControl)
+                .strokeBorder(DesignValues.color(targeted ? "tint.text" : "line.strong"), style: StrokeStyle(lineWidth: 1, dash: targeted ? [] : [4, 3])))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: targeted)
+        .padding(.horizontal, VCTokens.sizeShelfSelectionInset)
+        .padding(.vertical, VCTokens.spacingGroupGap)
+        .dropDestination(for: URL.self) { urls, _ in
+            ExplorerView.acceptProjectVideoDrop(urls) { url in Task { await shell.importVideo(url) } }
+        } isTargeted: { targeted = $0 }
+        .help("Import a video to start a project")
+        .accessibilityLabel("Import video")
+        .accessibilityIdentifier("voxclip.explorer.import")
+        .columnLayoutEvidence("explorer.import", text: "Import video")
+    }
+}
+
+/// A group, Import history or an import section: chevron, glyph, name in body type (names are items, not labels) and the
+/// true member count. 28 pt.
+@MainActor struct ShelfDisclosure: View {
+    let title: String
+    let symbol: String
+    let count: Int
+    let expanded: Bool
+    let identifier: String
+    var compact = false
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                ShelfChevron(expanded: expanded).foregroundStyle(DesignValues.color("text.secondary"))
+                Image(systemName: symbol).font(.system(size: VCTokens.sizeShelfLabelText)).foregroundStyle(DesignValues.color("text.secondary"))
+                    .frame(width: 16).accessibilityHidden(true)
+                Text(title).font(.system(size: compact ? VCTokens.sizeShelfLabelText : VCTokens.sizeShelfRowText, weight: compact ? .medium : .regular))
+                    .foregroundStyle(DesignValues.color(compact ? "text.secondary" : "text.primary"))
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text("\(count)").font(.system(size: VCTokens.sizeShelfLabelText)).monospacedDigit().foregroundStyle(DesignValues.color("text.secondary"))
+            }
+            .frame(height: ExplorerMetrics.rowHeight).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .selectionDisabled()
+        .modifier(ShelfHover())
+        .accessibilityLabel(title)
+        .accessibilityValue("\(expanded ? "Expanded" : "Collapsed"), \(count) \(count == 1 ? "item" : "items")")
+        .accessibilityIdentifier(identifier)
+        .columnLayoutEvidence(identifier, text: title)
+    }
+}
+
+/// A quiet 11 pt line in a section, such as the empty group hint.
+struct ShelfNote: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.system(size: VCTokens.sizeShelfLabelText)).foregroundStyle(DesignValues.color("text.secondary"))
+            .lineLimit(2).frame(maxWidth: .infinity, minHeight: ExplorerMetrics.outlineHeight, alignment: .leading)
+            .selectionDisabled()
+    }
+}
+
+/// A disclosure is a 24 pt target, with the same count in its visible and spoken names. One header system for every
+/// section (design.md §3.4): a quiet uppercase 11 pt label in `text.secondary`, a chevron that turns, the trailing count,
+/// and for Groups a + that adds a group.
 @MainActor struct ExplorerHeader: View {
     @Bindable var shell: WorkspaceShell
     let section: ExplorerSection
     let count: Int
+    var add: (() -> Void)? = nil
     private var title: String { section == .take ? shell.projectTitle : section.title }
     private func outlineScope(_ editor: EditorModel) -> String {
         let name = editor.scopeName(shell.tabs.active.clipID)
@@ -191,9 +365,26 @@ import VoxClipCore
     }
     var accessibilityName: String { section.accessibilityLabel(count: count, title: title) }
     var body: some View {
+        HStack(spacing: 4) {
+            disclosure
+            if let add {
+                Button(action: add) {
+                    Image(systemName: "plus").font(.system(size: VCTokens.sizeShelfLabelText, weight: .semibold))
+                        .frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless).foregroundStyle(DesignValues.color("text.secondary"))
+                .help("New group")
+                .accessibilityLabel("New group")
+                .accessibilityIdentifier("voxclip.explorer.newGroup")
+            }
+        }
+        .selectionDisabled()
+    }
+
+    private var disclosure: some View {
         Button { shell.setExplorerExpanded(section, !shell.explorerExpanded(section)) } label: {
             HStack(spacing: 6) {
-                Image(systemName: shell.explorerExpanded(section) ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).frame(width: 10)
+                ShelfChevron(expanded: shell.explorerExpanded(section))
                 Text(title.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.55)
                     .lineLimit(1).truncationMode(.tail).layoutPriority(1)
                     .columnLayoutEvidence("explorer.header.title.\(section.rawValue)", text: title.uppercased())
@@ -209,7 +400,7 @@ import VoxClipCore
                         .columnLayoutEvidence("explorer.header.trailing.\(section.rawValue)", text: "\(count)")
                 }
             }
-            .foregroundStyle(DesignValues.color("text.tertiary"))
+            .foregroundStyle(DesignValues.color("text.secondary"))
             .frame(height: ExplorerMetrics.rowHeight).contentShape(Rectangle())
         }
         .buttonStyle(.plain).selectionDisabled()
@@ -244,33 +435,43 @@ import VoxClipCore
 @MainActor struct FullTakeRow: View {
     let editor: EditorModel
     var selectedFocused = false
+    /// The open project has chat changes or questions waiting (design.md §3.4: review before job before meta).
+    var needsReview = false
     @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
         let emphasized = selectedFocused && activeState == .key
+        // The editor's video state, Needs review, the running job, then the edited length (design.md §3.4).
+        let line: ShelfLine = WorkspaceShell.openProjectLine(editor, needsReview: needsReview)
         HStack(spacing: 8) {
             ExplorerThumbnail(editor: editor, clip: nil, emphasized: emphasized)
-            Text("Full Take").font(.system(size: 13)).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Full Take").font(.system(size: VCTokens.sizeShelfRowText)).lineLimit(1)
+                ShelfLineText(line: line, emphasized: emphasized, mono: line.kind == .meta && editor.transcribed)
+            }
             Spacer(minLength: 0)
+            if line.kind == .meta, editor.containsAISpeech() { ExplorerVoiceGlyph() }
             if editor.progress != nil {
-                Text(editor.progressFraction.map { "\(Int($0 * 100))%" } ?? "Transcribing")
-                    .font(DesignValues.mono(11)).foregroundStyle(SidebarStyle.meta(emphasized))
                 Button { editor.workTask?.cancel(); editor.progress = nil } label: { Text("Cancel").modifier(SidebarActionTarget()) }
-                    .buttonStyle(.borderless).font(.system(size: 11))
-            } else {
-                if editor.containsAISpeech() { ExplorerVoiceGlyph() }
-                Text(SidebarStyle.fullTakeMeta(editor)).font(editor.transcribed ? DesignValues.mono(11) : .system(size: 11))
-                    .foregroundStyle(SidebarStyle.meta(emphasized)).lineLimit(1)
+                    .buttonStyle(.borderless).font(.system(size: VCTokens.sizeShelfLabelText))
             }
         }
-        .frame(height: ExplorerMetrics.rowHeight).contentShape(Rectangle())
+        .frame(height: ExplorerMetrics.libraryRowHeight).contentShape(Rectangle())
         .modifier(ExplorerRowForeground(emphasized: emphasized))
         .help(exportStatus.label)
         .contextMenu {
             if exportStatus == .failed { Button("Retry export") { editor.retryExport(target: .fullEdit) }.disabled(!editor.canExport) }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel((!editor.transcribed && editor.progress == nil ? "Full take, not transcribed" : "Full take, \(SidebarStyle.spokenDuration(editor.editedDuration(nil))) after cuts") + (exportStatus == .none ? "" : ", \(exportStatus.label)") + (editor.containsAISpeech() ? ", AI modified" : ""))
+        .accessibilityLabel(spokenName)
+    }
+    private var spokenName: String {
+        let warning: ShelfLine = WorkspaceShell.openProjectLine(editor, needsReview: needsReview)
+        let base: String = !editor.transcribed && editor.progress == nil ? "Full take, not transcribed" : "Full take, \(SidebarStyle.spokenDuration(editor.editedDuration(nil))) after cuts"
+        let export: String = exportStatus == .none ? "" : ", \(exportStatus.label)"
+        let ai: String = editor.containsAISpeech() ? ", AI modified" : ""
+        let state: String = warning.kind == .warning ? ", \(warning.text.lowercased())" : needsReview ? ", needs review" : ""
+        return base + export + ai + state
     }
     private var exportStatus: ClipExportStatus { editor.exportRowStatus(target: .fullEdit) }
 }
@@ -737,24 +938,6 @@ private struct ExplorerVoiceGlyph: View {
     }
 }
 
-/// The non-selectable "Suggested" sub-header with Keep All.
-@MainActor private struct SuggestedHeader: View {
-    @Bindable var shell: WorkspaceShell
-    let editor: EditorModel
-    var keepAll = true
-    var body: some View {
-        HStack(spacing: VCTokens.spacingRowGap) {
-            ExplorerHeader(shell: shell, section: .suggested, count: editor.suggestedClips.count)
-
-            if keepAll {
-                Button { editor.keepAll() } label: { Text("Keep All").modifier(SidebarActionTarget()) }
-                    .buttonStyle(.borderless).font(.system(size: 11, weight: .medium)).fixedSize()
-                    .disabled(!editor.capabilities.edit)
-            }
-        }.selectionDisabled()
-    }
-}
-
 /// "✦ Make top 3 postable" under Suggested: the best three by score, made postable one after another.
 @MainActor private struct MakeTopRow: View {
     let editor: EditorModel
@@ -926,64 +1109,126 @@ private struct ExplorerVoiceGlyph: View {
 
 @MainActor private struct RecentSection: View {
     let shell: WorkspaceShell
+    let projection: ShelfProjection
     let highlightedRecent: URL?
     var body: some View {
-        let app = shell.app, recents = app.recentProjects
-        let open = shell.document?.fileURL?.standardizedFileURL
-        let urls = Array(app.recent.filter { $0.standardizedFileURL != open }.prefix(12))
+        // The projection lists each project once: an expanded group or the open take claims its project first.
+        let listed = Dictionary(shell.shelfRecentURLs.map { (shell.groupReference(for: $0).id, $0) }, uniquingKeysWith: { first, _ in first })
+        let urls = projection.recent.compactMap { listed[$0.id] }
         if !urls.isEmpty {
             Section {
                 if shell.explorerExpanded(.recent) {
                     ForEach(urls, id: \.self) { url in
-                        RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url), shell: shell, emphasized: highlightedRecent == url)
+                        ProjectShelfRow(row: shell.shelfRow(url: url), shell: shell, emphasized: highlightedRecent == url)
                             .tag(SidebarItem.recent(url))
-                            .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)).listRowSeparator(.hidden)
+                            .modifier(ShelfRowInsets(level: 0))
                     }
                 }
-            } header: { ExplorerHeader(shell: shell, section: .recent, count: urls.count) }
+            } header: { ExplorerHeader(shell: shell, section: .recent, count: urls.count).modifier(ShelfSectionGap()) }
+            .collapsible(false)
             .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.recent.accessibilityLabel(count: urls.count))
         }
     }
 }
 
-@MainActor struct RecentRow: View {
-    let url: URL
-    let item: RecentProject?
-    let sources: StandInSources
-    let status: MediaStatus
+/// One project row for Recent, group members and import sections (design.md §3.4): a 36 × 20 poster, or a film or
+/// broken-file glyph, never an empty tile; a one-line title cut in the middle so a file name keeps its suffix; and one
+/// second line with the status or "duration · day · N clips". Always 40 pt. A row that can't open stays focusable.
+@MainActor struct ProjectShelfRow: View {
+    let row: ShelfRowModel
     let shell: WorkspaceShell
     let emphasized: Bool
-    var groupDrag: ProjectGroupDrag? = nil
-
-    private var title: String { item?.title ?? url.deletingPathExtension().lastPathComponent }
+    /// The manual group a member is dragged out of.
+    var groupID: String? = nil
+    /// "Remove", for a missing member of a manual group.
+    var remove: (label: String, action: () -> Void)? = nil
 
     var body: some View {
-        Button {
-            Task { await shell.openRecent(url, expectedProjectID: groupDrag?.project.id) }
-        } label: {
-            HStack(spacing: 8) {
-                MediaThumbnail(status: status, sources: sources, surface: .row, unread: item == nil, cornerRadius: 3).frame(width: 36, height: 20)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
-                    if let item {
-                        Text("\(durationLabel(item.duration)) · \(RecentProjects.relativeDay(item.modified))")
-                            .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+        HStack(spacing: 4) {
+            Button(action: open) {
+                HStack(spacing: VCTokens.spacingRowGap) {
+                    poster
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.title).font(.system(size: VCTokens.sizeShelfRowText)).lineLimit(1).truncationMode(.middle)
+                        secondLine
                     }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 4)
-                if status == .missing || status == .unreadable {
-                    Label(status == .missing ? "Not found" : "Can't read video", systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 11)).foregroundStyle(DesignValues.color("status.warning")).lineLimit(1)
-                }
+                .frame(height: ExplorerMetrics.libraryRowHeight)
+                .contentShape(Rectangle())
             }
-            .frame(minHeight: 34)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel(row.spokenLabel)
+            .accessibilityValue(row.spokenValue)
+            .accessibilityIdentifier("explorer.row.\(row.reference.id)")
+            // The open project's member row cancels its transcription the same way Full Take does.
+            if row.isOpen, let editor = shell.editor, editor.progress != nil {
+                Button { editor.workTask?.cancel(); editor.progress = nil } label: { Text("Cancel").modifier(SidebarActionTarget()) }
+                    .buttonStyle(.borderless).font(.system(size: VCTokens.sizeShelfLabelText))
+                    .accessibilityLabel("Cancel transcribing \(row.title)")
+                    .accessibilityIdentifier("explorer.row.\(row.reference.id).cancel")
+                    .columnLayoutEvidence("explorer.row.\(row.reference.id).cancel", text: "Cancel")
+            }
+            if let remove {
+                Button(action: remove.action) {
+                    Image(systemName: "minus.circle").font(.system(size: VCTokens.sizeShelfRowText)).frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless).foregroundStyle(DesignValues.color("text.secondary"))
+                .help(remove.label).accessibilityLabel(remove.label)
+                .accessibilityIdentifier("explorer.row.\(row.reference.id).remove")
+            }
         }
-        .buttonStyle(.plain)
         .modifier(ExplorerRowForeground(emphasized: emphasized))
-        .accessibilityLabel(status.spokenState.map { "\(title), \($0)" } ?? title)
-        .accessibilityValue(item.map { "\(durationLabel($0.duration)), opened \(RecentProjects.relativeDay($0.modified))" } ?? "")
-        .draggable(groupDrag ?? ProjectGroupDrag(project: shell.groupReference(for: url)))
+        .modifier(ShelfHover())
+        .help(row.reference.path ?? row.title)
+        .columnLayoutEvidence("explorer.row.\(row.reference.id)", text: row.title)
+        .draggable(ProjectGroupDrag(project: row.drag, groupID: groupID))
+    }
+
+    private func open() {
+        if row.isOpen { shell.choose(.fullTake); return }
+        guard let url = row.url else { return }
+        Task { await shell.openRecent(url, expectedProjectID: row.expectedProjectID) }
+    }
+
+    @ViewBuilder private var poster: some View {
+        let size = ExplorerMetrics.thumbnailSize
+        if row.item != nil, let url = row.url {
+            MediaThumbnail(status: row.media, sources: shell.app.recentProjects.sources(url, row: true), surface: .row, unread: false, cornerRadius: 3)
+                .frame(width: size.width, height: size.height)
+        } else {
+            let warning = [.projectMissing, .projectUnreadable, .unsaved].contains(row.file)
+            RoundedRectangle(cornerRadius: 3).fill(DesignValues.color(warning ? "status.warningBackground" : "bg.muted"))
+                .overlay {
+                    Image(systemName: warning ? "doc.questionmark" : "film").font(.system(size: VCTokens.sizeShelfLabelText))
+                        .foregroundStyle(DesignValues.color(warning ? "status.warning" : "text.secondary"))
+                }
+                .frame(width: size.width, height: size.height)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var secondLine: some View { ShelfLineText(line: row.line, emphasized: emphasized) }
+}
+
+/// A row's second line: a warning or Needs review in `status.warning` with its glyph, a job or the meta in the meta colour.
+struct ShelfLineText: View {
+    let line: ShelfLine
+    let emphasized: Bool
+    var mono = false
+    var body: some View {
+        switch line.kind {
+        case .warning, .review:
+            HStack(spacing: 4) {
+                Image(systemName: line.kind == .review ? "clock" : "exclamationmark.triangle").accessibilityHidden(true)
+                Text(line.text).lineLimit(1)
+            }
+            .font(.system(size: VCTokens.sizeShelfLabelText))
+            .foregroundStyle(emphasized ? SidebarStyle.meta(true) : DesignValues.color("status.warning"))
+        case .job, .meta:
+            Text(line.text.isEmpty ? " " : line.text).font(mono ? DesignValues.mono(VCTokens.sizeShelfLabelText) : .system(size: VCTokens.sizeShelfLabelText)).monospacedDigit()
+                .foregroundStyle(SidebarStyle.meta(emphasized)).lineLimit(1)
+        }
     }
 }
 

@@ -135,6 +135,9 @@ public sealed partial class MainWindow
         ProjectsRailToggle.Visibility = rail ? Visibility.Visible : Visibility.Collapsed;
         ProjectsRailShortcuts.Visibility = rail && !Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         ProjectsFooter.Visibility = !ShowingHome && Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        // New stays in the rail's overlay too (R10); the band clears the rail toggle beside it.
+        ProjectsTitleBand.Visibility = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        ProjectsTitleBand.Padding = new Thickness(rail ? 52 : 16, 8, 8, 4);
         if (!Nav.IsPaneOpen)
         {
             ClipStyleHost.Visibility = Visibility.Collapsed;
