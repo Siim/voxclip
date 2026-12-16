@@ -7,7 +7,7 @@ using VoxClip.Core.Services.Logging;
 
 namespace VoxClip.App.Services;
 
-internal static class StartupDiagnostics
+internal static partial class StartupDiagnostics
 {
     internal static ILog Log { get; } = new Log();
     private static string? reportPath;
@@ -82,7 +82,6 @@ internal static class StartupDiagnostics
     private static void Write(StartupCheck check)
     {
         if (reportPath is null) return;
-        try { check.Save(reportPath); }
-        catch (Exception exception) { Log.Write(LogLevel.Error, "startup", $"self-check report unavailable type={exception.GetType().Name}"); }
+        Write(check, reportPath, message => Log.Write(LogLevel.Error, "startup", message));
     }
 }

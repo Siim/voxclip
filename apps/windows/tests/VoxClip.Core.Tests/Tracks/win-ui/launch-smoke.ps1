@@ -6,6 +6,21 @@ New-Item -ItemType Directory -Force $EvidenceDir | Out-Null
 $evidence = (Resolve-Path -LiteralPath $EvidenceDir).Path
 $report = Join-Path $evidence 'observed-self-check.json'
 if (Test-Path -LiteralPath $report) { throw 'Use a fresh smoke evidence directory; stale reports are not accepted.' }
+function Read-SmokeReport([string]$Path) {
+    $stream = $null
+    $reader = $null
+    try {
+        $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+        $reader = [IO.StreamReader]::new($stream)
+        return $reader.ReadToEnd() | ConvertFrom-Json
+    } catch [IO.IOException], [UnauthorizedAccessException], [ArgumentException] {
+        return $null
+    } finally {
+        if ($reader) { $reader.Dispose() }
+        elseif ($stream) { $stream.Dispose() }
+    }
+}
 if ($Schedule) {
     $task = 'VoxClipLaunchSmoke-' + [Guid]::NewGuid().ToString('N')
     $ordinaryArgument = if ($OrdinaryOpen) { ' -OrdinaryOpen' } else { '' }
@@ -15,9 +30,13 @@ if ($Schedule) {
         Register-ScheduledTask -TaskName $task -Action $action -Principal $principal | Out-Null
         Start-ScheduledTask -TaskName $task
         $deadline = [DateTime]::UtcNow.AddSeconds($(if ($OrdinaryOpen) { 100 } else { 30 }))
-        while (-not (Test-Path -LiteralPath $report) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 250 }
-        if (-not (Test-Path -LiteralPath $report)) { throw 'The interactive smoke wrote no report within 30 seconds.' }
-        $observed = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+        $observed = $null
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $observed = Read-SmokeReport $report
+            if ($observed) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if (-not $observed) { throw 'The interactive smoke wrote no readable report before the deadline.' }
         if ($observed.status -ne 'ok' -or -not $observed.rootLoaded -or -not $observed.rendered) { throw "Interactive launch smoke failed: $($observed.reason)" }
     } finally {
         Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
@@ -75,11 +94,9 @@ try {
     $accepted = $false
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($app.HasExited) { throw 'The app exited before the Editor self-check.' }
-        if (Test-Path -LiteralPath $raw) {
-            try { $check = Get-Content -LiteralPath $raw -Raw | ConvertFrom-Json } catch { $check = $null }
-            if ($check -and $check.status -eq 'failed') { throw 'The Editor reported a failed self-check.' }
-            if ($check -and $check.status -eq 'ready') { break }
-        }
+        $check = Read-SmokeReport $raw
+        if ($check -and $check.status -eq 'failed') { throw 'The Editor reported a failed self-check.' }
+        if ($check -and $check.status -eq 'ready') { break }
         $app.Refresh()
         if (-not $accepted -and $app.MainWindowHandle -ne [IntPtr]::Zero) {
             $window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)

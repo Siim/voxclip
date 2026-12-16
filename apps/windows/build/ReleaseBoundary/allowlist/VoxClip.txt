@@ -4155,6 +4155,7 @@ member VoxClip.App.Services.StartupDiagnostics :: field private screen
 member VoxClip.App.Services.StartupDiagnostics :: method internal Failure(System.Exception,string)
 member VoxClip.App.Services.StartupDiagnostics :: method internal Initialize(string[])
 member VoxClip.App.Services.StartupDiagnostics :: method internal ProbeAsync(Microsoft.UI.Xaml.Window,string)
+member VoxClip.App.Services.StartupDiagnostics :: method internal Write(VoxClip.App.Services.StartupCheck,string,System.Action`1<string>,System.Action`1<int>)
 member VoxClip.App.Services.StartupDiagnostics :: method internal get_Log()
 member VoxClip.App.Services.StartupDiagnostics :: method private .cctor()
 member VoxClip.App.Services.StartupDiagnostics :: method private Write(VoxClip.App.Services.StartupCheck)
