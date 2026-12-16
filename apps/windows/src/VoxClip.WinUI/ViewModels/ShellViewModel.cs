@@ -210,6 +210,11 @@ public sealed class ShellViewModel
     public ObservableCollection<SidebarRow> ClipStripRows { get; } = [];
     public ObservableCollection<SidebarRow> ClipToolRows { get; } = [];
     public SidebarRow Home => Row(SidebarKind.Home, "home");
+    /// <summary>The pane's selected row (design.md §3.4): Home on Home; in the editor the open project's Recent row, matched by
+    /// project ID so a stale path never selects another project. The clip strip keeps its own selection.</summary>
+    public SidebarRow? PaneRow(bool showingHome, string? openProjectId) => showingHome ? Home
+        : openProjectId is null ? null
+        : ProjectRows.FirstOrDefault(row => row.Kind == SidebarKind.Recent && row.Recent?.Import?.Reference.Id == openProjectId);
     /// <summary>The open take's thumbnail for the Full take row; the window sets it as the frame and card arrive.</summary>
     public MediaTile? TakeMedia { get; set; }
     /// <summary>Clip and suggestion thumbnails by clip id, set by the window as frames and cards arrive.</summary>

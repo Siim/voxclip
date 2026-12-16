@@ -22,6 +22,8 @@ public sealed partial class MainWindow
     private const string GroupDragFormat = "VoxClip.GroupProject";
     private static readonly SemaphoreSlim projectGroupWrites = new(1);
     private readonly HashSet<RecentProject> watchedProjectGroupRecents = [];
+    private readonly ShelfFooterParts<UIElement> footerParts = new();
+    private readonly ShelfMemberModels shelfMembers = new();
     private string? projectGroupsSnapshot;
     private string projectGroupName = "";
     /// <summary>Groups + shows the name field until a group is created or Escape (design.md §3.4).</summary>
@@ -46,6 +48,8 @@ public sealed partial class MainWindow
     private void StartProjectGroupCalendar()
     {
         groupSidebar.OfferChanged += RefreshProjectGroupOffer;
+        ProjectGroupsHost.ActualThemeChanged += FooterThemeChanged;
+        TranscriptionActivity.Changed += ShelfTranscriptionChanged;
         projectCalendarTimer = DispatcherQueue.CreateTimer();
         projectCalendarTimer.IsRepeating = false;
         projectCalendarTimer.Tick += (_, _) => RefreshProjectGroupCalendar();
@@ -75,6 +79,8 @@ public sealed partial class MainWindow
     }
 
     private sealed record GroupDrag(ProjectGroupReference Project, string? GroupId);
+    /// <summary>A footer member row: its group (when manual), resolved file, live display model, and whether it is the open project.</summary>
+    private sealed record ShelfMember(ProjectGroupReference Project, string? GroupId, string? Path, RecentProject? Model, bool IsOpen);
     private sealed record GroupOfferView(ProjectGroupOffer Offer, ProjectGroupReference Project, bool IsMember);
 
     private ImportedProject? CurrentGroupedProject => editor is { IsDemo: false } current && ProjectPath is { } path
@@ -192,28 +198,132 @@ public sealed partial class MainWindow
         var repair = groups.RepairPaths(known);
         SyncProjectGroupOffer(groups);
         var settings = App.Services.Settings;
-        // Needs review is the open project's live state only (#150 package 1); closed projects wait for package 4's summaries.
+        // Needs review and the export are the open project's live state only (#150 package 1); closed projects wait for package 4.
         var reviewing = editor?.ViewModel.Chat?.NeedsYouCount > 0;
-        foreach (var item in recent) item.NeedsReview = reviewing && ProjectPath is { } openPath && item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase);
+        var exporting = editor?.ViewModel.ExportStatus(null) is { State: ClipExportState.Exporting } export ? new ShelfJob(ShelfJobKind.Exporting, export.Progress) : null;
+        foreach (var item in recent) MarkOpenProject(item, reviewing, exporting);
         var shelf = Shelf.Project(settings, groups, automatic, recent, current?.Reference, ShowingHome);
         Shell.RecentExpanded = ShelfExpansion.Recent(settings);
         Shell.Update(editor?.ViewModel, ShowingHome, recent, ProjectPath, shelf);
         var entries = ShelfFooter.Entries(shelf, ShelfExpansion.Groups(settings), creatingProjectGroup);
-        var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), entries, current, title = editor?.ViewModel.Project.Title,
+        var members = ShelfMembers(entries, recent, known, current, reviewing, exporting);
+        var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), entries, current, creatingProjectGroup,
             recents = recent.Select(item => item.Path), locations = groups.Entries.Concat(automatic)
                 .SelectMany(group => group.Projects).Select(project => ProjectGroups.ResolvePath(project, known)) });
         if (snapshot == projectGroupsSnapshot) return;
         projectGroupsSnapshot = snapshot;
-        foreach (var (groupId, field) in projectRenameFields)
-            if (field.FocusState != FocusState.Unfocused)
-                groupSidebar.RenameFocus = new(groupId, field.SelectionStart, field.SelectionLength);
-        projectRenameFields.Clear();
+        foreach (var gone in projectRenameFields.Keys.Where(id => groups.Entries.All(group => group.Id != id)).ToArray()) projectRenameFields.Remove(gone);
         groupSidebar.KeepExistingDrafts(groups.Entries);
-        ProjectGroupsHost.Children.Clear();
-        foreach (var entry in entries) ProjectGroupsHost.Children.Add(ShelfEntryView(entry, groups));
+        // Keyed parts, never cleared: an unchanged entry keeps its view, and a changed one rebuilds in place keeping focus (R4).
+        var byKey = entries.ToDictionary(entry => entry.Key, StringComparer.Ordinal);
+        footerParts.Sync(ProjectGroupsHost.Children, entries.Select(entry => (entry.Key, FooterSignature(entry, groups, members))).ToArray(),
+            _ => new Border(), (key, part) => RebuildFooterPart((Border)part, byKey[key], groups, members));
         RestoreGroupRenameFocus();
         if (repair) ChangeProjectGroups(updated => updated.RepairPaths(GroupProjectLocations()));
     }
+
+    private void MarkOpenProject(RecentProject item, bool reviewing, ShelfJob? exporting)
+    {
+        var open = ProjectPath is { } openPath && item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase);
+        item.NeedsReview = reviewing && open;
+        item.Export = open ? exporting : null;
+    }
+
+    /// <summary>Each footer member's file and live display model: its Recent row when listed, else its own model, loaded on its
+    /// own and never added to Recent (design.md §3.4).</summary>
+    private Dictionary<string, ShelfMember> ShelfMembers(IReadOnlyList<ShelfEntry> entries, IReadOnlyCollection<RecentProject> recent,
+        ProjectGroupReference[] known, ImportedProject? current, bool reviewing, ShelfJob? exporting)
+    {
+        var members = new Dictionary<string, ShelfMember>(StringComparer.Ordinal);
+        var own = new List<string>();
+        foreach (var entry in entries)
+        {
+            if (entry is not { Kind: ShelfEntryKind.Member, Project: { } reference }) continue;
+            var project = new ProjectGroupReference(reference.Id, reference.Path);
+            var path = ProjectGroups.ResolvePath(project, known);
+            RecentProject? model = null;
+            if (path is not null)
+            {
+                model = shelfMembers.For(path, recent).Model;
+                if (!recent.Contains(model))
+                {
+                    own.Add(path);
+                    model.IsOpen = App.Windows.Any(window => string.Equals(window.ProjectPath, path, StringComparison.OrdinalIgnoreCase));
+                    model.Transcription = TranscriptionActivity.Status(path);
+                    MarkOpenProject(model, reviewing, exporting);
+                    home.LoadShelfMember(model);
+                }
+            }
+            members[entry.Key] = new(project, entry.Manual ? entry.SectionId : null, path, model, current?.Reference.Id == project.Id);
+        }
+        shelfMembers.Keep(own);
+        return members;
+    }
+
+    /// <summary>What a footer part's view depends on beyond the live models it binds; a part rebuilds only when this changes.</summary>
+    private string FooterSignature(ShelfEntry entry, ProjectGroups groups, IReadOnlyDictionary<string, ShelfMember> members) => entry.Kind switch
+    {
+        ShelfEntryKind.GroupsHeader => $"{entry}|{creatingProjectGroup}",
+        ShelfEntryKind.NameField => $"{entry}|{string.Join('/', groups.Entries.Select(group => group.Name))}",
+        ShelfEntryKind.Group => $"{entry}|{groups.Entries.ToList().FindIndex(group => group.Id == entry.SectionId)}/{groups.Entries.Count}",
+        ShelfEntryKind.Member when members.TryGetValue(entry.Key, out var member) =>
+            $"{entry}|{member.Path}|{member.IsOpen}|{(member.Model is { } model ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(model) : 0)}",
+        _ => entry.ToString(),
+    };
+
+    /// <summary>Rebuilds one footer part in place. Focus inside it moves to its new first control (the disclosure header), with the
+    /// same focus state, so toggling from the keyboard keeps focus on that header.</summary>
+    private void RebuildFooterPart(Border part, ShelfEntry entry, ProjectGroups groups, IReadOnlyDictionary<string, ShelfMember> members)
+    {
+        var renaming = false;
+        if (entry is { Kind: ShelfEntryKind.Group, SectionId: { } groupId } && projectRenameFields.Remove(groupId, out var field) && field.FocusState != FocusState.Unfocused)
+        {
+            groupSidebar.RenameFocus = new(groupId, field.SelectionStart, field.SelectionLength);
+            renaming = true;
+        }
+        var focus = part.Child is { } old ? FocusWithin(old) : null;
+        part.Child = ShelfEntryView(entry, groups, members);
+        if (focus is { } state && !renaming) KeepFooterFocus(part, state);
+    }
+
+    private FocusState? FocusWithin(UIElement scope)
+    {
+        if (Root.XamlRoot is null || FocusManager.GetFocusedElement(Root.XamlRoot) is not DependencyObject focused) return null;
+        for (var node = focused; node is not null; node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
+            if (ReferenceEquals(node, scope)) return (focused as Control)?.FocusState is { } state && state != FocusState.Unfocused ? state : FocusState.Programmatic;
+        return null;
+    }
+
+    private static void KeepFooterFocus(Border part, FocusState state)
+    {
+        void Focus()
+        {
+            if (FocusManager.FindFirstFocusableElement(part) is Control control) control.Focus(state);
+        }
+        if (part.Child is FrameworkElement { IsLoaded: false } child)
+        {
+            void Loaded(object sender, RoutedEventArgs args)
+            {
+                child.Loaded -= Loaded;
+                Focus();
+            }
+            child.Loaded += Loaded;
+        }
+        else Focus();
+    }
+
+    /// <summary>The footer's brushes follow its theme: a theme change redraws every part in place.</summary>
+    private void FooterThemeChanged(FrameworkElement sender, object args)
+    {
+        footerParts.Invalidate();
+        projectGroupsSnapshot = null;
+        SyncProjectGroups();
+    }
+
+    private void ShelfTranscriptionChanged(object? sender, EventArgs args) => DispatcherQueue.TryEnqueue(() =>
+    {
+        foreach (var model in shelfMembers.Own) model.Transcription = TranscriptionActivity.Status(model.Path);
+    });
 
     /// <summary>Saves an expanded state under its stable key and redraws the panel.</summary>
     private async void SetShelfExpanded(string key, bool expanded)
@@ -227,13 +337,13 @@ public sealed partial class MainWindow
         catch (Exception exception) { ShowError(exception, "Project groups"); }
     }
 
-    private FrameworkElement ShelfEntryView(ShelfEntry entry, ProjectGroups groups) => entry.Kind switch
+    private FrameworkElement ShelfEntryView(ShelfEntry entry, ProjectGroups groups, IReadOnlyDictionary<string, ShelfMember> members) => entry.Kind switch
     {
         ShelfEntryKind.GroupsHeader => GroupsHeader(entry),
         ShelfEntryKind.NameField => GroupNameField(groups),
         ShelfEntryKind.Group => GroupSection(entry, groups),
-        ShelfEntryKind.Member => Indented(GroupProjectRow(new(entry.Project!.Id, entry.Project.Path), entry.Manual ? entry.SectionId : null)),
-        ShelfEntryKind.Note => Indented(new TextBlock { Text = entry.Title, FontSize = LabelText, TextWrapping = TextWrapping.Wrap, Foreground = ShelfBrush("TextFillColorSecondaryBrush") }),
+        ShelfEntryKind.Member => Indented(GroupProjectRow(members[entry.Key])),
+        ShelfEntryKind.Note => Indented(new TextBlock { Text = entry.Title, FontSize = LabelText, TextWrapping = TextWrapping.Wrap, Foreground = ShelfBrush("VcTextSecondaryBrush") }),
         ShelfEntryKind.RemoveTarget => RemoveTarget(),
         ShelfEntryKind.HistoryHeader => ShelfDisclosure(entry.Title, ArchiveGlyph, entry.Count, entry.Expanded, "voxclip.explorer.history", compact: false,
             () => SetShelfExpanded(ShelfExpansion.HistoryKey, !entry.Expanded), divider: true),
@@ -244,10 +354,10 @@ public sealed partial class MainWindow
     private static readonly double RowText = 13, LabelText = 11;
     private static readonly string ChevronGlyph = ((char)0xE76C).ToString(), FolderGlyph = ((char)0xE8B7).ToString(), ArchiveGlyph = ((char)0xE7B8).ToString(),
         CalendarGlyph = ((char)0xE787).ToString(), WarningGlyph = ((char)0xE7BA).ToString(), ReviewGlyph = ((char)0xE823).ToString(),
-        FileGlyph = ((char)0xE8A5).ToString(), FilmGlyph = ((char)0xE714).ToString(), RemoveGlyph = ((char)0xE738).ToString();
+        FileGlyph = ((char)0xE8A5).ToString(), RemoveGlyph = ((char)0xE738).ToString();
 
-    private static Microsoft.UI.Xaml.Media.Brush? ShelfBrush(string key) =>
-        Application.Current.Resources.TryGetValue(key, out var value) ? value as Microsoft.UI.Xaml.Media.Brush : null;
+    /// <summary>A brush for the footer's own theme (design.md §3.4); <see cref="FooterThemeChanged"/> redraws on a theme change.</summary>
+    private Microsoft.UI.Xaml.Media.Brush ShelfBrush(string key) => Ui.ThemeBrush(ProjectGroupsHost, key);
 
     private static FrameworkElement Indented(FrameworkElement element)
     {
@@ -329,7 +439,7 @@ public sealed partial class MainWindow
     /// <summary>Package 2 shows it only during a member drag; until then it shows only while a manual group is open.</summary>
     private FrameworkElement RemoveTarget()
     {
-        var secondary = ShelfBrush("TextFillColorSecondaryBrush");
+        var secondary = ShelfBrush("VcTextSecondaryBrush");
         var copy = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         copy.Children.Add(new FontIcon { Glyph = RemoveGlyph, FontSize = LabelText, Foreground = secondary });
         copy.Children.Add(new TextBlock { Text = "Drop here to remove from group", FontSize = LabelText, TextWrapping = TextWrapping.Wrap, Foreground = secondary });
@@ -342,9 +452,9 @@ public sealed partial class MainWindow
     }
 
     /// <summary>A group, Import history or an import section: chevron, glyph, the name in body type and the true count. 28 epx.</summary>
-    private static Button ShelfDisclosure(string title, string? glyph, int count, bool expanded, string automationId, bool compact, Action toggle, bool divider = false)
+    private Button ShelfDisclosure(string title, string? glyph, int count, bool expanded, string automationId, bool compact, Action toggle, bool divider = false)
     {
-        var secondary = ShelfBrush("TextFillColorSecondaryBrush");
+        var secondary = ShelfBrush("VcTextSecondaryBrush");
         var layout = new Grid { ColumnSpacing = 6 };
         foreach (var width in new[] { new GridLength(12), GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             layout.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
@@ -441,12 +551,17 @@ public sealed partial class MainWindow
 
     private void GroupRecentChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName == nameof(RecentProject.IsLoaded)) SyncProjectGroups();
+        if (args.PropertyName != nameof(RecentProject.IsLoaded)) return;
+        SyncProjectGroups();
+        // A Recent row that just loaded may be the open project's, which the pane selects by its ID.
+        if (!ShowingHome) SyncSelection();
     }
 
     private void StopWatchingProjectGroups()
     {
         groupSidebar.OfferChanged -= RefreshProjectGroupOffer;
+        ProjectGroupsHost.ActualThemeChanged -= FooterThemeChanged;
+        TranscriptionActivity.Changed -= ShelfTranscriptionChanged;
         projectCalendarTimer?.Stop();
         projectCalendarTimer = null;
         if (projectCalendarHook is { } hook)
@@ -508,15 +623,13 @@ public sealed partial class MainWindow
 
     /// <summary>A group or import member in the Library row template (design.md §3.4): a 36 × 20 poster or a file glyph, the title cut
     /// in the middle, one second line. A member that can't open stays focusable and says why; it never opens a wrong file.</summary>
-    private FrameworkElement GroupProjectRow(ProjectGroupReference project, string? groupId)
+    /// <summary>A Groups or Import history member: the same row as Recent, live from its display model (title, length, clip
+    /// count, video state, job), with open, drag, the membership menu, Cancel while it transcribes and, for a missing member
+    /// of a manual group, Remove. The open project's row is its Recent row's model (design.md §3.4).</summary>
+    private FrameworkElement GroupProjectRow(ShelfMember member)
     {
-        var path = ProjectGroups.ResolvePath(project, GroupProjectLocations());
-        var recent = path is null ? null : home.ViewModel.RecentProjects.FirstOrDefault(item => item.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
-        var current = CurrentGroupedProject?.Reference.Id == project.Id;
-        var title = (current ? editor?.ViewModel.Project.Title : null) ?? recent?.Title ?? ProjectShelf.Title(null, project.Path);
-        var line = Shelf.MemberLine(recent, project, path);
-        var missing = path is null && project.Path is not null;
-        var row = GroupButton(title, async () =>
+        var (project, groupId, path, model, _) = member;
+        var row = GroupButton("", async () =>
         {
             var verifiedPath = ProjectGroups.ResolvePath(project, GroupProjectLocations());
             if (verifiedPath is not null) await OpenPathAsync(verifiedPath, ShellPath.RecentRow);
@@ -527,53 +640,99 @@ public sealed partial class MainWindow
         row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         row.Padding = new Thickness(4, 0, 4, 0);
         row.MinHeight = 40;
-        var warning = line.Kind is ShelfLineKind.Warning or ShelfLineKind.Review;
         var layout = new Grid { ColumnSpacing = 8 };
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        if (recent is not null)
+        MediaThumbnail? poster = null;
+        if (model is not null)
         {
-            var media = new MediaThumbnail { Width = 36, Height = 20, CornerRadius = new CornerRadius(3), Surface = CaptionCardSurface.Sidebar };
-            media.SetBinding(MediaThumbnail.MediaProperty, new Binding { Source = recent, Path = new PropertyPath(nameof(RecentProject.Media)) });
-            layout.Children.Add(media);
+            poster = new MediaThumbnail { Width = 36, Height = 20, CornerRadius = new CornerRadius(3), Surface = CaptionCardSurface.Sidebar };
+            poster.SetBinding(MediaThumbnail.MediaProperty, new Binding { Source = model, Path = new PropertyPath(nameof(RecentProject.Media)) });
+            layout.Children.Add(poster);
         }
-        else
+        var glyph = new Border
         {
-            var unavailable = line.Kind == ShelfLineKind.Warning;
-            layout.Children.Add(new Border
-            {
-                Width = 36, Height = 20, CornerRadius = new CornerRadius(3),
-                Background = ShelfBrush(unavailable ? "VcStatusWarningBackgroundBrush" : "VcBgMutedBrush"),
-                Child = new FontIcon { Glyph = unavailable ? FileGlyph : FilmGlyph, FontSize = LabelText, Foreground = ShelfBrush(unavailable ? "VcStatusWarningBrush" : "TextFillColorSecondaryBrush") },
-            });
-        }
+            Width = 36, Height = 20, CornerRadius = new CornerRadius(3), Background = ShelfBrush("VcStatusWarningBackgroundBrush"),
+            Child = new FontIcon { Glyph = FileGlyph, FontSize = LabelText, Foreground = ShelfBrush("VcStatusWarningBrush") },
+        };
+        layout.Children.Add(glyph);
         var copy = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        copy.Children.Add(new TextBlock { Text = ProjectShelf.MiddleTruncated(title, RecentProject.ShelfTitleLimit - 2), FontSize = RowText, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap });
-        var second = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        var brush = ShelfBrush(warning ? "VcStatusWarningBrush" : "TextFillColorSecondaryBrush");
-        if (warning) second.Children.Add(new FontIcon { Glyph = line.Kind == ShelfLineKind.Review ? ReviewGlyph : WarningGlyph, FontSize = 10, Foreground = brush });
-        second.Children.Add(new TextBlock { Text = line.Text, FontSize = LabelText, Foreground = brush, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap });
-        copy.Children.Add(second);
+        var title = new TextBlock { FontSize = RowText };
+        var plain = new TextBlock { FontSize = LabelText, Foreground = ShelfBrush("VcTextSecondaryBrush"), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+        var warningIcon = new FontIcon { FontSize = 10, Foreground = ShelfBrush("VcStatusWarningBrush") };
+        var warningText = new TextBlock { FontSize = LabelText, Foreground = ShelfBrush("VcStatusWarningBrush"), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+        var warning = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        warning.Children.Add(warningIcon);
+        warning.Children.Add(warningText);
+        copy.Children.Add(title);
+        copy.Children.Add(plain);
+        copy.Children.Add(warning);
         Grid.SetColumn(copy, 1);
         layout.Children.Add(copy);
         row.Content = layout;
-        // Keep the row focusable: its words say why it can't open (design.md §3.4, defect 12).
-        AutomationProperties.SetName(row, line.Kind == ShelfLineKind.Meta || line.Text.Length == 0 ? title : $"{title}, {line.Text}");
         AutomationProperties.SetAutomationId(row, "explorer.row." + project.Id);
-        ToolTipService.SetToolTip(row, project.Path ?? title);
-        FrameworkElement content = row;
-        if (missing && groupId is not null)
+        ToolTipService.SetToolTip(row, project.Path ?? ProjectShelf.Title(null, null));
+        // Cancel sits beside the row, not inside its button; the title column narrows and the title cuts again.
+        var cancel = new HyperlinkButton { Content = "Cancel", Height = 32, Padding = new Thickness(6, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, Tag = path };
+        cancel.Click += (_, _) =>
+        {
+            if (cancel.FocusState != FocusState.Unfocused) row.Focus(cancel.FocusState);
+            if (path is not null) TranscriptionActivity.Cancel(path);
+        };
+        var line = new Grid();
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        line.Children.Add(row);
+        Grid.SetColumn(cancel, 1);
+        line.Children.Add(cancel);
+        var name = model?.Title ?? ProjectShelf.Title(null, project.Path);
+        void Apply()
+        {
+            name = model?.Title ?? ProjectShelf.Title(null, project.Path);
+            var status = Shelf.MemberLine(model, project, path);
+            var isWarning = status.Kind is ShelfLineKind.Warning or ShelfLineKind.Review;
+            ShelfTitleFit.SetText(title, name);
+            plain.Text = status.Text;
+            warningText.Text = status.Text;
+            warningIcon.Glyph = status.Kind == ShelfLineKind.Review ? ReviewGlyph : WarningGlyph;
+            plain.Visibility = !isWarning && status.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            warning.Visibility = isWarning ? Visibility.Visible : Visibility.Collapsed;
+            if (poster is not null) poster.Visibility = model!.ShowsPoster ? Visibility.Visible : Visibility.Collapsed;
+            glyph.Visibility = model is null || model.ShowsFileGlyph ? Visibility.Visible : Visibility.Collapsed;
+            cancel.Visibility = model?.ShowsCancel == true ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetName(cancel, model?.CancelName ?? "Cancel");
+            // Keep the row focusable: its words say why it can't open, ahead of any media state (design.md §3.4).
+            AutomationProperties.SetName(row, model?.ShelfAccessibleName ?? (status.Text.Length == 0 ? name : $"{name}, {status.Text.ToLowerInvariant()}"));
+        }
+        Apply();
+        FrameworkElement content = line;
+        if (path is null && project.Path is not null && groupId is not null)
         {
             var actions = new StackPanel();
-            actions.Children.Add(row);
+            actions.Children.Add(line);
             var remove = GroupButton("Remove", () => ChangeProjectGroups(updated => updated.Remove(groupId, project.Id)));
-            AutomationProperties.SetName(remove, $"Remove {title} from its group");
+            AutomationProperties.SetName(remove, $"Remove {name} from its group");
             actions.Children.Add(remove);
             content = actions;
         }
         var host = new Border { Child = content, CanDrag = true, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         host.DragStarting += (_, args) => StartGroupDrag(args, project with { Path = path ?? project.Path }, groupId);
         host.ContextRequested += (sender, args) => ShowGroupMenu((FrameworkElement)sender, args, project);
+        if (model is not null)
+        {
+            void Changed(object? sender, PropertyChangedEventArgs args)
+            {
+                if (args.PropertyName is null or nameof(RecentProject.Title) or nameof(RecentProject.ShelfLine) or nameof(RecentProject.ShowsCancel)
+                    or nameof(RecentProject.ShowsPoster) or nameof(RecentProject.ShelfAccessibleName)) Apply();
+            }
+            host.Loaded += (_, _) =>
+            {
+                model.PropertyChanged -= Changed;
+                model.PropertyChanged += Changed;
+                Apply();
+            };
+            host.Unloaded += (_, _) => model.PropertyChanged -= Changed;
+        }
         return host;
     }
 

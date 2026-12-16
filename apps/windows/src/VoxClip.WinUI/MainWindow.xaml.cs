@@ -595,14 +595,16 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void SyncSelection()
     {
         var target = ShowingHome ? Shell.Home : Shell.ScopeRow(editor!.ViewModel.State?.ActiveClipId);
-        if (target is null) return;
+        // The pane keeps the open project's row selected by project ID, apart from the clip strip's selection (design.md §3.4).
+        var pane = ShowingHome ? target : Shell.PaneRow(false, editor?.ViewModel.Project.Id);
+        if (target is null && pane is null) return;
         syncingSelection = true;
         try
         {
-            Nav.SelectedItem = Shell.ProjectRows.Contains(target) ? target : null;
-            if (clipStrip is { } strip) strip.SelectedItem = Shell.ClipStripRows.Contains(target) ? target : null;
-            foreach (var row in Shell.Rows) row.IsSelected = ReferenceEquals(row, target);
-            if (Nav.ContainerFromMenuItem(target) is ListViewItem item) item.IsSelected = true;
+            Nav.SelectedItem = pane is not null && Shell.ProjectRows.Contains(pane) ? pane : null;
+            if (clipStrip is { } strip) strip.SelectedItem = target is not null && Shell.ClipStripRows.Contains(target) ? target : null;
+            foreach (var row in Shell.Rows) row.IsSelected = ReferenceEquals(row, target) || ReferenceEquals(row, pane);
+            if (pane is not null && Nav.ContainerFromMenuItem(pane) is ListViewItem item) item.IsSelected = true;
         }
         finally { syncingSelection = false; }
     }

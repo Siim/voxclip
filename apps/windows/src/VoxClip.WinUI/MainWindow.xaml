@@ -203,7 +203,7 @@
             <!-- The Library row (design.md §3.4): a 36 × 20 poster or a broken-file glyph, a one-line title cut in the middle, and one
                  second line with the status or "duration · day · N clips". 40 epx whatever the title's length. -->
             <DataTemplate x:Key="RecentRow" x:DataType="vm:SidebarRow">
-                <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="{StaticResource VcSizeShelfProjectRow}" AutomationProperties.Name="{x:Bind Recent.AccessibleName, Mode=OneWay}"
+                <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="{StaticResource VcSizeShelfProjectRow}" AutomationProperties.Name="{x:Bind Recent.ShelfAccessibleName, Mode=OneWay}"
                     AutomationProperties.AutomationId="{x:Bind Recent.ShelfAutomationId, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Recent.Path}"
                     Tag="{x:Bind Recent}" CanDrag="True" DragStarting="RecentGroupDragStarting">
                     <Grid ColumnSpacing="8">
@@ -215,7 +215,7 @@
                             <FontIcon Glyph="&#xE8A5;" FontSize="11" Foreground="{ThemeResource VcStatusWarningBrush}"/>
                         </Border>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                            <TextBlock Text="{x:Bind Recent.ShelfTitle, Mode=OneWay}" FontSize="{StaticResource VcSizeShelfRowText}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                            <TextBlock controls:ShelfTitleFit.Text="{x:Bind Recent.Title, Mode=OneWay}" FontSize="{StaticResource VcSizeShelfRowText}" TextWrapping="NoWrap"/>
                             <TextBlock Text="{x:Bind Recent.ShelfLineText, Mode=OneWay}" FontSize="{StaticResource VcSizeShelfLabelText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Visibility="{x:Bind Recent.ShelfLineIsPlain, Mode=OneWay}"/>
                             <StackPanel Orientation="Horizontal" Spacing="4" Visibility="{x:Bind Recent.ShelfLineIsWarning, Mode=OneWay}">

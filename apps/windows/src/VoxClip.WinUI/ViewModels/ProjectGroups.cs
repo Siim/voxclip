@@ -298,15 +298,15 @@ internal static class ShelfFooter
 /// <summary>The Library view's projection and member rows on Windows (design.md §3.4, the Core's <see cref="ProjectShelf"/>).</summary>
 internal static class Shelf
 {
-    /// <summary>Home lists Recent without the open project (its Project and Full take rows show it), at most 12; the editor lists
-    /// all of Recent, the open project included. Groups and Import history list all their members.</summary>
+    /// <summary>Home lists Recent without the open project (its Project and Full take rows show it); the editor lists Recent with
+    /// the open project. Both show at most 12, never thinned by groups or history, which list all their members.</summary>
     public static ShelfProjection Project(AppSettings settings, ProjectGroups groups, IReadOnlyList<ProjectGroup> automatic, IEnumerable<RecentProject> recent,
         ProjectGroupReference? open, bool showingHome)
     {
         static ShelfReference Reference(ProjectGroupReference project) => new(project.Id, project.Path);
         var listed = recent.Where(item => !showingHome || open?.Path is not { } path || !item.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
             .Select(item => Reference(item.GroupReference)).ToArray();
-        return ProjectShelf.Project(new(showingHome && open is not null ? Reference(open) : null, listed, showingHome ? ShellViewModel.RecentLimit : null,
+        return ProjectShelf.Project(new(showingHome && open is not null ? Reference(open) : null, listed, ShellViewModel.RecentLimit,
             groups.Entries.Select(group => new ShelfGroupInput(group.Id, group.Name, group.Projects.Select(Reference).ToArray(), ShelfExpansion.Group(settings, group.Id))).ToArray(),
             automatic.Select(section => new ShelfGroupInput(section.Id, section.Name, section.Projects.Select(Reference).ToArray(), ShelfExpansion.HistorySection(settings, section.Id))).ToArray(),
             ShelfExpansion.History(settings)));
@@ -321,5 +321,75 @@ internal static class Shelf
         var state = !File.Exists(path) ? ShelfFileState.ProjectMissing
             : (projectIdAtPath ?? ProjectGroups.ProjectIdAt)(path) is null ? ShelfFileState.ProjectUnreadable : ShelfFileState.ProjectMissing;
         return ProjectShelf.Status(state, false, null, "");
+    }
+}
+
+/// <summary>The footer's keyed parts (design.md §3.4). An entry whose signature is unchanged keeps its part untouched; a changed
+/// entry rebuilds inside its own part, so keyboard focus can stay on it; new keys add parts and gone keys remove theirs. The
+/// footer is never cleared and rebuilt.</summary>
+internal sealed class ShelfFooterParts<T> where T : class
+{
+    private readonly Dictionary<string, T> parts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> signatures = new(StringComparer.Ordinal);
+
+    public void Sync(IList<T> children, IReadOnlyList<(string Key, string Signature)> next, Func<string, T> create, Action<string, T> rebuild)
+    {
+        var wanted = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, signature) in next) wanted[key] = signature;
+        foreach (var gone in signatures.Keys.Where(key => !wanted.ContainsKey(key)).ToArray()) signatures.Remove(gone);
+        VoxClip.App.Controls.KeyedParts.Reconcile(children, parts, next.Select(item => item.Key).ToArray(), create, (key, part) =>
+        {
+            if (signatures.TryGetValue(key, out var built) && built == wanted[key]) return;
+            signatures[key] = wanted[key];
+            rebuild(key, part);
+        });
+    }
+
+    /// <summary>Redraws every part in place on the next sync (a theme change).</summary>
+    public void Invalidate() => signatures.Clear();
+}
+
+/// <summary>Display models for Groups and Import history members (design.md §3.4). A member listed in Recent shares its live
+/// Recent row; any other member gets its own model, made once per path and loaded on its own, and never joins Recent.</summary>
+internal sealed class ShelfMemberModels
+{
+    private readonly Dictionary<string, RecentProject> own = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The members' own models, outside Recent.</summary>
+    public IReadOnlyCollection<RecentProject> Own => own.Values;
+
+    public (RecentProject Model, bool IsNew) For(string path, IEnumerable<RecentProject> recent)
+    {
+        if (recent.FirstOrDefault(item => item.Path.Equals(path, StringComparison.OrdinalIgnoreCase)) is { } listed) return (listed, false);
+        if (own.TryGetValue(path, out var model)) return (model, false);
+        model = new RecentProject(path, ProjectShelf.Title(null, path));
+        own[path] = model;
+        return (model, true);
+    }
+
+    /// <summary>Forgets the own models of members no longer shown outside Recent.</summary>
+    public void Keep(IEnumerable<string> paths)
+    {
+        var shown = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var gone in own.Keys.Where(path => !shown.Contains(path)).ToArray()) own.Remove(gone);
+    }
+}
+
+/// <summary>Titles cut in the middle to their real column (design.md §3.4): the whole title when it fits, else the longest
+/// head…tail cut that fits, so nothing trims its end a second time.</summary>
+internal static class ShelfText
+{
+    public static string Fit(string text, double width, Func<string, double> measure)
+    {
+        if (measure(text) <= width) return text;
+        var best = "…";
+        for (int low = 1, high = new System.Globalization.StringInfo(text).LengthInTextElements - 1; low <= high;)
+        {
+            var limit = (low + high) / 2;
+            var candidate = ProjectShelf.MiddleTruncated(text, limit);
+            if (measure(candidate) <= width) { best = candidate; low = limit + 1; }
+            else high = limit - 1;
+        }
+        return best;
     }
 }
