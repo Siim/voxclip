@@ -2050,6 +2050,160 @@ import VoxClipTestSupport
         #expect(turn.request.aim == range.aim)
     }
 
+    /// #141: steering a clip-only turn to a picture mark and stopping before the next step goes out leaves the original
+    /// turn's aim unchanged in every intermediate snapshot and after Stop.
+    @Test func aMarkedSteerStoppedBeforeSendLeavesTheOriginalTurnsAimUnchanged() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let clipID = try #require(replay.request.aim?.clipId)
+        let originalAim = AgentAim.clip(clipID)
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let readStep = reply("Reading the clip.", done: false, calls: [read])
+        let doneStep = reply("Blurred the marked screen.")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: doneStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        var snapshots: [AgentAim?] = []
+        session.onChange = {
+            if let first = session.project.agentThread?.turns.first { snapshots.append(first.request.aim) }
+        }
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return image
+        }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: originalAim)) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        release.yield(())
+        for await _ in framing { break }
+        session.stop()
+        finishFrame.yield(())
+        await sending.value
+        #expect(session.status == .stopped)
+        #expect(await connector.requests.count == 1)
+        #expect(!snapshots.isEmpty)
+        #expect(snapshots.allSatisfy { $0 == originalAim })
+        let turn = try #require(session.project.agentThread?.turns.first)
+        #expect(session.project.agentThread?.turns.count == 1)
+        #expect(turn.request.aim == originalAim)
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == [replay.request.text])
+        #expect(refused.map(\.reason) == [AgentChatSession.stoppedBeforeSentReason])
+    }
+
+    /// #141: a reply that asks a question while a picture-mark steer is waiting drops the steer and leaves the original
+    /// turn's aim unchanged in every intermediate snapshot and once the question opens.
+    @Test func aMarkedSteerWaitingDuringAnAskingReplyLeavesTheOriginalTurnsAimUnchanged() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let clipID = try #require(replay.request.aim?.clipId)
+        let originalAim = AgentAim.clip(clipID)
+        let asking: JSONValue = .object([
+            "say": .string("Which part should I change?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Which part should I change?"), "answers": .array([.string("The intro"), .string("The ending")])]),
+        ])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: asking, model: model, stop: .complete)
+            }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        var snapshots: [AgentAim?] = []
+        session.onChange = {
+            if let first = session.project.agentThread?.turns.first { snapshots.append(first.request.aim) }
+        }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: originalAim)) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        release.yield(())
+        await sending.value
+        #expect(await connector.requests.count == 1)
+        #expect(!snapshots.isEmpty)
+        #expect(snapshots.allSatisfy { $0 == originalAim })
+        let turn = try #require(session.project.agentThread?.turns.first)
+        #expect(session.project.agentThread?.turns.count == 1)
+        #expect(turn.request.aim == originalAim)
+        let open = try #require(session.openQuestions.first)
+        #expect(session.openQuestions.count == 1)
+        #expect(open.scope.clipID == clipID)
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == [replay.request.text])
+        #expect(refused.map(\.request.aim) == [replay.request.aim])
+        #expect(refused.map(\.reason) == [AgentChatSession.askedFirstReason])
+    }
+
+    /// #141: steering to a picture mark while the final step is out and then stopping leaves the finished original turn's
+    /// aim unchanged in every intermediate snapshot and after Stop.
+    @Test func aMarkedSteerOnTheFinalStepLeavesTheOriginalTurnsAimUnchanged() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let clipID = try #require(replay.request.aim?.clipId)
+        let originalAim = AgentAim.clip(clipID)
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let doneStep = reply("Tidied the clip.")
+        let laterStep = reply("Blurred the marked screen.")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: doneStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: laterStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector, budget: 1)
+        var snapshots: [AgentAim?] = []
+        session.onChange = {
+            if let first = session.project.agentThread?.turns.first(where: { $0.request.text == "Tidy this clip." }) {
+                snapshots.append(first.request.aim)
+            }
+        }
+        let (framing, frameStarted) = AsyncStream<Void>.makeStream()
+        let (framed, finishFrame) = AsyncStream<Void>.makeStream()
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in
+            frameStarted.yield(())
+            for await _ in framed { break }
+            return image
+        }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: originalAim)) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        release.yield(())
+        for await _ in framing { break }
+        session.stop()
+        finishFrame.yield(())
+        await sending.value
+        #expect(session.status == .stopped)
+        #expect(await connector.requests.count == 1)
+        #expect(!snapshots.isEmpty)
+        #expect(snapshots.allSatisfy { $0 == originalAim })
+        let original = try #require(session.project.agentThread?.turns.first { $0.request.text == "Tidy this clip." })
+        #expect(original.request.aim == originalAim)
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == [replay.request.text])
+        #expect(refused.map(\.reason) == [AgentChatSession.stoppedBeforeSentReason])
+    }
+
     @Test func steeringChangesTheProposalGateAndSavedAim() async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))

@@ -2522,6 +2522,186 @@ public sealed class AgentChatSessionTests
         Assert.Equal(range.Aim, turn.Request.Aim);
     }
 
+    /// <summary>#141: steering a clip-only turn to a picture mark and stopping before the next step goes out leaves the original
+    /// turn's aim unchanged in every intermediate snapshot and after Stop.</summary>
+    [Fact]
+    public async Task AMarkedSteerStoppedBeforeSendLeavesTheOriginalTurnsAimUnchanged()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var originalAim = AgentAim.Clip(request.Aim!.ClipId!);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked screen."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var snapshots = new List<AgentAim?>();
+        session.OnChange = () =>
+        {
+            if (session.Project.AgentThread?.Turns.FirstOrDefault() is { } first)
+                lock (snapshots) snapshots.Add(first.Request.Aim);
+        };
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = async (_, _) =>
+        {
+            framing.SetResult();
+            await framed.Task;
+            return image;
+        };
+        var sending = session.SendAsync(new("Tidy this clip.", [], originalAim), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            release.SetResult();
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            session.Stop();
+        }
+        finally
+        {
+            release.TrySetResult();
+            framed.TrySetResult();
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Single(connector.Requests);
+        lock (snapshots)
+        {
+            Assert.NotEmpty(snapshots);
+            Assert.All(snapshots, aim => Assert.Equal(originalAim, aim));
+        }
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal(originalAim, turn.Request.Aim);
+        var refused = Assert.Single(session.TakeRefusedRequests());
+        Assert.Equal(request.Text, refused.Request.Text);
+        Assert.Equal(AgentChatSession.StoppedBeforeSentReason, refused.Reason);
+    }
+
+    /// <summary>#141: a reply that asks a question while a picture-mark steer is waiting drops the steer and leaves the original
+    /// turn's aim unchanged in every intermediate snapshot and once the question opens.</summary>
+    [Fact]
+    public async Task AMarkedSteerWaitingDuringAnAskingReplyLeavesTheOriginalTurnsAimUnchanged()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = request.Aim!.ClipId!;
+        var originalAim = AgentAim.Clip(clipId);
+        var asking = JsonNode.Parse("""{"say":"Which part should I change?","calls":[],"done":false,"question":{"text":"Which part should I change?","answers":["The intro","The ending"]}}""")!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(asking, model);
+            },
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var snapshots = new List<AgentAim?>();
+        session.OnChange = () =>
+        {
+            if (session.Project.AgentThread?.Turns.FirstOrDefault() is { } first)
+                lock (snapshots) snapshots.Add(first.Request.Aim);
+        };
+        var sending = session.SendAsync(new("Tidy this clip.", [], originalAim), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { await session.SteerAsync(request, Cancellation); }
+        finally { release.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Single(connector.Requests);
+        lock (snapshots)
+        {
+            Assert.NotEmpty(snapshots);
+            Assert.All(snapshots, aim => Assert.Equal(originalAim, aim));
+        }
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal(originalAim, turn.Request.Aim);
+        var open = Assert.Single(session.OpenQuestions);
+        Assert.Equal(clipId, open.Scope.TargetClipId);
+        var refused = Assert.Single(session.TakeRefusedRequests());
+        Assert.Equal(request.Text, refused.Request.Text);
+        Assert.Equal(request.Aim, refused.Request.Aim);
+        Assert.Equal(AgentChatSession.AskedFirstReason, refused.Reason);
+    }
+
+    /// <summary>#141: steering to a picture mark while the final step is out and then stopping leaves the finished original
+    /// turn's aim unchanged in every intermediate snapshot and after Stop.</summary>
+    [Fact]
+    public async Task AMarkedSteerOnTheFinalStepLeavesTheOriginalTurnsAimUnchanged()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var originalAim = AgentAim.Clip(request.Aim!.ClipId!);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Tidied the clip."), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked screen."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector, budget: 1);
+        var snapshots = new List<AgentAim?>();
+        session.OnChange = () =>
+        {
+            if (session.Project.AgentThread?.Turns.FirstOrDefault(turn => turn.Request.Text == "Tidy this clip.") is { } first)
+                lock (snapshots) snapshots.Add(first.Request.Aim);
+        };
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = async (_, _) =>
+        {
+            framing.SetResult();
+            await framed.Task;
+            return image;
+        };
+        var sending = session.SendAsync(new("Tidy this clip.", [], originalAim), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            release.SetResult();
+            await framing.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            session.Stop();
+        }
+        finally
+        {
+            release.TrySetResult();
+            framed.TrySetResult();
+        }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Single(connector.Requests);
+        lock (snapshots)
+        {
+            Assert.NotEmpty(snapshots);
+            Assert.All(snapshots, aim => Assert.Equal(originalAim, aim));
+        }
+        var original = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Tidy this clip.");
+        Assert.Equal(originalAim, original.Request.Aim);
+        var refused = Assert.Single(session.TakeRefusedRequests());
+        Assert.Equal(request.Text, refused.Request.Text);
+        Assert.Equal(AgentChatSession.StoppedBeforeSentReason, refused.Reason);
+    }
+
     [Fact]
     public async Task SteeringChangesTheProposalGateAndSavedAim()
     {
