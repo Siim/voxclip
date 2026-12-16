@@ -3,8 +3,9 @@ import VoxClipCore
 
 @MainActor @Observable final class SkillsSettingsModel {
     struct Draft: Identifiable {
-        let id = UUID()
+        var id = UUID()
         let markdown: String
+        var paid = false
         var title: String { SkillLibrary.draftName(markdown) ?? "New skill" }
     }
 
@@ -16,6 +17,7 @@ import VoxClipCore
     private(set) var error: String?
     private(set) var revision = 0
     private(set) var drafts: [Draft] = []
+    private var paidDraft: UUID?
     private var edits: [String: String] = [:]
     var markdown = ""
     var search = ""
@@ -27,9 +29,12 @@ import VoxClipCore
     func load(_ store: SkillEditorStore) {
         self.store = store
         library = store.library()
+        for draft in store.paidDrafts() where paidDraft != draft.id && !drafts.contains(where: { $0.id == draft.id }) {
+            drafts.append(Draft(id: draft.id, markdown: draft.markdown, paid: true))
+        }
     }
 
-    func openDraft(_ text: String) {
+    func openDraft(_ text: String, paid: Bool = false) {
         parkDraft()
         search = ""
         selected = nil
@@ -37,6 +42,13 @@ import VoxClipCore
         markdown = text
         versions = []
         error = nil
+        if paid, let store {
+            perform {
+                let id = UUID()
+                try store.keepPaidDraft(id, markdown: text)
+                paidDraft = id
+            }
+        }
     }
 
     func open(_ name: String) {
@@ -57,10 +69,18 @@ import VoxClipCore
 
     func reopenDraft(_ id: Draft.ID) {
         guard let index = drafts.firstIndex(where: { $0.id == id }) else { return }
-        openDraft(drafts.remove(at: index).markdown)
+        let draft = drafts.remove(at: index)
+        openDraft(draft.markdown)
+        if draft.paid { paidDraft = id }
     }
 
-    func discardDraft(_ id: Draft.ID) { drafts.removeAll { $0.id == id } }
+    func discardDraft(_ id: Draft.ID) {
+        guard let index = drafts.firstIndex(where: { $0.id == id }) else { return }
+        perform {
+            if drafts[index].paid { try store?.removePaidDraft(id) }
+            drafts.remove(at: index)
+        }
+    }
 
     func discardEdit(_ name: String) {
         edits.removeValue(forKey: name)
@@ -68,18 +88,23 @@ import VoxClipCore
     }
 
     func discardCurrentDraft() {
-        let name = selected
-        clearEditor()
-        if let name { open(name) }
+        perform {
+            let name = selected
+            if let paidDraft { try store?.removePaidDraft(paidDraft) }
+            clearEditor()
+            if let name { open(name) }
+        }
     }
 
     private func parkDraft() {
         guard hasUnsaved else { return }
         if let selected { edits[selected] = markdown }
-        else { drafts.append(Draft(markdown: markdown)) }
+        else { drafts.append(Draft(id: paidDraft ?? UUID(), markdown: markdown, paid: paidDraft != nil)) }
+        paidDraft = nil
     }
 
     private func clearEditor() {
+        paidDraft = nil
         isEditing = false
         selected = nil
         markdown = ""
@@ -91,6 +116,7 @@ import VoxClipCore
         guard let store else { return }
         perform {
             let name = try store.save(markdown, editing: selected, creating: selected == nil)
+            if let paidDraft { try store.removePaidDraft(paidDraft) }
             clearEditor()
             refresh(store)
             if !matches.contains(where: { $0.name == name }) { search = "" }

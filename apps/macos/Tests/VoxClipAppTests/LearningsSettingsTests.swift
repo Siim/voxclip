@@ -846,6 +846,58 @@ import VoxClipTestSupport
     /// One recorded model per request, so a test can say which binding a send went to.
     private actor Models { var sent: [String] = []; func add(_ model: String) { sent.append(model) } }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func pricedSkillSurvivesLeave(switching: Bool) async throws {
+        struct Replay: Decodable { let recipe: String }
+        let shared = try SharedResources.locate()
+        let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: shared.root.appending(path: "fixtures/agent-chat/replays/save-as-skill.json")))
+        let handedOff = Mutex(false)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { request, model in
+                guard request.skillDraftDispatch?.beginSend() == true else { throw CancellationError() }
+                handedOff.withLock { $0 = true }
+                for await _ in gate.stream { break }
+                try Task.checkCancellation()
+                request.skillDraftDispatch?.markSent()
+                return RawCompletion(object: .object(["markdown": .string(replay.recipe)]), model: model, stop: .complete)
+            },
+        ])
+        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let chat = fixture.chat, app = fixture.app
+        chat.showSkillSettings = {}
+        fixture.editor.mediaResolved = true
+        fixture.editor.refresh()
+        app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        await chat.send("Tighten the open clip")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected key approval"); return }
+        await chat.respond(approval, allow: true)
+        await chat.waitUntilIdle()
+        let turn = try #require(chat.turns.last)
+        await chat.prepareSkillDraft(turn)?.value
+        let price = try #require(chat.skillDraftQuote?.maximumUSD)
+        let before = try #require(chat.capLeft)
+        chat.confirmSkillDraft()
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { handedOff.withLock { $0 } })
+        if switching { fixture.editor.isLeaving = true }
+        fixture.editor.close()
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(fixture.editor.project))
+        gate.continuation.finish()
+        try #require(await TestDeadline.until(timeout: .seconds(10)) { !chat.skillDraftBusy })
+        let reopened = EditorModel(document: VoxClipDocument(project: saved, demo: true), app: app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        #expect(reopened.videoSpendBudget.remaining == before - price)
+        #expect(saved.agentThread?.turns.last?.events.compactMap(AgentChatViewModel.purchaseAmount) == [price])
+        #expect(app.skillsSettings.markdown == replay.recipe)
+        let settings = SkillsSettingsModel()
+        settings.load(SkillEditorStore(shared: shared.root, data: fixture.root))
+        #expect(settings.drafts.map(\.markdown) == [replay.recipe])
+    }
+
     @Test func aPricedDraftFromAnotherModelsTurnAllowsThatModelOnItsRowThenPricesAndSendsOnce() async throws {
         struct Replay: Decodable { let recipe: String }
         let shared = try SharedResources.locate()
