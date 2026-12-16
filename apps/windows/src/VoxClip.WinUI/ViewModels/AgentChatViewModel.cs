@@ -375,6 +375,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.MarkCut = null;
             session.WriteReason = null;
             session.AdmitsRunningRow = null;
+            session.AcceptResume = null;
             session.PicturesCapped = null;
             session.PictureUnavailable = null;
         }
@@ -394,6 +395,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session.WriteReason = () => WriteReason;
         session.AdmitsRunningRow = id =>
             project().AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Running) == true;
+        session.AcceptResume = candidate =>
+        {
+            if (!replaceProject(candidate, "Chat update")) return null;
+            return project();
+        };
         session.PicturesCapped = PicturesCapped;
         session.PictureUnavailable = PictureUnavailable;
         session.Log ??= UiError.FailureLog;
@@ -802,6 +808,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         // A reset of the composer's aim shows only while that aim hasn't moved since (#114 F3, YM1, ZM1).
         var posted = localNotice is { } local && (noticeGeneration is not { } generation || generation == aimGeneration) ? local : null;
         var shown = posted;
+        // One resumed turn can finish while another is still held: Continue stays for the one that is held (WRITABILITY3).
+        if (sessionNotice?.Action is null && session?.ResumeHeldForWrite == true)
+            sessionNotice = new("Stopped. What's done is pending.", "Continue", resumeReason);
         Notice = shown is { } line && sessionNotice is { Action: not null } acting
             ? acting with { Text = $"{line.Text}\n{acting.Text}" }
             : shown ?? sessionNotice;

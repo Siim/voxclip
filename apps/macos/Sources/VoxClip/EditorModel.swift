@@ -1691,12 +1691,31 @@ struct EditorRenderSnapshot {
             for index in thread.turns.indices {
                 let mine = thread.turns[index]
                 guard let other = theirs[mine.id] else { continue }
-                if mine.state == .running, [.stopped, .failed, .queued].contains(other.state), other.changes.count <= mine.changes.count {
+                if [.running, .queued].contains(mine.state), [.stopped, .failed, .queued].contains(other.state), other.changes.count <= mine.changes.count {
                     thread.turns[index] = other
                 } else {
                     let added = other.events.filter { event in event.kind == .bought && !mine.events.contains(event) }
                     thread.turns[index].events += added
                 }
+            }
+            base.agentThread = thread
+        }
+        // A stopped or failed row Undo Locate dropped is put back in its place, with its receipts, before queued rows are
+        // replaced (KK7). A queued row the session has since stopped is updated above, so this pass does not delete it.
+        if let candidateThread = candidate.agentThread, base.agentThread == nil || base.agentThread?.id == candidateThread.id {
+            var thread = base.agentThread ?? AgentThread(id: candidateThread.id, mode: candidateThread.mode)
+            var present = Set(thread.turns.map(\.id))
+            func insertIndex(for other: AgentTurn) -> Int {
+                if let otherIndex = candidateThread.turns.firstIndex(where: { $0.id == other.id }) {
+                    for later in candidateThread.turns.dropFirst(otherIndex + 1) where later.state != .queued {
+                        if let at = thread.turns.firstIndex(where: { $0.id == later.id }) { return at }
+                    }
+                }
+                return thread.turns.firstIndex(where: { $0.state == .queued }) ?? thread.turns.endIndex
+            }
+            for other in candidateThread.turns where [.stopped, .failed].contains(other.state) && other.changes.isEmpty && !present.contains(other.id) {
+                thread.turns.insert(other, at: insertIndex(for: other))
+                present.insert(other.id)
             }
             base.agentThread = thread
         }

@@ -88,6 +88,106 @@ import VoxClipTestSupport
         }
     }
 
+    /// WRITABILITY3: Allow while the project can't be written holds both approval-stopped resumes, and Continue runs both.
+    @Test(.timeLimit(.minutes(1))) func twoHeldApprovalResumesBothContinue() async throws {
+        let hold = Gate()
+        let sent = Count()
+        let reading: JSONValue = .object(["say": .string("Reading."), "calls": .array([]), "done": .bool(false)])
+        let done: JSONValue = .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+        let connector = ScriptedConnector(script: (0..<6).map { _ in
+            { _, model in
+                let n = await sent.next()
+                if n <= 2 {
+                    await hold.wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let clips = try FixtureLoader.decode(ClipFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let session = try AgentChatSession(project: ProjectJSON.decode(FixtureLoader.data(clips.project)),
+                                           shared: SharedResources.locate(), connector: connector, model: "fixture")
+        defer { session.close(); Task { await hold.open() } }
+        let first = Task { await session.send(.init(text: "Tighten one", aim: .clip(clips.clip1))) }
+        let second = Task { await session.send(.init(text: "Tighten two", aim: .clip(clips.clip2))) }
+        try await waitUntil("both sent") { await connector.requests.count == 2 }
+        await connector.setAuthMethod("api_key")
+        await hold.open()
+        _ = await first.value
+        _ = await second.value
+        try await waitUntil("both stopped for approval") { session.neededApproval != nil && !session.isRunning }
+        let approval = try #require(session.neededApproval)
+        session.writeReason = { "Missing" }
+        #expect(await session.respond(to: approval, allow: true) == nil)
+        session.writeReason = nil
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await connector.requests.count == 4)
+        #expect(session.liveTurnIDs(in: .resumable).isEmpty)
+    }
+
+    /// WRITABILITY3: pausing two resumes in their checks keeps both, and Continue runs both.
+    @Test(.timeLimit(.minutes(1))) func pauseKeepsEveryResumeInPreflight() async throws {
+        let hold = Gate(), preflight = Gate()
+        let sent = Count()
+        let phase = Mutex(false)
+        let reading: JSONValue = .object(["say": .string("Reading."), "calls": .array([]), "done": .bool(false)])
+        let done: JSONValue = .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)])
+        let connector = ScriptedConnector(script: (0..<6).map { _ in
+            { _, model in
+                let n = await sent.next()
+                if n <= 2 {
+                    await hold.wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        }, availability: {
+            if phase.withLock({ $0 }) { await preflight.wait() }
+            return .ready
+        })
+        let clips = try FixtureLoader.decode(ClipFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let session = try AgentChatSession(project: ProjectJSON.decode(FixtureLoader.data(clips.project)),
+                                           shared: SharedResources.locate(), connector: connector, model: "fixture")
+        defer { session.close(); Task { await hold.open(); await preflight.open() } }
+        let first = Task { await session.send(.init(text: "Tighten one", aim: .clip(clips.clip1))) }
+        let second = Task { await session.send(.init(text: "Tighten two", aim: .clip(clips.clip2))) }
+        try await waitUntil("both sent") { await connector.requests.count == 2 }
+        await connector.setAuthMethod("api_key")
+        await hold.open()
+        _ = await first.value
+        _ = await second.value
+        try await waitUntil("both stopped for approval") { session.neededApproval != nil && !session.isRunning }
+        let approval = try #require(session.neededApproval)
+        phase.withLock { $0 = true }
+        let allowing = Task { await session.respond(to: approval, allow: true) }
+        try await waitUntil("both checking") {
+            session.liveTurnIDs(in: .checking).count + session.liveTurnIDs(in: .resuming).count >= 2
+        }
+        _ = session.pauseForUnwritable()
+        await preflight.open()
+        _ = await allowing.value
+        await session.waitUntilIdle()
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await connector.requests.count == 4)
+    }
+
+    private actor Gate {
+        private var opened = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async { if !opened { await withCheckedContinuation { waiters.append($0) } } }
+        func open() { opened = true; waiters.forEach { $0.resume() }; waiters = [] }
+    }
+
+    private actor Count { private(set) var value = 0; func next() -> Int { value += 1; return value } }
+
+    private func waitUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(await condition(), "timed out waiting for \(what)")
+    }
+
     private func replay(_ testCase: Vector.Case, rules: [Vector.Rule], clips: ClipFixture) async throws {
         let script = Script(rules: rules)
         let box = Box()
