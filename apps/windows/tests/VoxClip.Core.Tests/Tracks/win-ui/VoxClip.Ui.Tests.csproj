@@ -100,6 +100,7 @@
     <Compile Include="../../../../src/VoxClip.WinUI/Services/DebugVoiceLabBackend.cs" Link="Services/DebugVoiceLabBackend.cs" />
     <Compile Include="ConnectorPreflightTests.cs" />
     <Compile Include="ExportWorkflowTests.cs" />
+    <Compile Include="RunningTurnBlockTests.cs" />
     <Compile Include="../../../../src/VoxClip.Media/VoiceLab/VoiceEnrollment.cs" Link="Enrollment/VoiceEnrollment.cs" />
     <Compile Include="../../../Support/EnrollmentSpeaker.cs" Link="Enrollment/EnrollmentSpeaker.cs" />
     <Compile Include="ExportEquivalenceTests.cs" />

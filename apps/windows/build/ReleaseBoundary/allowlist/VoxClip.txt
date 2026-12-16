@@ -29,6 +29,7 @@ literal "Set VOXCLIP_SHARED_DIR for the frame probe."
 literal "VOXCLIP_DATA_DIR"
 literal "VOXCLIP_SHARED_DIR"
 literal "caption_band"
+literal "chat_running"
 literal "claude_ai"
 literal "eleven_multilingual_v2"
 literal "eleven_v4"
@@ -3518,6 +3519,7 @@ member VoxClip.App.Pages.EditorPage :: method private UpdatePreviewAsync()
 member VoxClip.App.Pages.EditorPage :: method private UpdateRecordingPlayback()
 member VoxClip.App.Pages.EditorPage :: method private UpdateRewriteCommand()
 member VoxClip.App.Pages.EditorPage :: method private UpdateToneButton()
+member VoxClip.App.Pages.EditorPage :: method private UpdateUndoRedo()
 member VoxClip.App.Pages.EditorPage :: method private UpdateViewerChat(System.Nullable`1<bool>)
 member VoxClip.App.Pages.EditorPage :: method private ViewerClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private WorkflowStatusChanged(object,System.EventArgs)
@@ -6855,6 +6857,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_OtherRecord
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PartPickPrompt()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PartPickRecording()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PendingExportLine()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PendingExportPublishReason()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PlaybackRecordingReason()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PreviewRequestRevision()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PreviewUpdateNeeded()
@@ -7297,6 +7300,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method public get_Picture()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_Project()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_RankedSuggestions()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_RedoActionName()
+member VoxClip.App.ViewModels.EditorViewModel :: method public get_RedoReason()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_RestoreWarningText()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_RewriteEnd()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_RewriteStart()
@@ -7325,6 +7329,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method public get_TimeLabel()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_Title()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_Tones()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_UndoActionName()
+member VoxClip.App.ViewModels.EditorViewModel :: method public get_UndoReason()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_Words()
 member VoxClip.App.ViewModels.EditorViewModel :: method public remove_Announcement(System.EventHandler`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method public remove_AskClaudeChanged(System.EventHandler)

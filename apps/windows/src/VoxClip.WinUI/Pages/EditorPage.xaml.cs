@@ -161,7 +161,9 @@ public sealed partial class EditorPage : Page
         {
             if (args.PropertyName is nameof(EditorViewModel.UnappliedRewrites) or nameof(EditorViewModel.Project) or
                 nameof(EditorViewModel.Busy) or nameof(EditorViewModel.IsLeaving) or nameof(EditorViewModel.IsReadOnly)) RefreshUnappliedRewrites();
-            if (args.PropertyName == nameof(EditorViewModel.CanExport)) UpdateExport();
+            if (args.PropertyName is nameof(EditorViewModel.CanExport) or nameof(EditorViewModel.PendingExportPublishReason)) UpdateExport();
+            if (args.PropertyName is nameof(EditorViewModel.CanUndo) or nameof(EditorViewModel.CanRedo) or
+                nameof(EditorViewModel.UndoReason) or nameof(EditorViewModel.RedoReason)) UpdateUndoRedo();
             if (args.PropertyName == nameof(EditorViewModel.IsReadOnly)) { UpdateAiTag(); SizeStage(); }
             if (args.PropertyName == nameof(EditorViewModel.Project))
             {
@@ -797,11 +799,29 @@ public sealed partial class EditorPage : Page
     }
     private void UndoClicked(object sender, RoutedEventArgs args) => ViewModel.Undo();
     private void ReloadPreviewClicked(object sender, RoutedEventArgs args) => _ = RunAsync(ReloadPreviewAsync, "Preview");
-    private bool CanRedoWithChat => agentChat?.CanRedoEffectUndo == true || ViewModel.CanRedo;
+    private bool CanRedoWithChat => ViewModel.RedoReason is null && (agentChat?.CanRedoEffectUndo == true || ViewModel.CanRedo);
     private void RedoWithChat()
     {
+        if (ViewModel.RedoReason is not null) return;
         if (agentChat?.CanRedoEffectUndo == true) agentChat.RedoEffectUndo();
         else ViewModel.Redo();
+    }
+    private void UpdateUndoRedo()
+    {
+        if (UndoCommand is not null)
+        {
+            var undoReason = ViewModel.UndoReason;
+            UndoCommand.IsEnabled = ViewModel.CanUndo;
+            ToolTipService.SetToolTip(UndoCommand, undoReason ?? "Undo (Ctrl+Z)");
+            AutomationProperties.SetHelpText(UndoCommand, undoReason ?? "");
+        }
+        if (RedoCommand is not null)
+        {
+            var redoReason = ViewModel.RedoReason;
+            RedoCommand.IsEnabled = CanRedoWithChat;
+            ToolTipService.SetToolTip(RedoCommand, redoReason ?? "Redo (Ctrl+Y)");
+            AutomationProperties.SetHelpText(RedoCommand, redoReason ?? "");
+        }
     }
     private void RedoClicked(object sender, RoutedEventArgs args) => RedoWithChat();
     /// <summary>Make a clip, then select its pane row; the transcript keeps its selection (design §6.2).</summary>
@@ -1264,7 +1284,7 @@ public sealed partial class EditorPage : Page
         // active one, so the reason is also shown unless a notice (the missing file's name, say) is already showing.
         if (!CanOpenExport(clipId))
         {
-            var reason = ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) ?? "Finish the current task first.";
+            var reason = ViewModel.PendingExportPublishReason ?? ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) ?? "Finish the current task first.";
             if (ViewModel.Notice.Length == 0) ViewModel.Notice = reason;
             Transcript.Announce(reason);
             return;
@@ -1436,13 +1456,14 @@ public sealed partial class EditorPage : Page
         UpdateFixCutEdgesCommand();
         var active = ViewModel.Clips.FirstOrDefault(clip => clip.Id == ViewModel.State?.ActiveClipId);
         var label = ExportEntryLabel(active?.Id);
-        var reason = ViewModel.ExportBlocked(demo, MediaPath is null || media is null, active?.Id);
+        var reason = ViewModel.PendingExportPublishReason ?? ViewModel.ExportBlocked(demo, MediaPath is null || media is null, active?.Id);
         if (reason is null && shellInitialized && !ShellJobAvailable(ShellJob.Export)) reason = "Finish the current task first.";
         ExportButton.Content = label;
         ExportButton.IsEnabled = ViewModel.PendingExportLine is not null ? CanOpenExport(active?.Id) && ShellReady : reason is null;
         ToolTipService.SetToolTip(ExportHost, reason ?? ViewModel.PendingExportLine ?? $"{label} (Ctrl+E)");
         AutomationProperties.SetName(ExportButton, VoiceLabDisclosure.AccessibleName(label, ViewModel.ContainsAiSpeech(ViewModel.State?.ActiveClipId)));
         AutomationProperties.SetHelpText(ExportButton, reason ?? ViewModel.PendingExportLine ?? "");
+        UpdateUndoRedo();
     }
     private void ViewerClicked(object sender, RoutedEventArgs args) => SetViewerVisible(Viewer.IsChecked == true);
     private void SetViewerVisible(bool visible)

@@ -45,7 +45,7 @@ public sealed partial class EditorViewModel
 
     internal void RestoreFolderImportRetakeReview(SpokenEditCommands.Proposal? proposal)
     {
-        if (IsReadOnly || IsLeaving || CanUndo || CanRedo || state is null || proposal is null ||
+        if (IsReadOnly || IsLeaving || undo.Count > 0 || redo.Count > 0 || state is null || proposal is null ||
             !proposal.CutWordIds.IsSubsetOf(state.CutWordIds)) return;
         var beforeIds = project.Edits.CutWordIds.Where(id => !proposal.CutWordIds.Contains(id)).ToArray();
         var beforeProject = project with { Edits = project.Edits with { CutWordIds = beforeIds } };
