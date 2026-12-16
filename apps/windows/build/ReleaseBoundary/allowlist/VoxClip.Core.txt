@@ -13932,6 +13932,25 @@ member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Project(VoxClip.
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Status(VoxClip.Core.Domain.Shared.ShelfFileState,bool,VoxClip.Core.Domain.Shared.ShelfJob,string)
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Title(string,string)
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Warning(VoxClip.Core.Domain.Shared.ShelfFileState)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: field private entries
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: field public MaxEntries
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: field public SettingsKey
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method private Normalize(string)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method private TrimToMax()
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public .ctor()
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public CardMeta(int,string,bool)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public ClipPhrase(int)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public ContinueOpenedLine(System.Nullable`1<System.DateTimeOffset>,System.DateTimeOffset,bool,System.DateTimeOffset,System.Func`3<System.DateTimeOffset,System.DateTimeOffset,string>)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public ContinueSummary(int,System.Nullable`1<double>,System.Nullable`1<double>)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public FullTakeTag(System.Nullable`1<double>)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public Move(string,string,System.Nullable`1<System.DateTimeOffset>)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public OpenedAt(string)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public Parse(System.Nullable`1<System.Text.Json.JsonElement>)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public Record(string,System.Nullable`1<System.DateTimeOffset>)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public Remove(string)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public Serialize()
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public ShortDuration(double)
+member VoxClip.Core.Domain.Shared.RecentOpenHistory :: method public get_Entries()
 member VoxClip.Core.Domain.Shared.RecordingNote :: method private .ctor(VoxClip.Core.Domain.Shared.RecordingNote)
 member VoxClip.Core.Domain.Shared.RecordingNote :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Shared.RecordingNote :: method private get_EqualityContract()
@@ -27324,6 +27343,7 @@ type VoxClip.Core.Domain.Shared.ProjectMedia
 type VoxClip.Core.Domain.Shared.ProjectSerialization
 type VoxClip.Core.Domain.Shared.ProjectShare
 type VoxClip.Core.Domain.Shared.ProjectShelf
+type VoxClip.Core.Domain.Shared.RecentOpenHistory
 type VoxClip.Core.Domain.Shared.RecordingNote
 type VoxClip.Core.Domain.Shared.RecordingNotes
 type VoxClip.Core.Domain.Shared.RecordingNotes+Entry
