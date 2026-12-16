@@ -21,7 +21,10 @@ public sealed partial class EditorPage
         var chatLabel = !ChatOn && newest is not null ? $"Chat ({chat.PendingCount})" : "Chat";
         ChatToggle.Label = chat.CapRemainingLabel is { } cap ? $"{chatLabel} · {cap}" : chatLabel;
         AutomationProperties.SetHelpText(ChatToggle, chat.CapLine ?? "");
-        ProposalCompare.Visibility = newest is null ? Visibility.Collapsed : Visibility.Visible;
+        var playback = chat.ChangePlaybackLabel;
+        ChangePlayback.Text = playback ?? "";
+        ChangePlayback.Visibility = playback is null ? Visibility.Collapsed : Visibility.Visible;
+        ProposalCompare.Visibility = newest is null || playback is not null ? Visibility.Collapsed : Visibility.Visible;
         ProposalBar.Visibility = chat.ReviewChanges.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (newest is null) return;
         var turns = chat.PendingCount == 1 ? "1 turn" : $"{chat.PendingCount} turns";
@@ -39,7 +42,7 @@ public sealed partial class EditorPage
         }
         Set(PreviousChange, index > 0 ? null : "This is the first change.");
         Set(NextChange, index + 1 < chat.ReviewChanges.Length ? null : "This is the last change.");
-        ProposalKeep.Content = chat.PendingCount > 1 ? "Keep All" : "Keep";
+        ProposalKeep.Content = chat.PendingCount > 1 ? "Keep all turns" : "Keep turn";
         Set(ProposalKeep, chat.EditReason);
         Set(ProposalUndo, chat.UndoAction(newest.Turn.Id).Reason);
         Set(ProposalCompare, !chat.ComparingBefore && (media is null || ViewModel.IsReadOnly || RecordingPlaybackHold is not null) ? "Locate the recording to compare the preview." : null);

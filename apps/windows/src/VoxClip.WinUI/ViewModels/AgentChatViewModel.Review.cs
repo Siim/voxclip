@@ -169,7 +169,9 @@ internal sealed partial class AgentChatViewModel
     internal void StepReview(int offset)
     {
         var index = ReviewIndex + offset;
-        if (index >= 0 && index < ReviewChanges.Length) Review(ReviewChanges[index], false);
+        if (index < 0 || index >= ReviewChanges.Length) return;
+        if (changeCard is { } card) OpenChangeCard(ReviewChanges[index], card.Source);
+        else Review(ReviewChanges[index], false);
     }
 
     internal void Review(AgentProposalChange entry, bool play)

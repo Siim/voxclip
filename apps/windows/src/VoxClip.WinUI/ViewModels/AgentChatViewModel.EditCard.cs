@@ -18,6 +18,8 @@ internal sealed partial class AgentChatViewModel
     internal string? PreviewAlternateId => changePreviewAlternateId;
     internal bool UsesTemporaryPreview => ComparingBefore || changePreviewAlternateId is not null;
     internal event Action? ChangeComposerRequested;
+    internal event Action<ChangeCardSource, string, string>? ChangeClosed;
+    internal int ChangeFocusRequest { get; private set; }
     internal event Action? ChangePreviewEnded;
     internal event Action<AgentProposalChange>? ChangePreviewRequested;
 
@@ -42,6 +44,33 @@ internal sealed partial class AgentChatViewModel
 
     internal string? ActiveAlternateId(ReviewRow row) => ActiveAlternate(row)?.Id;
 
+    internal AgentChangeContext SelectedContext(ReviewRow row)
+    {
+        var current = project();
+        var change = row.Change;
+        if (ActiveAlternate(row) is { } alternate)
+        {
+            change = change with { Patch = alternate.Patch };
+            if (alternate.Id != change.ChosenAlternate)
+            {
+                try { current = AgentTurns.PreviewAlternate(current, row.Entry.Turn.Id, change.Id, alternate.Id); }
+                catch (Exception exception) when (exception is AgentTurnException or InvalidOperationException) { }
+            }
+        }
+        return AgentChangeContext.Build(change, current);
+    }
+
+    internal string? ChangePlaybackLabel => OpenChange is not { } row ? null : ComparingBefore ? "Before" :
+        changePreviewAlternateId is { } version ? $"Preview {version}" : StoredLabel(row);
+
+    internal static string StoredLabel(ReviewRow row)
+    {
+        if (row.State == AgentReviewState.Undone) return "Undone";
+        var stored = row.Change.ChosenAlternate;
+        var state = row.State == AgentReviewState.Kept ? "Kept" : stored is null ? "Proposed" : "Provisional";
+        return stored is null ? state : $"{state} {stored}";
+    }
+
     internal string? CardCheckReason(ReviewRow row) =>
         row.Change.HasAlternates ? ActiveAlternate(row)?.Check : row.Change.Check;
 
@@ -56,6 +85,8 @@ internal sealed partial class AgentChatViewModel
         if (changeCard?.Cursor != target) ChangeUndoConfirmation = null;
         changeCard = (target, source);
         showingAlternateId = entry.Change.ChosenAlternate ?? entry.Change.Alternates?.FirstOrDefault()?.Id;
+        ShowChanges = false;
+        ChangeFocusRequest++;
         Review(entry, false);
     }
 
@@ -67,12 +98,20 @@ internal sealed partial class AgentChatViewModel
 
     internal void CloseChangeCard()
     {
+        var closing = changeCard;
         changeCard = null;
         showingAlternateId = null;
         cursor = null;
         ChangeUndoConfirmation = null;
         EndChangePreview();
+        if (closing?.Source is ChangeCardSource.Changes or ChangeCardSource.NeedsYou)
+        {
+            if (ReviewRows.Any(row => Key(row.Entry) == closing.Value.Cursor && row.State is AgentReviewState.Kept or AgentReviewState.Undone))
+                ReviewDoneOpen = true;
+            ShowChanges = true;
+        }
         Changed?.Invoke(this, EventArgs.Empty);
+        if (closing is { } origin) ChangeClosed?.Invoke(origin.Source, origin.Cursor.Turn, origin.Cursor.Change);
     }
 
     internal void SelectChangeAlternate(ReviewRow row, string alternateId)
@@ -272,7 +311,7 @@ internal sealed partial class AgentChatViewModel
         if (InputState.IsTextFocus(focusedElement) || OpenChange is not { } row) return false;
         if (key == "tab")
         {
-            if (!focusInCard || !row.Change.HasAlternates) return false;
+            if (!focusInCard || !row.Change.HasAlternates || ChangeCompareReason(row) is not null) return false;
             return isRepeat || CycleChangeAlternate(row);
         }
         if (isRepeat && key is not ("up" or "down"))

@@ -8,22 +8,15 @@ internal static class ChangeCardPresentation
 {
     internal const string NextVersionAutomationId = "Chat.ChangeCard.NextVersion";
 
-    internal static string PillAutomationId(string alternateId) => $"Chat.ChangeCard.Version.{alternateId}";
     internal static string VersionRowAutomationId(string alternateId) => $"Chat.ChangeCard.VersionRow.{alternateId}";
     internal static string ControlAutomationId(string key) => $"Chat.ChangeCard.{key}";
 
     internal static string[] SectionKeys(bool hasAlternates, bool hasCheck, bool hasDisabled, bool hasUndoConfirmation)
     {
         var keys = new List<string> { "header" };
-        if (hasAlternates)
-        {
-            keys.Add("versions");
-        }
-        else
-        {
-            keys.Add("before");
-            keys.Add("after");
-        }
+        if (hasAlternates) keys.Add("versions");
+        keys.Add("before");
+        keys.Add("after");
         if (hasCheck) keys.Add("check");
         keys.Add("controls");
         if (hasDisabled) keys.Add("disabled");
@@ -35,11 +28,10 @@ internal static class ChangeCardPresentation
         return [.. keys];
     }
 
-    internal static string[] HeaderTrailingKeys(bool hasAlternates) => hasAlternates ? ["pills"] : ["hint"];
     internal static string[] ControlKeys(bool hasAlternates) => hasAlternates
-        ? ["Compare", "NextVersion", "Revise", "Undo", "Keep"]
+        ? ["Replay", "Compare", "NextVersion", "Revise", "Undo", "Keep"]
         : ["Compare", "Revise", "Undo", "Keep"];
-    internal static int ControlTrailingStart(bool hasAlternates) => hasAlternates ? 2 : 1;
+    internal static int ControlTrailingStart(bool hasAlternates) => hasAlternates ? 3 : 1;
     internal static string[] UndoConfirmationKeys() => ["UndoBoth", "Cancel"];
 
     internal readonly record struct CardItemRect(double X, double Y, double Width, double Height);
@@ -102,15 +94,15 @@ internal static class ChangeCardPresentation
     }
 
     /// <summary>Picks which card control holds focus after an in-place refresh. An enabled focused control stays focused;
-    /// when cycling disables it, focus moves to the selected version pill, with Next version as the fallback.</summary>
+    /// when cycling disables it, focus moves to the selected version row, with Next version as the fallback.</summary>
     internal static string? ResolveFocusTarget(string? focusedId, IReadOnlyDictionary<string, bool> enabledById, string? activeAlternateId)
     {
         if (string.IsNullOrEmpty(focusedId)) return null;
         if (enabledById.TryGetValue(focusedId, out var enabled) && enabled) return focusedId;
         if (activeAlternateId is not null)
         {
-            var pill = PillAutomationId(activeAlternateId);
-            if (enabledById.TryGetValue(pill, out var pillEnabled) && pillEnabled) return pill;
+            var selector = VersionRowAutomationId(activeAlternateId);
+            if (enabledById.TryGetValue(selector, out var selectable) && selectable) return selector;
             if (enabledById.TryGetValue(NextVersionAutomationId, out var nextEnabled) && nextEnabled) return NextVersionAutomationId;
         }
         foreach (var (id, isEnabled) in enabledById)

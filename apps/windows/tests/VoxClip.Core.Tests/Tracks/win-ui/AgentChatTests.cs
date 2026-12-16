@@ -8298,8 +8298,22 @@ public sealed class AgentChatTests
 
         var row = Assert.Single(chat.ReviewRows);
         Assert.Equal("3 versions", chat.ReviewRowDetails(row).Marker);
+        chat.ShowChanges = true;
+        chat.OpenReviewRow(row);
+        Assert.False(chat.ShowChanges);
+        Assert.True(chat.HandleChangeKey("escape"));
+        Assert.True(chat.ShowChanges);
+        chat.OpenTimelineChangeCard(change.Id);
+        Assert.False(chat.ShowChanges);
+        chat.CloseChangeCard();
         Assert.Equal("Version A of 3, First opening line", AgentChatViewModel.VersionSpoken(change.Alternates![0], 3));
         chat.OpenReviewRow(row);
+        chat.PlaybackReason = () => "Locate the recording.";
+        Assert.False(chat.HandleChangeKey("tab", focusInCard: true));
+        chat.SelectChangeAlternate(row, "B");
+        Assert.Equal("Provisional A", chat.ChangePlaybackLabel);
+        chat.PlaybackReason = () => null;
+        chat.OpenChangeCard(row.Entry, AgentChatViewModel.ChangeCardSource.Turn);
         Assert.Equal("A", chat.ActiveAlternateId(row));
         Assert.Equal("Keep A  K", chat.KeepCardTitle(row));
         Assert.Equal("Keep A, K", chat.KeepCardSpoken(row));
@@ -8312,6 +8326,8 @@ public sealed class AgentChatTests
         Assert.Equal("Keep B  K", chat.KeepCardTitle(row));
         Assert.Equal("Keep B, K", chat.KeepCardSpoken(row));
         Assert.Contains("Version B of 3, Second opening line", announcements);
+        Assert.Equal("Preview B", chat.ChangePlaybackLabel);
+        Assert.Equal(AgentChangeContext.Build(change with { Patch = patchB }, projectB).After, chat.SelectedContext(row).After);
         Assert.Equal(projectA.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
         Assert.True(chat.UsesTemporaryPreview);
         var previewB = chat.PreviewProject();
@@ -8364,7 +8380,8 @@ public sealed class AgentChatTests
         var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
         var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
         Assert.Contains("VirtualKey.Tab => \"tab\"", editCard);
-        Assert.Contains("ChangeCardPresentation.PillAutomationId", editCard);
+        Assert.DoesNotContain("CreateVersionPillButton", editCard);
+        Assert.Contains("Replay", ChangeCardPresentation.ControlKeys(true));
         Assert.Contains("ChangeCardPresentation.VersionRowAutomationId", editCard);
         Assert.Contains("Next version, Tab", editCard);
         Assert.Contains("chat.KeepCardTitle(row)", editCard);
@@ -8485,7 +8502,9 @@ public sealed class AgentChatTests
         Assert.Contains("InputState.Down(VirtualKey.Shift)", editCard);
         Assert.Contains("ChangeCardPreviewKeyDown", editCard);
         var integration = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.Integration.cs"));
-        Assert.Contains("ChangeCardHost.PreviewKeyDown += ChangeCardPreviewKeyDown;", integration);
+        Assert.DoesNotContain("ChangeCardHost", integration);
+        Assert.Contains("ChangeCardHost.PreviewKeyDown += ChangeCardPreviewKeyDown;",
+            File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.AgentChat.cs")));
     }
 
     /// <summary>#114 A6: each version shows only its own check reason; a clean alternate never inherits the applied
@@ -8620,6 +8639,8 @@ public sealed class AgentChatTests
             ChangeCardPresentation.SectionKeys(hasAlternates: true,
                 hasCheck: true, hasDisabled: true, hasUndoConfirmation: false),
             _ => new object(), (_, _) => { });
+        Assert.Contains("before", sectionParts.Keys);
+        Assert.Contains("after", sectionParts.Keys);
         Assert.Same(headerInstance, sectionParts["header"]);
         Assert.Same(versionsInstance, sectionParts["versions"]);
         Assert.Same(controlsInstance, sectionParts["controls"]);
@@ -8630,24 +8651,24 @@ public sealed class AgentChatTests
         // version pill B.
         var blockedBEnabled = new Dictionary<string, bool>(StringComparer.Ordinal)
         {
-            [ChangeCardPresentation.PillAutomationId("A")] = true,
-            [ChangeCardPresentation.PillAutomationId("B")] = true,
+            [ChangeCardPresentation.VersionRowAutomationId("A")] = true,
+            [ChangeCardPresentation.VersionRowAutomationId("B")] = true,
             [ChangeCardPresentation.ControlAutomationId("Compare")] = false,
             [ChangeCardPresentation.NextVersionAutomationId] = true,
             [ChangeCardPresentation.ControlAutomationId("Revise")] = true,
             [ChangeCardPresentation.ControlAutomationId("Undo")] = true,
             [ChangeCardPresentation.ControlAutomationId("Keep")] = false,
         };
-        Assert.Equal(ChangeCardPresentation.PillAutomationId("B"),
+        Assert.Equal(ChangeCardPresentation.VersionRowAutomationId("B"),
             ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Compare"), blockedBEnabled, "B"));
-        Assert.Equal(ChangeCardPresentation.PillAutomationId("B"),
+        Assert.Equal(ChangeCardPresentation.VersionRowAutomationId("B"),
             ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Keep"), blockedBEnabled, "B"));
 
         // When the selected pill is also disabled (e.g. turn still publishing), focus falls back to Next version.
         var waitingEnabled = new Dictionary<string, bool>(blockedBEnabled, StringComparer.Ordinal)
         {
-            [ChangeCardPresentation.PillAutomationId("A")] = false,
-            [ChangeCardPresentation.PillAutomationId("B")] = false,
+            [ChangeCardPresentation.VersionRowAutomationId("A")] = false,
+            [ChangeCardPresentation.VersionRowAutomationId("B")] = false,
         };
         Assert.Equal(ChangeCardPresentation.NextVersionAutomationId,
             ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Keep"), waitingEnabled, "B"));
@@ -8661,6 +8682,11 @@ public sealed class AgentChatTests
         var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
         var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
         Assert.Contains("KeyedParts.Reconcile", editCard);
+        var page = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.xaml"));
+        var thread = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.xaml.cs"));
+        Assert.DoesNotContain("x:Name=\"ChangeCardHost\"", page);
+        Assert.Contains("ChangeCardHost", thread);
+        Assert.DoesNotContain("ChangeCardHost", File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.Integration.cs")));
         Assert.Contains("ChangeCardPresentation.ResolveFocusTarget", editCard);
         Assert.DoesNotContain("ChangeCardHost.Child = layout;", editCard);
     }
@@ -8727,7 +8753,7 @@ public sealed class AgentChatTests
     /// <summary>#114 A7: both version pills and version rows expose UI Automation SelectionItem (IsSelected) inside a
     /// single-selection container so Narrator reads "selected" on open and after cycling.</summary>
     [Fact]
-    public void VersionPillsAndRowsExposeSelectionItemToUiAutomation()
+    public void NamedVersionRowsExposeSelectionItemToUiAutomation()
     {
         var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
         var controlPath = Path.Combine(winui, "Controls", "VersionOptionButton.cs");
@@ -8743,9 +8769,8 @@ public sealed class AgentChatTests
         Assert.Contains("public bool IsSelectionRequired => true;", control);
 
         var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
-        Assert.Contains("VersionSelectionPanel PillsPanel", editCard);
+        Assert.DoesNotContain("VersionSelectionPanel PillsPanel", editCard);
         Assert.Contains("VersionSelectionPanel VersionsPanel", editCard);
-        Assert.Contains("card.PillsPanel.SelectOption(activeId);", editCard);
         Assert.Contains("card.VersionsPanel.SelectOption(activeId);", editCard);
         // #114 B4: the peer follows the single-selection, selection-required contract in VersionSelection.
         Assert.Contains("VersionSelection.Add(owner.Selected, owner.Container?.HasSelection == true)", control);
