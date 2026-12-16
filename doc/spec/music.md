@@ -216,6 +216,10 @@ each segment's line adds its own offset. The item bar's
 **Dips under voice** sets the depth; 0 dB turns ducking off. When M1 is empty, it reads "Choose background music".
 The M1 header’s ♪ button opens Music.
 
+### 6.1 Change-card music versions (Mac and Windows, issue #129)
+
+The Music panel and the change card share `MusicBedService` (Mac and Windows). The panel still quotes and places on the open project, then commits with **Add music**. A generated bed offered as a version never opens Music and never records that undo. `PaidVersionService` places the offer's `musicShape` on the version's own basis and Core binds the patch by offer ID, the same way a paid voice take is bound. See [paid versions on the change card](agent-chat-proposals.md#paid-versions-on-the-change-card).
+
 ## 7. Tests
 
 - Core: `MusicProjectWireTests` (shared vectors, v1–3 refusal, v4 promotion, clip pruning, credits),
