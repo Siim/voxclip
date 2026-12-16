@@ -10,8 +10,14 @@ package actor ScriptedConnector: LLMConnector {
     private let availability: @Sendable () async -> ConnectorStatus
     private let contextSize: Int?
     private var imageSupport = false
+    private var beforeImages: (@Sendable () async -> Void)?
     package func setImageSupport(_ supported: Bool) { imageSupport = supported }
-    package func supportsImages() async -> Bool { imageSupport }
+    /// A test can pause inside image support, where a write hold must not publish a stopped row (KK10).
+    package func setBeforeImages(_ hook: (@Sendable () async -> Void)?) { beforeImages = hook }
+    package func supportsImages() async -> Bool {
+        await beforeImages?()
+        return imageSupport
+    }
     package private(set) var requests: [LLMRequest] = []
     private var signInOverride: String??
 

@@ -543,6 +543,7 @@ internal sealed partial class AgentChatViewModel
             session.MarkCut = null;
             session.WriteReason = null;
             session.AdmitsRunningRow = null;
+            session.AcceptResume = null;
             session.PicturesCapped = null;
             session.PictureUnavailable = null;
             session.ReadLiveContext = null;

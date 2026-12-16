@@ -1644,6 +1644,7 @@ import VoxClipMedia
             session.onPicturesCapped = nil
             session.onPictureUnavailable = nil
             session.admitsRunningRow = nil
+            session.acceptResume = nil
             session.writeReason = nil
         }
         session?.close()
@@ -1799,6 +1800,12 @@ import VoxClipMedia
             session.admitsRunningRow = { [weak self, weak session] turnID in
                 guard let self, let session, self.session === session else { return false }
                 return self.editorTakesRunningRow(turnID, from: session)
+            }
+            session.acceptResume = { [weak self, weak session] candidate in
+                guard let self, let session, self.session === session else { return nil }
+                guard let accepted = self.update(candidate, name: "Chat proposal") else { return nil }
+                self.syncedSessionBase = accepted
+                return accepted
             }
             // The one predicate (r25 E1): nothing starts, and nothing goes out, while the chat can't write the project.
             session.writeReason = { [weak self] in self?.editor.chatWriteReason }

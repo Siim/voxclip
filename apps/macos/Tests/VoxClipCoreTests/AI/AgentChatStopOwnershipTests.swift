@@ -1674,6 +1674,157 @@ import VoxClipTestSupport
         #expect(await connector.requests.isEmpty)
     }
 
+    /// KK10: a write hold that lands before the first send, including while picture support is checked, requeues the row
+    /// and never publishes it stopped.
+    @Test(.timeLimit(.minutes(1))) func aWriteHoldDuringPicturePreparationNeverPublishesStopped() async throws {
+        let hold = Gate(), entered = Count()
+        let done = Self.done
+        let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: done, model: model, stop: .complete) }])
+        await connector.setImageSupport(true)
+        await connector.setBeforeImages {
+            _ = await entered.next()
+            await hold.wait()
+        }
+        let (session, clips) = try session(connector)
+        defer { session.close(); Task { await hold.open() } }
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        let aim = AgentAim.mark(clips.clip1, seconds: 1, shape: shape, project: session.project)
+            ?? AgentAim.mark(clips.clip1, seconds: 1, shape: shape)
+        var sawStopped = false
+        var paused = false
+        session.onChange = {
+            let turn = session.project.agentThread?.turns.first { $0.request.text == "Brighten this" }
+            if turn?.state == .running, !paused {
+                paused = true
+                _ = session.pauseForUnwritable()
+            }
+            if turn?.state == .stopped { sawStopped = true }
+        }
+        let sending = Task { await session.send(.init(text: "Brighten this", aim: aim)) }
+        try await waitUntil("the run is held") {
+            if paused { return true }
+            return await entered.value > 0
+        }
+        if !paused { _ = session.pauseForUnwritable() }
+        await hold.open()
+        _ = await sending.value
+        await session.waitUntilIdle()
+        #expect(!sawStopped)
+        #expect(session.project.agentThread?.turns.contains { $0.request.text == "Brighten this" && $0.state == .queued } == true)
+        #expect(await connector.requests.isEmpty)
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+    }
+
+    #if DEBUG
+    /// REGRESSIONS1: an answer admitted, then held before it goes out, still carries its question when Run on sends it.
+    @Test(.timeLimit(.minutes(1))) func aHeldAnswerKeepsItsQuestion() async throws {
+        let connector = ScriptedConnector(replies: [Self.asking, Self.done, Self.done])
+        let (session, clips) = try session(connector)
+        defer { session.close() }
+        #expect(await session.send(.init(text: "Tighten the opening.", aim: .clip(clips.clip1))) == nil)
+        await session.waitUntilIdle()
+        let card = try #require(session.openQuestions.first)
+        session.preparingRequest = { session.writeReason = { "Missing" } }
+        #expect(await session.send(.init(text: "Crisp", aim: .clip(clips.clip1)), answering: card.turn) == nil)
+        session.preparingRequest = nil
+        #expect(await connector.requests.count == 1)
+        session.writeReason = nil
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        let sent = try #require(await connector.requests.last?.instruction)
+        #expect(sent.contains("You asked: “Pick a tone” My answer: Crisp"))
+        #expect(session.openQuestions.isEmpty)
+    }
+
+    /// REGRESSIONS1: a queued row's bought receipt and offer survive admit-then-hold.
+    @Test(.timeLimit(.minutes(1))) func aHeldQueuedRowKeepsItsReceiptAndOffer() async throws {
+        let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
+        let when = Date(timeIntervalSince1970: 1_795_790_000)
+        let receipt = AgentTurn.Event(kind: .bought, undoName: "Score $2.00", target: "Score", at: when)
+        let offer = AgentTurn.Offer(id: "offer-score", kind: .generateMusic, label: "Score", quoteUSD: "2.00")
+        let queued = AgentTurn(id: "q-bought", createdAt: when, request: .init(text: "Keep the invented score.", aim: .clip(clips.clip1)),
+                               connector: "claude-code", model: "fixture", state: .queued, offers: [offer], events: [receipt])
+        project.agentThread = AgentThread(id: "loaded", turns: [queued])
+        let connector = ScriptedConnector(replies: [Self.done])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        defer { session.close() }
+        let spent = AgentTurns.spentUSD(in: project)
+        session.preparingRequest = { session.writeReason = { "Missing" } }
+        #expect(session.resumeQueued() == nil)
+        await session.waitUntilIdle()
+        session.preparingRequest = nil
+        session.writeReason = nil
+        let row = try #require(session.project.agentThread?.turns.first { $0.request.text == "Keep the invented score." })
+        #expect(row.state == .queued)
+        #expect(row.events.contains(receipt))
+        #expect(row.offers == [offer])
+        #expect(AgentTurns.spentUSD(in: session.project) == spent)
+    }
+    #endif
+
+    /// ACCEPTANCE2: a resume the editor rejects never publishes a running row, and one it accepts then sends.
+    @Test(.timeLimit(.minutes(1))) func aRejectedResumeNeverPublishesRunning() async throws {
+        let steps = Count()
+        let reading = Self.reading
+        let done = Self.done
+        let connector = ScriptedConnector(script: [{ _, model in
+            let object = await steps.next() == 1 ? reading : done
+            return RawCompletion(object: object, model: model, stop: .complete)
+        }, { _, model in RawCompletion(object: done, model: model, stop: .complete) }])
+        let (session, clips) = try session(connector, stepBudget: 1)
+        defer { session.close() }
+        #expect(await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) == nil)
+        await session.waitUntilIdle()
+        let turnID = try #require(session.project.agentThread?.turns.first { $0.request.text == "Tighten clip one" }?.id)
+        var sawRunning = false
+        session.onChange = {
+            if session.project.agentThread?.turns.contains(where: { $0.id == turnID && $0.state == .running }) == true {
+                sawRunning = true
+            }
+        }
+        session.acceptResume = { candidate in
+            if session.project.agentThread?.turns.contains(where: { $0.id == turnID && $0.state == .running }) == true {
+                sawRunning = true
+            }
+            _ = candidate
+            return nil
+        }
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(!sawRunning)
+        #expect(session.project.agentThread?.turns.first { $0.id == turnID }?.state != .running)
+        #expect(session.liveTurnIDs(in: .resumable) == [turnID])
+        session.acceptResume = { $0 }
+        await session.resume()
+        await session.waitUntilIdle()
+        #expect(await connector.requests.count == 2)
+        #expect(session.project.agentThread?.turns.first { $0.id == turnID }?.state != .running)
+    }
+
+    #if DEBUG
+    /// ACCEPTANCE2: the connector gate treats a stopped row with the same aim as a write hold, and sends nothing.
+    @Test(.timeLimit(.minutes(1))) func aStoppedRowWithTheSameAimIsHeldInsteadOfSent() async throws {
+        let connector = ScriptedConnector(replies: [Self.done])
+        let (session, clips) = try session(connector)
+        defer { session.close() }
+        session.preparingRequest = {
+            var project = session.project
+            guard var thread = project.agentThread, let index = thread.turns.firstIndex(where: { $0.state == .running }) else { return }
+            thread.turns[index].state = .stopped
+            project.agentThread = thread
+            session.updateProject(project)
+        }
+        #expect(await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) == nil)
+        await session.waitUntilIdle()
+        #expect(await connector.requests.isEmpty)
+        let row = try #require(session.project.agentThread?.turns.first { $0.request.text == "Tighten clip one" })
+        #expect(row.state == .queued)
+    }
+    #endif
+
     /// The message a request carries, read from its instruction.
     private nonisolated static func message(_ request: LLMRequest) -> String {
         let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"

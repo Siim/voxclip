@@ -9090,6 +9090,43 @@ struct ChatTestKeys: ProviderKeyStore {
         chat.resetOnReload()
         #expect(chat.quote.map(\.key) == ["other"])
     }
+
+    /// KK7: a stopped row Undo Locate dropped, and a queued row the session has since stopped, both stay in the thread.
+    @Test func mergeChatRowsPutsBackAStoppedTurnUndoLocateDropped() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let when = Date(timeIntervalSince1970: 1_795_790_000)
+        let aim = AgentAim.clip(editor.renderedActiveClipID)
+        let earlier = AgentTurn(id: "earlier", createdAt: when, request: .init(text: "Earlier line", aim: aim),
+                                connector: "fixture", model: "fixture", state: .kept)
+        let receipt = AgentTurn.Event(kind: .bought, undoName: "Look $1", target: "Look", at: when)
+        let stopped = AgentTurn(id: "held", createdAt: when.addingTimeInterval(1), request: .init(text: "Brighten the open", aim: aim),
+                                connector: "fixture", model: "fixture", state: .stopped, events: [receipt])
+        let queued = AgentTurn(id: "waiting", createdAt: when.addingTimeInterval(2), request: .init(text: "Then trim", aim: aim),
+                               connector: "fixture", model: "fixture", state: .queued)
+        var base = editor.project
+        base.agentThread = AgentThread(id: "thread", turns: [earlier, queued])
+        #expect(editor.replace(base, name: "Seed the thread") != nil)
+        var candidate = base
+        var stoppedQueued = queued
+        stoppedQueued.state = .stopped
+        candidate.agentThread = AgentThread(id: "thread", turns: [earlier, stopped, stoppedQueued])
+        #expect(editor.mergeChatRows(of: candidate, name: "Chat proposal"))
+        let turns = try #require(editor.project.agentThread?.turns)
+        #expect(turns.map(\.id) == ["earlier", "held", "waiting"])
+        #expect(turns.map(\.state) == [.kept, .stopped, .stopped])
+        #expect(turns.first { $0.id == "held" }?.events == [receipt])
+        #expect(turns.filter { $0.events.contains(receipt) }.count == 1)
+
+        var empty = editor.project
+        empty.agentThread = nil
+        #expect(editor.replace(empty, name: "Drop the thread") != nil)
+        var onlyStopped = empty
+        onlyStopped.agentThread = AgentThread(id: "thread", mode: .propose, turns: [stopped])
+        #expect(editor.mergeChatRows(of: onlyStopped, name: "Chat proposal"))
+        #expect(editor.project.agentThread?.turns.map(\.id) == ["held"])
+        #expect(editor.project.agentThread?.turns.first?.state == .stopped)
+    }
     #endif
 }
 

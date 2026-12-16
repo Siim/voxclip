@@ -188,6 +188,93 @@ public sealed class AgentChatThreadApprovalTests
         }
     }
 
+    /// <summary>WRITABILITY3: Allow while the project can't be written holds both approval-stopped resumes, and Continue runs both.</summary>
+    [Fact]
+    public async Task TwoHeldApprovalResumesBothContinue()
+    {
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, ct) =>
+        {
+            var n = Interlocked.Increment(ref sent);
+            if (n <= 2) await hold.Task.WaitAsync(ct);
+            var body = new JsonObject { ["say"] = n <= 2 ? "Reading." : "Done.", ["calls"] = new JsonArray(), ["done"] = n > 2 };
+            return new RawCompletion(null, body, model, new StopKind.Complete(), null, null);
+        });
+        var clips = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(FixtureLoader.ReadText(clips["project"]!.GetValue<string>())),
+            FixtureLoader.SharedRoot, connector, "fixture");
+        var clip1 = clips["clip1"]!.GetValue<string>();
+        var clip2 = clips["clip2"]!.GetValue<string>();
+        var first = session.SendAsync(new AgentRequest("Tighten one", [], AgentAim.Clip(clip1)), Cancellation);
+        var second = session.SendAsync(new AgentRequest("Tighten two", [], AgentAim.Clip(clip2)), Cancellation);
+        await UntilAsync("both sent", () => connector.Requests.Count == 2);
+        connector.AuthMethod = "api_key";
+        hold.TrySetResult();
+        await first.WaitAsync(Bound, Cancellation);
+        await second.WaitAsync(Bound, Cancellation);
+        await UntilAsync("approval", () => session.NeededApproval is not null && !session.IsRunning);
+        session.WriteReason = () => "Missing";
+        Assert.Null(await session.RespondAsync(session.NeededApproval!, true, Cancellation).WaitAsync(Bound, Cancellation));
+        session.WriteReason = null;
+        await session.ResumeAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(4, connector.Requests.Count);
+        Assert.False(session.ResumeHeldForWrite);
+    }
+
+    /// <summary>WRITABILITY3: pausing two resumes in their checks keeps both, and Continue runs both.</summary>
+    [Fact]
+    public async Task PauseKeepsEveryResumeInPreflight()
+    {
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var preflight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdChecks = false;
+        var sent = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, ct) =>
+        {
+            var n = Interlocked.Increment(ref sent);
+            if (n <= 2) await hold.Task.WaitAsync(ct);
+            var body = new JsonObject { ["say"] = n <= 2 ? "Reading." : "Done.", ["calls"] = new JsonArray(), ["done"] = n > 2 };
+            return new RawCompletion(null, body, model, new StopKind.Complete(), null, null);
+        })
+        {
+            StatusProbe = async (_, ct) =>
+            {
+                if (holdChecks) await preflight.Task.WaitAsync(ct);
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var clips = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(FixtureLoader.ReadText(clips["project"]!.GetValue<string>())),
+            FixtureLoader.SharedRoot, connector, "fixture");
+        var first = session.SendAsync(new AgentRequest("Tighten one", [], AgentAim.Clip(clips["clip1"]!.GetValue<string>())), Cancellation);
+        var second = session.SendAsync(new AgentRequest("Tighten two", [], AgentAim.Clip(clips["clip2"]!.GetValue<string>())), Cancellation);
+        await UntilAsync("both sent", () => connector.Requests.Count == 2);
+        connector.AuthMethod = "api_key";
+        hold.TrySetResult();
+        await first.WaitAsync(Bound, Cancellation);
+        await second.WaitAsync(Bound, Cancellation);
+        await UntilAsync("approval", () => session.NeededApproval is not null && !session.IsRunning);
+        holdChecks = true;
+        var allowing = session.RespondAsync(session.NeededApproval!, true, Cancellation);
+        await UntilAsync("both checking", () => session.Activity.StoppableRequestCount >= 2);
+        Assert.True(session.PauseForUnwritable());
+        preflight.TrySetResult();
+        await allowing.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        await session.ResumeAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(4, connector.Requests.Count);
+    }
+
+    private static async Task UntilAsync(string what, Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
+        Assert.True(condition(), $"Timed out waiting for {what}");
+    }
+
     /// <summary>Runs one op and fails, rather than hangs, when it doesn't finish within the bound.</summary>
     private static async Task Bounded(string at, Task work)
     {

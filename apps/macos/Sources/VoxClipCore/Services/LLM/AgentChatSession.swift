@@ -286,6 +286,10 @@ public enum BillingRecency {
     /// The chat puts the row into the editor then; false means the editor couldn't take it, so the run stops there and a
     /// request that never went out waits behind Run on with its row instead of going out unrecorded.
     public var admitsRunningRow: ((String) -> Bool)?
+    /// The editor's acceptance of a resume's running row, before the session publishes it (ACCEPTANCE2). Nil keeps the
+    /// Core path: the stamped row is saved directly. A nil result, or a result whose row is not running, leaves the saved
+    /// row stopped and the resume held.
+    public var acceptResume: ((Project) -> Project?)?
     /// Why the chat can't write its project now, or nil (r25 E1): the app's one predicate. Nothing starts and nothing goes out
     /// while it gives a reason.
     public var writeReason: (() -> String?)?
@@ -430,7 +434,9 @@ public enum BillingRecency {
     public var needsResume: Bool { awaitingResume && scheduler.queued.contains(where: { !$0.isResume }) }
     private var activeRuns: [String: LiveRun] = [:]
     private var resumingRuns: [String: LiveRun] = [:]
-    private var resumableRun: LiveRun?
+    /// Every Continue a write hold or a stopped check kept, in the order they were held (WRITABILITY3). One slot used to
+    /// drop the other when two resumes paused together.
+    private var resumableRuns: [LiveRun] = []
     /// Turns a check stopped at a step boundary because the thread needed spending approval, in the order they stopped.
     /// Allow resumes them before the queue runs (#112).
     private var approvalStoppedRuns: [LiveRun] = []
@@ -578,6 +584,10 @@ public enum BillingRecency {
         /// A fresh request's own text until its first connector send (#112). A run stopped before that send ends stopped,
         /// and this comes back in the quote, so its input is never lost.
         var unsentRequest: AgentTurn.Request?
+        /// The question and the aimed row a request carried when it was admitted, kept until the connector gate so a write
+        /// hold can put the same request back (REGRESSIONS1).
+        var unsentAnswers: AskedQuestion?
+        var unsentSteer: Steer?
         /// The saved queued row the request was admitted from, if any (#112): its refusal names it, so a reload that brings
         /// that row back replaces the quoted copy.
         var unsentSourceTurnID: String?
@@ -709,7 +719,8 @@ public enum BillingRecency {
     /// Not Now, or an Allow for an agent that changed (#112): the hold ends. Turns their check stopped stay ordinary stopped
     /// rows, queued requests stay saved and wait for Run on, and the approval clears so the next check asks again.
     private func endApprovalHold() {
-        for live in approvalStoppedRuns where resumableRun === live { resumableRun = nil }
+        let held = Set(approvalStoppedRuns.map { ObjectIdentifier($0) })
+        resumableRuns.removeAll { held.contains(ObjectIdentifier($0)) }
         approvalStoppedRuns.removeAll()
         if scheduler.queued.contains(where: { !$0.isResume }) { awaitingResume = true }
         approvalNeeded = nil
@@ -885,7 +896,8 @@ public enum BillingRecency {
     }
 
     /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
-    private func persistQueuedRequest(_ requestID: String) -> Bool {
+    private func persistQueuedRequest(_ requestID: String, createdAt: Date? = nil,
+                                      events: [AgentTurn.Event] = [], offers: [AgentTurn.Offer] = []) -> Bool {
         guard let pending = pendingRequests[requestID] else { return false }
         // A row an Undo or a sync removed while the request was promoted or checking is saved again under its own ID (r17 R3),
         // so a held request never lives only in memory. Only a queued row counts as saved (r23 C2): any other row under that
@@ -893,8 +905,9 @@ public enum BillingRecency {
         if let saved = pending.turnID,
            project.agentThread?.turns.contains(where: { $0.id == saved && $0.state == .queued }) == true { return true }
         let turnID = pending.turnID ?? allocateTurnID()
-        let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: pending.request,
-                                   connector: connector.id.rawValue, model: model, state: .queued)
+        let queuedTurn = AgentTurn(id: turnID, createdAt: createdAt ?? now(), request: pending.request,
+                                   connector: connector.id.rawValue, model: model, state: .queued,
+                                   offers: offers, events: events)
         // The file keeps the one waiting order (#112, r20 Z3): the row goes before the saved row of the next waiting request
         // accepted after it, queued, promoted or in its check.
         let mine = pending.request.acceptance ?? .max
@@ -986,7 +999,7 @@ public enum BillingRecency {
         case .running: return Set(activeRuns.values.map(\.run.turn.id))
         case .resuming: return Set(resumingRuns.values.map(\.run.turn.id))
         case .approvalStopped: return Set(approvalStoppedRuns.map(\.run.turn.id))
-        case .resumable: return Set([resumableRun?.run.turn.id].compactMap { $0 })
+        case .resumable: return Set(resumableRuns.map(\.run.turn.id))
         }
     }
 
@@ -1165,7 +1178,7 @@ public enum BillingRecency {
     /// A live row the reloaded file can't take: its owner ends rather than run on without a row (#112).
     private func endOwner(ofTurn turnID: String) {
         approvalStoppedRuns.removeAll { $0.run.turn.id == turnID }
-        if resumableRun?.run.turn.id == turnID { resumableRun = nil }
+        resumableRuns.removeAll { $0.run.turn.id == turnID }
         stop(turnID: turnID)
     }
 
@@ -1372,10 +1385,32 @@ public enum BillingRecency {
     /// send or charge, and waiting work goes behind Run on. A request admitted but not yet sent waits again at its place
     /// behind Run on, with its row, rather than in the quote, and a Continue keeps its checkpoint. True when it stopped
     /// anything.
+    /// Replaces the held resume for this turn, or appends it, so two pauses keep both (WRITABILITY3).
+    private func recordResumable(_ live: LiveRun) {
+        if let index = resumableRuns.firstIndex(where: { $0.run.turn.id == live.run.turn.id }) {
+            resumableRuns[index] = live
+        } else {
+            resumableRuns.append(live)
+        }
+    }
+
+    /// Resumes in scheduler order: running, then queued, then any the scheduler no longer lists.
+    private func orderedResumes() -> [LiveRun] {
+        var ordered: [LiveRun] = []
+        var seen = Set<String>()
+        for entry in scheduler.running + scheduler.queued {
+            if let live = resumingRuns[entry.id], seen.insert(entry.id).inserted { ordered.append(live) }
+        }
+        for (id, live) in resumingRuns where seen.insert(id).inserted { ordered.append(live) }
+        return ordered
+    }
+
     @discardableResult
     public func pauseForUnwritable() -> Bool {
         // A resume waiting or in its check keeps its checkpoint and its Continue (JJ6), though Stop drops it.
-        let waitingResumes = Array(resumingRuns.values)
+        // Every one of them is kept: Stop clears the scheduler's copies, so they are snapshotted first (WRITABILITY3).
+        let waitingResumes = orderedResumes()
+        for live in waitingResumes { live.heldForWrite = true }
         for live in activeRuns.values { live.heldForWrite = true }
         let busy = isBusy
         if busy {
@@ -1387,10 +1422,8 @@ public enum BillingRecency {
             }
             finishIdleIfNeeded()
         }
-        if resumableRun == nil, let kept = waitingResumes.last {
-            resumableRun = kept
-            refreshStatusAndNotify()
-        }
+        for live in waitingResumes { recordResumable(live) }
+        if !waitingResumes.isEmpty { refreshStatusAndNotify() }
         return busy
     }
 
@@ -1408,7 +1441,7 @@ public enum BillingRecency {
             live.task?.cancel()
         }
         resumingRuns.removeAll()
-        resumableRun = nil
+        resumableRuns.removeAll()
         approvalStoppedRuns.removeAll()
         pendingRequests.removeAll()
         turnAliases.removeAll()
@@ -1465,7 +1498,7 @@ public enum BillingRecency {
         approvalStoppedRuns.removeAll()
         var resumes: [LiveRun] = []
         for live in stopped {
-            if resumableRun === live { resumableRun = nil }
+            resumableRuns.removeAll { $0.run.turn.id == live.run.turn.id }
             guard let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else {
                 refuse(live.run.turn.request, reason: Self.staleResumeReason)
                 continue
@@ -1483,32 +1516,44 @@ public enum BillingRecency {
     /// Continue (#112): resumes the turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the
     /// thread (#114 Z13). A question ended its turn, so there is nothing to continue after one.
     public func resume() async {
-        guard !isRunning, let live = resumableRun else { return }
+        guard !isRunning, !resumableRuns.isEmpty else { return }
         if approvalNeeded != nil {
-            // Nothing starts while the thread needs spending approval: the banner stays and the turn stays resumable.
+            // Nothing starts while the thread needs spending approval: the banner stays and every turn stays resumable.
             refreshStatusAndNotify()
             return
         }
         if let refusal = admitBinding() {
-            // The agent the creator now has can't start: the turn stays resumable and the reason shows.
+            // The agent the creator now has can't start: every turn stays resumable and the reason shows.
             lastTerminalStatus = .unavailable(.unavailable(reason: refusal))
             refreshStatusAndNotify()
             return
         }
-        guard let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else {
-            // Its row left the history: the Resume is stale, and nothing is saved or put back.
-            resumableRun = nil
-            approvalStoppedRuns.removeAll { $0 === live }
-            refuse(live.run.turn.request, reason: Self.staleResumeReason)
-            refreshStatusAndNotify()
-            // A Continue that admitted a binding and then found nothing to start leaves no pin behind (#112).
-            finishIdleIfNeeded()
-            return
+        let runs = resumableRuns
+        resumableRuns.removeAll()
+        var valid: [LiveRun] = []
+        for live in runs {
+            approvalStoppedRuns.removeAll { $0.run.turn.id == live.run.turn.id }
+            guard let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else {
+                // Its row left the history: the Resume is stale, and nothing is saved or put back.
+                refuse(live.run.turn.request, reason: Self.staleResumeReason)
+                continue
+            }
+            live.run.turn = current
+            valid.append(live)
         }
-        resumableRun = nil
-        approvalStoppedRuns.removeAll { $0 === live }
-        live.run.turn = current
-        await resume(live: live)
+        // Front insertion in reverse leaves the original order at the head of the queue, as an approval's resume does.
+        for live in valid.reversed() {
+            resumingRuns[live.run.requestID] = live
+            entryEpochs[live.run.requestID] = stopEpoch
+            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
+        }
+        let started = scheduler.schedule()
+        launch(started)
+        refreshStatusAndNotify()
+        if valid.isEmpty || started.isEmpty { finishIdleIfNeeded() }
+        for entry in started {
+            await waitForEntry(requestID: entry.id, scope: entry.scope)
+        }
     }
 
     public func waitUntilIdle() async {
@@ -1584,18 +1629,6 @@ public enum BillingRecency {
                 self.cancelForCaller(id: requestID)
                 self.finishIdleIfNeeded()
             }
-        }
-    }
-
-    private func resume(live: LiveRun) async {
-        let entry = AgentChatScheduler.Entry(id: live.run.requestID, scope: live.run.scope, isResume: true)
-        resumingRuns[entry.id] = live
-        entryEpochs[entry.id] = stopEpoch
-        let started = scheduler.enqueueFront(entry)
-        launch(started)
-        refreshStatusAndNotify()
-        if started.contains(where: { $0.id == entry.id }) {
-            await waitForEntry(requestID: entry.id, scope: entry.scope)
         }
     }
 
@@ -1698,9 +1731,10 @@ public enum BillingRecency {
     /// as a waiting row; a Continue goes back to the run's Continue.
     private func holdUnwritable(_ entry: AgentChatScheduler.Entry) {
         if let resuming = resumingRuns.removeValue(forKey: entry.id) {
+            resuming.heldForWrite = true
             if scheduler.queued.contains(where: { !$0.isResume }) { awaitingResume = true }
             launch(releaseSlot(entry.id))
-            if resumableRun == nil { resumableRun = resuming }
+            recordResumable(resuming)
             return
         }
         scheduler.requeueFront(id: entry.id)
@@ -1720,15 +1754,25 @@ public enum BillingRecency {
         let turnID = live.run.turn.id
         unsentTurnIDs.remove(turnID)
         savedAims[turnID] = nil
+        let existing = project.agentThread?.turns.first(where: { $0.id == turnID })
+        let preservedCreatedAt = existing?.createdAt ?? live.run.turn.createdAt
+        let preservedOffers = existing?.offers.isEmpty == false ? existing!.offers : live.run.turn.offers
+        var preservedEvents = existing?.events ?? []
+        for event in live.run.turn.events where !preservedEvents.contains(event) { preservedEvents.append(event) }
+        pendingRequests[id] = .init(request: request, turnID: turnID, answers: live.unsentAnswers, steer: live.unsentSteer)
+        let beforeRemove = project
+        let beforeRevision = projectRevision
         if var thread = project.agentThread, thread.turns.contains(where: { $0.id == turnID && $0.state != .queued }) {
             thread.turns.removeAll { $0.id == turnID }
             project.agentThread = thread
         }
-        pendingRequests[id] = .init(request: request, turnID: live.run.turn.id)
         let scope = AgentChatScope.resolve(request: request, in: project, defaultClipID: openClipID)
         scheduler.enqueueWithoutScheduling(.init(id: id, scope: scope), order: request.acceptance)
         awaitingResume = true
-        guard !persistQueuedRequest(id) else { return }
+        guard !persistQueuedRequest(id, createdAt: preservedCreatedAt, events: preservedEvents, offers: preservedOffers) else { return }
+        // A full chat must not drop a receipt that lived on the admitted row.
+        project = beforeRemove
+        projectRevision = beforeRevision
         _ = scheduler.removeQueuedWithoutScheduling(id: id)
         removePendingRequest(forKey: id)
         refuse(request, reason: Self.chatFullReason, sourceTurnID: live.run.turn.id)
@@ -1780,7 +1824,7 @@ public enum BillingRecency {
                     // A Resume stays stopped and resumable, as main does, and Allow resumes it.
                     scheduler.stopWithoutScheduling(id: entry.id)
                     approvalStoppedRuns.append(resuming)
-                    resumableRun = resuming
+                    recordResumable(resuming)
                 } else {
                     scheduler.requeueFront(id: entry.id)
                     if !persistQueuedRequest(entry.id) {
@@ -1805,7 +1849,7 @@ public enum BillingRecency {
                 }
                 if let resuming = resumingRuns.removeValue(forKey: entry.id) {
                     // A Resume whose check failed stays stopped where it was; Resume tries it again.
-                    resumableRun = resuming
+                    recordResumable(resuming)
                 }
                 clearApprovalIfIdle()
             }
@@ -1872,9 +1916,25 @@ public enum BillingRecency {
             // The stamp goes through the same bounded save as a fresh turn, with the row pinned: a row the chat can't hold
             // is refused and handed back before anything is sent, and its last valid checkpoint stays.
             resumingRuns[entry.id] = resuming
-            let fits = admitResume(stamped)
+            let admission = admitResume(stamped, resuming: resuming)
             resumingRuns.removeValue(forKey: entry.id)
-            guard fits, let saved = project.agentThread?.turns.first(where: { $0.id == stamped.id }) else {
+            if admission == .held {
+                let nextEntries: [AgentChatScheduler.Entry]
+                if approvalNeeded == nil && !awaitingResume {
+                    nextEntries = scheduler.stop(id: entry.id)
+                } else {
+                    scheduler.stopWithoutScheduling(id: entry.id)
+                    nextEntries = []
+                }
+                refreshStatusAndNotify()
+                if !nextEntries.isEmpty {
+                    launch(nextEntries)
+                    refreshStatusAndNotify()
+                }
+                finishIdleIfNeeded()
+                return
+            }
+            guard admission == .admitted, let saved = project.agentThread?.turns.first(where: { $0.id == stamped.id }) else {
                 let nextEntries: [AgentChatScheduler.Entry]
                 if approvalNeeded == nil && !awaitingResume {
                     nextEntries = scheduler.stop(id: entry.id)
@@ -1913,12 +1973,15 @@ public enum BillingRecency {
             live = resuming
         } else if let pending = removePendingRequest(forKey: entry.id) {
             let turnID = pending.turnID ?? allocateTurnID()
-            let createdAt = pending.turnID.flatMap { id in project.agentThread?.turns.first(where: { $0.id == id })?.createdAt } ?? now()
+            let prior = pending.turnID.flatMap { id in project.agentThread?.turns.first(where: { $0.id == id }) }
+            let createdAt = prior?.createdAt ?? now()
             // A queued request re-checks its mark when it goes out, not when it was queued (ADR-R48).
             let checked = outgoing(pending.request)
             let request = checked.request
+            // The admitted row keeps the queued row's receipt and offer. A save keeps only the offers the turn names.
             let turn = AgentTurn(id: turnID, createdAt: createdAt, request: request,
-                                 connector: connector.id.rawValue, model: model)
+                                 connector: connector.id.rawValue, model: model,
+                                 offers: prior?.offers ?? [], events: prior?.events ?? [])
             // An answer carries its question only while the question is open, read from the project before the running row
             // is saved, and never closed by the answer's own row (#114 round 8, XM4).
             let question = pending.answers.flatMap { asked in
@@ -1951,7 +2014,12 @@ public enum BillingRecency {
             // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
             if let cut = checked.cut { live.provisional.append { [weak self] in self?.onMarkCut?(cut) } }
             live.task = runningTask
+            if let admitted = project.agentThread?.turns.first(where: { $0.id == turn.id }) {
+                live.run.turn = admitted
+            }
             live.unsentRequest = pending.request
+            live.unsentAnswers = pending.answers
+            live.unsentSteer = pending.steer
             live.unsentSourceTurnID = pending.turnID
             unsentTurnIDs.insert(turn.id)
         } else {
@@ -2046,7 +2114,7 @@ public enum BillingRecency {
                 if resumable && !saveFailed {
                     // Allow never revives a turn stopped after the authorizing action; Continue stays the creator's.
                     if waitsForApproval && mayGoOn { approvalStoppedRuns.append(live) }
-                    resumableRun = live
+                    recordResumable(live)
                 }
                 let undelivered = live.undispatched + live.pendingSteering
                 live.pendingSteering.removeAll()
@@ -2067,6 +2135,8 @@ public enum BillingRecency {
                         else { refuse(unsent, reason: Self.stoppedBeforeSentReason, sourceTurnID: live.unsentSourceTurnID) }
                     }
                     live.unsentRequest = nil
+                    live.unsentAnswers = nil
+                    live.unsentSteer = nil
                     live.unsentSourceTurnID = nil
                     for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.stoppedBeforeSentReason) }
                 } else if chatFullAtGate {
@@ -2078,6 +2148,8 @@ public enum BillingRecency {
                         refuse(unsent, reason: Self.chatFullReason, sourceTurnID: live.unsentSourceTurnID ?? live.run.turn.id)
                     }
                     live.unsentRequest = nil
+                    live.unsentAnswers = nil
+                    live.unsentSteer = nil
                     live.unsentSourceTurnID = nil
                     for steer in undelivered { refuseSteer(steer.request, from: live, reason: Self.chatFullReason) }
                 } else if checkFailed {
@@ -2277,6 +2349,10 @@ public enum BillingRecency {
             }
             if live.stopping || Task.isCancelled {
                 outcome = .stopped
+                resumable = live.heldForWrite && live.resumed && !unsentTurnIDs.contains(live.run.turn.id)
+                let rowRunning = project.agentThread?.turns.contains(where: { $0.id == live.run.turn.id && $0.state == .running }) == true
+                // A break out of picture preparation never publishes a stopped row for a request that did not go out (KK10).
+                if live.heldForWrite && (live.unsentRequest != nil || !rowRunning) { return }
                 try finish(live, status: .stopped)
             } else {
                 outcome = .budget(stepBudget)
@@ -2305,7 +2381,10 @@ public enum BillingRecency {
             resumable = (outcome != .stopped || live.heldForWrite && live.resumed) && !unsentTurnIDs.contains(live.run.turn.id)
             // A request held because the chat couldn't write its project never went out: its row waits again rather than
             // ending stopped (r25 E1).
-            if outcome == .stopped, live.heldForWrite, live.unsentRequest != nil { return }
+            if outcome == .stopped, live.heldForWrite {
+                let rowRunning = project.agentThread?.turns.contains(where: { $0.id == live.run.turn.id && $0.state == .running }) == true
+                if live.unsentRequest != nil || !rowRunning { return }
+            }
             do { try finish(live, status: outcome) }
             catch {
                 saveFailed = true
@@ -2354,6 +2433,7 @@ public enum BillingRecency {
 
     private func completeHarness(_ live: LiveRun) async throws -> RawCompletion {
         let pictures = await newMarkPictures(live)
+        guard !live.stopping, !Task.isCancelled else { throw LLMError.cancelled }
         let state = HarnessState(project: project)
         let projectID = project.id
         let tools = try HarnessTool.mcpDefinitions(shared: shared)
@@ -2495,11 +2575,17 @@ public enum BillingRecency {
         // save and the send (r21 A6 is Windows only).
         let delivered = live.run.turn.request.aim
         let row = project.agentThread?.turns.first { $0.id == live.run.turn.id }
-        let committing = savedAim(of: live.run.turn) != delivered || row == nil || row?.request.aim != delivered
+        let committing = savedAim(of: live.run.turn) != delivered || row?.state != .running || row?.request.aim != delivered
         if committing {
             let before = savedAims[live.run.turn.id]
             savedAims[live.run.turn.id] = SavedAim(aim: delivered)
-            do { try save(live.run.turn, notify: false) } catch {
+            do { try save(live.run.turn, notify: false) } catch let error as AgentTurns.Refusal where error != .threadFull {
+                // A row the editor left stopped is a write hold, not a full chat (ACCEPTANCE2).
+                savedAims[live.run.turn.id] = before
+                live.heldForWrite = true
+                live.stopping = true
+                throw LLMError.cancelled
+            } catch {
                 savedAims[live.run.turn.id] = before
                 throw ChatFullAtGate()
             }
@@ -2510,6 +2596,8 @@ public enum BillingRecency {
         // The request goes out: its steers count as sent, and its notices are told now (#114 Y5, I4).
         live.undispatched.removeAll()
         live.unsentRequest = nil
+        live.unsentAnswers = nil
+        live.unsentSteer = nil
         live.sentSinceAdmission = true
         unsentTurnIDs.remove(live.run.turn.id)
         reachedConnectorTurnIDs.insert(live.run.turn.id)
@@ -2594,12 +2682,26 @@ public enum BillingRecency {
         (try? save(turn, notify: false)) != nil
     }
 
-    /// A resume's stamped row, through the same bounded pass as a fresh turn's (#112).
-    private func admitResume(_ turn: AgentTurn) -> Bool {
-        guard let next = try? AgentTurns.resume(turn, in: project, pinned: pinnedTurnIDs) else { return false }
-        project = next
+    private enum ResumeAdmission { case admitted, full, held }
+
+    /// A resume's stamped row, through the same bounded pass as a fresh turn's (#112). The editor accepts it before the
+    /// session publishes a running row (ACCEPTANCE2). The caller keeps `resuming` pinned in `resumingRuns` for the save.
+    private func admitResume(_ turn: AgentTurn, resuming: LiveRun) -> ResumeAdmission {
+        guard let candidate = try? AgentTurns.resume(turn, in: project, pinned: pinnedTurnIDs) else { return .full }
+        if let acceptResume {
+            guard let accepted = acceptResume(candidate),
+                  accepted.agentThread?.turns.contains(where: { $0.id == turn.id && $0.state == .running }) == true else {
+                resuming.heldForWrite = true
+                recordResumable(resuming)
+                return .held
+            }
+            project = accepted
+            projectRevision &+= 1
+            return .admitted
+        }
+        project = candidate
         projectRevision &+= 1
-        return true
+        return .admitted
     }
 
     /// The run ended without a saved terminal state (#112): its terminal save failed, or a CLI couldn't reach VoxClip's

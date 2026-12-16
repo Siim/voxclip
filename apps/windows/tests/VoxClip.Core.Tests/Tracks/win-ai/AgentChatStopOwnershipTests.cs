@@ -54,7 +54,7 @@ public sealed class AgentChatStopOwnershipTests
     private static int ApprovalStopped(AgentChatSession session) => Field<System.Collections.ICollection>(session, "approvalStoppedRuns").Count;
 
     private static bool Resumable(AgentChatSession session) =>
-        typeof(AgentChatSession).GetField("resumableRun", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(session) is not null;
+        Field<System.Collections.ICollection>(session, "resumableRuns").Count > 0;
 
     private static string[][] Refused(AgentChatSession session) =>
         session.TakeRefusedRequests().Select(item => new[] { item.Request.Text, item.Reason }).ToArray();
@@ -553,5 +553,135 @@ public sealed class AgentChatStopOwnershipTests
         Assert.Null(session.ResumeQueued());
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Empty(a.Requests);
+    }
+
+    /// <summary>KK10: a write hold before the first send requeues the row and never publishes it stopped.</summary>
+    [Fact]
+    public async Task AWriteHoldBeforeTheFirstSendNeverPublishesStopped()
+    {
+        var connector = new ScriptedConnector([new JsonObject { ["say"] = "Done.", ["calls"] = new JsonArray(), ["done"] = true }]);
+        var (project, clip1, _) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var sawStopped = false;
+        var paused = false;
+        session.OnChange = () =>
+        {
+            var turn = session.Project.AgentThread?.Turns.FirstOrDefault(item => item.Request.Text == "Brighten this");
+            if (turn?.State == AgentTurnState.Running && !paused)
+            {
+                paused = true;
+                session.PauseForUnwritable();
+            }
+            if (turn?.State == AgentTurnState.Stopped) sawStopped = true;
+        };
+        await session.SendAsync(new AgentRequest("Brighten this", [], AgentAim.Clip(clip1)), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.False(sawStopped);
+        Assert.Contains(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Brighten this" && turn.State == AgentTurnState.Queued);
+        Assert.Empty(connector.Requests);
+        Assert.Null(session.ResumeQueued());
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Single(connector.Requests);
+    }
+
+    /// <summary>REGRESSIONS1: an answer admitted, then held before it goes out, still carries its question when Run on sends it.</summary>
+    [Fact]
+    public async Task AHeldAnswerKeepsItsQuestion()
+    {
+        var asking = JsonNode.Parse("""{"say":"Which tone?","calls":[],"done":false,"question":{"text":"Pick a tone","answers":["Crisp","Warm"]}}""")!;
+        var done = new JsonObject { ["say"] = "Done.", ["calls"] = new JsonArray(), ["done"] = true };
+        var connector = new ScriptedConnector([asking, done, done]);
+        var (project, clip1, _) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        Assert.Null(await session.SendAsync(new AgentRequest("Tighten the opening.", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(Bound, Cancellation));
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        var card = Assert.Single(session.OpenQuestions);
+        session.OnChange = () =>
+        {
+            if (session.Project.AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Running && turn.Request.Text == "Crisp") == true)
+                session.WriteReason = () => "Missing";
+        };
+        Assert.Null(await session.SendAsync(new AgentRequest("Crisp", [], AgentAim.Clip(clip1)), Cancellation, answering: card.Turn).WaitAsync(Bound, Cancellation));
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Single(connector.Requests);
+        session.OnChange = null;
+        session.WriteReason = null;
+        Assert.Null(session.ResumeQueued());
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Contains("You asked: \u201CPick a tone\u201D My answer: Crisp", connector.Requests[^1].Instruction, StringComparison.Ordinal);
+        Assert.Empty(session.OpenQuestions);
+    }
+
+    /// <summary>REGRESSIONS1: a queued row's bought receipt and offer survive admit-then-hold.</summary>
+    [Fact]
+    public async Task AHeldQueuedRowKeepsItsReceiptAndOffer()
+    {
+        var (project, clip1, _) = Clips();
+        var when = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
+        var receipt = new AgentEvent(AgentEventKind.Bought, "Score $2.00", "Score", when);
+        var offer = new AgentOffer("offer-score", AgentOfferKind.GenerateMusic, "Score", "2.00", AgentOfferState.Offered);
+        var queued = new AgentTurn("q-bought", AgentTurnKind.Agent, when, new AgentRequest("Keep the invented score.", [], AgentAim.Clip(clip1)),
+            "claude-code", "fixture", "", [], AgentTurnState.Queued, [], [offer], [receipt]);
+        var session = new AgentChatSession(project with { AgentThread = new AgentThread("loaded", AgentMode.Propose, [queued]) },
+            FixtureLoader.SharedRoot, new ScriptedConnector([new JsonObject { ["say"] = "Done.", ["calls"] = new JsonArray(), ["done"] = true }]), "fixture");
+        session.OnChange = () =>
+        {
+            if (session.Project.AgentThread?.Turns.Any(turn => turn.Id == "q-bought" && turn.State == AgentTurnState.Running) == true)
+                session.WriteReason = () => "Missing";
+        };
+        Assert.Null(session.ResumeQueued());
+        var deadline = DateTime.UtcNow + Bound;
+        AgentTurn? row = null;
+        while (row is null && DateTime.UtcNow < deadline)
+        {
+            if (!session.IsBusy && session.WriteReason is not null)
+                row = session.Project.AgentThread?.Turns.FirstOrDefault(turn => turn.Request.Text == "Keep the invented score." && turn.State == AgentTurnState.Queued);
+            if (row is null) await Task.Delay(5, Cancellation);
+        }
+        Assert.NotNull(row);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        session.WriteReason = null;
+        row = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Keep the invented score.");
+        Assert.Equal(AgentTurnState.Queued, row.State);
+        Assert.Contains(receipt, row.Events);
+        Assert.Equal(offer, Assert.Single(row.Offers));
+    }
+
+    /// <summary>ACCEPTANCE2: a resume the editor rejects never publishes a running row, and one it accepts then sends.</summary>
+    [Fact]
+    public async Task ARejectedResumeNeverPublishesRunning()
+    {
+        var steps = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
+        {
+            var first = Interlocked.Increment(ref steps) == 1;
+            var body = new JsonObject { ["say"] = first ? "Reading." : "Done.", ["calls"] = new JsonArray(), ["done"] = !first };
+            return Task.FromResult(new RawCompletion(null, body, model, new StopKind.Complete(), null, null));
+        });
+        var (project, clip1, _) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        Assert.Null(await session.SendAsync(new AgentRequest("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(Bound, Cancellation));
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        var turnId = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten clip one").Id;
+        var sawRunning = false;
+        session.OnChange = () =>
+        {
+            if (session.Project.AgentThread?.Turns.Any(turn => turn.Id == turnId && turn.State == AgentTurnState.Running) == true)
+                sawRunning = true;
+        };
+        session.AcceptResume = candidate =>
+        {
+            if (session.Project.AgentThread?.Turns.Any(turn => turn.Id == turnId && turn.State == AgentTurnState.Running) == true)
+                sawRunning = true;
+            return null;
+        };
+        await session.ResumeAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.False(sawRunning);
+        Assert.NotEqual(AgentTurnState.Running, session.Project.AgentThread!.Turns.Single(turn => turn.Id == turnId).State);
+        session.AcceptResume = candidate => candidate;
+        await session.ResumeAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
     }
 }

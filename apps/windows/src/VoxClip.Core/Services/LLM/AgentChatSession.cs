@@ -345,6 +345,9 @@ public sealed partial class AgentChatSession : IDisposable
     /// gives a reason, and a request's first send asks it again right before it goes out. Read under the session's lock,
     /// so it only reads state.</summary>
     public Func<string?>? WriteReason { get; set; }
+    /// <summary>The editor's acceptance of a resume's running row, before the session publishes it (ACCEPTANCE2). Null keeps
+    /// the Core path. A null result, or a result whose row is not running, leaves the saved row stopped and the resume held.</summary>
+    public Func<ClipProject, ClipProject?>? AcceptResume { get; set; }
     /// <summary>Whether the editor holds a run's running row, asked at the connector gate right before a request's first
     /// send (r24 D8, r25 E1 II7). False means the editor couldn't take it: the run stops there and a request that never
     /// went out waits behind Run on with its row instead of going out unrecorded. Read under the session's lock.</summary>
@@ -486,11 +489,11 @@ public sealed partial class AgentChatSession : IDisposable
     public bool NeedsResume { get { lock (gate) return awaitingResume && scheduler.Queued.Count > 0; } }
     /// <summary>A Continue or an approval's resume the chat held because it couldn't write its project (r25 E1, JJ6): the turn
     /// keeps its checkpoint, and Continue resumes it once the project can be written.</summary>
-    public bool ResumeHeldForWrite { get { lock (gate) return resumeHeldForWrite && resumableRun is not null; } }
-    private bool resumeHeldForWrite;
+    public bool ResumeHeldForWrite { get { lock (gate) return resumableRuns.Any(live => live.HeldForWrite); } }
     private readonly Dictionary<string, LiveRun> activeRuns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveRun> resumingRuns = new(StringComparer.Ordinal);
-    private LiveRun? resumableRun;
+    /// <summary>Every Continue a write hold or a stopped check kept, in the order they were held (WRITABILITY3).</summary>
+    private readonly List<LiveRun> resumableRuns = [];
     /// <summary>Turns a check stopped at a step boundary because the thread needed spending approval, in the order they
     /// stopped. Allow resumes them before the queue runs (#112).</summary>
     private readonly List<LiveRun> approvalStoppedRuns = [];
@@ -781,6 +784,10 @@ public sealed partial class AgentChatSession : IDisposable
         /// <summary>A fresh request's own text until its first connector send (#112). A run stopped before that send ends
         /// stopped, and this comes back in the quote, so its input is never lost.</summary>
         internal AgentRequest? UnsentRequest;
+        /// <summary>The question and the aimed row a request carried when it was admitted, kept until the connector gate so a
+        /// write hold can put the same request back (REGRESSIONS1).</summary>
+        internal AskedQuestion? UnsentAnswers;
+        internal Steer? UnsentSteer;
         /// <summary>Stopped because the chat couldn't write its project (r25 E1): an unsent request waits again behind Run on,
         /// and a Continue keeps its checkpoint.</summary>
         internal bool HeldForWrite;
@@ -1192,7 +1199,7 @@ public sealed partial class AgentChatSession : IDisposable
                 toCancel.Add((live.ActiveHarness, live.HarnessCancellation, live.RunCancellation));
             }
             resumingRuns.Clear();
-            resumableRun = null;
+            resumableRuns.Clear();
             approvalStoppedRuns.Clear();
             pendingRequests.Clear();
             // A question's card lives only in the session that asked it (#114); the schema keeps no question.
@@ -1350,7 +1357,7 @@ public sealed partial class AgentChatSession : IDisposable
         var resumes = new List<LiveRun>();
         foreach (var live in stopped)
         {
-            if (ReferenceEquals(resumableRun, live)) resumableRun = null;
+            resumableRuns.RemoveAll(item => item.Run.Turn.Id == live.Run.Turn.Id);
             if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current)
             {
                 RefuseLocked(live.Run.Turn.Request, StaleResumeReason);
@@ -1372,46 +1379,51 @@ public sealed partial class AgentChatSession : IDisposable
     /// the thread (#114 Z13). A question ended its turn, so there is nothing to continue after one.</summary>
     public async Task ResumeAsync(CancellationToken ct = default)
     {
-        LiveRun? resumable = null;
+        List<LiveRun> valid = [];
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
         var refreshOnly = false;
         // One critical section (#112, W5): the edge, the checks and the enqueue happen together.
         lock (gate)
         {
+            if (IsRunningLocked || resumableRuns.Count == 0) return;
+            if (approvalNeeded is not null)
             {
-                if (IsRunningLocked || resumableRun is not { } live) return;
-                resumeHeldForWrite = false;
-                if (approvalNeeded is not null)
+                // Nothing starts while the thread needs spending approval: the banner stays and every turn stays resumable.
+                refreshOnly = true;
+            }
+            else if (AdmitBindingLocked() is { } refused)
+            {
+                // The agent the creator now has can't start: every turn stays resumable and the reason shows.
+                lastTerminalStatus = new SessionStatus.Unavailable(new ConnectorStatus.Unavailable(refused));
+                refreshOnly = true;
+            }
+            else
+            {
+                var runs = resumableRuns.ToArray();
+                resumableRuns.Clear();
+                foreach (var live in runs)
                 {
-                    // Nothing starts while the thread needs spending approval: the banner stays and the turn stays
-                    // resumable.
-                    refreshOnly = true;
-                }
-                else if (AdmitBindingLocked() is { } refused)
-                {
-                    // The agent the creator now has can't start: the turn stays resumable and the reason shows.
-                    lastTerminalStatus = new SessionStatus.Unavailable(new ConnectorStatus.Unavailable(refused));
-                    refreshOnly = true;
-                }
-                else if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current)
-                {
-                    // Its row left the history: the Resume is stale, and nothing is saved or put back.
-                    resumableRun = null;
-                    approvalStoppedRuns.Remove(live);
-                    RefuseLocked(live.Run.Turn.Request, StaleResumeReason);
-                    refreshOnly = true;
-                }
-                else
-                {
-                    resumableRun = null;
-                    approvalStoppedRuns.Remove(live);
+                    approvalStoppedRuns.RemoveAll(item => item.Run.Turn.Id == live.Run.Turn.Id);
+                    if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current)
+                    {
+                        // Its row left the history: the Resume is stale, and nothing is saved or put back.
+                        RefuseLocked(live.Run.Turn.Request, StaleResumeReason);
+                        continue;
+                    }
                     live.Run.Turn = current;
-                    resumable = live;
+                    valid.Add(live);
+                }
+                // Front insertion in reverse leaves the original order at the head of the queue, as an approval's resume does.
+                for (var index = valid.Count - 1; index >= 0; index--)
+                {
+                    var live = valid[index];
                     resumingRuns[live.Run.RequestId] = live;
                     entryEpochs[live.Run.RequestId] = stopEpoch;
-                    started = scheduler.EnqueueFront(new(live.Run.RequestId, live.Run.Scope, IsResume: true));
-                    RegisterLaunchLocked(started);
+                    scheduler.EnqueueFrontWithoutScheduling(new(live.Run.RequestId, live.Run.Scope, IsResume: true));
                 }
+                started = scheduler.Schedule();
+                RegisterLaunchLocked(started);
+                if (valid.Count == 0) refreshOnly = true;
             }
         }
         if (refreshOnly)
@@ -1420,11 +1432,12 @@ public sealed partial class AgentChatSession : IDisposable
             // A Continue that admitted a binding and then found nothing to start leaves no pin behind (#112).
             FinishIdleIfNeeded();
         }
-        else if (resumable is not null)
+        else if (valid.Count > 0)
         {
             Launch(started);
             RefreshStatusAndNotify();
-            if (started.Any(item => item.Id == resumable.Run.RequestId)) await WaitForEntryAsync(resumable.Run.RequestId, resumable.Run.Scope, ct);
+            if (started.Count == 0) FinishIdleIfNeeded();
+            foreach (var entry in started) await WaitForEntryAsync(entry.Id, entry.Scope, ct);
         }
     }
 
@@ -1624,7 +1637,7 @@ public sealed partial class AgentChatSession : IDisposable
     private void EndApprovalHoldLocked()
     {
         foreach (var live in approvalStoppedRuns)
-            if (ReferenceEquals(resumableRun, live)) resumableRun = null;
+            resumableRuns.RemoveAll(item => item.Run.Turn.Id == live.Run.Turn.Id);
         approvalStoppedRuns.Clear();
         if (scheduler.Queued.Count > 0) awaitingResume = true;
         approvalNeeded = null;
@@ -1759,8 +1772,8 @@ public sealed partial class AgentChatSession : IDisposable
         if (resumingRuns.Remove(entryId, out var resuming))
         {
             scheduler.StopWithoutScheduling(entryId);
-            resumableRun = resuming;
-            resumeHeldForWrite = true;
+            resuming.HeldForWrite = true;
+            RecordResumableLocked(resuming);
             return scheduler.Schedule();
         }
         awaitingResume = true;
@@ -1782,17 +1795,26 @@ public sealed partial class AgentChatSession : IDisposable
         var turnId = live.Run.Turn.Id;
         unsentTurnIds.Remove(turnId);
         savedAims.Remove(turnId);
+        var existing = project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == turnId);
+        var preservedCreatedAt = existing?.CreatedAt ?? live.Run.Turn.CreatedAt;
+        var preservedOffers = existing is { Offers.Count: > 0 } ? existing.Offers : live.Run.Turn.Offers;
+        var preservedEvents = (existing?.Events ?? []).Concat(live.Run.Turn.Events.Where(item => existing?.Events.Contains(item) != true)).ToArray();
+        pendingRequests[id] = new PendingRequest(request, turnId, live.UnsentAnswers, live.UnsentSteer);
+        var beforeRemove = project;
+        var beforeRevision = projectRevision;
         if (project.AgentThread is { } thread && thread.Turns.Any(turn => turn.Id == turnId && turn.State != AgentTurnState.Queued))
         {
             project = project with { AgentThread = thread with { Turns = [.. thread.Turns.Where(turn => turn.Id != turnId)] } };
             projectRevision++;
         }
-        pendingRequests[id] = new PendingRequest(request, turnId);
         // Its run leaves the scheduler first, so the request goes back as itself (r25 E7).
         scheduler.StopWithoutScheduling(id);
-        scheduler.EnqueueWithoutScheduling(new AgentChatScheduler.Entry(id, AgentChatScope.Resolve(request, project)), request.Acceptance);
+        scheduler.EnqueueWithoutScheduling(new AgentChatScheduler.Entry(id, AgentChatScope.Resolve(request, project, OpenClipIdLocked)), request.Acceptance);
         awaitingResume = true;
-        if (PersistQueuedLocked(id)) return;
+        if (PersistQueuedLocked(id, preservedCreatedAt, preservedEvents, preservedOffers)) return;
+        // A full chat must not drop a receipt that lived on the admitted row.
+        project = beforeRemove;
+        projectRevision = beforeRevision;
         scheduler.RemoveQueuedWithoutScheduling(id);
         pendingRequests.Remove(id);
         RefuseLocked(request, ChatFullReason, KeptRowLocked(turnId));
@@ -1803,25 +1825,43 @@ public sealed partial class AgentChatSession : IDisposable
     /// step, send or charge, and waiting work goes behind Run on. A request admitted but not yet sent waits again at its
     /// place behind Run on, with its row, rather than in the quote, and a Continue keeps its checkpoint. True when it
     /// stopped anything.</summary>
+    /// <summary>Replaces the held resume for this turn, or appends it, so two pauses keep both (WRITABILITY3).</summary>
+    private void RecordResumableLocked(LiveRun live)
+    {
+        var index = resumableRuns.FindIndex(item => item.Run.Turn.Id == live.Run.Turn.Id);
+        if (index >= 0) resumableRuns[index] = live;
+        else resumableRuns.Add(live);
+    }
+
+    /// <summary>Resumes in scheduler order: running, then queued, then any the scheduler no longer lists.</summary>
+    private List<LiveRun> OrderedResumesLocked()
+    {
+        var ordered = new List<LiveRun>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in scheduler.Running.Concat(scheduler.Queued))
+            if (resumingRuns.TryGetValue(entry.Id, out var live) && seen.Add(entry.Id)) ordered.Add(live);
+        foreach (var pair in resumingRuns)
+            if (seen.Add(pair.Key)) ordered.Add(pair.Value);
+        return ordered;
+    }
+
     public bool PauseForUnwritable()
     {
         bool busy;
-        LiveRun? keptResume = null;
+        List<LiveRun> waiting;
         lock (gate)
         {
             // A Continue waiting or in its check keeps its checkpoint and its Continue (JJ6), though Stop drops it.
-            keptResume = resumingRuns.Values.LastOrDefault();
+            // Every one of them is kept: Stop clears the scheduler's copies, so they are snapshotted first (WRITABILITY3).
+            waiting = OrderedResumesLocked();
+            foreach (var live in waiting) live.HeldForWrite = true;
             foreach (var live in activeRuns.Values) live.HeldForWrite = true;
             busy = IsBusyLocked;
             if (!busy && scheduler.Queued.Count > 0) awaitingResume = true;
         }
         if (busy) Stop();
         lock (gate)
-            if (resumableRun is null && keptResume is not null)
-            {
-                resumableRun = keptResume;
-                resumeHeldForWrite = true;
-            }
+            foreach (var live in waiting) RecordResumableLocked(live);
         RefreshStatusAndNotify();
         return busy;
     }
@@ -1954,7 +1994,7 @@ public sealed partial class AgentChatSession : IDisposable
                             RefuseLocked(pending.Request, CheckFailedReason);
                         }
                         // A Resume whose check failed stays stopped where it was; Resume tries it again.
-                        if (resumingRuns.Remove(entry.Id, out var resuming)) resumableRun = resuming;
+                        if (resumingRuns.Remove(entry.Id, out var resuming)) RecordResumableLocked(resuming);
                         ClearApprovalIfIdleLocked();
                     }
                     if (!approvedMeanwhile)
@@ -1984,6 +2024,7 @@ public sealed partial class AgentChatSession : IDisposable
             IReadOnlyList<AgentChatScheduler.Entry> fallbackNext = [];
             var refusedAtStart = false;
             var staleResume = false;
+            var heldResume = false;
             var fullAtStart = false;
             var reservedRow = false;
             var heldAtStart = false;
@@ -2059,12 +2100,21 @@ public sealed partial class AgentChatSession : IDisposable
                         ReleaseCancellationLocked(entry.Id, cts);
                         RefuseLocked(resuming.Run.Turn.Request, StaleResumeReason);
                     }
-                    else if (!AdmitResumeLocked(entry.Id, resuming, turns[idx] with
+                    else switch (AdmitResumeLocked(entry.Id, resuming, turns[idx] with
                              {
                                  // A resume on another agent names it on its row as it goes out (#112).
                                  State = AgentTurnState.Running, Connector = LlmCatalog.WireId(connector.Id), Model = model,
                              }))
                     {
+                    case ResumeAdmit.Held:
+                        heldResume = true;
+                        if (approvalNeeded is null && !awaitingResume)
+                            fallbackNext = scheduler.Stop(entry.Id);
+                        else
+                            scheduler.StopWithoutScheduling(entry.Id);
+                        ReleaseCancellationLocked(entry.Id, cts);
+                        break;
+                    case ResumeAdmit.Full:
                         // The row can't hold the new stamp: the resume is refused and handed back before anything is sent,
                         // and its last valid checkpoint stays.
                         staleResume = true;
@@ -2078,9 +2128,9 @@ public sealed partial class AgentChatSession : IDisposable
                         foreach (var steer in resuming.Run.PendingSteering)
                             RefuseSteerLocked(resuming, steer.Request, ChatFullReason);
                         resuming.Run.PendingSteering.Clear();
-                    }
-                    else
-                    {
+                        break;
+                    default:
+                        reservedRow = true;
                         resuming.Stopping = false;
                         resuming.Resumed = true;
                         resuming.SentSinceAdmission = false;
@@ -2101,6 +2151,7 @@ public sealed partial class AgentChatSession : IDisposable
                         resuming.Committed = Bounds.Of(resuming.Run);
                         if (saved.Aim is not null) resuming.CommittedScope = AgentChatScope.Resolve(saved, project, OpenClipIdLocked);
                         live = resuming;
+                        break;
                     }
                 }
                 else if (pendingRequests.Remove(entry.Id, out var pending))
@@ -2141,7 +2192,15 @@ public sealed partial class AgentChatSession : IDisposable
                             AimedChange = pending.Steer is { } steer ? steer.Row : AimedChange(request.Aim, project),
                             OwnAim = pending.Request.Aim?.Kind == AgentAimKind.Mark ? request.Aim : null,
                         };
-                        live = new LiveRun(run, now()) { RunCancellation = cts, UnsentRequest = pending.Request };
+                        live = new LiveRun(run, now())
+                        {
+                            RunCancellation = cts,
+                            UnsentRequest = pending.Request,
+                            UnsentAnswers = pending.Answers,
+                            UnsentSteer = pending.Steer,
+                        };
+                        if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turn.Id) is { } admitted)
+                            live.Run.Turn = admitted;
                         unsentTurnIds.Add(turn.Id);
                         // Said when the run's first request goes out, and not at all if it never does (#114 H4, I4).
                         if (cut is { } cutAim) live.Provisional.Add(() => Notify(MarkCut, cutAim));
@@ -2175,7 +2234,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (!fallbackNext.Any(item => item.Id == entry.Id)) SetPreflightStatus(new SessionStatus.Stopped());
             }
             if (heldAtStart || stopHeldSaved || yieldSaved) Notify(OnChange);
-            if (staleResume || fullAtStart || heldAtStart || yielded) RefreshStatusAndNotify();
+            if (staleResume || fullAtStart || heldAtStart || yielded || heldResume) RefreshStatusAndNotify();
 
             if (live is null)
             {
@@ -2417,6 +2476,13 @@ public sealed partial class AgentChatSession : IDisposable
             if (live.Stopping || ct.IsCancellationRequested)
             {
                 outcome = new SessionStatus.Stopped();
+                lock (gate)
+                    resumable = live.HeldForWrite && live.Resumed && !unsentTurnIds.Contains(live.Run.Turn.Id);
+                bool rowRunning;
+                lock (gate)
+                    rowRunning = project.AgentThread?.Turns.Any(turn => turn.Id == live.Run.Turn.Id && turn.State == AgentTurnState.Running) == true;
+                // A break out of preparation never publishes a stopped row for a request that did not go out (KK10).
+                if (live.HeldForWrite && (live.UnsentRequest is not null || !rowRunning)) return;
                 Finish(live, outcome);
             }
             else
@@ -2456,7 +2522,6 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 resumable = (outcome is not SessionStatus.Stopped || live.HeldForWrite && live.Resumed)
                     && !unsentTurnIds.Contains(live.Run.Turn.Id);
-                if (resumable && live.HeldForWrite) resumeHeldForWrite = true;
             }
             // A request held because the chat couldn't write its project never went out: its row waits again rather than
             // ending stopped (r25 E1).
@@ -2544,7 +2609,7 @@ public sealed partial class AgentChatSession : IDisposable
                             if (KeyApprovedLocked) selfResume = true;
                             else if (approvalNeeded is not null) approvalStoppedRuns.Add(live);
                         }
-                        resumableRun = live;
+                        RecordResumableLocked(live);
                     }
                     live.WaitsForApproval = false;
                     var undelivered = live.Undispatched.Concat(live.Run.PendingSteering).ToArray();
@@ -2575,6 +2640,8 @@ public sealed partial class AgentChatSession : IDisposable
                             }
                         }
                         live.UnsentRequest = null;
+                        live.UnsentAnswers = null;
+                        live.UnsentSteer = null;
                         foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, StoppedBeforeSentReason);
                     }
                     else if (chatFullAtGate)
@@ -2588,6 +2655,8 @@ public sealed partial class AgentChatSession : IDisposable
                             quotedOriginal = true;
                         }
                         live.UnsentRequest = null;
+                        live.UnsentAnswers = null;
+                        live.UnsentSteer = null;
                         foreach (var item in undelivered) RefuseSteerLocked(live, item.Request, ChatFullReason);
                     }
                     else if (checkFailed)
@@ -2941,6 +3010,8 @@ public sealed partial class AgentChatSession : IDisposable
                     // The request goes out: its steers count as sent, and its notices are told now, outside the lock (#114 Y5, I4).
                     live.Undispatched.Clear();
                     live.UnsentRequest = null;
+                    live.UnsentAnswers = null;
+                    live.UnsentSteer = null;
                     live.SentSinceAdmission = true;
                     unsentTurnIds.Remove(live.Run.Turn.Id);
                     reachedConnectorTurnIds.Add(live.Run.Turn.Id);
@@ -3020,7 +3091,7 @@ public sealed partial class AgentChatSession : IDisposable
             // A Resume stays stopped and resumable, as main does, and Allow resumes it.
             scheduler.StopWithoutScheduling(entryId);
             approvalStoppedRuns.Add(resuming);
-            resumableRun = resuming;
+            RecordResumableLocked(resuming);
         }
         else
         {
@@ -3174,15 +3245,16 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
-    private bool PersistQueuedLocked(string requestId)
+    private bool PersistQueuedLocked(string requestId, DateTimeOffset? createdAt = null,
+        IReadOnlyList<AgentEvent>? events = null, IReadOnlyList<AgentOffer>? offers = null)
     {
         if (!pendingRequests.TryGetValue(requestId, out var pending)) return false;
         // A row an Undo or a sync removed while the request was promoted or checking is saved again under its own ID (r17 R3),
-        // so a held request never lives only in memory.
-        if (pending.TurnId is { } saved && project.AgentThread?.Turns.Any(turn => turn.Id == saved) == true) return true;
+        // so a held request never lives only in memory. Only a queued row counts as saved: a running row is saved again.
+        if (pending.TurnId is { } saved && project.AgentThread?.Turns.Any(turn => turn.Id == saved && turn.State == AgentTurnState.Queued) == true) return true;
         var turnId = pending.TurnId ?? AllocateTurnIdLocked();
-        var queuedTurn = new AgentTurn(turnId, AgentTurnKind.Agent, now(), pending.Request,
-            LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], [], []);
+        var queuedTurn = new AgentTurn(turnId, AgentTurnKind.Agent, createdAt ?? now(), pending.Request,
+            LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], offers ?? [], events ?? []);
         // The file keeps the one waiting order (#112, r20 Z3): the row goes before the saved row of the next waiting request
         // accepted after it, queued, promoted or in its check.
         var mine = pending.Request.Acceptance ?? long.MaxValue;
@@ -3208,16 +3280,44 @@ public sealed partial class AgentChatSession : IDisposable
     private HashSet<string> PinnedTurnIdsLocked =>
         resumingRuns.Values.Select(live => live.Run.Turn.Id).Concat(activeRuns.Values.Select(live => live.Run.Turn.Id)).ToHashSet(StringComparer.Ordinal);
 
+    private enum ResumeAdmit { Admitted, Full, Held }
+
     /// <summary>A resume's stamped row, through the same bounded pass as a fresh turn's, with the row pinned while it is
-    /// saved (#112).</summary>
-    private bool AdmitResumeLocked(string requestId, LiveRun resuming, AgentTurn stamped)
+    /// saved (#112). The editor accepts it before the session publishes a running row (ACCEPTANCE2). The caller holds
+    /// <c>commitGate</c> and <c>gate</c>; the editor is asked with <c>gate</c> released.</summary>
+    private ResumeAdmit AdmitResumeLocked(string requestId, LiveRun resuming, AgentTurn stamped)
     {
         resumingRuns[requestId] = resuming;
-        try { project = AgentTurns.Resume(stamped, project, PinnedTurnIdsLocked); }
-        catch (Exception) { return false; }
-        finally { resumingRuns.Remove(requestId); }
+        ClipProject candidate;
+        try { candidate = AgentTurns.Resume(stamped, project, PinnedTurnIdsLocked); }
+        catch (Exception)
+        {
+            resumingRuns.Remove(requestId);
+            return ResumeAdmit.Full;
+        }
+        if (AcceptResume is not { } accept)
+        {
+            project = candidate;
+            projectRevision++;
+            resumingRuns.Remove(requestId);
+            return ResumeAdmit.Admitted;
+        }
+        Monitor.Exit(gate);
+        ClipProject? accepted;
+        try { accepted = accept(candidate); }
+        catch (Exception) { accepted = null; }
+        finally { Monitor.Enter(gate); }
+        resumingRuns.Remove(requestId);
+        var running = accepted?.AgentThread?.Turns.Any(turn => turn.Id == stamped.Id && turn.State == AgentTurnState.Running) == true;
+        if (!running || !PassesGateLocked(EpochOfLocked(requestId), resuming))
+        {
+            resuming.HeldForWrite = true;
+            RecordResumableLocked(resuming);
+            return ResumeAdmit.Held;
+        }
+        project = accepted!;
         projectRevision++;
-        return true;
+        return ResumeAdmit.Admitted;
     }
 
     /// <summary>Saves a new or promoted turn's running row now, under the commit gate and the gate and before anything is
