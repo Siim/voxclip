@@ -1,0 +1,39 @@
+[
+  {"name":"empty library", "recent":[], "expect":[]},
+  {
+    "name":"action outranks unfinished; hidden members participate once; orphan cache ignored",
+    "recent":["question","retry","unfinished","done","gone","question"],
+    "groups":[["gone","read","retry","incomplete"],["question","new"]], "history":["video","done","transcript"],
+    "files":{"gone":"projectMissing","read":"projectUnreadable","video":"videoMissing"},
+    "cache":[
+      {"id":"question","decisions":1,"transcription":"unfinished","modified":4},
+      {"id":"retry","export":"failed","opened":8,"modified":1},
+      {"id":"unfinished","export":"unfinished","modified":2},
+      {"id":"done","export":"succeeded","modified":9},
+      {"id":"incomplete","transcription":"unfinished","modified":3},
+      {"id":"transcript","transcription":"failed","modified":2},
+      {"id":"orphan","decisions":5}
+    ],
+    "expect":[["needsYou","retry","question","transcript","gone","read","video"],["inProgress","incomplete","unfinished"],["ready","done","new"]]
+  },
+  {
+    "name":"live review beats working and cached success", "open":"a", "recent":["b","a"],
+    "cache":[{"id":"a","export":"succeeded"},{"id":"b","decisions":1,"modified":10}],
+    "live":{"id":"a","decisions":2,"working":"claude"}, "expect":[["needsYou","a","b"]]
+  },
+  {
+    "name":"live idle clears cached decisions and unfinished state; ties keep input order", "open":"a", "recent":["z","b","a"],
+    "cache":[{"id":"a","decisions":1,"export":"unfinished"},{"id":"z","opened":4},{"id":"b","modified":4}],
+    "live":{"id":"a"}, "expect":[["ready","a","z","b"]]
+  },
+  {
+    "name":"live retry supersedes cached failure", "open":"a", "recent":[], "cache":[{"id":"a","export":"failed"}],
+    "live":{"id":"a","working":"export"}, "expect":[["inProgress","a"]]
+  },
+  {"name":"live transcription", "open":"t", "recent":[], "live":{"id":"t","working":"transcription"}, "expect":[["inProgress","t"]]},
+  {"name":"live Claude", "open":"c", "recent":[], "live":{"id":"c","working":"claude"}, "expect":[["inProgress","c"]]},
+  {
+    "name":"stale editor after switch cannot report a live job", "open":"b", "recent":["a","b","c"],
+    "live":{"id":"a","working":"claude"}, "files":{"b":"unsaved","c":"videoUnreadable"}, "expect":[["needsYou","b","c"],["ready","a"]]
+  }
+]

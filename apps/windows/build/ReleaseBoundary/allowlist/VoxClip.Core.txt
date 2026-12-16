@@ -616,6 +616,11 @@ attribute VoxClip.Core.Domain.Shared.ProjectFootage :: property ClipId @ System.
 attribute VoxClip.Core.Domain.Shared.ProjectFootage :: property FadeInSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.ProjectFootage :: property FadeOutSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.ProjectFootage :: property Region @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Shared.ProjectJobState :: field public Failed @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("failed")
+attribute VoxClip.Core.Domain.Shared.ProjectJobState :: field public None @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("none")
+attribute VoxClip.Core.Domain.Shared.ProjectJobState :: field public Succeeded @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("succeeded")
+attribute VoxClip.Core.Domain.Shared.ProjectJobState :: field public Unfinished @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("unfinished")
+attribute VoxClip.Core.Domain.Shared.ProjectJobState @ System.Text.Json.Serialization.JsonConverterAttribute("System.Text.Json.Serialization.JsonStringEnumConverter`1[VoxClip.Core.Domain.Shared.ProjectJobState], System.Text.Json")
 attribute VoxClip.Core.Domain.Shared.ProjectJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("System.Collections.Generic.Dictionary`2[[System.String, System.Runtime],[System.Text.Json.JsonElement, System.Text.Json]], System.Collections")
 attribute VoxClip.Core.Domain.Shared.ProjectJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Domain.Captions.CaptionStyle")
 attribute VoxClip.Core.Domain.Shared.ProjectJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Domain.Captions.CaptionTrack")
@@ -634,6 +639,17 @@ attribute VoxClip.Core.Domain.Shared.ProjectJsonContext @ System.Text.Json.Seria
 attribute VoxClip.Core.Domain.Shared.ProjectMedia :: property AdditionalSources @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.ProjectMedia :: property Footage @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.ProjectMedia :: property SpokenSources @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Shared.ProjectSummary :: property ProjectId @ System.Text.Json.Serialization.JsonPropertyNameAttribute("projectID")
+attribute VoxClip.Core.Domain.Shared.ProjectSummaryJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Domain.Shared.ProjectSummary")
+attribute VoxClip.Core.Domain.Shared.ProjectSummaryJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Domain.Shared.ProjectSummaryStore")
+attribute VoxClip.Core.Domain.Shared.ProjectSummaryJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(PropertyNamingPolicy=1,DefaultIgnoreCondition=3,RespectRequiredConstructorParameters=true,RespectNullableAnnotations=true,Converters=["VoxClip.Core.Domain.Shared.UtcTimestampConverter"])
+attribute VoxClip.Core.Domain.Shared.ProjectSummaryStore :: property Entries @ System.Text.Json.Serialization.JsonIncludeAttribute()
+attribute VoxClip.Core.Domain.Shared.ProjectSummaryStore :: property Entries @ System.Text.Json.Serialization.JsonPropertyNameAttribute("projects")
+attribute VoxClip.Core.Domain.Shared.ProjectSummaryStore :: property Entries @ System.Text.Json.Serialization.JsonRequiredAttribute()
+attribute VoxClip.Core.Domain.Shared.ProjectSummaryStore :: property Projects @ System.Text.Json.Serialization.JsonIgnoreAttribute()
+attribute VoxClip.Core.Domain.Shared.ProjectSummaryStore :: property StoredMode @ System.Text.Json.Serialization.JsonIncludeAttribute()
+attribute VoxClip.Core.Domain.Shared.ProjectSummaryStore :: property StoredMode @ System.Text.Json.Serialization.JsonPropertyNameAttribute("viewMode")
+attribute VoxClip.Core.Domain.Shared.ProjectSummaryStore :: property ViewMode @ System.Text.Json.Serialization.JsonIgnoreAttribute()
 attribute VoxClip.Core.Domain.Shared.RecordingNote :: property EndSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.ReframeSettings :: property CenterX @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.ReframeSettings :: property CenterY @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -13757,6 +13773,45 @@ member VoxClip.Core.Domain.Shared.Project :: method public set_StyleKit(VoxClip.
 member VoxClip.Core.Domain.Shared.Project :: method public set_Title(string)
 member VoxClip.Core.Domain.Shared.Project :: method public set_Transcript(VoxClip.Core.Domain.Transcript.Transcript)
 member VoxClip.Core.Domain.Shared.Project :: method public set_VoiceLab(VoxClip.Core.Domain.Shared.VoiceLabPlaceholder)
+member VoxClip.Core.Domain.Shared.ProjectActivityKind :: field public InProgress
+member VoxClip.Core.Domain.Shared.ProjectActivityKind :: field public NeedsYou
+member VoxClip.Core.Domain.Shared.ProjectActivityKind :: field public Ready
+member VoxClip.Core.Domain.Shared.ProjectActivityKind :: field public value__
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method private .ctor(VoxClip.Core.Domain.Shared.ProjectActivityLive)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public .ctor(VoxClip.Core.Domain.Shared.ProjectSummary,bool,bool,bool)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public Deconstruct(VoxClip.Core.Domain.Shared.ProjectSummary&,bool&,bool&,bool&)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public Equals(VoxClip.Core.Domain.Shared.ProjectActivityLive)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public Equals(object)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public GetHashCode()
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public ToString()
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public get_IsClaudeWorking()
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public get_IsExporting()
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public get_IsTranscribing()
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public get_Summary()
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public op_Equality(VoxClip.Core.Domain.Shared.ProjectActivityLive,VoxClip.Core.Domain.Shared.ProjectActivityLive)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public op_Inequality(VoxClip.Core.Domain.Shared.ProjectActivityLive,VoxClip.Core.Domain.Shared.ProjectActivityLive)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public set_IsClaudeWorking(bool)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public set_IsExporting(bool)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public set_IsTranscribing(bool)
+member VoxClip.Core.Domain.Shared.ProjectActivityLive :: method public set_Summary(VoxClip.Core.Domain.Shared.ProjectSummary)
+member VoxClip.Core.Domain.Shared.ProjectActivityProjection :: method public Project(VoxClip.Core.Domain.Shared.ShelfInput,System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Shared.ProjectSummary>,VoxClip.Core.Domain.Shared.ProjectActivityLive,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Shared.ShelfFileState>)
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method private .ctor(VoxClip.Core.Domain.Shared.ProjectActivitySection)
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public .ctor(VoxClip.Core.Domain.Shared.ProjectActivityKind,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>)
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public Deconstruct(VoxClip.Core.Domain.Shared.ProjectActivityKind&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>&)
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public Equals(VoxClip.Core.Domain.Shared.ProjectActivitySection)
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public Equals(object)
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public GetHashCode()
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public ToString()
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public get_Kind()
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public get_Rows()
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public op_Equality(VoxClip.Core.Domain.Shared.ProjectActivitySection,VoxClip.Core.Domain.Shared.ProjectActivitySection)
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public op_Inequality(VoxClip.Core.Domain.Shared.ProjectActivitySection,VoxClip.Core.Domain.Shared.ProjectActivitySection)
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public set_Kind(VoxClip.Core.Domain.Shared.ProjectActivityKind)
+member VoxClip.Core.Domain.Shared.ProjectActivitySection :: method public set_Rows(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>)
 member VoxClip.Core.Domain.Shared.ProjectAi :: method private .ctor(VoxClip.Core.Domain.Shared.ProjectAi)
 member VoxClip.Core.Domain.Shared.ProjectAi :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Shared.ProjectAi :: method private get_EqualityContract()
@@ -13868,6 +13923,11 @@ member VoxClip.Core.Domain.Shared.ProjectFootage :: method public set_Id(string)
 member VoxClip.Core.Domain.Shared.ProjectFootage :: method public set_Kind(string)
 member VoxClip.Core.Domain.Shared.ProjectFootage :: method public set_Region(System.Nullable`1<VoxClip.Core.Domain.Effects.ClipEffectRect>)
 member VoxClip.Core.Domain.Shared.ProjectFootage :: method public set_Start(double)
+member VoxClip.Core.Domain.Shared.ProjectJobState :: field public Failed
+member VoxClip.Core.Domain.Shared.ProjectJobState :: field public None
+member VoxClip.Core.Domain.Shared.ProjectJobState :: field public Succeeded
+member VoxClip.Core.Domain.Shared.ProjectJobState :: field public Unfinished
+member VoxClip.Core.Domain.Shared.ProjectJobState :: field public value__
 member VoxClip.Core.Domain.Shared.ProjectJsonContext :: field private InstanceMemberBindingFlags
 member VoxClip.Core.Domain.Shared.ProjectMedia :: method internal get_ClockDurationSeconds()
 member VoxClip.Core.Domain.Shared.ProjectMedia :: method private .ctor(VoxClip.Core.Domain.Shared.ProjectMedia)
@@ -13932,6 +13992,58 @@ member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Project(VoxClip.
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Status(VoxClip.Core.Domain.Shared.ShelfFileState,bool,VoxClip.Core.Domain.Shared.ShelfJob,string)
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Title(string,string)
 member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Warning(VoxClip.Core.Domain.Shared.ShelfFileState)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method private .ctor(VoxClip.Core.Domain.Shared.ProjectSummary)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public .ctor(string,string,double,double,int,int,System.DateTimeOffset,VoxClip.Core.Domain.Shared.ProjectJobState,VoxClip.Core.Domain.Shared.ProjectJobState,bool,System.Nullable`1<System.DateTimeOffset>,string)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public Deconstruct(string&,string&,double&,double&,int&,int&,System.DateTimeOffset&,VoxClip.Core.Domain.Shared.ProjectJobState&,VoxClip.Core.Domain.Shared.ProjectJobState&,bool&,System.Nullable`1<System.DateTimeOffset>&,string&)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public Equals(VoxClip.Core.Domain.Shared.ProjectSummary)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public Equals(object)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public GetHashCode()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public ToString()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_ClipCount()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_EditedDurationSeconds()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_HasAIVoice()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_LastExportState()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_LastModifiedAt()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_LastOpenedAt()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_LastTranscriptionState()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_PendingDecisionCount()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_PosterPath()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_ProjectId()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_SourceDurationSeconds()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public get_Title()
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public op_Equality(VoxClip.Core.Domain.Shared.ProjectSummary,VoxClip.Core.Domain.Shared.ProjectSummary)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public op_Inequality(VoxClip.Core.Domain.Shared.ProjectSummary,VoxClip.Core.Domain.Shared.ProjectSummary)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_ClipCount(int)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_EditedDurationSeconds(double)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_HasAIVoice(bool)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_LastExportState(VoxClip.Core.Domain.Shared.ProjectJobState)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_LastModifiedAt(System.DateTimeOffset)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_LastOpenedAt(System.Nullable`1<System.DateTimeOffset>)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_LastTranscriptionState(VoxClip.Core.Domain.Shared.ProjectJobState)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_PendingDecisionCount(int)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_PosterPath(string)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_ProjectId(string)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_SourceDurationSeconds(double)
+member VoxClip.Core.Domain.Shared.ProjectSummary :: method public set_Title(string)
+member VoxClip.Core.Domain.Shared.ProjectSummaryJsonContext :: field private InstanceMemberBindingFlags
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method internal get_Entries()
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method internal get_StoredMode()
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method internal set_Entries(System.Collections.Generic.Dictionary`2<string,VoxClip.Core.Domain.Shared.ProjectSummary>)
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method internal set_StoredMode(string)
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method private System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method public .ctor()
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method public Prune(System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method public RecordClose(VoxClip.Core.Domain.Shared.ProjectSummary)
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method public RecordOpen(VoxClip.Core.Domain.Shared.ProjectSummary,System.DateTimeOffset)
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method public RecordSave(VoxClip.Core.Domain.Shared.ProjectSummary)
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method public get_Projects()
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method public get_ViewMode()
+member VoxClip.Core.Domain.Shared.ProjectSummaryStore :: method public set_ViewMode(VoxClip.Core.Domain.Shared.ProjectsPanelViewMode)
+member VoxClip.Core.Domain.Shared.ProjectsPanelViewMode :: field public Activity
+member VoxClip.Core.Domain.Shared.ProjectsPanelViewMode :: field public Library
+member VoxClip.Core.Domain.Shared.ProjectsPanelViewMode :: field public value__
 member VoxClip.Core.Domain.Shared.RecentOpenHistory :: field private MaxFormattedSeconds
 member VoxClip.Core.Domain.Shared.RecentOpenHistory :: field private entries
 member VoxClip.Core.Domain.Shared.RecentOpenHistory :: field public MaxEntries
@@ -24949,6 +25061,12 @@ member VoxClip.Core.Services.Project.ProjectStore :: method public ResolveRecord
 member VoxClip.Core.Services.Project.ProjectStore :: method public SaveAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method public SaveAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken,bool)
 member VoxClip.Core.Services.Project.ProjectStore :: method public SaveWithRevisionAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Project.ProjectSummaryFile :: field private gate
+member VoxClip.Core.Services.Project.ProjectSummaryFile :: field private path
+member VoxClip.Core.Services.Project.ProjectSummaryFile :: method public .ctor(string)
+member VoxClip.Core.Services.Project.ProjectSummaryFile :: method public Dispose()
+member VoxClip.Core.Services.Project.ProjectSummaryFile :: method public LoadAsync(System.Threading.CancellationToken)
+member VoxClip.Core.Services.Project.ProjectSummaryFile :: method public UpdateAsync(System.Action`1<VoxClip.Core.Domain.Shared.ProjectSummaryStore>,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectValidation :: field private Hash
 member VoxClip.Core.Services.Project.ProjectValidation :: field private Id
 member VoxClip.Core.Services.Project.ProjectValidation :: field private PathKey
@@ -27335,16 +27453,25 @@ type VoxClip.Core.Domain.Shared.PointD
 type VoxClip.Core.Domain.Shared.PreviewFrame
 type VoxClip.Core.Domain.Shared.PreviewPosition
 type VoxClip.Core.Domain.Shared.Project
+type VoxClip.Core.Domain.Shared.ProjectActivityKind
+type VoxClip.Core.Domain.Shared.ProjectActivityLive
+type VoxClip.Core.Domain.Shared.ProjectActivityProjection
+type VoxClip.Core.Domain.Shared.ProjectActivitySection
 type VoxClip.Core.Domain.Shared.ProjectAi
 type VoxClip.Core.Domain.Shared.ProjectCaptions
 type VoxClip.Core.Domain.Shared.ProjectEdits
 type VoxClip.Core.Domain.Shared.ProjectExport
 type VoxClip.Core.Domain.Shared.ProjectFootage
+type VoxClip.Core.Domain.Shared.ProjectJobState
 type VoxClip.Core.Domain.Shared.ProjectJsonContext
 type VoxClip.Core.Domain.Shared.ProjectMedia
 type VoxClip.Core.Domain.Shared.ProjectSerialization
 type VoxClip.Core.Domain.Shared.ProjectShare
 type VoxClip.Core.Domain.Shared.ProjectShelf
+type VoxClip.Core.Domain.Shared.ProjectSummary
+type VoxClip.Core.Domain.Shared.ProjectSummaryJsonContext
+type VoxClip.Core.Domain.Shared.ProjectSummaryStore
+type VoxClip.Core.Domain.Shared.ProjectsPanelViewMode
 type VoxClip.Core.Domain.Shared.RecentOpenHistory
 type VoxClip.Core.Domain.Shared.RecordingNote
 type VoxClip.Core.Domain.Shared.RecordingNotes
@@ -28067,6 +28194,7 @@ type VoxClip.Core.Services.Project.IRuntimeAgreementFiles
 type VoxClip.Core.Services.Project.ProjectOpenResult
 type VoxClip.Core.Services.Project.ProjectRelinkResult
 type VoxClip.Core.Services.Project.ProjectStore
+type VoxClip.Core.Services.Project.ProjectSummaryFile
 type VoxClip.Core.Services.Project.ProjectValidation
 type VoxClip.Core.Services.Project.RecordingMediaResolution
 type VoxClip.Core.Services.Project.RecordingTranscriptCache
