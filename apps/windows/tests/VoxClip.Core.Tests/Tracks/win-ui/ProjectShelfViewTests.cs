@@ -13,6 +13,15 @@ namespace VoxClip.Ui.Tests;
 /// permanent group chrome. Synthetic paths and names only.</summary>
 public sealed class ProjectShelfViewTests
 {
+    [Fact]
+    public void ShelfHasIndependentFilterRepairAndAccessibleGrip()
+    {
+        var shell = Source("MainWindow.xaml") + Source("MainWindow.Shell.cs") + Source("MainWindow.ProjectGroups.cs");
+        foreach (var id in new[] { "voxclip.explorer.filter", "voxclip.explorer.filter.clear", "voxclip.explorer.filter.status",
+            "voxclip.explorer.splitter", "voxclip.explorer.recovery.undo", ".recovery.locate", ".recovery.reveal" })
+            Assert.Contains(id, shell, StringComparison.Ordinal);
+        Assert.Contains("IExpandCollapseProvider", Source("Controls/ExplorerPane.cs"), StringComparison.Ordinal);
+    }
     private static readonly JsonElement True = JsonSerializer.SerializeToElement(true);
 
     private static RecentProject Recent(string name) => new($@"C:\Takes\{name}.voxclip", name);
@@ -246,7 +255,8 @@ public sealed class ProjectShelfViewTests
         // The loader marks every confirmed failure, also on a row that loaded before.
         var loader = Source("Pages/HomePage.xaml.cs");
         Assert.DoesNotContain("if (!row.IsLoaded) row.Fail", loader, StringComparison.Ordinal);
-        Assert.Contains("row.Fail(missingFile: !File.Exists(row.Path));", loader, StringComparison.Ordinal);
+        Assert.DoesNotContain("File.Exists(row.Path)", loader, StringComparison.Ordinal);
+        Assert.Contains("row.Fail(missingFile: exception is FileNotFoundException or DirectoryNotFoundException);", loader, StringComparison.Ordinal);
     }
 
     [Fact]

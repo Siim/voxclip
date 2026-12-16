@@ -40,8 +40,8 @@ internal static class WorkspaceLayouts
 public static class EditorLayout
 {
     internal static (double ProjectsWidth, bool ProjectsRail, bool PanelMenu) WorkspaceLayout(double windowWidth,
-        WorkspaceVariant variant = WorkspaceVariant.ChatCentre) =>
-        (windowWidth < 1200 ? 48 : 224, windowWidth < 1200, windowWidth < (variant == WorkspaceVariant.ChatCentre ? 1040 : 1200));
+        WorkspaceVariant variant = WorkspaceVariant.ChatCentre, double preference = 224) =>
+        (windowWidth is > 0 and < 1200 ? 48 : VoxClip.Core.Domain.Shared.ShelfDock.Clamp(preference), windowWidth is > 0 and < 1200, windowWidth < (variant == WorkspaceVariant.ChatCentre ? 1040 : 1200));
 
     internal static double WorkspaceStageWidth(double pageWidth, double chatMinimum, double splitterWidth, double stageMinimum, double preferredWidth,
         WorkspaceVariant variant = WorkspaceVariant.ChatCentre, double windowWidth = 1280)

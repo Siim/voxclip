@@ -206,6 +206,7 @@
                 <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="{StaticResource VcSizeShelfProjectRow}" AutomationProperties.Name="{x:Bind Recent.ShelfAccessibleName, Mode=OneWay}"
                     AutomationProperties.AutomationId="{x:Bind Recent.ShelfAutomationId, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Recent.Path}"
                     Tag="{x:Bind Recent}" CanDrag="True" DragStarting="RecentGroupDragStarting" DropCompleted="RecentGroupDropCompleted">
+                    <StackPanel>
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <controls:MediaThumbnail Width="{StaticResource VcSizeShelfPosterWidth}" Height="{StaticResource VcSizeShelfPosterHeight}" CornerRadius="3" Surface="Sidebar"
@@ -219,7 +220,7 @@
                             <TextBlock Text="{x:Bind Recent.ShelfLineText, Mode=OneWay}" FontSize="{StaticResource VcSizeShelfLabelText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Visibility="{x:Bind Recent.ShelfLineIsPlain, Mode=OneWay}"/>
                             <StackPanel Orientation="Horizontal" Spacing="4" Visibility="{x:Bind Recent.ShelfLineIsWarning, Mode=OneWay}">
-                                <FontIcon Glyph="&#xE7BA;" FontSize="10" Foreground="{ThemeResource VcStatusWarningBrush}"/>
+                                <FontIcon Glyph="{x:Bind Recent.ShelfGlyph, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource VcStatusWarningBrush}"/>
                                 <TextBlock Text="{x:Bind Recent.ShelfLineText, Mode=OneWay}" FontSize="{StaticResource VcSizeShelfLabelText}" Foreground="{ThemeResource VcStatusWarningBrush}"
                                     TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
                             </StackPanel>
@@ -227,6 +228,8 @@
                         <HyperlinkButton Grid.Column="2" Content="Cancel" Height="32" Padding="6,0" VerticalAlignment="Center" Tag="{x:Bind Recent.Path}" Click="CancelRecentTranscriptionClicked" Tapped="RowButtonTapped"
                             Visibility="{x:Bind Recent.ShowsCancel, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind Recent.CancelAutomationId, Mode=OneWay}" AutomationProperties.Name="{x:Bind Recent.CancelName, Mode=OneWay}"/>
                     </Grid>
+                    <StackPanel Tag="{x:Bind Recent}" Loaded="RecentRepairLoaded" Unloaded="RecentRepairUnloaded"/>
+                    </StackPanel>
                 </ContentControl>
             </DataTemplate>
             <DataTemplate x:Key="OutlineRow" x:DataType="vm:SidebarRow">
@@ -328,11 +331,11 @@
             <Grid.ColumnDefinitions><ColumnDefinition x:Name="ProjectsColumn" Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <!-- The clip style card sits above the clip list (design §6.6; MainWindow.ClipStyle.cs). -->
             <Grid x:Name="ExplorerColumn" HorizontalAlignment="Left" Background="{ThemeResource VcBgWindowBrush}">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <Button x:Name="ProjectsRailToggle" Content="◧" Width="40" Margin="4,4,0,4" Style="{ThemeResource SubtleButtonStyle}"
                     Visibility="Collapsed" Click="ExplorerClicked" AutomationProperties.Name="Toggle projects sidebar" ToolTipService.ToolTip="Projects"/>
                 <!-- The Projects title and New (design.md §3.4): New starts the video picker; it does not create an empty file. -->
-                <Grid x:Name="ProjectsTitleBand" Width="224" Padding="16,8,8,4" ColumnSpacing="8" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}">
+                <Grid x:Name="ProjectsTitleBand" Padding="16,8,8,4" ColumnSpacing="8" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <TextBlock Text="Projects" FontSize="{StaticResource VcSizeShelfTitleText}" FontWeight="SemiBold" VerticalAlignment="Center"
                         AutomationProperties.HeadingLevel="Level1" AutomationProperties.AutomationId="voxclip.explorer.title"/>
@@ -344,12 +347,23 @@
                         </StackPanel>
                     </Button>
                 </Grid>
+                <StackPanel x:Name="ShelfTools" Grid.Row="1" Padding="12,0,12,4">
+                    <Grid Height="28">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBox x:Name="ShelfFilter" PlaceholderText="Filter projects" MinHeight="0" Height="28" Padding="6,2" FontSize="13" TextChanged="FilterProjectsChanged" KeyDown="FilterProjectsKeyDown" AutomationProperties.Name="Filter projects" AutomationProperties.AutomationId="voxclip.explorer.filter"/>
+                        <Button x:Name="ClearShelfFilter" Grid.Column="1" Content="Clear" MinHeight="0" Padding="6,1" Visibility="Collapsed" Click="ClearFilterClicked" AutomationProperties.Name="Clear filter" AutomationProperties.AutomationId="voxclip.explorer.filter.clear"/>
+                    </Grid>
+                    <TextBlock x:Name="FilterStatus" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="voxclip.explorer.filter.status"/>
+                    <TextBlock x:Name="RecoveryHeading" Text="Projects need attention" Visibility="Collapsed" AutomationProperties.AutomationId="voxclip.explorer.recovery"/>
+                    <TextBlock x:Name="RecoveryNotice" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="voxclip.explorer.recovery.notice"/>
+                    <Button x:Name="RecoveryUndo" Content="Undo" Visibility="Collapsed" Click="UndoRecoveryClicked" AutomationProperties.AutomationId="voxclip.explorer.recovery.undo"/>
+                </StackPanel>
                 <!-- Claude mode's cards (design §6.7; MainWindow.ClipStyle.cs): who makes the clips, the run, and Export all. -->
-                <ContentControl x:Name="ClaudeModeHost" Grid.Row="1" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
+                <ContentControl x:Name="ClaudeModeHost" Grid.Row="2" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
                     BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
-                <ContentControl x:Name="ClipStyleHost" Grid.Row="2" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
+                <ContentControl x:Name="ClipStyleHost" Grid.Row="3" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
                     BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
-                <controls:ExplorerPane x:Name="Nav" Grid.Row="3" Width="224" ItemsSource="{x:Bind Shell.ProjectRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}"
+                <controls:ExplorerPane x:Name="Nav" Grid.Row="4" ItemsSource="{x:Bind Shell.ProjectRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}"
                     SelectionChanged="NavSelectionChanged" ItemClick="NavItemInvoked" ContainerContentChanging="ProjectContainerChanging" AutomationProperties.Name="Projects" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}">
                     <ListView.Footer>
                         <StackPanel Spacing="4" Padding="12,4,12,8">
@@ -357,7 +371,7 @@
                         </StackPanel>
                     </ListView.Footer>
                 </controls:ExplorerPane>
-                <StackPanel x:Name="ProjectsRailShortcuts" Grid.Row="3" Margin="4,0,4,0" Spacing="4" Visibility="Collapsed">
+                <StackPanel x:Name="ProjectsRailShortcuts" Grid.Row="4" Margin="4,0,4,0" Spacing="4" Visibility="Collapsed">
                     <Button Width="40" Style="{ThemeResource SubtleButtonStyle}" Click="ProjectsHomeClicked" AutomationProperties.Name="Home" ToolTipService.ToolTip="Home">
                         <SymbolIcon Symbol="Home"/>
                     </Button>
@@ -369,7 +383,7 @@
                     </Button>
                 </StackPanel>
                 <!-- Import video (design.md §3.4): one quiet line pinned under the list in the editor; Windows Home has none. -->
-                <Grid x:Name="ProjectsFooter" Grid.Row="4" Visibility="Collapsed" Width="224" Padding="8,12" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}">
+                <Grid x:Name="ProjectsFooter" Grid.Row="5" Visibility="Collapsed" Padding="8,12" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}">
                     <Button x:Name="ProjectsDropTarget" AutomationProperties.Name="Import video" AutomationProperties.AutomationId="voxclip.explorer.import" Click="ProjectsDropTargetClicked"
                         AllowDrop="True" DragEnter="ProjectsVideoDragOver" DragOver="ProjectsVideoDragOver" Drop="ProjectsVideoDropped" ToolTipService.ToolTip="Import a video to start a project"
                         Style="{ThemeResource SubtleButtonStyle}" MinHeight="{StaticResource VcSizeShelfImportRow}" Padding="8,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
@@ -380,6 +394,11 @@
                         </StackPanel>
                     </Button>
                 </Grid>
+                <controls:ExplorerGrip x:Name="ExplorerSplitter" Grid.RowSpan="6" Width="6" HorizontalAlignment="Right" Background="Transparent" IsTabStop="True"
+                    VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch" KeyDown="ExplorerGripKeyDown" KeyUp="ExplorerGripKeyUp"
+                    AutomationProperties.Name="Projects sidebar width" AutomationProperties.AutomationId="voxclip.explorer.splitter">
+                    <Thumb IsTabStop="False" Background="Transparent" DragDelta="ExplorerDragDelta" DragCompleted="ExplorerDragCompleted"/>
+                </controls:ExplorerGrip>
             </Grid>
             <Grid x:Name="ContentLayer" Grid.Column="1" Background="{ThemeResource VcBgSurfaceBrush}">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>

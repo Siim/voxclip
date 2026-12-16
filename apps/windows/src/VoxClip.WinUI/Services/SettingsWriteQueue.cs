@@ -34,16 +34,23 @@ internal sealed class SettingsWriteQueue(ISettingsStore store)
     }
 
     internal Task SetAsync<T>(string key, T value, CancellationToken ct = default)
+        => EditAsync(key, _ =>
+        {
+            var next = Current.With(key, JsonSerializer.SerializeToElement(value));
+            return next;
+        }, ct);
+
+    internal Task EditAsync(string key, Func<AppSettings, AppSettings> edit, CancellationToken ct)
     {
         lock (sync)
         {
             if (frozen) return Task.FromException(new InvalidOperationException("Settings are paused for update restart."));
             accepted++;
         }
-        return WriteAsync(key, value, ct);
+        return WriteAsync(key, edit, ct);
     }
 
-    private async Task WriteAsync<T>(string key, T value, CancellationToken ct)
+    private async Task WriteAsync(string key, Func<AppSettings, AppSettings> edit, CancellationToken ct)
     {
         try
         {
@@ -54,7 +61,9 @@ internal sealed class SettingsWriteQueue(ISettingsStore store)
                 if (DebugBeforeSave is { } beforeSave) await beforeSave(key);
 #endif
                 // Untouched defaults stay implicit, so the store writes only stored values and this change.
-                var next = Current.With(key, JsonSerializer.SerializeToElement(value));
+                var previous = Current;
+                var next = edit(previous);
+                if (ReferenceEquals(previous, next)) return;
                 await store.SaveAsync(next, ct);
                 lock (sync)
                 {

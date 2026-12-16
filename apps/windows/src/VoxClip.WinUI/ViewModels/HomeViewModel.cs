@@ -145,11 +145,18 @@ public sealed class HomeViewModel : ObservableObject
     public RecentSort Sort { get => sort; set { if (SetProperty(ref sort, value)) { OnPropertyChanged(nameof(SortLabel)); Filter(); } } }
     public string SortLabel => Sort == RecentSort.Name ? "Name" : "Last opened";
     /// <summary>There are no recent projects in the local list.</summary>
-    public bool IsFirstRun => RecentProjects.Count == 0;
-    public bool HasProjects => RecentProjects.Count > 0;
+    private string libraryState = "firstRun";
+    internal string LibraryState
+    {
+        get => libraryState;
+        set { if (SetProperty(ref libraryState, value)) { OnPropertyChanged(nameof(NeedsRecovery)); Filter(); } }
+    }
+    public bool NeedsRecovery => LibraryState == "recovery";
+    public bool IsFirstRun => RecentProjects.Count == 0 && LibraryState == "firstRun";
+    public bool HasProjects => !IsFirstRun;
 
     /// <summary>The most recently opened project featured in "Continue editing", hidden while searching or staging a card import.</summary>
-    public RecentProject? FeaturedProject => HasProjects && !IsSearching && !HasStagedCardImport ? RecentProjects[0] : null;
+    public RecentProject? FeaturedProject => RecentProjects.Count > 0 && !IsSearching && !HasStagedCardImport ? RecentProjects[0] : null;
     public bool ShowsContinueEditing => FeaturedProject is not null;
     public bool ShowsRecentSection => HasProjects && (IsSearching || Shown.Count > 0);
     public string FeaturedTitle => FeaturedProject?.Title ?? "";
@@ -419,6 +426,7 @@ public sealed class RecentProject(string path, string name) : ObservableObject
     public ShelfLine ShelfLine => ProjectShelf.Status(ShelfFile, NeedsReview,
         Transcription is { } running ? new ShelfJob(ShelfJobKind.Transcribing, running.Fraction) : Export, ShelfMeta);
     public string ShelfLineText => ShelfLine.Text;
+    public string ShelfGlyph => ShelfLine.Kind == ShelfLineKind.Review ? "\uE823" : "\uE7BA";
     /// <summary>Warnings and Needs review use status.warning with a glyph; job and meta stay secondary.</summary>
     public bool ShelfLineIsWarning => ShelfLine.Kind is ShelfLineKind.Warning or ShelfLineKind.Review;
     public bool ShelfLineIsPlain => !ShelfLineIsWarning;
@@ -447,7 +455,7 @@ public sealed class RecentProject(string path, string name) : ObservableObject
         foreach (var name in new[] { nameof(Meta), nameof(FullTakeTag), nameof(ContinueSummary), nameof(ContinueOpenedLine), nameof(Detail), nameof(DetailTime), nameof(DetailStatus), nameof(Duration), nameof(ClipCount), nameof(Transcribing), nameof(Status), nameof(Media),
             nameof(Warning), nameof(ShowsWarning), nameof(ShowsMeta), nameof(ShowsCancel), nameof(DetailIsWarning), nameof(DetailIsPlain),
             nameof(OpenName), nameof(CancelName), nameof(AccessibleName), nameof(Description), nameof(ShelfAccessibleName), nameof(ShelfFile), nameof(ShelfMeta),
-            nameof(ShelfLine), nameof(ShelfLineText), nameof(ShelfLineIsWarning), nameof(ShelfLineIsPlain), nameof(ShowsFileGlyph), nameof(ShowsPoster),
+            nameof(ShelfLine), nameof(ShelfLineText), nameof(ShelfGlyph), nameof(ShelfLineIsWarning), nameof(ShelfLineIsPlain), nameof(ShowsFileGlyph), nameof(ShowsPoster),
             nameof(ShelfAutomationId) }) OnPropertyChanged(name);
     }
 }

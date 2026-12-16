@@ -216,7 +216,7 @@ internal sealed class AppServices : IAsyncDisposable
             if (key == "transcription.elevenlabs.region" && localSpeech is not null) ConfigureCloudSpeech();
             // Window layout (ui.*, such as the splitter's width) changes nothing the listeners show.
             if (key == WorkspaceLayouts.SettingKey) WorkspaceLayoutChanged?.Invoke(this, EventArgs.Empty);
-            if (key == ProjectGroups.Key || !key.StartsWith("ui.", StringComparison.Ordinal)) SettingsChanged?.Invoke(this, EventArgs.Empty);
+            if (key is ProjectGroups.Key or ProjectGroups.ImportsKey || key.StartsWith("ui.explorer.", StringComparison.Ordinal) || !key.StartsWith("ui.", StringComparison.Ordinal)) SettingsChanged?.Invoke(this, EventArgs.Empty);
             if (key is "voiceLab.enabled" or "voiceLab.betaNoticeAccepted")
                 _ = VoiceLab.RefreshEnabledStateAsync();
         };
@@ -307,6 +307,7 @@ internal sealed class AppServices : IAsyncDisposable
     }
 
     internal Task SetAsync<T>(string key, T value, CancellationToken ct = default) => settingsWrites.SetAsync(key, value, ct);
+    internal Task EditShelfAsync(Func<AppSettings, AppSettings> edit, CancellationToken ct) => settingsWrites.EditAsync(ProjectGroups.Key, edit, ct);
 
     /// <summary>Settings → General → "Show transcript words on placeholders" (design §5.4.2), from the Core settings with
     /// their schema default.</summary>
