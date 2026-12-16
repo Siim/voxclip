@@ -194,7 +194,8 @@ jobs:
       # of beside the one-minute heavy media tests.
       - name: Swift test (CaptionParityTests)
         if: ${{ !cancelled() && matrix.suite == 'caption' && steps.swift_build.outcome == 'success' }}
-        timeout-minutes: 25
+        # The step builds the test targets first; after #112 that alone took 15.6 of the old 25 minutes (2026-12-15).
+        timeout-minutes: 40
         working-directory: apps/macos
         env:
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
