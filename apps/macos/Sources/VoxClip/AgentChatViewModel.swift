@@ -8,6 +8,9 @@ import VoxClipMedia
 
     enum ReviewTab: Hashable { case chat, changes }
     var reviewTab: ReviewTab = .chat
+    /// Where focus goes after a waiting row leaves: the next activity row, or the composer when none remain.
+    enum ActivityFocus: Equatable { case row(String), composer }
+    private(set) var activityFocus: ActivityFocus?
 
     enum Steps: String, CaseIterable {
         case show = "Show", hideSuccessful = "Hide successful", hide = "Hide"
@@ -618,8 +621,7 @@ import VoxClipMedia
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
     }
 
-    var currentStepLabel: String? {
-        guard let step = activity.activeStep else { return nil }
+    func label(for step: AgentChatActivity.Step) -> String {
         let label = stepLabels[step.labelKey] ?? "Working"
         let clips = editor.project.edits.clips
         let target = step.targetClipID.flatMap { id -> String? in
@@ -628,6 +630,8 @@ import VoxClipMedia
         } ?? "the edit"
         return label.replacingOccurrences(of: "{target}", with: target)
     }
+
+    var currentStepLabel: String? { activity.activeStep.map { label(for: $0) } }
 
     var foldedActivitySummary: String? {
         let steps = activity.finishedSteps
@@ -1672,26 +1676,53 @@ import VoxClipMedia
     /// Requests the composer's Stop cancels: running turns and those still checking their connector.
     var stopAllCount: Int { max(activity.stoppableRequestCount, workingRows.count) }
 
-    var composerStopLabel: String {
+    /// The composer's stop command. One running row owns Stop, so the composer doesn't repeat it. One run with waiting
+    /// work is Stop and hold. A check with no running row keeps Stop. Several stoppable requests are Stop all.
+    enum ComposerStop: Equatable { case preflight, all(Int), hold }
+
+    var composerStop: ComposerStop? {
+        guard stopAvailable else { return nil }
         let count = stopAllCount
-        return count > 1 ? "Stop all (\(count))" : "Stop"
+        if count > 1 { return .all(count) }
+        if !workingRows.isEmpty { return queuedBubbles.isEmpty ? nil : .hold }
+        return .preflight
+    }
+
+    var composerStopLabel: String {
+        switch composerStop {
+        case .all(let count): "Stop all (\(count))"
+        case .hold: "Stop and hold"
+        case .preflight, nil: "Stop"
+        }
     }
 
     var composerStopHelp: String {
-        let count = stopAllCount
-        return count > 1
-            ? "Stop all \(count) running requests at the next safe point"
-            : "Stop at the next safe point"
+        switch composerStop {
+        case .all(let count): "Stop all \(count) running requests at the next safe point"
+        case .hold: "Stop this request and hold queued work. Escape."
+        case .preflight, nil: "Stop at the next safe point"
+        }
+    }
+
+    enum ComposerShortcut: Equatable { case none, stop, stopAndHold }
+
+    /// Escape on an empty draft. Stop and hold is named when one run still has waiting work; otherwise Escape stops.
+    func composerShortcut(escape: Bool, draftEmpty: Bool) -> ComposerShortcut {
+        guard escape, draftEmpty else { return .none }
+        if composerStop == .hold { return .stopAndHold }
+        return stopAvailable ? .stop : .none
     }
 
     func stopFromComposer() {
+        let command = composerStop
         let count = stopAllCount
         let wasRunning = stopAvailable
         stop()
-        if count > 1 {
-            editor.announce("Stopping all \(count) requests.")
-        } else if wasRunning {
-            editor.announce("Stopping request.")
+        switch command {
+        case .all: editor.announce("Stopping all \(count) requests.")
+        case .hold: editor.announce("Stopping this request and holding queued work.")
+        case .preflight: editor.announce("Stopping request.")
+        case nil: if wasRunning { editor.announce("Stopping request.") }
         }
     }
 
@@ -1707,26 +1738,39 @@ import VoxClipMedia
         return nil
     }
 
-    /// Why row `id`'s × can't remove it now, or nil. A waiting row that holds a receipt leaves like any other: its receipt
-    /// moves into the history, which the chat's row merge takes without the recording (r25 E1).
-    func removeQueuedReason(id: String) -> String? { removeQueuedReason }
+    /// Why row `id`'s × can't remove it now, or nil. A relink waiting for Use It holds the row. A waiting row that holds a
+    /// receipt otherwise leaves like any other: its receipt moves into the history, which the chat's row merge takes
+    /// without the recording (r25 E1).
+    func removeQueuedReason(id: String) -> String? {
+        if editor.mediaRelinkCandidate != nil { return "Finish locating the recording first." }
+        return removeQueuedReason
+    }
 
-    /// A queued row's ×: the request leaves the queue and its saved row goes (#112).
+    /// A queued row's ×: the request leaves the queue and its saved row goes (#112). Focus moves to the next activity row,
+    /// or the composer when that was the last one.
     @discardableResult
     func removeQueued(id: String) -> Bool {
         guard removeQueuedReason(id: id) == nil else { return false }
+        let removed: Bool
         if let session {
             // From the editor's latest project first, as Send does (r24 D1): the chat's copy can be older than a write the
             // editor made since, such as a measured take.
             syncProject()
-            let removed = session.removeQueued(id: id)
+            removed = session.removeQueued(id: id)
             if removed { syncSessionProject(name: "Remove queued request") }
-            return removed
+        } else {
+            guard persistedQueuedTurns.contains(where: { $0.id == id }),
+                  let updated = try? AgentTurns.removeQueued(editor.project, turnId: id, pinned: pinnedTurnIDs) else { return false }
+            // Through the same row merge as the chat's own × (r25 E6), so it works without the recording.
+            removed = editor.mergeChatRows(of: updated, name: "Remove queued request")
         }
-        guard persistedQueuedTurns.contains(where: { $0.id == id }),
-              let updated = try? AgentTurns.removeQueued(editor.project, turnId: id, pinned: pinnedTurnIDs) else { return false }
-        // Through the same row merge as the chat's own × (r25 E6), so it works without the recording.
-        return editor.mergeChatRows(of: updated, name: "Remove queued request")
+        if removed { noteActivityFocus(removed: id) }
+        return removed
+    }
+
+    private func noteActivityFocus(removed id: String) {
+        let next = activityList.first { $0.id != id && $0.id != "run-on" }
+        activityFocus = next.map { .row($0.id) } ?? .composer
     }
 
     /// Run on (#112): runs the saved queue on the agent its header named. It carries that agent's binding, so a change since

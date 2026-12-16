@@ -1,4 +1,5 @@
 #if DEBUG
+import Foundation
 import Testing
 @testable import VoxClip
 @testable import VoxClipCore
@@ -20,6 +21,21 @@ import Testing
         #expect(frames[3].agentThread?.turns.last?.changes.contains { $0.label == "Warm look" && $0.state == .undone } == true)
         #expect(frames[4].agentThread?.turns.last?.check?.ok == true)
         #expect(frames[5].agentThread == frames[4].agentThread)
+    }
+
+    /// #135: the shared queue cases stay, and Chat does not draw a waiting request twice.
+    @Test func queueCasesStayTheSharedActivityContract() throws {
+        let root = try SharedResources.locate().root
+        let cases = try String(contentsOf: root.appendingPathComponent("fixtures/agent-chat/queue-cases.json"), encoding: .utf8)
+        #expect(cases.contains("same clip runs in order"))
+        #expect(cases.contains("upNext"))
+        let app = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let view = try String(contentsOf: app.appendingPathComponent("Sources/VoxClip/AgentChatView.swift"), encoding: .utf8)
+        #expect(!view.contains("ForEach(chat.queuedBubbles)"))
+        #expect(view.contains("accessibilityHidden(true)"))
+        let inbox = try String(contentsOf: app.appendingPathComponent("Sources/VoxClip/AgentReviewInbox.swift"), encoding: .utf8)
+        #expect(inbox.contains("AgentActivityRows(chat: chat"))
     }
 }
 #endif

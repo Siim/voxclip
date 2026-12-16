@@ -6650,6 +6650,234 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.count == 1)
     }
     #endif
+
+    /// #135: Chat and Changes share one activity list. Two clips run, a same-clip request waits once, and Clip 1 stays
+    /// while Clip 2 runs. × removes that waiting row and moves focus to a row that is still there.
+    @Test func oneActivityListOwnsEachRequestOnce() async throws {
+        let entered = Mutex(0)
+        let bothIn = ParallelGate()
+        let releaseClip1 = ParallelGate()
+        let releaseClip2 = ParallelGate()
+        let okReply = reply([])
+        let connector = ScriptedConnector(script: (0..<4).map { _ in
+            { request, model in
+                let message = Self.currentPromptMessage(request.instruction)
+                if message.contains("First on Clip 1") {
+                    if entered.withLock({ n -> Int in n += 1; return n }) == 2 { bothIn.open() }
+                    try await withTaskCancellationHandler {
+                        await releaseClip1.wait()
+                        try Task.checkCancellation()
+                    } onCancel: { releaseClip1.open() }
+                } else if message.contains("Work on Clip 2") {
+                    if entered.withLock({ n -> Int in n += 1; return n }) == 2 { bothIn.open() }
+                    try await withTaskCancellationHandler {
+                        await releaseClip2.wait()
+                        try Task.checkCancellation()
+                    } onCancel: { releaseClip2.open() }
+                }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseClip1.open(); releaseClip2.open() }
+        let chat = editor.agentChat
+        let view = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxClip/AgentChatView.swift"), encoding: .utf8)
+        #expect(!view.contains("ForEach(chat.queuedBubbles)"))
+        #expect(view.contains("AgentActivityRows"))
+
+        chat.aim = .clip("fq-clip-1")
+        let first = Task { await chat.send("First on Clip 1") }
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count >= 1 })
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Work on Clip 2")
+        await bothIn.wait()
+        chat.aim = .clip("fq-clip-1")
+        await chat.send("Again on Clip 1")
+
+        let running = chat.activityList.compactMap { item -> String? in
+            if case .running(let row) = item.body { return row.scopeLabel }
+            return nil
+        }
+        #expect(running == ["Clip 1", "Clip 2"])
+        let waiting = chat.activityList.compactMap { item -> String? in
+            if case .waiting(let bubble) = item.body { return bubble.text }
+            return nil
+        }
+        #expect(waiting == ["Again on Clip 1"])
+        let ids = chat.activityList.map(\.id)
+        #expect(Set(ids).count == ids.count)
+        #expect(chat.activityList.filter { $0.id != "run-on" }.count == chat.workingRows.count + chat.queuedBubbles.count)
+        let shown = chat.activityList
+        chat.reviewTab = .changes
+        #expect(chat.activityList == shown)
+        chat.reviewTab = .chat
+        #expect(chat.composerStop == .all(2))
+        #expect(chat.activityList.contains { if case .running = $0.body { true } else { false } })
+
+        let queued = try #require(chat.queuedBubbles.first)
+        #expect(chat.removeQueued(id: queued.id))
+        #expect(chat.queuedBubbles.isEmpty)
+        #expect(chat.workingRows.map(\.scopeLabel).sorted() == ["Clip 1", "Clip 2"])
+        guard case .row(let focused) = chat.activityFocus else {
+            Issue.record("Expected focus on a remaining row")
+            return
+        }
+        #expect(chat.workingRows.contains { $0.id == focused })
+
+        releaseClip1.open()
+        releaseClip2.open()
+        await first.value
+        await chat.waitUntilIdle()
+    }
+
+    /// #135: one run with waiting work names Stop and hold. A check with no running row still has Stop. The clock does not announce.
+    @Test func stopAndHoldNamesTheQueueHoldAndPreflightKeepsStop() async throws {
+        let started = ParallelGate()
+        let release = ParallelGate()
+        let okReply = reply([])
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                if Self.currentPromptMessage(request.instruction).contains("Run Clip 1") { started.open() }
+                try await withTaskCancellationHandler {
+                    await release.wait()
+                    try Task.checkCancellation()
+                } onCancel: { release.open() }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); release.open() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        let running = Task { await chat.send("Run Clip 1") }
+        await started.wait()
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count == 1 })
+        chat.draft = "Keep this"
+        let focus = chat.focusRevision
+        await chat.send("Queued on Clip 1")
+        #expect(chat.composerStop == .hold)
+        #expect(chat.composerStopLabel == "Stop and hold")
+        #expect(chat.composerStopHelp == "Stop this request and hold queued work. Escape.")
+        #expect(chat.composerShortcut(escape: true, draftEmpty: true) == .stopAndHold)
+        #expect(chat.composerShortcut(escape: true, draftEmpty: false) == .none)
+        #if DEBUG
+        let before = editor.announcements.count
+        _ = chat.workingHeader(at: Date().addingTimeInterval(4), reduceMotion: true)
+        _ = chat.workingHeader(at: Date().addingTimeInterval(8), reduceMotion: true)
+        #expect(editor.announcements.count == before)
+        #endif
+        chat.stopFromComposer()
+        #if DEBUG
+        #expect(editor.announcements.contains("Stopping this request and holding queued work."))
+        #endif
+        release.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.queuedBubbles.map(\.text) == ["Queued on Clip 1"])
+        #expect(chat.queueRunOn?.action.hasPrefix("Run on") == true)
+        #expect(chat.draft == "Keep this")
+        #expect(chat.focusRevision == focus)
+        #expect(await connector.requests.count == 1)
+
+        let probing = ParallelGate()
+        let releaseProbe = ParallelGate()
+        let checked = ScriptedConnector(script: [{ _, model in
+            .init(object: okReply, model: model, stop: .complete)
+        }], availability: {
+            probing.open()
+            await releaseProbe.wait()
+            return .ready
+        })
+        let checking = try openFiveQuestions(checked)
+        defer { checking.close(); releaseProbe.open() }
+        let preflight = checking.agentChat
+        preflight.aim = .clip("fq-clip-1")
+        let sending = Task { await preflight.send("Check Clip 1") }
+        await probing.wait()
+        #expect(preflight.workingRows.isEmpty)
+        #expect(preflight.composerStop == .preflight)
+        #expect(preflight.composerStopLabel == "Stop")
+        preflight.stopFromComposer()
+        releaseProbe.open()
+        await sending.value
+        await preflight.waitUntilIdle()
+        #expect(preflight.workingRows.isEmpty)
+        #expect(await checked.requests.isEmpty)
+    }
+
+    /// #135: promotion keeps the draft and focus. Reopening waits behind Run on, a relink holds ×, and a stale Run on is refused.
+    @Test func promotionKeepsTheComposerAndReopenHoldsTheQueue() async throws {
+        let firstIn = ParallelGate()
+        let secondIn = ParallelGate()
+        let releaseFirst = ParallelGate()
+        let releaseSecond = ParallelGate()
+        let okReply = reply([])
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                let message = Self.currentPromptMessage(request.instruction)
+                if message.contains("Run Clip 1") {
+                    firstIn.open()
+                    await releaseFirst.wait()
+                } else if message.contains("Queued on Clip 1") {
+                    secondIn.open()
+                    await releaseSecond.wait()
+                }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseFirst.open(); releaseSecond.open() }
+        let chat = editor.agentChat
+        chat.aim = .clip("fq-clip-1")
+        let running = Task { await chat.send("Run Clip 1") }
+        await firstIn.wait()
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.workingRows.count == 1 })
+        chat.draft = "Keep this"
+        let focus = chat.focusRevision
+        await chat.send("Queued on Clip 1")
+        releaseFirst.open()
+        await secondIn.wait()
+        try #require(await TestDeadline.until(timeout: .seconds(90)) { chat.queuedBubbles.isEmpty && chat.workingRows.count == 1 })
+        #expect(chat.draft == "Keep this")
+        #expect(chat.focusRevision == focus)
+        #expect(Set(chat.activityList.map(\.id)).count == chat.activityList.count)
+        #expect(chat.activityList.allSatisfy { if case .waiting = $0.body { false } else { true } })
+        releaseSecond.open()
+        await running.value
+        await chat.waitUntilIdle()
+
+        let heldConnector = ScriptedConnector(replies: [])
+        let held = try open(heldConnector, savedThread: savedQueue(["Hold this", "And this"]))
+        defer { held.close() }
+        let queue = held.agentChat
+        #expect(queue.queueRunOn?.action.hasPrefix("Run on") == true)
+        let waiting = queue.activityList.compactMap { item -> String? in
+            if case .waiting(let bubble) = item.body { return bubble.text }
+            return nil
+        }
+        #expect(waiting == ["Hold this", "And this"])
+        #expect(await heldConnector.requests.isEmpty)
+        let shown = queue.activityList
+        queue.reviewTab = .changes
+        #expect(queue.activityList == shown)
+        held.mediaRelinkCandidate = EditorModel.MediaRelinkCandidate(
+            url: URL(fileURLWithPath: "/tmp/voxclip-relink-hold.mov"),
+            probe: MediaProbeResult(durationSeconds: 1, isPlayable: true))
+        let firstId = try #require(queue.queuedBubbles.first).id
+        #expect(queue.removeQueuedReason(id: firstId) == "Finish locating the recording first.")
+        #expect(!queue.removeQueued(id: firstId))
+        #expect(queue.queuedBubbles.map(\.text) == ["Hold this", "And this"])
+        held.cancelMediaRelink()
+        queue.resumeQueued(binding: "stale-binding")
+        #expect(queue.notice == AgentChatSession.agentChangedReason)
+        #expect(queue.needsResumeQueued)
+        #expect(await heldConnector.requests.isEmpty)
+        #expect(queue.removeQueued(id: firstId))
+        #expect(queue.activityFocus == .row(try #require(queue.queuedBubbles.first).id))
+    }
+
     /// Two openings of the open clip as one `propose_timeline` call with versions A and B.
     private func twoOpenings() throws -> JSONValue {
         let probe = try open()

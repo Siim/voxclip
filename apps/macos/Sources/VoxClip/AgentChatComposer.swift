@@ -20,7 +20,7 @@ import VoxClipCore
                     Text("⇧-click the timeline to drop a time into the message")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
-                if chat.stopAvailable {
+                if chat.composerStop != nil {
                     Button(chat.composerStopLabel) { chat.stopFromComposer() }.controlSize(.small)
                         .help(chat.composerStopHelp)
                         .accessibilityLabel(chat.composerStopLabel)
@@ -134,9 +134,13 @@ import VoxClipCore
             .onKeyPress(.escape) {
                 if chat.skillPickerOpen { chat.dismissSkills(); return .handled }
                 if chat.dismissMentions() { return .handled }
-                guard chat.stopAvailable, chat.draft.isEmpty else { return .ignored }
-                chat.stopFromComposer()
-                return .handled
+                switch chat.composerShortcut(escape: true, draftEmpty: chat.draft.isEmpty) {
+                case .stop, .stopAndHold:
+                    chat.stopFromComposer()
+                    return .handled
+                case .none:
+                    return .ignored
+                }
             }
     }
 

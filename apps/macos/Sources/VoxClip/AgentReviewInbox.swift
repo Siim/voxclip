@@ -172,15 +172,7 @@ extension AgentChatViewModel {
         let queued = chat.queuedBubbles
         if !running.isEmpty || !queued.isEmpty {
             heading("Working", running.count)
-            ForEach(running) { item in
-                AgentWorkingTurnRowView(chat: chat, row: item, reduceMotion: reduceMotion)
-            }
-            if !queued.isEmpty, let runOn = chat.queueRunOn {
-                AgentQueueRunOnHeader(chat: chat, runOn: runOn)
-            }
-            ForEach(queued) { item in
-                AgentQueuedWorkingRowView(chat: chat, item: item)
-            }
+            AgentActivityRows(chat: chat, reduceMotion: reduceMotion)
         } else if case .running(let label, _) = chat.status {
             heading("Working", 1)
             HStack {
@@ -264,6 +256,38 @@ extension AgentChatViewModel {
     }
 }
 
+/// The one activity list Chat and Changes both show. Focus stays on the next row after ×, or returns to the composer.
+@MainActor struct AgentActivityRows: View {
+    let chat: AgentChatViewModel
+    let reduceMotion: Bool
+    @FocusState private var focusedRow: String?
+
+    var body: some View {
+        ForEach(chat.activityList) { item in
+            row(item)
+                .focused($focusedRow, equals: item.id)
+        }
+        .onChange(of: chat.activityFocus) { _, focus in
+            switch focus {
+            case .row(let id): focusedRow = id
+            case .composer: chat.focusComposer(includeSelection: false)
+            case nil: break
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ item: AgentChatViewModel.ActivityItem) -> some View {
+        switch item.body {
+        case .running(let running):
+            AgentWorkingTurnRowView(chat: chat, row: running, reduceMotion: reduceMotion)
+        case .waiting(let waiting):
+            AgentQueuedWorkingRowView(chat: chat, item: waiting)
+        case .runOn(let runOn):
+            AgentQueueRunOnHeader(chat: chat, runOn: runOn)
+        }
+    }
+}
+
 @MainActor struct AgentWorkingTurnRowView: View {
     let chat: AgentChatViewModel
     let row: AgentChatViewModel.WorkingTurnRow
@@ -312,11 +336,16 @@ extension AgentChatViewModel {
     let item: AgentChatViewModel.QueuedBubble
 
     var body: some View {
+        let reason = chat.removeQueuedReason(id: item.id)
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(item.workingRowLabel).font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Text(item.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let skill = item.skillName {
+                    Text("/\(skill)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                if let kit = item.styleKitName {
+                    Text("@\(kit)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                Text(item.text).font(.callout).lineLimit(2)
                 Spacer(minLength: 4)
                 Button {
                     _ = chat.removeQueued(id: item.id)
@@ -324,12 +353,23 @@ extension AgentChatViewModel {
                     Image(systemName: "xmark").font(.caption2.weight(.semibold))
                 }
                 .buttonStyle(.plain)
-                .disabled(chat.removeQueuedReason(id: item.id) != nil)
-                .help(chat.removeQueuedReason(id: item.id) ?? "Remove \(item.workingRowLabel)")
-                .accessibilityLabel("Remove \(item.workingRowLabel)")
-                .accessibilityHint(chat.removeQueuedReason(id: item.id) ?? "")
+                .disabled(reason != nil)
+                .help(reason ?? "Remove \(item.statusLabel) \(item.scopeLabel)")
+                .accessibilityLabel("Remove \(item.statusLabel) \(item.scopeLabel)")
+                .accessibilityHint(reason ?? "")
+                .accessibilityIdentifier("voxclip.chat.activity.\(item.id).remove")
+            }
+            HStack(spacing: 6) {
+                Text(item.statusLabel).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text("·").font(.caption).foregroundStyle(.secondary)
+                Text(item.scopeLabel).font(.caption).foregroundStyle(.secondary)
+            }
+            if let reason {
+                Text(reason).font(.caption).foregroundStyle(.secondary)
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("voxclip.chat.activity.\(item.id)")
     }
 }
 

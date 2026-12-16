@@ -67,7 +67,8 @@ extension AgentChatViewModel {
         return inClipTabOrder(turns, scope: \.scope).map { turn in
             let scope = scopeLabel(turn.scope)
             let progress = turn.progress.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text = !progress.isEmpty ? progress : (!turn.requestText.isEmpty ? turn.requestText : "Working…")
+            let step = turn.activeStep.map { label(for: $0) }
+            let text = step ?? (!progress.isEmpty ? progress : (!turn.requestText.isEmpty ? turn.requestText : "Working…"))
             let spoken = turn.stopping ? "\(scope), stopping" : "\(scope), \(text)"
             return WorkingTurnRow(id: turn.id, requestID: turn.requestID, scopeLabel: scope, label: text,
                                   stopping: turn.stopping, spokenLabel: spoken)
@@ -101,6 +102,34 @@ extension AgentChatViewModel {
                                 skillName: item.request.skill?.name,
                                 styleKitName: item.request.styleKit?.mentionName)
         }
+    }
+
+    /// One keyed activity list for Chat and Changes. A waiting request appears here once, never also as a thread bubble.
+    /// A worker is not a row. Running and waiting rows share the request id, so promotion keeps that identity.
+    struct ActivityItem: Identifiable, Equatable {
+        enum Body: Equatable {
+            case running(WorkingTurnRow)
+            case waiting(QueuedBubble)
+            case runOn(QueueRunOn)
+        }
+
+        let body: Body
+        var id: String {
+            switch body {
+            case .running(let row): row.id
+            case .waiting(let item): item.id
+            case .runOn: "run-on"
+            }
+        }
+    }
+
+    var activityList: [ActivityItem] {
+        var items = workingRows.map { ActivityItem(body: .running($0)) }
+        if !queuedBubbles.isEmpty, let runOn = queueRunOn {
+            items.append(ActivityItem(body: .runOn(runOn)))
+        }
+        items.append(contentsOf: queuedBubbles.map { ActivityItem(body: .waiting($0)) })
+        return items
     }
 
     /// The saved queue's header and its one action (#112). After Not Now or reopening, the queue waits for the creator: the

@@ -126,11 +126,12 @@ public sealed partial class AgentChatView
             return;
         }
         var action = AgentChatViewModel.ComposerKey(args.Key.ToString(), InputState.Down(VirtualKey.Shift), InputState.Down(VirtualKey.Control),
-            InputState.Down(VirtualKey.Menu), Composer.Text.Length == 0, model.IsRunning, model.StopAvailable);
+            InputState.Down(VirtualKey.Menu), Composer.Text.Length == 0, model.IsRunning, model.StopAvailable,
+            model.ComposerStop == ComposerStopKind.Hold);
         if (action == AgentChatKey.None) return;
         args.Handled = true;
         if (args.KeyStatus.WasKeyDown) return;
-        if (action == AgentChatKey.Stop) model.StopFromComposer();
+        if (action is AgentChatKey.Stop or AgentChatKey.StopAndHold) model.StopFromComposer();
         else SubmitDraft(action == AgentChatKey.Steer);
     }
 
@@ -173,7 +174,7 @@ public sealed partial class AgentChatView
         SetAvailable(Composer, blocked);
         RefreshDraftActions();
         RefreshSkills();
-        StopButton.Visibility = model.StopAvailable ? Visibility.Visible : Visibility.Collapsed;
+        StopButton.Visibility = model.ComposerStop == ComposerStopKind.Hidden ? Visibility.Collapsed : Visibility.Visible;
         SetButtonText(StopButton, model.ComposerStopLabel, model.ComposerStopLabel);
         SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", model.ComposerStopHelp);
         SetLine(CapLine, model.CapLine);

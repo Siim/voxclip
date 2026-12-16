@@ -150,7 +150,6 @@ public sealed partial class AgentChatView : UserControl
         // renders again when that changes (#114 round 8, V2, V6; #112).
         for (var at = next.Count - 1; at >= 0; at--)
             if (next[at] is AgentChatTurnRow turnRow && model.QuestionCard(turnRow.Turn) is { } card) next.Insert(at + 1, card);
-        foreach (var queued in model.QueuedBubbles) next.Add(queued);
         // What wasn't sent has a row per request, apart from the transient notice, so neither hides the other (#112).
         foreach (var quoted in model.QuoteRows) next.Add(quoted);
         if (model.Notice is { } notice) next.Add(notice);
@@ -195,29 +194,40 @@ public sealed partial class AgentChatView : UserControl
         else if (!workingClock.IsRunning) workingClock.Start();
         if (header is null) return;
 
+        if (timerTickOnly)
+        {
+            WorkingTitle.Text = header.Title ?? "";
+            return;
+        }
         SetLine(WorkingTitle, header.Title);
         AutomationProperties.SetName(WorkingTitle, header.SpokenLabel ?? "");
-        if (!timerTickOnly)
+        var runningRows = model.WorkingRows;
+        var queuedRows = model.QueuedBubbles;
+        List<WorkingRowItem> items = new(model.ActivityList.Count);
+        foreach (var activity in model.ActivityList)
         {
-            var runningRows = model.WorkingRows;
-            var queuedRows = model.QueuedBubbles;
-            List<WorkingRowItem> items = new(runningRows.Count + queuedRows.Count + 1);
-            foreach (var row in runningRows) items.Add(new($"turn:{row.Id}", Turn: row));
-            if (queuedRows.Count > 0 && model.QueueRunOn is { } runOn)
+            if (activity.Kind == "running" && runningRows.FirstOrDefault(row => row.Id == activity.Id) is { } row)
+                items.Add(new($"running:{row.Id}", Turn: row));
+            else if (activity.Kind == "runOn" && model.QueueRunOn is { } runOn)
                 items.Add(new($"runOn:{runOn.Action}:{runOn.Binding}", RunOn: runOn, ActionReason: model.SendReason));
-            foreach (var queued in queuedRows) items.Add(new($"queued:{queued.Id}", Queued: queued));
-            ChatChipStrip.ReconcileByKey<UIElement, WorkingRowItem>(
-                WorkingTurns.Children,
-                items,
-                control => ((WorkingRowHolder)((FrameworkElement)control).Tag).Key,
-                item => item.Key,
-                CreateWorkingListItem,
-                UpdateWorkingListItem);
-            WorkingTurns.Visibility = WorkingTurns.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            SetLine(WorkingStep, runningRows.Count == 0 ? header.Step : null);
-            SetLine(WorkingThought, header.Thought);
-            SetLine(WorkingCount, header.AgentCount);
+            else if (activity.Kind == "waiting" && queuedRows.FirstOrDefault(row => row.Id == activity.Id) is { } queued)
+                items.Add(new($"waiting:{queued.Id}", Queued: queued));
         }
+        var root = WorkingTurns.XamlRoot;
+        var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Control;
+        var focusWasInRows = focused is not null && ContainsElement(WorkingTurns, focused);
+        ChatChipStrip.ReconcileByKey<UIElement, WorkingRowItem>(
+            WorkingTurns.Children,
+            items,
+            control => ((WorkingRowHolder)((FrameworkElement)control).Tag).Key,
+            item => item.Key,
+            CreateWorkingListItem,
+            UpdateWorkingListItem);
+        WorkingTurns.Visibility = WorkingTurns.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SetLine(WorkingStep, runningRows.Count == 0 ? header.Step : null);
+        SetLine(WorkingThought, header.Thought);
+        SetLine(WorkingCount, header.AgentCount);
+        RestoreActivityFocus(focusWasInRows);
         while (WorkingWorkers.Children.Count > header.Workers.Count) WorkingWorkers.Children.RemoveAt(WorkingWorkers.Children.Count - 1);
         foreach (var (index, worker) in header.Workers.Index())
         {
@@ -226,6 +236,27 @@ public sealed partial class AgentChatView : UserControl
             SetLine(line, $"{worker.Label} · {worker.State} · {worker.Elapsed}");
             AutomationProperties.SetName(line, worker.SpokenLabel);
         }
+    }
+
+    private void RestoreActivityFocus(bool focusWasInRows)
+    {
+        if (model.ActivityFocusComposer)
+        {
+            model.ClearActivityFocus();
+            Composer.Focus(FocusState.Programmatic);
+            return;
+        }
+        if (model.ActivityFocusId is { } id)
+        {
+            model.ClearActivityFocus();
+            var button = FindButton(WorkingTurns, $"Chat.Working.{id}.stop") ?? FindButton(WorkingTurns, $"Chat.WorkingQueued.{id}.remove");
+            if (button is not null) button.Focus(FocusState.Programmatic);
+            else Composer.Focus(FocusState.Programmatic);
+            return;
+        }
+        if (!focusWasInRows || WorkingTurns.XamlRoot is not { } root) return;
+        if (FocusManager.GetFocusedElement(root) is DependencyObject current && ContainsElement(WorkingTurns, current)) return;
+        Composer.Focus(FocusState.Programmatic);
     }
 
     private void SetWorkingPulse(bool animate)
