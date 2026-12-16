@@ -8847,7 +8847,8 @@ public sealed class AgentChatTests
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        // Returns as soon as the condition holds; the 30 s bound only matters on a loaded 3-core runner.
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(30);
         while (!condition())
         {
             ct.ThrowIfCancellationRequested();
@@ -9629,7 +9630,7 @@ public sealed class AgentChatTests
     // Working, queued and question rows read in clip tab order even when Clip 2 started, queued and asked first. Only the
     // presentation is sorted: the scheduler keeps its own order.
     [Fact]
-    public async Task WorkingQueuedAndQuestionRowsAreListedInClipTabOrder()
+    public Task WorkingQueuedAndQuestionRowsAreListedInClipTabOrder() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         const string lateId = "late-clip", earlyId = "early-clip";
@@ -9680,6 +9681,11 @@ public sealed class AgentChatTests
             release.TrySetResult();
             await late.WaitAsync(TimeSpan.FromSeconds(5), ct);
             await early.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            // The idle wait can return between a promoted follow-up leaving its check and joining the running work (#145),
+            // so wait until both follow-ups have run before asking.
+            await WaitUntilAsync(() => chat.WorkingRows.Count == 0 && chat.QueuedBubbles.Count == 0
+                && chat.Turns.Count(row => row.Turn.Request.Text.StartsWith("Follow up", StringComparison.Ordinal)
+                    && row.Turn.State is not (AgentTurnState.Queued or AgentTurnState.Running)) == 2, ct);
             await chat.WaitUntilIdleAsync(ct);
 
             chat.SetAim(AgentAim.Clip(lateId));
@@ -9690,10 +9696,10 @@ public sealed class AgentChatTests
             Assert.Equal(["Clip 1", "Clip 2"], chat.OpenQuestions.Select(paused => chat.ScopeLabel(paused.Scope)));
         }
         finally { release.TrySetResult(); }
-    }
+    });
 
     [Fact]
-    public async Task WorkingQueuedAndQuestionRowsUseClipTabOrderRatherThanStorageOrder()
+    public Task WorkingQueuedAndQuestionRowsUseClipTabOrderRatherThanStorageOrder() => OnUiThread(async () =>
     {
         var ct = TestContext.Current.CancellationToken;
         const string lateId = "late-clip", earlyId = "early-clip";
@@ -9773,7 +9779,7 @@ public sealed class AgentChatTests
             releaseLate.TrySetResult();
             if (Directory.Exists(tempData)) Directory.Delete(tempData, recursive: true);
         }
-    }
+    });
 
     /// <summary>Questions with the same words on two clips each keep their own card, clip label and announcement (#112;
     /// r16, decision 1: one open question per scope). r17 (TESTS3): both answer, in either order: each answer goes to its
