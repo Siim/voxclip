@@ -82,6 +82,7 @@ struct ProjectGroupDrag: Codable, Transferable {
                 ExplorerHeader(shell: shell, section: .groups, count: projection.groups.count, add: { shell.beginCreatingGroup() })
                     .modifier(ShelfSectionGap())
             }
+            .collapsible(false)
             .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.groups.accessibilityLabel(count: projection.groups.count))
             if projection.historyCount > 0 {
                 ShelfDisclosure(title: ExplorerSection.history.title, symbol: "archivebox", count: projection.historyCount, expanded: projection.historyExpanded,
@@ -154,13 +155,20 @@ struct ProjectGroupDrag: Codable, Transferable {
             ShelfNote(text: "Drop a project here or use its context menu.").modifier(ShelfRowInsets(level: 1))
         }
         ForEach(section.rows, id: \.id) { reference in
-            let row = shell.shelfRow(reference)
-            let removable = manual && (row.file == .projectMissing || row.file == .projectUnreadable)
-            ProjectShelfRow(row: row, shell: shell, emphasized: false, groupID: manual ? section.id : nil,
-                            remove: removable ? ("Remove \(row.title) from \(section.name)", { shell.editGroups { $0.remove(reference.id, from: section.id) } }) : nil)
+            let row: ShelfRowModel = shell.shelfRow(reference)
+            let removable: Bool = manual && (row.file == .projectMissing || row.file == .projectUnreadable)
+            let groupID: String? = manual ? section.id : nil
+            let remove: (label: String, action: () -> Void)? = removable ? removeAction(row.title, reference.id, from: section) : nil
+            ProjectShelfRow(row: row, shell: shell, emphasized: false, groupID: groupID, remove: remove)
                 .contextMenu { ProjectGroupMembershipMenu(shell: shell, project: reference) }
                 .modifier(ShelfRowInsets(level: 1))
         }
+    }
+
+    private func removeAction(_ title: String, _ id: String, from section: ShelfSection) -> (label: String, action: () -> Void) {
+        let label: String = "Remove \(title) from \(section.name)"
+        let groupID: String = section.id
+        return (label, { shell.editGroups { $0.remove(id, from: groupID) } })
     }
 }
 

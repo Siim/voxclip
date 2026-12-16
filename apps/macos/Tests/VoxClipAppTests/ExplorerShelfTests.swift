@@ -28,7 +28,7 @@ import Testing
         #expect(ExplorerSection.groups.title == "Groups" && ExplorerSection.history.title == "Import history")
     }
 
-    @Test func anExpandedGroupClaimsItsMembersAheadOfRecent() throws {
+    @Test func recentIsNeverThinnedByGroups() throws {
         let app = makeApp()
         let shell = app.shell
         let urls = ["a", "b", "c"].map(url)
@@ -43,8 +43,75 @@ import Testing
         #expect(projection.groups.map(\.count) == [1] && projection.groups.first?.rows.isEmpty == true)
         shell.setShelfGroupExpanded(field, true)
         projection = shell.shelfProjection()
-        #expect(projection.recent.compactMap(\.path) == [urls[0].path, urls[2].path])
+        #expect(projection.recent.compactMap(\.path) == urls.map(\.path))
         #expect(projection.groups.first?.rows.compactMap(\.path) == [urls[1].path])
+        // A collapsed Groups header hides its groups and takes nothing out of Recent.
+        shell.setExplorerExpanded(.groups, false)
+        #expect(shell.shelfProjection().recent.count == 3)
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+        for _ in 0..<400 where !condition() { try await Task.sleep(for: .milliseconds(25)) }
+    }
+
+    private func fixtureProject() throws -> Project {
+        try JSONProjectStore.decode(Data(contentsOf: SharedResources.locate().root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+    }
+
+    @Test func warningRowsSpeakTheirWordsFirst() async throws {
+        let app = makeApp()
+        let shell = app.shell
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("shelf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let broken = folder.appendingPathComponent("Broken take.voxclip")
+        try Data("not a project".utf8).write(to: broken)
+        #expect(shell.shelfRow(.init(id: "gone", path: folder.appendingPathComponent("Gone take.voxclip").path)).spokenLabel == "Gone take, project missing")
+        #expect(shell.shelfRow(.init(id: "broken", path: broken.path)).spokenLabel == "Broken take, can't read project")
+        #expect(shell.shelfRow(.init(id: "draft", path: nil)).spokenLabel == "Untitled project, unsaved project, unavailable")
+        // A Recent whose project doesn't decode speaks its warning, not "loading".
+        app.recent = [broken]
+        app.recentProjects.refresh(app.recent)
+        try await waitUntil { app.recentProjects.fileState(broken) != nil }
+        #expect(shell.shelfRow(url: broken).spokenLabel == "Broken take, can't read project")
+    }
+
+    @Test func aRecentWhoseFileGoesAwaySaysSoAndRecovers() async throws {
+        let app = makeApp()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("shelf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Small Hours.voxclip")
+        let data = try JSONProjectStore.encode(fixtureProject())
+        try data.write(to: file)
+        app.recent = [file]
+        let recents = app.recentProjects
+        recents.refresh(app.recent)
+        try await waitUntil { recents.items[file] != nil }
+        try FileManager.default.removeItem(at: file)
+        // refresh skips a project whose load is still drawing its card, so ask again until it reloads.
+        try await waitUntil { recents.refresh(app.recent); return recents.fileState(file) == .projectMissing }
+        #expect(recents.fileState(file) == .projectMissing)
+        #expect(app.shell.shelfRow(url: file).line == ShelfLine(kind: .warning, text: "Project missing"))
+        try data.write(to: file)
+        try await waitUntil { recents.refresh(app.recent); return recents.fileState(file) != .projectMissing && recents.fileState(file) != nil }
+        #expect(recents.fileState(file) != .projectMissing && recents.fileState(file) != nil)
+    }
+
+    @Test func theOpenProjectUsesTheSharedPrecedence() {
+        // A video that can't be read beats review and the duration; review beats a running job; a job beats the duration.
+        #expect(WorkspaceShell.openProjectLine(media: .unreadable, transcribing: false, fraction: nil, exportPercent: nil, needsReview: true, meta: "2:36")
+                == ShelfLine(kind: .warning, text: "Can't read video"))
+        #expect(WorkspaceShell.openProjectLine(media: .missing, transcribing: false, fraction: nil, exportPercent: 40, needsReview: false, meta: "2:36")
+                == ShelfLine(kind: .warning, text: "Video not found"))
+        #expect(WorkspaceShell.openProjectLine(media: .none, transcribing: true, fraction: 0.42, exportPercent: nil, needsReview: true, meta: "2:36")
+                == ShelfLine(kind: .review, text: "Needs review"))
+        #expect(WorkspaceShell.openProjectLine(media: .none, transcribing: true, fraction: 0.42, exportPercent: nil, needsReview: false, meta: "2:36")
+                == ShelfLine(kind: .job, text: "Transcribing 42%"))
+        #expect(WorkspaceShell.openProjectLine(media: .none, transcribing: false, fraction: nil, exportPercent: 62, needsReview: false, meta: "2:36")
+                == ShelfLine(kind: .job, text: "Exporting 62%"))
+        #expect(WorkspaceShell.openProjectLine(media: .none, transcribing: false, fraction: nil, exportPercent: nil, needsReview: false, meta: "2:36")
+                == ShelfLine(kind: .meta, text: "2:36"))
     }
 
     @Test func homeCapsRecentAtTwelveAndHidesEmptyImportSections() {
@@ -113,6 +180,9 @@ import Testing
         // Each project row is 40 high and a long camera name stays on one line.
         let row = try #require(frames["explorer.row.\(url("DJI_20261205024901_0060_D").path)"])
         #expect(row.height == ExplorerMetrics.libraryRowHeight)
+        #expect(frames["explorer.header.recent"]?.height == ExplorerMetrics.rowHeight)
+        // The sidebar list adds no system disclosure beside the custom chevrons.
+        #expect(Self.disclosures(in: host) == 0)
         #expect(!Self.placeholders(in: host).contains("Group name"))
         // Groups + reveals the name field; nothing else shows it.
         shell.beginCreatingGroup()
@@ -216,6 +286,23 @@ import Testing
         missingApp.shell.setExplorerExpanded(.history, true)
         try await render(missingApp.shell, name: "05-missing-dark-220", width: 220)
         try await render(missingApp.shell, name: "06-missing-light-220", width: 220, appearance: .aqua)
+    }
+
+    @Test func theOverlayKeepsNew() async throws {
+        let app = makeApp()
+        let host = NSHostingView(rootView: SidebarOverlay(shell: app.shell).frame(width: 224, height: 480))
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 224, height: 480), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        host.frame = NSRect(x: 0, y: 0, width: 224, height: 480)
+        for _ in 0..<60 where DebugRightColumn.texts(in: host)["explorer.title"] == nil { host.layoutSubtreeIfNeeded(); await Task.yield() }
+        #expect(DebugRightColumn.texts(in: host)["explorer.new"] == "New")
+    }
+
+    private static func disclosures(in view: NSView) -> Int {
+        let own = (view as? NSButton).map { $0.bezelStyle == .disclosure || String(describing: type(of: $0)).contains("Disclosure") } ?? false
+        return (own ? 1 : 0) + view.subviews.reduce(0) { $0 + disclosures(in: $1) }
     }
 
     private static func placeholders(in view: NSView) -> [String] {

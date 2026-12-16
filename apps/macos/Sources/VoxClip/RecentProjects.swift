@@ -83,14 +83,15 @@ struct RecentProject: Equatable, Sendable {
         let listed = Set(urls)
         for url in Set(items.keys).union(tasks.keys).union(failed.keys).subtracting(listed) {
             tasks.removeValue(forKey: url)?.cancel()
-            items[url] = nil; frames[url] = nil; cards[url] = nil; rowCards[url] = nil; drawn[url] = nil; unreadable.remove(url); failed[url] = nil
-            loadedDates[url] = nil; cardKeys[url] = nil
+            forget(url)
+            failed[url] = nil
         }
         let wordsVisible = app.bool("general.showPlaceholderWords", fallback: true)
         let defaultStyle = app.string("captions.defaultStyleId", fallback: "vox-highlight")
         for url in urls where tasks[url] == nil {
             let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if let item = items[url], date == nil || loadedDates[url] == date,
+            // No date means the file can't be read now: reload so a deleted project says so instead of its old row.
+            if let item = items[url], date != nil, loadedDates[url] == date,
                AppModel.cardStyle(item.projectStyleId, default: defaultStyle, in: app.styles)?.id ?? "" == item.styleId {
                 guard cardKeys[url] != cardKey(item, wordsVisible: wordsVisible) else { continue }
                 tasks[url] = Task { [weak self] in
@@ -104,6 +105,12 @@ struct RecentProject: Equatable, Sendable {
                 self?.tasks[url] = nil
             }
         }
+    }
+
+    /// Drops everything cached for a project; the failure state is the caller's to set or clear.
+    private func forget(_ url: URL) {
+        items[url] = nil; frames[url] = nil; cards[url] = nil; rowCards[url] = nil; drawn[url] = nil; unreadable.remove(url)
+        loadedDates[url] = nil; cardKeys[url] = nil
     }
 
     func cancel() {
@@ -129,7 +136,9 @@ struct RecentProject: Equatable, Sendable {
         guard let decoded else {
             // A decoder error is not proof the file is gone: only an absent file reads as missing.
             let exists = await Task.detached(priority: .utility) { FileManager.default.fileExists(atPath: url.path) }.value
-            if !Task.isCancelled { failed[url] = exists ? .projectUnreadable : .projectMissing }
+            guard !Task.isCancelled else { return }
+            forget(url)
+            failed[url] = exists ? .projectUnreadable : .projectMissing
             return
         }
         failed[url] = nil

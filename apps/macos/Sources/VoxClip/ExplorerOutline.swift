@@ -51,16 +51,43 @@ struct ShelfRowModel: Equatable {
     var drag: ShelfReference { reference }
 
     /// "title, state", keeping the Recent rows' spoken video states.
+    /// A file warning speaks first, ahead of any media state: "title, project missing". Video warnings keep the Recent rows'
+    /// spoken words ("video not found"), and an unsaved reference keeps "unsaved project, unavailable".
     var spokenLabel: String {
-        if file == .unsaved { return "\(title), unsaved project, unavailable" }
-        if let state = media.spokenState, line.kind != .review { return "\(title), \(state)" }
-        return line.kind == .meta || line.text.isEmpty ? title : "\(title), \(line.text.lowercased())"
+        switch file {
+        case .unsaved: return "\(title), unsaved project, unavailable"
+        case .projectMissing, .projectUnreadable: return "\(title), \(line.text.lowercased())"
+        case .videoMissing: return "\(title), \(MediaStatus.missing.spokenState ?? line.text.lowercased())"
+        case .videoUnreadable: return "\(title), \(MediaStatus.unreadable.spokenState ?? line.text.lowercased())"
+        case .available: break
+        }
+        if line.kind == .review || line.kind == .job { return "\(title), \(line.text.lowercased())" }
+        return media.spokenState.map { "\(title), \($0)" } ?? title
     }
     /// "duration, opened day".
     @MainActor var spokenValue: String { item.map { "\(durationLabel($0.duration)), opened \(RecentProjects.relativeDay($0.modified))" } ?? "" }
 }
 
 extension WorkspaceShell {
+    /// The open project's line, for Full Take and its member rows: the editor's video state, then Needs review, then the
+    /// running job (transcription before export), then the meta, in the shared precedence (design.md §3.4).
+    static func openProjectLine(media: MediaStatus, transcribing: Bool, fraction: Double?, exportPercent: Int?, needsReview: Bool, meta: String) -> ShelfLine {
+        var file = ShelfFileState.available
+        if media == .missing { file = .videoMissing } else if media == .unreadable { file = .videoUnreadable }
+        var job: ShelfJob?
+        if transcribing { job = .transcribing(fraction: fraction) } else if let exportPercent { job = .exporting(fraction: Double(exportPercent) / 100) }
+        return ProjectShelf.status(file: file, needsReview: needsReview, job: job, meta: meta)
+    }
+
+    /// The open editor's live line.
+    static func openProjectLine(_ editor: EditorModel, needsReview: Bool) -> ShelfLine {
+        var exportPercent: Int?
+        if case .exporting(let percent) = editor.exportRowStatus(target: .fullEdit) { exportPercent = percent }
+        let meta: String = SidebarStyle.fullTakeMeta(editor)
+        return openProjectLine(media: editor.mediaStatus, transcribing: editor.progress != nil, fraction: editor.progressFraction,
+                               exportPercent: exportPercent, needsReview: needsReview, meta: meta)
+    }
+
     /// Mac Home and the editor list at most 12 recent projects.
     static let shelfRecentLimit = 12
 
@@ -118,16 +145,16 @@ extension WorkspaceShell {
 
     /// A group or import member: its file is found by project ID; a missing or unsaved member says so and doesn't open.
     func shelfRow(_ reference: ShelfReference) -> ShelfRowModel {
-        if let current = currentGroupedProject, ProjectGroups.matches(current.reference, reference) {
-            let job: ShelfJob? = editor.flatMap { editor in
-                if editor.progress != nil { return .transcribing(fraction: editor.progressFraction) }
-                if case .exporting(let percent) = editor.exportRowStatus(target: .fullEdit) { return .exporting(fraction: Double(percent) / 100) }
-                return nil
-            }
-            let meta = editor.map { $0.transcribed ? durationLabel($0.editedDuration(nil)) : "Not transcribed" } ?? ""
-            return ShelfRowModel(reference: current.reference, title: projectTitle,
-                                 line: ProjectShelf.status(file: .available, needsReview: (editor?.existingAgentChat?.needsYouCount ?? 0) > 0, job: job, meta: meta),
-                                 url: document?.fileURL, item: document?.fileURL.flatMap { app.recentProjects.items[$0] }, media: editor?.mediaStatus ?? .none, isOpen: true)
+        // The open project, matched by ID only: a stale path never stands for another project.
+        if let current = currentGroupedProject, current.reference.id == reference.id {
+            let reviewing: Bool = (editor?.existingAgentChat?.needsYouCount ?? 0) > 0
+            let line: ShelfLine = editor.map { Self.openProjectLine($0, needsReview: reviewing) } ?? ShelfLine(kind: .meta, text: "")
+            let fileURL: URL? = document?.fileURL
+            let item: RecentProject? = fileURL.flatMap { app.recentProjects.items[$0] }
+            let media: MediaStatus = editor?.mediaStatus ?? .none
+            var file = ShelfFileState.available
+            if media == .missing { file = .videoMissing } else if media == .unreadable { file = .videoUnreadable }
+            return ShelfRowModel(reference: current.reference, title: projectTitle, line: line, url: fileURL, item: item, media: media, isOpen: true, file: file)
         }
         switch ProjectGroups.memberFile(reference, resolvedPath: ProjectGroups.resolvePath(reference, known: shelfKnownLocations)) {
         case .available(let path):

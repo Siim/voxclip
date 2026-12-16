@@ -64,7 +64,7 @@ import VoxClipCore
     /// The fixed Projects title, the one list, the pinned Import video action, then in the editor Voices and Exports.
     private var content: some View {
         VStack(spacing: 0) {
-            ShelfTitle()
+            ShelfTitle(shell: shell, showsNew: overlay)
             keys(list)
             ShelfImportRow(shell: shell)
             if !shell.showsHome, let editor = shell.editor {
@@ -75,7 +75,10 @@ import VoxClipCore
     }
     private var list: some View {
         let projection = shell.shelfProjection(now: calendarRefresh)
-        let history = projection.history.flatMap(\.rows).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let history: [URL] = projection.history.flatMap(\.rows).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let members: [ShelfReference] = shell.app.projectGroups.entries.flatMap(\.projects)
+        let memberURLs: [URL] = members.compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let refreshKey: [URL] = shell.app.recent + memberURLs + history
         return List(selection: Binding(get: { highlightedRecent.map(SidebarItem.recent) ?? shell.selection }, set: { row in
             if case .recent(let url) = row { highlightedRecent = url }
             else {
@@ -97,7 +100,7 @@ import VoxClipCore
             ProjectGroupsSection(shell: shell, projection: projection)
         }
         .listStyle(.sidebar)
-        .task(id: shell.app.recent + shell.app.projectGroups.entries.flatMap(\.projects).compactMap { $0.path.map { URL(fileURLWithPath: $0) } } + history) {
+        .task(id: refreshKey) {
             shell.app.recentProjects.shelfExtras = history
             shell.app.recentProjects.refresh(shell.app.recent)
         }
@@ -176,6 +179,8 @@ import VoxClipCore
                     } else { row }
                 }
             } header: { ExplorerHeader(shell: shell, section: .take, count: 1).padding(.bottom, VCTokens.spacingRowGap) }
+            // Only the custom chevron collapses a section (design.md §3.4); the sidebar list adds no second disclosure.
+            .collapsible(false)
             .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.take.accessibilityLabel(count: 1, title: shell.projectTitle))
         }
         .modifier(ShelfRowInsets(level: 0))
@@ -232,18 +237,35 @@ struct ShelfChevron: View {
     }
 }
 
-/// The fixed **Projects** title (16 semibold). It is not a selectable row; the breadcrumb goes Home.
-private struct ShelfTitle: View {
+/// The fixed **Projects** title (16 semibold). It is not a selectable row; the breadcrumb goes Home. The compact overlay
+/// has no title band, so it carries **New** here (frame 09).
+@MainActor private struct ShelfTitle: View {
+    let shell: WorkspaceShell
+    let showsNew: Bool
     var body: some View {
-        Text("Projects").font(.system(size: VCTokens.sizeShelfTitleText, weight: .semibold))
-            .foregroundStyle(DesignValues.color("text.primary"))
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, minHeight: ExplorerMetrics.rowHeight, alignment: .leading)
-            .padding(.horizontal, VCTokens.sizeShelfContentInset)
-            .padding(.top, 4)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("voxclip.explorer.title")
-            .columnLayoutEvidence("explorer.title", text: "Projects")
+        HStack(spacing: VCTokens.spacingRowGap) {
+            Text("Projects").font(.system(size: VCTokens.sizeShelfTitleText, weight: .semibold))
+                .foregroundStyle(DesignValues.color("text.primary"))
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("voxclip.explorer.title")
+                .columnLayoutEvidence("explorer.title", text: "Projects")
+            Spacer(minLength: 0)
+            if showsNew {
+                Button { chooseFile(app: shell.app, moviesOnly: true) } label: {
+                    Label("New", systemImage: "plus").font(.system(size: VCTokens.sizeShelfRowText, weight: .medium))
+                }
+                .buttonStyle(.accessoryBar)
+                .help("New project from a video")
+                .accessibilityLabel("New project")
+                .accessibilityIdentifier("voxclip.explorer.new")
+                .columnLayoutEvidence("explorer.new", text: "New")
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: ExplorerMetrics.rowHeight, alignment: .leading)
+        .padding(.leading, VCTokens.sizeShelfContentInset)
+        .padding(.trailing, VCTokens.sizeShelfSelectionInset)
+        .padding(.top, 4)
     }
 }
 
@@ -417,47 +439,39 @@ struct ShelfNote: View {
     var needsReview = false
     @Environment(\.controlActiveState) private var activeState
 
-    /// Needs review, a running export, or the edited length / "Not transcribed".
-    private var line: ShelfLine {
-        var exporting: ShelfJob?
-        if case .exporting(let percent) = exportStatus { exporting = .exporting(fraction: Double(percent) / 100) }
-        return ProjectShelf.status(file: .available, needsReview: needsReview, job: exporting, meta: SidebarStyle.fullTakeMeta(editor))
-    }
-
     var body: some View {
         let emphasized = selectedFocused && activeState == .key
+        // The editor's video state, Needs review, the running job, then the edited length (design.md §3.4).
+        let line: ShelfLine = WorkspaceShell.openProjectLine(editor, needsReview: needsReview)
         HStack(spacing: 8) {
             ExplorerThumbnail(editor: editor, clip: nil, emphasized: emphasized)
-            Text("Full Take").font(.system(size: 13)).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Full Take").font(.system(size: VCTokens.sizeShelfRowText)).lineLimit(1)
+                ShelfLineText(line: line, emphasized: emphasized, mono: line.kind == .meta && editor.transcribed)
+            }
             Spacer(minLength: 0)
+            if line.kind == .meta, editor.containsAISpeech() { ExplorerVoiceGlyph() }
             if editor.progress != nil {
-                Text(editor.progressFraction.map { "\(Int($0 * 100))%" } ?? "Transcribing")
-                    .font(DesignValues.mono(11)).foregroundStyle(SidebarStyle.meta(emphasized))
                 Button { editor.workTask?.cancel(); editor.progress = nil } label: { Text("Cancel").modifier(SidebarActionTarget()) }
-                    .buttonStyle(.borderless).font(.system(size: 11))
-            } else {
-                if editor.containsAISpeech() { ExplorerVoiceGlyph() }
-                let line = line
-                if line.kind == .review {
-                    HStack(spacing: 4) {
-                        Image(systemName: "clock").accessibilityHidden(true)
-                        Text(line.text).lineLimit(1)
-                    }
-                    .font(.system(size: 11)).foregroundStyle(emphasized ? SidebarStyle.meta(true) : DesignValues.color("status.warning"))
-                } else {
-                    Text(line.text).font(line.kind == .meta && editor.transcribed ? DesignValues.mono(11) : .system(size: 11)).monospacedDigit()
-                        .foregroundStyle(SidebarStyle.meta(emphasized)).lineLimit(1)
-                }
+                    .buttonStyle(.borderless).font(.system(size: VCTokens.sizeShelfLabelText))
             }
         }
-        .frame(height: ExplorerMetrics.rowHeight).contentShape(Rectangle())
+        .frame(height: ExplorerMetrics.libraryRowHeight).contentShape(Rectangle())
         .modifier(ExplorerRowForeground(emphasized: emphasized))
         .help(exportStatus.label)
         .contextMenu {
             if exportStatus == .failed { Button("Retry export") { editor.retryExport(target: .fullEdit) }.disabled(!editor.canExport) }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel((!editor.transcribed && editor.progress == nil ? "Full take, not transcribed" : "Full take, \(SidebarStyle.spokenDuration(editor.editedDuration(nil))) after cuts") + (exportStatus == .none ? "" : ", \(exportStatus.label)") + (editor.containsAISpeech() ? ", AI modified" : "") + (needsReview ? ", needs review" : ""))
+        .accessibilityLabel(spokenName)
+    }
+    private var spokenName: String {
+        let warning: ShelfLine = WorkspaceShell.openProjectLine(editor, needsReview: needsReview)
+        let base: String = !editor.transcribed && editor.progress == nil ? "Full take, not transcribed" : "Full take, \(SidebarStyle.spokenDuration(editor.editedDuration(nil))) after cuts"
+        let export: String = exportStatus == .none ? "" : ", \(exportStatus.label)"
+        let ai: String = editor.containsAISpeech() ? ", AI modified" : ""
+        let state: String = warning.kind == .warning ? ", \(warning.text.lowercased())" : needsReview ? ", needs review" : ""
+        return base + export + ai + state
     }
     private var exportStatus: ClipExportStatus { editor.exportRowStatus(target: .fullEdit) }
 }
@@ -1111,6 +1125,7 @@ private struct ExplorerVoiceGlyph: View {
                     }
                 }
             } header: { ExplorerHeader(shell: shell, section: .recent, count: urls.count).modifier(ShelfSectionGap()) }
+            .collapsible(false)
             .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.recent.accessibilityLabel(count: urls.count))
         }
     }
@@ -1145,18 +1160,19 @@ private struct ExplorerVoiceGlyph: View {
             .buttonStyle(.plain)
             .accessibilityLabel(row.spokenLabel)
             .accessibilityValue(row.spokenValue)
+            .accessibilityIdentifier("explorer.row.\(row.reference.id)")
             if let remove {
                 Button(action: remove.action) {
                     Image(systemName: "minus.circle").font(.system(size: VCTokens.sizeShelfRowText)).frame(width: 24, height: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless).foregroundStyle(DesignValues.color("text.secondary"))
                 .help(remove.label).accessibilityLabel(remove.label)
+                .accessibilityIdentifier("explorer.row.\(row.reference.id).remove")
             }
         }
         .modifier(ExplorerRowForeground(emphasized: emphasized))
         .modifier(ShelfHover())
         .help(row.reference.path ?? row.title)
-        .accessibilityIdentifier("explorer.row.\(row.reference.id)")
         .columnLayoutEvidence("explorer.row.\(row.reference.id)", text: row.title)
         .draggable(ProjectGroupDrag(project: row.drag, groupID: groupID))
     }
@@ -1184,17 +1200,25 @@ private struct ExplorerVoiceGlyph: View {
         }
     }
 
-    @ViewBuilder private var secondLine: some View {
-        switch row.line.kind {
+    private var secondLine: some View { ShelfLineText(line: row.line, emphasized: emphasized) }
+}
+
+/// A row's second line: a warning or Needs review in `status.warning` with its glyph, a job or the meta in the meta colour.
+struct ShelfLineText: View {
+    let line: ShelfLine
+    let emphasized: Bool
+    var mono = false
+    var body: some View {
+        switch line.kind {
         case .warning, .review:
             HStack(spacing: 4) {
-                Image(systemName: row.line.kind == .review ? "clock" : "exclamationmark.triangle").accessibilityHidden(true)
-                Text(row.line.text).lineLimit(1)
+                Image(systemName: line.kind == .review ? "clock" : "exclamationmark.triangle").accessibilityHidden(true)
+                Text(line.text).lineLimit(1)
             }
             .font(.system(size: VCTokens.sizeShelfLabelText))
             .foregroundStyle(emphasized ? SidebarStyle.meta(true) : DesignValues.color("status.warning"))
         case .job, .meta:
-            Text(row.line.text.isEmpty ? " " : row.line.text).font(.system(size: VCTokens.sizeShelfLabelText)).monospacedDigit()
+            Text(line.text.isEmpty ? " " : line.text).font(mono ? DesignValues.mono(VCTokens.sizeShelfLabelText) : .system(size: VCTokens.sizeShelfLabelText)).monospacedDigit()
                 .foregroundStyle(SidebarStyle.meta(emphasized)).lineLimit(1)
         }
     }
