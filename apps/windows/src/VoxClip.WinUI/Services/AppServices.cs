@@ -345,6 +345,11 @@ internal sealed class AppServices : IAsyncDisposable
     {
         var recent = Get<string[]>("general.recentProjects", []);
         await SetAsync("general.recentProjects", new[] { path }.Concat(recent.Where(item => !item.Equals(path, StringComparison.OrdinalIgnoreCase))).Take(20).ToArray(), ct);
+    }
+
+    internal async Task RememberOpenedAsync(string path, CancellationToken ct)
+    {
+        await RememberAsync(path, ct);
         var history = ReadRecentOpenHistory();
         history.Record(path, DateTimeOffset.UtcNow);
         await SetAsync(RecentOpenHistory.SettingsKey, history.Serialize(), ct);

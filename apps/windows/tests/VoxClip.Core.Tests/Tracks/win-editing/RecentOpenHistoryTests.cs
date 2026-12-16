@@ -60,6 +60,12 @@ public sealed class RecentOpenHistoryTests
         Assert.Equal("FULL TAKE / 00:45", RecentOpenHistory.FullTakeTag(45));
         Assert.Equal("FULL TAKE / 1:01:01", RecentOpenHistory.FullTakeTag(3661));
         Assert.Equal("FULL TAKE", RecentOpenHistory.FullTakeTag(null));
+        Assert.Equal("FULL TAKE", RecentOpenHistory.FullTakeTag(-1));
+        Assert.Equal("FULL TAKE", RecentOpenHistory.FullTakeTag(double.PositiveInfinity));
+        Assert.Equal("FULL TAKE", RecentOpenHistory.FullTakeTag(double.NaN));
+        Assert.Equal("FULL TAKE / 596523:14:07", RecentOpenHistory.FullTakeTag(1e30));
+        Assert.Equal("596523:14:07", RecentOpenHistory.ShortDuration(1e30));
+        Assert.Equal("0:00", RecentOpenHistory.ShortDuration(double.PositiveInfinity));
 
         Assert.Equal("3 clips · 2:36 edited", RecentOpenHistory.ContinueSummary(3, 156, 200));
         Assert.Equal("1 clip · 0:45 edited", RecentOpenHistory.ContinueSummary(1, 45, 90));

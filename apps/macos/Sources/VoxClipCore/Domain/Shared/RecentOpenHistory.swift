@@ -81,8 +81,7 @@ public struct RecentOpenHistory: Equatable, Sendable {
 
     /// Full Take overlay tag on Continue editing: "FULL TAKE / 02:36" (or "FULL TAKE" while loading).
     public static func fullTakeTag(durationSeconds: Double?) -> String {
-        guard let durationSeconds, durationSeconds.isFinite, durationSeconds >= 0 else { return "FULL TAKE" }
-        let total = Int(durationSeconds.rounded(.down))
+        guard let durationSeconds, let total = clampedSeconds(durationSeconds) else { return "FULL TAKE" }
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let seconds = total % 60
@@ -119,13 +118,21 @@ public struct RecentOpenHistory: Equatable, Sendable {
     }
 
     public static func shortDuration(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded(.down)))
+        let total = clampedSeconds(seconds) ?? 0
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let secs = total % 60
         return hours > 0
             ? String(format: "%d:%02d:%02d", hours, minutes, secs)
             : String(format: "%d:%02d", minutes, secs)
+    }
+
+    private static let maxFormattedSeconds = Double(Int32.max)
+
+    private static func clampedSeconds(_ seconds: Double) -> Int? {
+        guard seconds.isFinite, seconds >= 0 else { return nil }
+        if seconds >= maxFormattedSeconds { return Int(Int32.max) }
+        return Int(seconds.rounded(.down))
     }
 
     private static func normalize(_ path: String) -> String {

@@ -96,11 +96,12 @@ extension ProviderChoice {
     func lastOpenedAt(for url: URL) -> Date? {
         RecentOpenHistory(settings.values[RecentOpenHistory.settingsKey]).openedAt(for: url.path)
     }
-    func noteRecent(_ url: URL, at date: Date = .now) {
+    func noteRecent(_ url: URL, opened: Bool = false, at date: Date = .now) {
         if !Self.isTestSession { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
         recent.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
         recent.insert(url, at: 0)
         recent = Array(recent.prefix(20))
+        guard opened else { return }
         var history = RecentOpenHistory(settings.values[RecentOpenHistory.settingsKey])
         history.record(path: url.path, at: date)
         set(RecentOpenHistory.settingsKey, history.encoded())

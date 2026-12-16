@@ -63,6 +63,12 @@ struct RecentOpenHistoryTests {
         #expect(RecentOpenHistory.fullTakeTag(durationSeconds: 45) == "FULL TAKE / 00:45")
         #expect(RecentOpenHistory.fullTakeTag(durationSeconds: 3661) == "FULL TAKE / 1:01:01")
         #expect(RecentOpenHistory.fullTakeTag(durationSeconds: nil) == "FULL TAKE")
+        #expect(RecentOpenHistory.fullTakeTag(durationSeconds: -1) == "FULL TAKE")
+        #expect(RecentOpenHistory.fullTakeTag(durationSeconds: .infinity) == "FULL TAKE")
+        #expect(RecentOpenHistory.fullTakeTag(durationSeconds: .nan) == "FULL TAKE")
+        #expect(RecentOpenHistory.fullTakeTag(durationSeconds: 1e30) == "FULL TAKE / 596523:14:07")
+        #expect(RecentOpenHistory.shortDuration(1e30) == "596523:14:07")
+        #expect(RecentOpenHistory.shortDuration(.infinity) == "0:00")
 
         #expect(RecentOpenHistory.continueSummary(keptClips: 3, editedDuration: 156, sourceDuration: 200) == "3 clips · 2:36 edited")
         #expect(RecentOpenHistory.continueSummary(keptClips: 1, editedDuration: 45, sourceDuration: 90) == "1 clip · 0:45 edited")

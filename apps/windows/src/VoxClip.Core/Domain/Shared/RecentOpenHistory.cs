@@ -110,8 +110,7 @@ public sealed class RecentOpenHistory
     /// <summary>Full Take overlay tag on Continue editing: "FULL TAKE / 02:36" (or "FULL TAKE" while loading).</summary>
     public static string FullTakeTag(double? durationSeconds)
     {
-        if (durationSeconds is not { } value || !double.IsFinite(value) || value < 0) return "FULL TAKE";
-        var total = (int)Math.Floor(value);
+        if (durationSeconds is not { } value || ClampedSeconds(value) is not { } total) return "FULL TAKE";
         var hours = total / 3600;
         var minutes = (total % 3600) / 60;
         var seconds = total % 60;
@@ -148,13 +147,22 @@ public sealed class RecentOpenHistory
     /// <summary>Format a non-negative duration as m:ss or h:mm:ss.</summary>
     public static string ShortDuration(double seconds)
     {
-        var total = Math.Max(0, (int)Math.Floor(seconds));
+        var total = ClampedSeconds(seconds) ?? 0;
         var hours = total / 3600;
         var minutes = (total % 3600) / 60;
         var secs = total % 60;
         return hours > 0
             ? string.Format(CultureInfo.InvariantCulture, "{0}:{1:00}:{2:00}", hours, minutes, secs)
             : string.Format(CultureInfo.InvariantCulture, "{0}:{1:00}", minutes, secs);
+    }
+
+    private const double MaxFormattedSeconds = int.MaxValue;
+
+    private static int? ClampedSeconds(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0) return null;
+        if (seconds >= MaxFormattedSeconds) return int.MaxValue;
+        return (int)Math.Floor(seconds);
     }
 
     private static string Normalize(string path) => path.Trim();

@@ -53,16 +53,25 @@ import Testing
         #expect(single.grid.isEmpty)
     }
 
-    @Test func noteRecentRecordsAndMovesLocalLastOpenedAt() {
+    @Test func noteRecentRecordsOpenOnlyWhenOpenedAndMovesLocalLastOpenedAt() {
         let app = AppModel(settingsStore: InMemoryTestSettings())
         let first = URL(fileURLWithPath: "/tmp/small-hours.voxclip")
         let renamed = URL(fileURLWithPath: "/tmp/small-hours-cut.voxclip")
         let openedAt = Date(timeIntervalSince1970: 1_792_944_000)
 
         #expect(app.lastOpenedAt(for: first) == nil)
-        app.noteRecent(first, at: openedAt)
+        // Registering a save or unopened batch copy adds to Recent without stamping lastOpenedAt.
+        app.noteRecent(first, at: openedAt.addingTimeInterval(-60))
+        #expect(app.recent.first == first)
+        #expect(app.lastOpenedAt(for: first) == nil)
+
+        app.noteRecent(first, opened: true, at: openedAt)
         #expect(app.lastOpenedAt(for: first) == openedAt)
         #expect(app.settings.values[RecentOpenHistory.settingsKey] != nil)
+
+        // A later save must not overwrite the recorded open timestamp.
+        app.noteRecent(first, at: openedAt.addingTimeInterval(60))
+        #expect(app.lastOpenedAt(for: first) == openedAt)
 
         let movedAt = openedAt.addingTimeInterval(300)
         app.moveRecent(from: first, to: renamed, at: movedAt)
@@ -171,10 +180,10 @@ import Testing
             urls.append(url)
         }
         workspaceApp.recent = urls
-        workspaceApp.noteRecent(urls[0], at: now)
-        workspaceApp.noteRecent(urls[1], at: now.addingTimeInterval(-3_600))
-        workspaceApp.noteRecent(urls[2], at: now.addingTimeInterval(-86_400))
-        workspaceApp.noteRecent(urls[3], at: now.addingTimeInterval(-4 * 86_400))
+        workspaceApp.noteRecent(urls[0], opened: true, at: now)
+        workspaceApp.noteRecent(urls[1], opened: true, at: now.addingTimeInterval(-3_600))
+        workspaceApp.noteRecent(urls[2], opened: true, at: now.addingTimeInterval(-86_400))
+        workspaceApp.noteRecent(urls[3], opened: true, at: now.addingTimeInterval(-4 * 86_400))
         workspaceApp.recent = urls
         workspaceApp.recentProjects.refresh(urls)
         for _ in 0..<240 where urls.contains(where: { workspaceApp.recentProjects.items[$0] == nil || workspaceApp.recentProjects.frames[$0] == nil }) {

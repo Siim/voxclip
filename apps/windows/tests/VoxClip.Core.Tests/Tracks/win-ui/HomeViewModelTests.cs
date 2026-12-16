@@ -496,6 +496,12 @@ public sealed class HomeViewModelTests
         Assert.Contains("ViewModel.ShowsContinueEditing", xaml, StringComparison.Ordinal);
         Assert.Contains("ViewModel.StartSteps", xaml, StringComparison.Ordinal);
         Assert.Contains("Click=\"ClearSearchClicked\"", xaml, StringComparison.Ordinal);
+        // The search controls bar must stay visible when only one project exists (HasProjects, not ShowsRecentSection).
+        var searchBarIndex = xaml.IndexOf("x:Name=\"RecentControls\"", StringComparison.Ordinal);
+        Assert.True(searchBarIndex > 0);
+        var headerSlice = xaml[Math.Max(0, searchBarIndex - 900)..searchBarIndex];
+        Assert.Contains("Visibility=\"{x:Bind ViewModel.HasProjects, Mode=OneWay}\"", headerSlice, StringComparison.Ordinal);
+        Assert.DoesNotContain("<Grid ColumnSpacing=\"{StaticResource VcSpacingRowGap}\" Margin=\"0,4,0,0\" Visibility=\"{x:Bind ViewModel.ShowsRecentSection, Mode=OneWay}\"", headerSlice, StringComparison.Ordinal);
     }
 
     [Fact]

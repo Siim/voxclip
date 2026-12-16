@@ -447,7 +447,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         guard canOpenCardProject(at: url) else { return false }
         windowController?.window?.makeKeyAndOrderFront(nil)
         if let open = document?.fileURL, open.standardizedFileURL == url.standardizedFileURL {
-            app.noteRecent(url)
+            app.noteRecent(url, opened: true)
             selection = .fullTake
             return true
         }
@@ -459,7 +459,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
             guard let next = opened as? VoxClipDocument else { return false }
             let refused: @MainActor () -> Void = { if !alreadyOpen { next.close() } }
             let rememberLocation: @MainActor () async -> Void = { [weak self] in
-                self?.app.noteRecent(url)
+                self?.app.noteRecent(url, opened: true)
                 self?.app.updateProjectImportPath(id: next.project.id, to: url)
             }
             if await replaceProject(with: next, attached: rememberLocation, refused: refused) {

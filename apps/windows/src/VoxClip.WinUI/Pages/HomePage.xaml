@@ -214,10 +214,11 @@
                 </Border>
 
                 <!-- Recent projects section header + search & sort -->
-                <Grid ColumnSpacing="{StaticResource VcSpacingRowGap}" Margin="0,4,0,0" Visibility="{x:Bind ViewModel.ShowsRecentSection, Mode=OneWay}">
+                <Grid ColumnSpacing="{StaticResource VcSpacingRowGap}" Margin="0,4,0,0" Visibility="{x:Bind ViewModel.HasProjects, Mode=OneWay}">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                    <TextBlock Text="Recent projects" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
+                    <TextBlock Text="Recent projects" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"
+                        Visibility="{x:Bind ViewModel.ShowsRecentSection, Mode=OneWay}"/>
                     <Grid x:Name="RecentControls" Grid.Column="1" ColumnSpacing="8" VerticalAlignment="Center" Visibility="{x:Bind ViewModel.HasProjects, Mode=OneWay}">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <AutoSuggestBox x:Name="Search" Width="260" PlaceholderText="Search projects" QueryIcon="Find" TextChanged="SearchChanged"

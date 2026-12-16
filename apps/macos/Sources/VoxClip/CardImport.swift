@@ -587,6 +587,7 @@ private extension URL {
             app.recordProjectImport(project, at: url, folder: folder ?? destination)
             app.noteRecent(url)
             let editor = try await openCombined(project, at: url, app: app, receipt: receipt)
+            app.noteRecent(url, opened: true)
             combinedEditor = editor
             guard recordings.count == rows.count(where: { $0.status != "Skipped" }),
                   editor.recordingRegions.count == recordings.count else {
