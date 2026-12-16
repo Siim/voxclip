@@ -178,10 +178,17 @@ import VoxClipCore
                         .modifier(ShelfHover())
                         .tag(SidebarItem.fullTake).id(SidebarItem.fullTake)
                     if let current = shell.currentGroupedProject {
-                        row.draggable(ProjectGroupDrag(project: current.reference))
+                        row.draggable(shell.dragPayload(ProjectGroupDrag(project: current.reference, title: shell.projectTitle)))
                     } else { row }
+                    // The connector's group suggestion sits under the project it acts on (design.md §3.4).
+                    if let offer = shell.projectGroupOffer, offer.connectorID == shell.app.string("llm.connector") {
+                        GroupOfferRow(shell: shell, offer: offer)
+                    }
                 }
-            } header: { ExplorerHeader(shell: shell, section: .take, count: 1).padding(.bottom, VCTokens.spacingRowGap) }
+            } header: {
+                ExplorerHeader(shell: shell, section: .take, count: 1).padding(.bottom, VCTokens.spacingRowGap)
+                    .contextMenu { if let current = shell.currentGroupedProject { ProjectGroupMembershipMenu(shell: shell, project: current.reference) } }
+            }
             // Only the custom chevron collapses a section (design.md §3.4); the sidebar list adds no second disclosure.
             .collapsible(false)
             .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.take.accessibilityLabel(count: 1, title: shell.projectTitle))
@@ -355,11 +362,21 @@ struct ShelfNote: View {
 /// A disclosure is a 24 pt target, with the same count in its visible and spoken names. One header system for every
 /// section (design.md §3.4): a quiet uppercase 11 pt label in `text.secondary`, a chevron that turns, the trailing count,
 /// and for Groups a + that adds a group.
+/// Binds focus only when the caller passes a binding.
+private struct OptionalFocus: ViewModifier {
+    let binding: FocusState<Bool>.Binding?
+    func body(content: Content) -> some View {
+        if let binding { content.focused(binding) } else { content }
+    }
+}
+
 @MainActor struct ExplorerHeader: View {
     @Bindable var shell: WorkspaceShell
     let section: ExplorerSection
     let count: Int
     var add: (() -> Void)? = nil
+    /// Where Escape in the new-group field returns focus.
+    var addFocus: FocusState<Bool>.Binding? = nil
     private var title: String { section == .take ? shell.projectTitle : section.title }
     private func outlineScope(_ editor: EditorModel) -> String {
         let name = editor.scopeName(shell.tabs.active.clipID)
@@ -379,6 +396,7 @@ struct ShelfNote: View {
                 .help("New group")
                 .accessibilityLabel("New group")
                 .accessibilityIdentifier("voxclip.explorer.newGroup")
+                .modifier(OptionalFocus(binding: addFocus))
             }
         }
         .selectionDisabled()
@@ -1198,7 +1216,7 @@ private struct ExplorerVoiceGlyph: View {
         .modifier(ShelfHover())
         .help(row.reference.path ?? row.title)
         .columnLayoutEvidence(identifier, text: row.title)
-        .draggable(ProjectGroupDrag(project: row.drag, groupID: groupID))
+        .draggable(shell.dragPayload(ProjectGroupDrag(project: row.drag, groupID: groupID, title: row.title)))
     }
 
     private func open() {

@@ -183,6 +183,14 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     var sidebarOverlay = false
     /// Groups + shows the group name field until a group is created or Escape (design.md §3.4).
     var creatingGroup = false
+    var groupNotice: GroupNotice?
+    /// The manual group whose name is being edited in its header.
+    var renamingGroup: String?
+    /// A project row being dragged inside the panel; a member's drag reveals the remove target.
+    var projectDrag: ProjectGroupDrag?
+    /// The group or remove target a drag is over.
+    var dropTarget: GroupDropTarget?
+    @ObservationIgnored var dragWatch: Task<Void, Never>?
     /// Below 904 the right column shows over the editor's trailing edge on request: Show
     /// Viewer (⌥⌘I) and the right-column toggle. Escape or Hide Viewer hides it again.
     var rightOverlay = false
@@ -241,6 +249,9 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     @ObservationIgnored private var groupSuggestionTask: Task<Void, Never>?
     @ObservationIgnored private var consideredGroupSuggestions: Set<String> = []
     private(set) var projectGroupOffer: ProjectGroupOffer?
+    #if DEBUG
+    func showProjectGroupOfferForTesting(_ offer: ProjectGroupOffer) { projectGroupOffer = offer }
+    #endif
     @ObservationIgnored weak var windowController: NSWindowController?
     /// The attached editor's start: media resolution, probe and the first preview load.
     @ObservationIgnored private(set) var started: Task<Void, Never>?

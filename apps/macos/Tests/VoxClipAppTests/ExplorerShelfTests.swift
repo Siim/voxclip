@@ -283,6 +283,144 @@ import Testing
         #expect(panel.texts["explorer.row.\(small.path)"] == nil)
     }
 
+    /// Home with one Recent project, a manual group "Field recordings" holding it (open) and an empty "Studio diary".
+    private func groupsApp() throws -> (AppModel, String, String, URL) {
+        let app = makeApp()
+        let small = url("Small Hours")
+        app.recent = [small]
+        var groups = ProjectGroups(nil)
+        let fieldID = groups.create("Field recordings"), diaryID = groups.create("Studio diary")
+        let field = try #require(fieldID), diary = try #require(diaryID)
+        _ = groups.add(.init(id: small.path, path: small.path), to: field)
+        app.projectGroups = groups
+        app.shell.setShelfGroupExpanded(field, true)
+        return (app, field, diary, small)
+    }
+
+    @Test func anOpenGroupShowsNoEditChrome() async throws {
+        let (app, field, _, small) = try groupsApp()
+        let panel = Panel(app.shell)
+        defer { panel.close() }
+        await panel.settle(until: "explorer.row.group.\(field).\(small.path)")
+        let texts = panel.texts
+        #expect(texts["voxclip.explorer.group.\(field)"] == "Field recordings")
+        #expect(texts["explorer.groupName"] == nil && texts["explorer.groupRename.\(field)"] == nil)
+        #expect(texts["explorer.removeTarget"] == nil)
+        #expect(Self.placeholders(in: panel.host).isEmpty)
+    }
+
+    @Test func createAndRenameAreInlineRows() async throws {
+        let (app, field, _, _) = try groupsApp()
+        let shell = app.shell
+        let panel = Panel(shell)
+        defer { panel.close() }
+        shell.beginCreatingGroup()
+        await panel.settle(until: "explorer.groupName")
+        #expect(panel.texts["explorer.groupName"] == "Group name")
+        // Escape, or a click elsewhere, reverts.
+        shell.cancelCreatingGroup()
+        await panel.settle(whileShowing: "explorer.groupName")
+        #expect(panel.texts["explorer.groupName"] == nil && !shell.creatingGroup)
+        #expect(!shell.commitNewGroup("field RECORDINGS") && !shell.commitNewGroup("  "))
+        shell.beginCreatingGroup()
+        #expect(shell.commitNewGroup("Night walks") && !shell.creatingGroup)
+        #expect(app.projectGroups.entries.map(\.name) == ["Field recordings", "Studio diary", "Night walks"])
+        // Rename edits the header in place; Escape reverts and Return commits.
+        shell.beginRenamingGroup(field)
+        await panel.settle(until: "explorer.groupRename.\(field)")
+        #expect(panel.texts["explorer.groupRename.\(field)"] == "Field recordings")
+        #expect(panel.texts["voxclip.explorer.group.\(field)"] == nil)
+        shell.cancelGroupRename()
+        await panel.settle(whileShowing: "explorer.groupRename.\(field)")
+        #expect(panel.texts["voxclip.explorer.group.\(field)"] == "Field recordings")
+        shell.beginRenamingGroup(field)
+        #expect(!shell.commitGroupRename("studio diary") && shell.renamingGroup == field)
+        #expect(shell.commitGroupRename("Field notes") && shell.renamingGroup == nil)
+        #expect(app.projectGroups.entries.first?.name == "Field notes")
+    }
+
+    @Test func theRemoveTargetShowsOnlyDuringAMemberDrag() async throws {
+        let (app, field, _, small) = try groupsApp()
+        let shell = app.shell
+        let panel = Panel(shell)
+        defer { panel.close() }
+        await panel.settle(until: "explorer.row.group.\(field).\(small.path)")
+        #expect(panel.texts["explorer.removeTarget"] == nil)
+        // A Recent row's drag can't be removed from anything.
+        shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: small.path, path: small.path), title: "Small Hours"))
+        try? await Task.sleep(for: .milliseconds(100))
+        panel.host.layoutSubtreeIfNeeded()
+        #expect(panel.texts["explorer.removeTarget"] == nil)
+        shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: small.path, path: small.path), groupID: field, title: "Small Hours"))
+        await panel.settle(until: "explorer.removeTarget")
+        #expect(panel.texts["explorer.removeTarget"] == "Drop here to remove from Field recordings")
+        shell.dropTarget = .remove
+        await panel.settle(until: "explorer.dropTarget")
+        #expect(panel.texts["explorer.dropTarget"] == "Remove from Field recordings")
+        shell.endProjectDrag()
+        await panel.settle(whileShowing: "explorer.removeTarget")
+        #expect(panel.texts["explorer.removeTarget"] == nil && panel.texts["explorer.dropTarget"] == nil)
+    }
+
+    @Test func aTargetedGroupSaysWhatADropDoes() async throws {
+        let (app, field, diary, small) = try groupsApp()
+        let shell = app.shell
+        let panel = Panel(shell)
+        defer { panel.close() }
+        let drag = ProjectGroupDrag(project: .init(id: small.path, path: small.path), title: "Small Hours")
+        shell.beginProjectDrag(drag)
+        shell.dropTarget = .group(diary)
+        await panel.settle(until: "explorer.dropTarget")
+        #expect(panel.texts["explorer.dropTarget"] == "Add to Studio diary")
+        shell.dropTarget = .group(field)
+        for _ in 0..<60 where panel.texts["explorer.dropTarget"] != "Already in Field recordings" {
+            panel.host.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(panel.texts["explorer.dropTarget"] == "Already in Field recordings")
+        // The drop changes nothing and says so in the line under Groups.
+        #expect(!shell.drop([drag], title: "Small Hours", on: field))
+        shell.endProjectDrag()
+        await panel.settle(until: "explorer.groupNotice")
+        #expect(panel.texts["explorer.groupNotice"] == "“Small Hours” is already in Field recordings.")
+        #expect(panel.texts["explorer.groupUndo"] == nil)
+    }
+
+    @Test func theUndoLineFollowsADelete() async throws {
+        let (app, _, diary, _) = try groupsApp()
+        let shell = app.shell
+        let panel = Panel(shell)
+        defer { panel.close() }
+        shell.deleteGroup(diary)
+        await panel.settle(until: "explorer.groupNotice")
+        #expect(panel.texts["explorer.groupNotice"] == "Deleted “Studio diary”.")
+        #expect(panel.texts["explorer.groupUndo"] == "Undo")
+        shell.undoGroupEdit()
+        await panel.settle(whileShowing: "explorer.groupNotice")
+        #expect(app.projectGroups.entries.map(\.name) == ["Field recordings", "Studio diary"])
+    }
+
+    @Test func theSuggestionSitsUnderFullTake() async throws {
+        let app = makeApp()
+        app.set("llm.connector", .string("claude-code"))
+        let project = try fixtureProject()
+        let document = VoxClipDocument(project: project, demo: false)
+        document.fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("open-\(UUID().uuidString).voxclip")
+        await app.shell.attachForTesting(document, selection: .fullTake, preview: nil)
+        defer { app.shell.editor?.close() }
+        app.shell.showProjectGroupOfferForTesting(ProjectGroupOffer(projectID: project.id, connectorID: "claude-code", name: "Interviews"))
+        let panel = Panel(app.shell)
+        defer { panel.close() }
+        await panel.settle(until: "explorer.groupOffer")
+        let frames = panel.frames
+        let offer = try #require(frames["explorer.groupOffer"])
+        let fullTake = try #require(frames["explorer.header.take"])
+        let groups = try #require(frames["explorer.header.groups"])
+        #expect(panel.texts["explorer.groupOffer"] == "Add to Interviews")
+        // Beneath Full Take in the take section, above Recent and Groups (flipped coordinates: larger y is lower).
+        #expect(offer.minY > fullTake.maxY && offer.maxY <= groups.minY)
+    }
+
     @Test func homeShowsTheShelfWithoutPermanentGroupChrome() async throws {
         let app = makeApp()
         let shell = app.shell
@@ -401,6 +539,31 @@ import Testing
         if let field { app.shell.setShelfGroupExpanded(field, true) }
         try await render(app.shell, name: "02-home-group-open-dark-224", width: 224)
         try await render(app.shell, name: "03-home-light-224", width: 224, appearance: .aqua)
+
+        // Package 2: groups without permanent chrome, inline create and rename, drag targets and the Undo line.
+        if let field, let diary {
+            let shell = app.shell
+            try await render(shell, name: "p2-01-home-group-open-dark-224", width: 224)
+            shell.beginCreatingGroup()
+            try await render(shell, name: "p2-02-create-row-dark-224", width: 224)
+            shell.cancelCreatingGroup()
+            shell.beginRenamingGroup(field)
+            try await render(shell, name: "p2-03-rename-dark-224", width: 224)
+            shell.cancelGroupRename()
+            shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: projects[0].id, path: urls[0].path), title: "Small Hours"))
+            shell.dropTarget = .group(diary)
+            try await render(shell, name: "p2-04-drag-targets-group-dark-224", width: 224)
+            shell.endProjectDrag()
+            shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: projects[1].id, path: urls[1].path), groupID: field, title: "Room between takes"))
+            try await render(shell, name: "p2-05-remove-target-dark-224", width: 224)
+            shell.dropTarget = .remove
+            try await render(shell, name: "p2-06-remove-target-targeted-dark-224", width: 224)
+            shell.endProjectDrag()
+            shell.deleteGroup(diary)
+            try await render(shell, name: "p2-07-undo-after-delete-dark-224", width: 224)
+            try await render(shell, name: "p2-08-undo-after-delete-light-224", width: 224, appearance: .aqua)
+            shell.undoGroupEdit()
+        }
 
         // The editor with Small Hours open: its take first, Recent without it, then Groups and Import history.
         let editorApp = makeApp()

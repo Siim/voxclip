@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import VoxClipCore
 
 /// A group member: the project ID and its last known file (the Core's shelf reference, design.md §3.4).
@@ -16,6 +16,37 @@ struct ProjectGroupOffer: Equatable {
     let name: String
 }
 
+/// One item of a group header's context menu: disabled items keep their place and say why.
+struct GroupMenuItem: Equatable {
+    let title: String
+    let enabled: Bool
+    let reason: String?
+}
+
+/// What dropping a project on a group, or on the remove target, does and says (design.md §3.4).
+struct GroupDropOutcome: Equatable {
+    let label: String
+    /// "plus", "minus", or nil when the drop changes nothing.
+    let glyph: String?
+    let changes: Bool
+    /// Said inline under Groups when the drop changes nothing.
+    let notice: String?
+}
+
+/// What a drag inside the panel is over: a manual group's header, or the remove target.
+enum GroupDropTarget: Equatable {
+    case group(String)
+    case remove
+}
+
+/// The short line under Groups after a delete, a move or a drop that changed nothing; Undo restores `undo`.
+struct GroupNotice: Equatable {
+    let id = UUID()
+    let text: String
+    let undo: ProjectGroups?
+    var canUndo: Bool { undo != nil }
+}
+
 struct ProjectGroup: Identifiable, Equatable {
     let id: String
     var name: String
@@ -29,9 +60,11 @@ struct ProjectGroups: Equatable {
 
     init(_ value: JSONValue?) {
         guard case let .array(groups) = value else { return }
-        entries = groups.compactMap { group in
+        // A repeated group ID keeps its first entry, so every group has one row and one key.
+        var seen: Set<String> = []
+        entries = groups.compactMap { (group: JSONValue) -> ProjectGroup? in
             guard case let .object(fields) = group, case let .string(id) = fields["id"],
-                  case let .string(name) = fields["name"], case let .array(projects) = fields["projects"] else { return nil }
+                  case let .string(name) = fields["name"], case let .array(projects) = fields["projects"], seen.insert(id).inserted else { return nil }
             return ProjectGroup(id: id, name: name, projects: projects.compactMap { project in
                 guard case let .object(fields) = project, case let .string(id) = fields["id"] else { return nil }
                 if case let .string(path) = fields["path"] { return ProjectGroupReference(id: id, path: path) }
@@ -52,6 +85,36 @@ struct ProjectGroups: Equatable {
         let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !entries.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return nil }
         return name
+    }
+
+    /// A group header's context menu (design.md §3.4): Rename, Move Up, Move Down and Delete Group. The move items stay at
+    /// the ends, disabled with their reason.
+    func headerMenu(for id: String) -> [GroupMenuItem] {
+        guard let index = index(id) else { return [] }
+        let first: Bool = index == 0, last: Bool = index == entries.count - 1
+        return [
+            GroupMenuItem(title: "Rename", enabled: true, reason: nil),
+            GroupMenuItem(title: "Move Up", enabled: !first, reason: first ? "This is the first group." : nil),
+            GroupMenuItem(title: "Move Down", enabled: !last, reason: last ? "This is the last group." : nil),
+            GroupMenuItem(title: "Delete Group", enabled: true, reason: nil),
+        ]
+    }
+
+    /// What dropping `project`, dragged out of group `source` or from anywhere else, on group `target` does; a nil target is
+    /// the remove target, which takes it out of its source group only. A drop that changes nothing says so.
+    func dropOutcome(_ project: ProjectGroupReference, title: String, source: String?, target: String?) -> GroupDropOutcome {
+        guard let target else {
+            let group: ProjectGroup? = source.flatMap { id in entries.first { $0.id == id } }
+            let member: Bool = group?.projects.contains { Self.matches($0, project) } ?? false
+            return GroupDropOutcome(label: "Remove from \(group?.name ?? "group")", glyph: "minus", changes: member, notice: nil)
+        }
+        guard let group = entries.first(where: { $0.id == target }) else {
+            return GroupDropOutcome(label: "", glyph: nil, changes: false, notice: nil)
+        }
+        if group.projects.contains(where: { Self.matches($0, project) }) {
+            return GroupDropOutcome(label: "Already in \(group.name)", glyph: nil, changes: false, notice: "“\(title)” is already in \(group.name).")
+        }
+        return GroupDropOutcome(label: "Add to \(group.name)", glyph: "plus", changes: true, notice: nil)
     }
 
     mutating func create(_ input: String) -> String? {
@@ -259,10 +322,131 @@ extension AppModel {
         return app.recentProjects.items[url]?.importedProject?.reference ?? .init(id: app.recentProjects.knownProjectID(url) ?? path, path: path)
     }
 
+    func cancelCreatingGroup() { creatingGroup = false }
+
+    /// Return in the field Groups + inserts: a nonempty, unique name creates the group and closes the field.
+    @discardableResult func commitNewGroup(_ name: String) -> Bool {
+        guard editGroups({ $0.create(name) != nil }) else { return false }
+        creatingGroup = false
+        return true
+    }
+
+    /// F2, a double-click on the name or the header's Rename edits the name in place.
+    func beginRenamingGroup(_ id: String) {
+        creatingGroup = false
+        renamingGroup = id
+    }
+
+    /// Return in the rename field: a unique name (or the same one) ends the edit; anything else keeps it open.
+    @discardableResult func commitGroupRename(_ name: String) -> Bool {
+        guard let id = renamingGroup, let valid = app.projectGroups.validName(name, excluding: id) else { return false }
+        if app.projectGroups.entries.first(where: { $0.id == id })?.name != valid { editGroups { $0.rename(id, to: valid) } }
+        renamingGroup = nil
+        return true
+    }
+
+    func cancelGroupRename() { renamingGroup = nil }
+
+    /// Runs an item of the group header's context menu (`ProjectGroups.headerMenu`).
+    func runGroupMenu(_ title: String, group id: String) {
+        switch title {
+        case "Rename": beginRenamingGroup(id)
+        case "Move Up": moveGroup(id, by: -1)
+        case "Move Down": moveGroup(id, by: 1)
+        case "Delete Group": deleteGroup(id)
+        default: break
+        }
+    }
+
+    func beginProjectDrag(_ drag: ProjectGroupDrag) {
+        projectDrag = drag
+        dropTarget = nil
+    }
+
+    func endProjectDrag() {
+        dragWatch?.cancel()
+        dragWatch = nil
+        projectDrag = nil
+        dropTarget = nil
+    }
+
+    func setDropTarget(_ target: GroupDropTarget, targeted: Bool) {
+        if targeted { dropTarget = target } else if dropTarget == target { dropTarget = nil }
+    }
+
+    /// A row's drag payload. SwiftUI builds it when the drag starts and reports no end, so the drag counts as over once the
+    /// mouse button is up and any drop has landed.
+    func dragPayload(_ drag: ProjectGroupDrag) -> ProjectGroupDrag {
+        beginProjectDrag(drag)
+        dragWatch?.cancel()
+        dragWatch = Task { @MainActor [weak self] in
+            while !Task.isCancelled, NSEvent.pressedMouseButtons & 1 != 0 { try? await Task.sleep(for: .milliseconds(50)) }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, self?.projectDrag == drag else { return }
+            self?.endProjectDrag()
+        }
+        return drag
+    }
+
+    /// Deletes a group from the header's menu. Every project and Recent stay; an inline Undo line follows.
+    func deleteGroup(_ id: String) {
+        let before: ProjectGroups = app.projectGroups
+        guard let name = before.entries.first(where: { $0.id == id })?.name, editGroups({ $0.delete(id) }) else { return }
+        showGroupNotice("Deleted “\(name)”.", undo: before)
+    }
+
+    /// Moves a group up (-1) or down (1) from the header's menu, with an inline Undo line.
+    func moveGroup(_ id: String, by offset: Int) {
+        let before: ProjectGroups = app.projectGroups
+        guard let name = before.entries.first(where: { $0.id == id })?.name, editGroups({ $0.move(id, by: offset) }) else { return }
+        showGroupNotice("Moved “\(name)” \(offset < 0 ? "up" : "down").", undo: before)
+    }
+
+    func undoGroupEdit() {
+        guard let before = groupNotice?.undo else { return }
+        app.projectGroups = before
+        groupNotice = nil
+    }
+
+    /// Drops projects on a manual group (adds; the source membership stays) or, with a nil target, on the remove target
+    /// (removes from the source group only). A drop that changes nothing says so inline.
+    @discardableResult func drop(_ items: [ProjectGroupDrag], title: String, on target: String?) -> Bool {
+        var notice: String?
+        let changed: Bool = editGroups { groups in
+            var changed = false
+            for item in items {
+                let outcome: GroupDropOutcome = groups.dropOutcome(item.project, title: item.title ?? title, source: item.groupID, target: target)
+                guard outcome.changes else {
+                    notice = notice ?? outcome.notice
+                    continue
+                }
+                if let target {
+                    if groups.add(item.project, to: target) { changed = true }
+                } else if let source = item.groupID, groups.remove(item.project.id, from: source) {
+                    changed = true
+                }
+            }
+            return changed
+        }
+        if !changed, let notice { showGroupNotice(notice, undo: nil) }
+        return changed
+    }
+
+    /// The line under Groups goes away on the next change or after a few seconds.
+    private func showGroupNotice(_ text: String, undo: ProjectGroups?) {
+        let notice = GroupNotice(text: text, undo: undo)
+        groupNotice = notice
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            if self?.groupNotice?.id == notice.id { self?.groupNotice = nil }
+        }
+    }
+
     @discardableResult func editGroups(_ edit: (inout ProjectGroups) -> Bool) -> Bool {
         var groups = app.projectGroups
         guard edit(&groups) else { return false }
         app.projectGroups = groups
+        groupNotice = nil
         return true
     }
 }
