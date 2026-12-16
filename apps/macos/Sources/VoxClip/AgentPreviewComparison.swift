@@ -11,6 +11,15 @@ struct AgentPreviewScope {
 }
 
 extension EditorModel {
+    var changePlaybackLabel: String? {
+        guard let row = agentChat.openChange else { return nil }
+        if agentPreviewMode == .before { return "Before" }
+        if changePreviewCursor == row.cursor, let version = changePreviewAlternateID { return "Preview \(version)" }
+        if row.state == .undone { return "Undone" }
+        let version = row.change.chosenAlternate.map { " \($0)" } ?? ""
+        return (row.state == .kept ? "Kept" : version.isEmpty ? "Proposed" : "Provisional") + version
+    }
+
     var hasAgentPreviewComparison: Bool {
         _ = projectRevision
         return changePreviewCursor != nil || project.agentThread?.turns.contains(where: \.isPending) == true

@@ -75,7 +75,11 @@ extension AgentChatViewModel {
         let index = proposalIndex(in: changes) + offset
         guard changes.indices.contains(index) else { return }
         let (turnID, change) = changes[index]
-        revealProposal(turnID: turnID, change: change)
+        if let source = changeCard?.source {
+            openChangeCard(turnID: turnID, changeID: change.id, from: source)
+        } else {
+            revealProposal(turnID: turnID, change: change)
+        }
     }
 
     func revealProposal(turnID: String, change: AgentChange) {
@@ -159,10 +163,10 @@ extension AgentChatViewModel {
                     Button { chat.stepProposal(1) } label: { Image(systemName: "arrowtriangle.right.fill") }
                         .accessibilityLabel("Next change")
                         .disabled(bar.nextReason != nil)
-                    Button(bar.turnCount > 1 ? "Keep All" : "Keep") { chat.keepProposal() }
+                    Button(bar.turnCount > 1 ? "Keep all turns" : "Keep turn") { chat.keepProposal() }
                         .disabled(chat.proposalKeepReason != nil)
                         .help(chat.proposalKeepReason ?? (bar.turnCount > 1 ? "Keep all pending turns" : "Keep this turn"))
-                    Button("Undo") { chat.undoProposal() }.disabled(chat.proposalUndoReason != nil)
+                    Button("Undo turn") { chat.undoProposal() }.disabled(chat.proposalUndoReason != nil)
                 }.frame(minHeight: 26)
                 ForEach(Set([bar.previousReason, bar.nextReason, chat.proposalKeepReason, chat.proposalUndoReason]
                     .compactMap { $0 }).sorted(), id: \.self) { reason in

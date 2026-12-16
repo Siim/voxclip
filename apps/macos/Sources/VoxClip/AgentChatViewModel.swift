@@ -49,6 +49,9 @@ import VoxClipMedia
     var proposalCursor: ProposalCursor?
     var proposalFocus: ProposalFocus?
     var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
+    var changeFocusRequest = 0
+    var returnChange: ProposalCursor?
+    @ObservationIgnored weak var changeOrigin: NSResponder?
     var showingAlternateID: String?
     var reviewDoneOpen = false
     /// The one passing line under the quote of what wasn't sent (#114 C3). A reset about the composer's own aim shows only
@@ -587,7 +590,7 @@ import VoxClipMedia
     /// still needs the creator (pending, proposed clips or effects, a failed step, an offer), and one whose question is
     /// still open, so its card stays in sight while another clip's turn runs after it. Closed cards may fold.
     func transcriptShowsOpen(_ turn: AgentTurn) -> Bool {
-        turn.id == turns.last?.id || turn.isPending || turn.proposedClips?.isEmpty == false || !effectCards(for: turn).isEmpty
+        turn.id == changeCard?.cursor.turnID || turn.id == returnChange?.turnID || turn.id == turns.last?.id || turn.isPending || turn.proposedClips?.isEmpty == false || !effectCards(for: turn).isEmpty
             || turn.steps.contains { !$0.ok } || turn.offers.contains { $0.state == .offered }
             || openQuestions.contains { $0.turn == AgentChatSession.TurnKey(turn) }
     }

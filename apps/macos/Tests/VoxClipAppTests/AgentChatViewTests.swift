@@ -2424,13 +2424,17 @@ struct ChatTestKeys: ProviderKeyStore {
         let second = try #require(chat.clip(for: turn.changes[1]))
         #expect(chat.proposalBar?.countLabel == "Change 1 of 2")
 
+        chat.openChangeCard(turnID: turn.id, changeID: turn.changes[0].id, from: .turn)
         chat.stepProposal(1)
+        #expect(chat.openChange?.cursor == chat.proposalCursor)
         #expect(chat.proposalBar?.countLabel == "Change 2 of 2")
         #expect(editor.activeClip?.id == second.id)
         #expect(editor.timelineItemSelection == [.part(try #require(second.parts?.first?.id))])
         #expect(chat.proposalFocus?.item == editor.timelineItemSelection.first)
 
         chat.stepProposal(-1)
+        #expect(chat.openChange?.change.id == turn.changes[0].id)
+        chat.closeChangeCard()
         #expect(editor.activeClip?.id == first.id)
         #expect(chat.proposalBar?.countLabel == "Change 1 of 2")
         chat.keepProposal()
@@ -8554,8 +8558,8 @@ struct ChatTestKeys: ProviderKeyStore {
         let row = try #require(chat.waitingReviewRows.first)
         chat.openReviewRow(row)
 
-        let stage = CGSize(width: WorkspaceLayout.rightRange.lowerBound, height: ShellMetrics.timelineWithCard)
-        let panel = NSHostingView(rootView: TimelinePanel(model: editor, shell: app.shell).frame(width: stage.width, height: stage.height))
+        let stage = CGSize(width: WorkspaceLayout.rightRange.lowerBound, height: 180)
+        let panel = NSHostingView(rootView: ChangeCardHost(card: AgentEditCard(chat: chat, row: row)).frame(width: stage.width, height: stage.height))
         panel.frame = CGRect(origin: .zero, size: stage)
         let window = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -8569,11 +8573,10 @@ struct ChatTestKeys: ProviderKeyStore {
             .sizeThatFits(in: CGSize(width: stage.width, height: .greatestFiniteMagnitude))
         // The card doesn't fit whole here, so this is the case where it must scroll.
         #expect(visible.height < natural.height)
-        let canvas = try #require(views(panel).first { $0 is TimelineCanvasView })
-        #expect(canvas.convert(canvas.bounds, to: nil).intersection(panel.convert(panel.bounds, to: nil)).height > 0)
-
-        // The card stays inside the pane's height and scrolls its body. (The timeline toolbar is wider than this Stage and
-        // shifts every row sideways alike; that isn't the card's doing.)
+        let thread = NSHostingView(rootView: AgentChatView(chat: chat, shell: app.shell).frame(width: 380, height: 640))
+        thread.frame = NSRect(x: 0, y: 0, width: 380, height: 640)
+        thread.layoutSubtreeIfNeeded()
+        #expect(views(thread).filter { $0.identifier == ChangeCardHost.identifier }.count == 1)
         let panelFrame = panel.convert(panel.bounds, to: nil)
         let hostFrame = host.convert(host.bounds, to: nil)
         #expect(hostFrame.minY >= panelFrame.minY - 0.5 && hostFrame.maxY <= panelFrame.maxY + 0.5, "\(hostFrame) in \(panelFrame)")
@@ -8618,13 +8621,13 @@ struct ChatTestKeys: ProviderKeyStore {
         let row = try #require(chat.reviewRows.first { $0.change.id == "t1-c1" })
         chat.openReviewRow(row)
 
-        let stage = CGSize(width: WorkspaceLayout.rightRange.lowerBound, height: ShellMetrics.timelineWithCard)
+        let stage = CGSize(width: WorkspaceLayout.rightRange.lowerBound, height: 180)
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         var windows: [NSWindow] = []
         defer { windows.forEach { $0.close() } }
         /// The card as the minimum Stage lays it out now: its host, its scrolling body and the views pinned outside it.
         func render() throws -> (host: NSView, scroll: NSScrollView, pinned: [NSView], fits: Bool) {
-            let panel = NSHostingView(rootView: TimelinePanel(model: editor, shell: app.shell).frame(width: stage.width, height: stage.height))
+            let panel = NSHostingView(rootView: ChangeCardHost(card: AgentEditCard(chat: chat, row: row)).frame(width: stage.width, height: stage.height))
             panel.frame = CGRect(origin: .zero, size: stage)
             let window = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -8722,7 +8725,19 @@ struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         let row = try #require(chat.waitingReviewRows.first)
         #expect(chat.reviewMarker(row) == "3 versions")
+        let shell = editor.app.shell
+        if shell.timelineShown { shell.toggleTimeline() }
+        shell.layout.chatVisible = false
+        chat.reviewTab = .changes
         chat.openReviewRow(row)
+        #expect(!shell.timelineShown)
+        #expect(shell.layout.chatVisible)
+        #expect(chat.reviewTab == .chat)
+        chat.closeChangeCard()
+        #expect(chat.reviewTab == .changes)
+        chat.openTimelineChange(row.change.id)
+        #expect(chat.reviewTab == .chat)
+        #expect(!shell.timelineShown)
         #expect(chat.openChange?.change.id == change.id)
         #expect(chat.activeAlternateID(for: row) == "A")
         #expect(chat.keepCardTitle(for: row) == "Keep A  K")
