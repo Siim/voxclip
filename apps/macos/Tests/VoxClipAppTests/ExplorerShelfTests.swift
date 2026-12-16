@@ -98,6 +98,31 @@ import Testing
         #expect(recents.fileState(file) != .projectMissing && recents.fileState(file) != nil)
     }
 
+    #if DEBUG
+    @Test func theOpenMemberRowCancelsItsTranscription() async throws {
+        let app = makeApp()
+        let project = try fixtureProject()
+        let document = VoxClipDocument(project: project, demo: false)
+        document.fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("open-\(UUID().uuidString).voxclip")
+        await app.shell.attachForTesting(document, selection: .fullTake, preview: nil)
+        let editor = try #require(app.shell.editor)
+        defer { editor.close() }
+        let reference = ShelfReference(id: project.id, path: document.fileURL?.path)
+        func cancel() -> String? {
+            let row = app.shell.shelfRow(reference)
+            let host = NSHostingView(rootView: ProjectShelfRow(row: row, shell: app.shell, emphasized: false, groupID: "g1").environment(app).frame(width: 224))
+            host.frame = NSRect(x: 0, y: 0, width: 224, height: 40)
+            host.layoutSubtreeIfNeeded()
+            return DebugRightColumn.texts(in: host)["explorer.row.\(project.id).cancel"]
+        }
+        #expect(app.shell.shelfRow(reference).isOpen)
+        #expect(cancel() == nil)
+        editor.progress = "Transcribing"
+        #expect(cancel() == "Cancel")
+        editor.progress = nil
+    }
+    #endif
+
     @Test func theOpenProjectUsesTheSharedPrecedence() {
         // A video that can't be read beats review and the duration; review beats a running job; a job beats the duration.
         #expect(WorkspaceShell.openProjectLine(media: .unreadable, transcribing: false, fraction: nil, exportPercent: nil, needsReview: true, meta: "2:36")

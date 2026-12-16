@@ -1161,6 +1161,14 @@ private struct ExplorerVoiceGlyph: View {
             .accessibilityLabel(row.spokenLabel)
             .accessibilityValue(row.spokenValue)
             .accessibilityIdentifier("explorer.row.\(row.reference.id)")
+            // The open project's member row cancels its transcription the same way Full Take does.
+            if row.isOpen, let editor = shell.editor, editor.progress != nil {
+                Button { editor.workTask?.cancel(); editor.progress = nil } label: { Text("Cancel").modifier(SidebarActionTarget()) }
+                    .buttonStyle(.borderless).font(.system(size: VCTokens.sizeShelfLabelText))
+                    .accessibilityLabel("Cancel transcribing \(row.title)")
+                    .accessibilityIdentifier("explorer.row.\(row.reference.id).cancel")
+                    .columnLayoutEvidence("explorer.row.\(row.reference.id).cancel", text: "Cancel")
+            }
             if let remove {
                 Button(action: remove.action) {
                     Image(systemName: "minus.circle").font(.system(size: VCTokens.sizeShelfRowText)).frame(width: 24, height: 24).contentShape(Rectangle())
