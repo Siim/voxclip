@@ -49,6 +49,8 @@ struct RecentProject: Equatable, Sendable {
     private(set) var failed: [URL: ShelfFileState] = [:]
     /// The import-history rows the Projects panel shows, loaded with Recent and the group members.
     @ObservationIgnored var shelfExtras: [URL] = []
+    @ObservationIgnored private var requested: [URL] = []
+    @ObservationIgnored private var knownIDs: [URL: String] = [:]
     @ObservationIgnored private var loadedDates: [URL: Date] = [:]
     @ObservationIgnored private var cardKeys: [URL: CardKey] = [:]
     @ObservationIgnored private var tasks: [URL: Task<Void, Never>] = [:]
@@ -60,10 +62,12 @@ struct RecentProject: Equatable, Sendable {
 
     /// A Home tile's stand-in sources, or a Recent row's at sidebar size.
     func sources(_ url: URL, row: Bool = false) -> StandInSources {
-        StandInSources(frame: frames[url], card: drawn[url] ?? .none, styleId: items[url]?.styleId ?? "", cardImage: row ? rowCards[url] : cards[url])
+        let url = url.standardizedFileURL
+        return StandInSources(frame: frames[url], card: drawn[url] ?? .none, styleId: items[url]?.styleId ?? "", cardImage: row ? rowCards[url] : cards[url])
     }
 
     func status(_ url: URL) -> MediaStatus {
+        let url = url.standardizedFileURL
         guard let item = items[url] else { return .loading }
         if item.media == nil { return .missing }
         if unreadable.contains(url) { return .unreadable }
@@ -72,6 +76,7 @@ struct RecentProject: Equatable, Sendable {
 
     /// The panel's file state, or nil while the project loads.
     func fileState(_ url: URL) -> ShelfFileState? {
+        let url = url.standardizedFileURL
         if let failure = failed[url] { return failure }
         guard let item = items[url] else { return nil }
         if item.media == nil { return .videoMissing }
@@ -81,12 +86,15 @@ struct RecentProject: Equatable, Sendable {
     /// Loads any project that is new or changed on disk, redraws cards whose words or
     /// style changed, and forgets projects no longer listed.
     func refresh(_ urls: [URL]) {
-        let urls = urls + app.projectGroups.entries.flatMap(\.projects).compactMap { $0.path.map { URL(fileURLWithPath: $0) } } + shelfExtras
+        requested = urls.map(\.standardizedFileURL)
+        let members = app.projectGroups.entries.flatMap(\.projects).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let urls = requested + (members + shelfExtras).map(\.standardizedFileURL)
         let listed = Set(urls)
-        for url in Set(items.keys).union(tasks.keys).union(failed.keys).subtracting(listed) {
+        for url in Set(items.keys).union(tasks.keys).union(failed.keys).union(knownIDs.keys).subtracting(listed) {
             tasks.removeValue(forKey: url)?.cancel()
             forget(url)
             failed[url] = nil
+            knownIDs[url] = nil
         }
         let wordsVisible = app.bool("general.showPlaceholderWords", fallback: true)
         let defaultStyle = app.string("captions.defaultStyleId", fallback: "vox-highlight")
@@ -98,13 +106,13 @@ struct RecentProject: Equatable, Sendable {
                 guard cardKeys[url] != cardKey(item, wordsVisible: wordsVisible) else { continue }
                 tasks[url] = Task { [weak self] in
                     await self?.drawCard(item, wordsVisible: wordsVisible)
-                    self?.tasks[url] = nil
+                    if !Task.isCancelled { self?.tasks[url] = nil }
                 }
                 continue
             }
             tasks[url] = Task { [weak self] in
                 await self?.load(url, date: date, wordsVisible: wordsVisible)
-                self?.tasks[url] = nil
+                if !Task.isCancelled { self?.tasks[url] = nil }
             }
         }
     }
@@ -114,6 +122,15 @@ struct RecentProject: Equatable, Sendable {
         items[url] = nil; frames[url] = nil; cards[url] = nil; rowCards[url] = nil; drawn[url] = nil; unreadable.remove(url)
         loadedDates[url] = nil; cardKeys[url] = nil
     }
+
+    /// Reads failed rows again (the app became active or the panel appeared), so a restored file clears its warning.
+    func recheckFailed() {
+        guard !failed.isEmpty else { return }
+        refresh(requested)
+    }
+
+    /// The project ID a listed file last loaded with; a failed row keeps it, so membership actions keep the project.
+    func knownProjectID(_ url: URL) -> String? { knownIDs[url.standardizedFileURL] }
 
     func cancel() {
         tasks.values.forEach { $0.cancel() }
@@ -162,6 +179,7 @@ struct RecentProject: Equatable, Sendable {
             projectStyleId: project.captions.styleId, overrides: project.captions.overrides, language: project.transcript?.language,
             importedProject: .init(project: project, url: url), editedDuration: decoded.editedDuration)
         items[url] = item
+        knownIDs[url] = project.id
         loadedDates[url] = date
         frames[url] = nil
         unreadable.remove(url)

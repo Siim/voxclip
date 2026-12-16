@@ -87,7 +87,12 @@ extension ProviderChoice {
     @ObservationIgnored lazy var transcriptionSpend = TranscriptionSpend(locations: locations)
     var notice: String?
     var settingErrors: [String: String] = [:]
-    var settings = SettingsDocument()
+    var settings = SettingsDocument() {
+        didSet {
+            if oldValue.values[ProjectGroups.key] != settings.values[ProjectGroups.key],
+               let notice = shell.groupNotice, notice.after != projectGroups { shell.clearGroupNotice() }
+        }
+    }
     var providers: [ProviderChoice] = []
     var styles: [CaptionStyle] = []
     var recent: [URL] = []

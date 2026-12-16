@@ -98,8 +98,8 @@ extension WorkspaceShell {
     func shelfHistoryExpanded(_ id: String) -> Bool { app.bool("ui.explorer.history.\(id)", fallback: true) }
     func setShelfHistoryExpanded(_ id: String, _ expanded: Bool) { app.set("ui.explorer.history.\(id)", .bool(expanded)) }
 
-    /// Groups + shows the name field; nothing else does (package 2 brings inline editing).
     func beginCreatingGroup() {
+        renamingGroup = nil
         setExplorerExpanded(.groups, true)
         creatingGroup = true
     }
@@ -128,14 +128,24 @@ extension WorkspaceShell {
     func shelfProjection(now: Date = .now) -> ShelfProjection {
         let groups: [ShelfGroupInput] = app.projectGroups.entries.map { ShelfGroupInput(id: $0.id, name: $0.name, members: $0.projects, expanded: shelfGroupExpanded($0.id)) }
         let history: [ShelfGroupInput] = shelfAutomaticSections(now: now).map { ShelfGroupInput(id: $0.id, name: $0.name, members: $0.projects, expanded: shelfHistoryExpanded($0.id)) }
-        let recent: [ShelfReference] = shelfRecentURLs.map { groupReference(for: $0) }
+        // Recent is keyed by file; the row keeps its project ID for membership.
+        let recent: [ShelfReference] = shelfRecentURLs.map { (url: URL) -> ShelfReference in
+            ShelfReference(id: groupReference(for: url).id, path: url.standardizedFileURL.path)
+        }
         let input = ShelfInput(open: currentGroupedProject?.reference, recent: recent, recentLimit: Self.shelfRecentLimit, groups: groups,
                                history: history, historyExpanded: explorerExpanded(.history))
         return ProjectShelf.project(input)
     }
 
+    /// The Recent files the projection lists, in order, matched by file: two files with one project ID both show.
+    func shelfRecentRowURLs(_ projection: ShelfProjection) -> [URL] {
+        let byPath: [String: URL] = Dictionary(shelfRecentURLs.map { ($0.standardizedFileURL.path, $0) }, uniquingKeysWith: { first, _ in first })
+        return projection.recent.compactMap { (reference: ShelfReference) -> URL? in reference.path.flatMap { byPath[$0] } }
+    }
+
     /// A Recent row: the file opens as listed.
     func shelfRow(url: URL) -> ShelfRowModel {
+        let url = url.standardizedFileURL
         let recents = app.recentProjects, item = recents.items[url]
         let meta = item.map { ProjectShelf.meta(duration: durationLabel($0.duration), day: RecentProjects.relativeDay($0.modified), clips: $0.keptClips) } ?? ""
         return ShelfRowModel(reference: groupReference(for: url), title: ProjectShelf.title(saved: item?.title, path: url.path),

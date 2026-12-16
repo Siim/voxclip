@@ -115,8 +115,11 @@ import VoxClipCore
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in calendarRefresh = .now }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in calendarRefresh = .now }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in calendarRefresh = .now }
+        // A Recent row that failed to load is read again when the app becomes active or the panel appears.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in shell.app.recentProjects.recheckFailed() }
+        .onAppear { shell.app.recentProjects.recheckFailed() }
         .onChange(of: shell.shelfKnownLocations, initial: true) { _, known in
-            shell.editGroups { $0.repairPaths(from: known) }
+            shell.repairGroupPaths { $0.repairPaths(from: known) }
         }
         .scrollContentBackground(.hidden)
         .background(DesignValues.color("bg.window"))
@@ -164,21 +167,30 @@ import VoxClipCore
     @ObservedObject var document: VoxClipDocument
     let editor: EditorModel
     let listFocused: Bool
+    @FocusState private var fullTakeFocused: Bool
 
     var body: some View {
         Group {
             Section {
                 if shell.explorerExpanded(.take) {
                     // Needs review is the open project's live state only (#150 package 1).
-                    let row = FullTakeRow(editor: editor, selectedFocused: shell.selection == .fullTake && listFocused,
+                    let row = FullTakeRow(editor: editor, shell: shell, selectedFocused: shell.selection == .fullTake && listFocused,
                                           needsReview: (editor.existingAgentChat?.needsYouCount ?? 0) > 0)
                         .modifier(ShelfHover())
                         .tag(SidebarItem.fullTake).id(SidebarItem.fullTake)
                     if let current = shell.currentGroupedProject {
-                        row.draggable(ProjectGroupDrag(project: current.reference))
+                        row.focusable().focused($fullTakeFocused)
+                            .draggable(shell.dragPayload(ProjectGroupDrag(project: current.reference, title: shell.projectTitle)) { fullTakeFocused = true })
                     } else { row }
+                    // The connector's group suggestion sits under the project it acts on (design.md §3.4).
+                    if let offer = shell.projectGroupOffer, offer.connectorID == shell.app.string("llm.connector") {
+                        GroupOfferRow(shell: shell, offer: offer)
+                    }
                 }
-            } header: { ExplorerHeader(shell: shell, section: .take, count: 1).padding(.bottom, VCTokens.spacingRowGap) }
+            } header: {
+                ExplorerHeader(shell: shell, section: .take, count: 1).padding(.bottom, VCTokens.spacingRowGap)
+                    .contextMenu { if let current = shell.currentGroupedProject { ProjectGroupMembershipMenu(shell: shell, project: current.reference) } }
+            }
             // Only the custom chevron collapses a section (design.md §3.4); the sidebar list adds no second disclosure.
             .collapsible(false)
             .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.take.accessibilityLabel(count: 1, title: shell.projectTitle))
@@ -352,11 +364,21 @@ struct ShelfNote: View {
 /// A disclosure is a 24 pt target, with the same count in its visible and spoken names. One header system for every
 /// section (design.md §3.4): a quiet uppercase 11 pt label in `text.secondary`, a chevron that turns, the trailing count,
 /// and for Groups a + that adds a group.
+/// Binds focus only when the caller passes a binding.
+private struct OptionalFocus: ViewModifier {
+    let binding: FocusState<Bool>.Binding?
+    func body(content: Content) -> some View {
+        if let binding { content.focused(binding) } else { content }
+    }
+}
+
 @MainActor struct ExplorerHeader: View {
     @Bindable var shell: WorkspaceShell
     let section: ExplorerSection
     let count: Int
     var add: (() -> Void)? = nil
+    /// Where Escape in the new-group field returns focus.
+    var addFocus: FocusState<Bool>.Binding? = nil
     private var title: String { section == .take ? shell.projectTitle : section.title }
     private func outlineScope(_ editor: EditorModel) -> String {
         let name = editor.scopeName(shell.tabs.active.clipID)
@@ -376,6 +398,7 @@ struct ShelfNote: View {
                 .help("New group")
                 .accessibilityLabel("New group")
                 .accessibilityIdentifier("voxclip.explorer.newGroup")
+                .modifier(OptionalFocus(binding: addFocus))
             }
         }
         .selectionDisabled()
@@ -434,6 +457,7 @@ struct ShelfNote: View {
 /// Full Take's 28 pt row: 36×20 frame, title and edited length, or progress and Cancel.
 @MainActor struct FullTakeRow: View {
     let editor: EditorModel
+    var shell: WorkspaceShell? = nil
     var selectedFocused = false
     /// The open project has chat changes or questions waiting (design.md §3.4: review before job before meta).
     var needsReview = false
@@ -460,18 +484,30 @@ struct ShelfNote: View {
         .modifier(ExplorerRowForeground(emphasized: emphasized))
         .help(exportStatus.label)
         .contextMenu {
+            if let shell, let current = shell.currentGroupedProject {
+                ProjectGroupMembershipMenu(shell: shell, project: current.reference)
+            }
             if exportStatus == .failed { Button("Retry export") { editor.retryExport(target: .fullEdit) }.disabled(!editor.canExport) }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spokenName)
     }
+    /// Full Take's spoken name from the line it shows: a warning, Needs review or the job first, then the edited length (or
+    /// "not transcribed"), the export state and "AI modified".
+    static func spokenName(line: ShelfLine, transcribed: Bool, transcribing: Bool, duration: String, export: String?, aiModified: Bool) -> String {
+        var parts: [String] = ["Full take"]
+        if line.kind != .meta, !line.text.isEmpty { parts.append(line.text.lowercased()) }
+        if transcribed { parts.append("\(duration) after cuts") } else if !transcribing { parts.append("not transcribed") }
+        if let export, !export.isEmpty, !(line.kind == .job && line.text.caseInsensitiveCompare(export) == .orderedSame) { parts.append(export) }
+        if aiModified { parts.append("AI modified") }
+        return parts.joined(separator: ", ")
+    }
     private var spokenName: String {
-        let warning: ShelfLine = WorkspaceShell.openProjectLine(editor, needsReview: needsReview)
-        let base: String = !editor.transcribed && editor.progress == nil ? "Full take, not transcribed" : "Full take, \(SidebarStyle.spokenDuration(editor.editedDuration(nil))) after cuts"
-        let export: String = exportStatus == .none ? "" : ", \(exportStatus.label)"
-        let ai: String = editor.containsAISpeech() ? ", AI modified" : ""
-        let state: String = warning.kind == .warning ? ", \(warning.text.lowercased())" : needsReview ? ", needs review" : ""
-        return base + export + ai + state
+        let line: ShelfLine = WorkspaceShell.openProjectLine(editor, needsReview: needsReview)
+        let duration: String = SidebarStyle.spokenDuration(editor.editedDuration(nil))
+        let export: String? = exportStatus == .none ? nil : exportStatus.label
+        return Self.spokenName(line: line, transcribed: editor.transcribed, transcribing: editor.progress != nil, duration: duration,
+                               export: export, aiModified: editor.containsAISpeech())
     }
     private var exportStatus: ClipExportStatus { editor.exportRowStatus(target: .fullEdit) }
 }
@@ -1112,14 +1148,13 @@ private struct ExplorerVoiceGlyph: View {
     let projection: ShelfProjection
     let highlightedRecent: URL?
     var body: some View {
-        // The projection lists each project once: an expanded group or the open take claims its project first.
-        let listed = Dictionary(shell.shelfRecentURLs.map { (shell.groupReference(for: $0).id, $0) }, uniquingKeysWith: { first, _ in first })
-        let urls = projection.recent.compactMap { listed[$0.id] }
+        // Recent lists every file except the open one; groups never thin it.
+        let urls: [URL] = shell.shelfRecentRowURLs(projection)
         if !urls.isEmpty {
             Section {
                 if shell.explorerExpanded(.recent) {
                     ForEach(urls, id: \.self) { url in
-                        ProjectShelfRow(row: shell.shelfRow(url: url), shell: shell, emphasized: highlightedRecent == url)
+                        ProjectShelfRow(row: shell.shelfRow(url: url), shell: shell, emphasized: highlightedRecent == url, scope: "recent")
                             .tag(SidebarItem.recent(url))
                             .modifier(ShelfRowInsets(level: 0))
                     }
@@ -1135,15 +1170,31 @@ private struct ExplorerVoiceGlyph: View {
 /// broken-file glyph, never an empty tile; a one-line title cut in the middle so a file name keeps its suffix; and one
 /// second line with the status or "duration · day · N clips". Always 40 pt. A row that can't open stays focusable.
 @MainActor struct ProjectShelfRow: View {
+    @FocusState private var sourceFocused: Bool
     let row: ShelfRowModel
     let shell: WorkspaceShell
     let emphasized: Bool
+    /// The row's section, so a project in Recent and in a group has two identifiers: "recent", "group.<id>" or "history.<id>".
+    let scope: String
     /// The manual group a member is dragged out of.
     var groupID: String? = nil
     /// "Remove", for a missing member of a manual group.
     var remove: (label: String, action: () -> Void)? = nil
 
+    private var identifier: String {
+        let key = scope == "recent" ? row.reference.path ?? row.reference.id : row.reference.id
+        return "explorer.row.\(scope).\(key)"
+    }
+
     var body: some View {
+        if row.drag.hasProjectID {
+            content.draggable(shell.dragPayload(ProjectGroupDrag(project: row.drag, groupID: groupID, title: row.title)) { sourceFocused = true })
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         HStack(spacing: 4) {
             Button(action: open) {
                 HStack(spacing: VCTokens.spacingRowGap) {
@@ -1158,16 +1209,17 @@ private struct ExplorerVoiceGlyph: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focused($sourceFocused)
             .accessibilityLabel(row.spokenLabel)
             .accessibilityValue(row.spokenValue)
-            .accessibilityIdentifier("explorer.row.\(row.reference.id)")
+            .accessibilityIdentifier(identifier)
             // The open project's member row cancels its transcription the same way Full Take does.
             if row.isOpen, let editor = shell.editor, editor.progress != nil {
                 Button { editor.workTask?.cancel(); editor.progress = nil } label: { Text("Cancel").modifier(SidebarActionTarget()) }
                     .buttonStyle(.borderless).font(.system(size: VCTokens.sizeShelfLabelText))
                     .accessibilityLabel("Cancel transcribing \(row.title)")
-                    .accessibilityIdentifier("explorer.row.\(row.reference.id).cancel")
-                    .columnLayoutEvidence("explorer.row.\(row.reference.id).cancel", text: "Cancel")
+                    .accessibilityIdentifier("\(identifier).cancel")
+                    .columnLayoutEvidence("\(identifier).cancel", text: "Cancel")
             }
             if let remove {
                 Button(action: remove.action) {
@@ -1175,14 +1227,13 @@ private struct ExplorerVoiceGlyph: View {
                 }
                 .buttonStyle(.borderless).foregroundStyle(DesignValues.color("text.secondary"))
                 .help(remove.label).accessibilityLabel(remove.label)
-                .accessibilityIdentifier("explorer.row.\(row.reference.id).remove")
+                .accessibilityIdentifier("\(identifier).remove")
             }
         }
         .modifier(ExplorerRowForeground(emphasized: emphasized))
         .modifier(ShelfHover())
         .help(row.reference.path ?? row.title)
-        .columnLayoutEvidence("explorer.row.\(row.reference.id)", text: row.title)
-        .draggable(ProjectGroupDrag(project: row.drag, groupID: groupID))
+        .columnLayoutEvidence(identifier, text: row.title)
     }
 
     private func open() {

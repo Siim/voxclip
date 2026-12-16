@@ -147,21 +147,26 @@ public enum ProjectShelf {
         return String(characters.prefix(limit / 2)) + "…" + String(characters.suffix((limit - 1) / 2))
     }
 
-    /// Each section lists a project once, by project ID. Only the open project leaves Recent; Recent keeps its limit and is
-    /// never thinned by groups or Import history, and an expanded group or import section lists every member. Collapsed
+    /// Each section lists a project once: Recent by file, groups and import sections by project ID. Only the open file leaves
+    /// Recent; Recent keeps its limit and is never thinned by groups or Import history, and an expanded group or import
+    /// section lists every member. Collapsed
     /// sections only count, and empty import sections are left out.
     public static func project(_ input: ShelfInput) -> ShelfProjection {
-        var listed: Set<String> = input.open.map { [$0.id] } ?? []
+        // Recent is keyed by file, as before the Library view: a copy that keeps the project ID still shows.
+        var listed: Set<String> = input.open.map { [fileKey($0)] } ?? []
         var recent: [ShelfReference] = []
         for item in input.recent {
             if let limit = input.recentLimit, recent.count >= limit { break }
-            if listed.insert(item.id).inserted { recent.append(item) }
+            if listed.insert(fileKey(item)).inserted { recent.append(item) }
         }
         let groups: [ShelfSection] = input.groups.map { section($0, shows: $0.expanded) }
         let nonempty: [ShelfGroupInput] = input.history.filter { !$0.members.isEmpty }
         let history: [ShelfSection] = nonempty.map { section($0, shows: input.historyExpanded && $0.expanded) }
         return ShelfProjection(recent: recent, groups: groups, history: history, historyCount: history.count, historyExpanded: input.historyExpanded)
     }
+
+    /// A Recent row's key: its file, or its ID when it has no path.
+    private static func fileKey(_ reference: ShelfReference) -> String { reference.path ?? reference.id }
 
     private static func section(_ group: ShelfGroupInput, shows: Bool) -> ShelfSection {
         var ids: Set<String> = []

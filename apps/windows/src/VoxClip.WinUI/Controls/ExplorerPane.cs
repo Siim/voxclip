@@ -31,7 +31,7 @@ public sealed partial class ExplorerPane : ListView
             container.ContextFlyout = null;
             if (args.Item is SidebarRow row)
             {
-                container.IsTabStop = IsDestination(row);
+                container.IsTabStop = IsDestination(row) || row.Kind == SidebarKind.Project;
                 container.SetBinding(IsEnabledProperty, new Binding { Source = row, Path = new PropertyPath(nameof(SidebarRow.IsEnabled)), Mode = BindingMode.OneWay });
                 container.SetBinding(AutomationProperties.NameProperty, new Binding { Source = row, Path = new PropertyPath(nameof(SidebarRow.AccessibleName)), Mode = BindingMode.OneWay });
                 AutomationProperties.SetAccessibilityView(container, row.Kind == SidebarKind.Separator ? AccessibilityView.Raw : AccessibilityView.Content);

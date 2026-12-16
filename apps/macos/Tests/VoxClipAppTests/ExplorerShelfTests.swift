@@ -5,8 +5,8 @@ import Testing
 @testable import VoxClipCore
 @testable import VoxClip
 
-/// The Projects panel's Library view (design.md §3.4, issue #150 package 1): expansion kept per stable ID in local
-/// settings, each project once per view, rows that say in words why a project can't open, and the Home panel without
+/// The Projects panel's Library view (design.md §3.4, issue #150): expansion kept per stable ID in local
+/// settings, Recent by file and members by project, rows that say in words why a project can't open, and the Home panel without
 /// the permanent group chrome. Synthetic paths and names only.
 @Suite("Projects panel Library view", .offlineFixtures)
 @MainActor struct ExplorerShelfTests {
@@ -36,7 +36,7 @@ import Testing
         var groups = ProjectGroups(nil)
         let created = groups.create("Field recordings")
         let field = try #require(created)
-        _ = groups.add(.init(id: urls[1].path, path: urls[1].path), to: field)
+        _ = groups.add(.init(id: "b", path: urls[1].path), to: field)
         app.projectGroups = groups
         var projection = shell.shelfProjection()
         #expect(projection.recent.compactMap(\.path) == urls.map(\.path))
@@ -110,10 +110,10 @@ import Testing
         let reference = ShelfReference(id: project.id, path: document.fileURL?.path)
         func cancel() -> String? {
             let row = app.shell.shelfRow(reference)
-            let host = NSHostingView(rootView: ProjectShelfRow(row: row, shell: app.shell, emphasized: false, groupID: "g1").environment(app).frame(width: 224))
+            let host = NSHostingView(rootView: ProjectShelfRow(row: row, shell: app.shell, emphasized: false, scope: "group.g1", groupID: "g1").environment(app).frame(width: 224))
             host.frame = NSRect(x: 0, y: 0, width: 224, height: 40)
             host.layoutSubtreeIfNeeded()
-            return DebugRightColumn.texts(in: host)["explorer.row.\(project.id).cancel"]
+            return DebugRightColumn.texts(in: host)["explorer.row.group.g1.\(project.id).cancel"]
         }
         #expect(app.shell.shelfRow(reference).isOpen)
         #expect(cancel() == nil)
@@ -122,6 +122,102 @@ import Testing
         editor.progress = nil
     }
     #endif
+
+    #if DEBUG
+    @Test func twoRecentFilesWithOneProjectIDBothShow() async throws {
+        // Duplicate and Save As keep the project ID: Recent is keyed by file, and only the open file leaves it.
+        let app = makeApp()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("shelf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let project = try fixtureProject()
+        let data = try JSONProjectStore.encode(project)
+        let original = folder.appendingPathComponent("Small Hours.voxclip"), copy = folder.appendingPathComponent("Small Hours copy.voxclip")
+        try data.write(to: original)
+        try data.write(to: copy)
+        app.recent = [original, copy]
+        app.recentProjects.refresh(app.recent)
+        try await waitUntil { app.recentProjects.items[original] != nil && app.recentProjects.items[copy] != nil }
+        #expect(app.shell.shelfRecentRowURLs(app.shell.shelfProjection()) == [original, copy])
+        let panel = Panel(app.shell)
+        defer { panel.close() }
+        for order in [[original, copy], [copy, original]] {
+            app.recent = order
+            await panel.settle(until: "explorer.row.recent.\(order.last!.path)")
+            for file in order {
+                #expect(panel.texts["explorer.row.recent.\(file.path)"] != nil)
+                #expect(app.shell.groupReference(for: file).id == project.id)
+            }
+        }
+        let document = VoxClipDocument(project: project, demo: false)
+        document.fileURL = copy
+        await app.shell.attachForTesting(document, selection: .fullTake, preview: nil)
+        defer { app.shell.editor?.close() }
+        #expect(app.shell.document?.fileURL == copy)
+        #expect(app.shell.shelfRecentRowURLs(app.shell.shelfProjection()) == [original])
+    }
+    #endif
+
+    @Test func failedRecentRecoversOnlyAnUnambiguousSavedIdentity() throws {
+        let app = makeApp()
+        let file = url("Absent")
+        var groups = ProjectGroups(nil)
+        let firstID = groups.create("First"), otherID = groups.create("Other")
+        let first = try #require(firstID), other = try #require(otherID)
+        _ = groups.add(.init(id: "original", path: file.path), to: first)
+        app.projectGroups = groups
+        #expect(app.shell.groupReference(for: file).id == "original")
+        let project = try fixtureProject()
+        app.recordProjectImport(project, at: file, folder: file.deletingLastPathComponent())
+        let ambiguous = app.shell.groupReference(for: file)
+        let addedAmbiguous = groups.add(ambiguous, to: other)
+        #expect(!addedAmbiguous)
+        app.projectGroups = ProjectGroups(nil)
+        #expect(app.shell.groupReference(for: file).id == project.id)
+        let addedUnknown = groups.add(app.shell.groupReference(for: url("Never loaded")), to: other)
+        #expect(!addedUnknown)
+    }
+
+    @Test func aFailedRecentKeepsItsProjectIDAndIsRechecked() async throws {
+        let app = makeApp()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("shelf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Small Hours.voxclip")
+        let project = try fixtureProject()
+        let data = try JSONProjectStore.encode(project)
+        try data.write(to: file)
+        app.recent = [file]
+        let recents = app.recentProjects
+        recents.refresh(app.recent)
+        try await waitUntil { recents.items[file] != nil }
+        #expect(app.shell.groupReference(for: file).id == project.id)
+        try FileManager.default.removeItem(at: file)
+        try await waitUntil { recents.refresh(app.recent); return recents.fileState(file) == .projectMissing }
+        // Membership actions from the warning row still use the project ID.
+        #expect(app.shell.groupReference(for: file).id == project.id)
+        // Activation or the panel appearing rechecks failed rows, so a restored file clears its warning.
+        try data.write(to: file)
+        recents.recheckFailed()
+        try await waitUntil { recents.fileState(file) != .projectMissing && recents.fileState(file) != nil }
+        #expect(recents.fileState(file) != .projectMissing && recents.fileState(file) != nil)
+    }
+
+    @Test func fullTakeSpeaksItsLineFirst() {
+        #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .job, text: "Exporting 42%"), transcribed: true, transcribing: false,
+                                       duration: "2 minutes", export: "Exporting 42%", aiModified: true)
+                == "Full take, exporting 42%, 2 minutes after cuts, AI modified")
+        // The warning or job first, then the edited length, export state and AI, from the same line the row shows.
+        #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .warning, text: "Can't read video"), transcribed: true, transcribing: false,
+                                       duration: "2 minutes", export: "Edited since export", aiModified: true)
+                == "Full take, can't read video, 2 minutes after cuts, Edited since export, AI modified")
+        #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .job, text: "Transcribing 42%"), transcribed: false, transcribing: true,
+                                       duration: "0 seconds", export: nil, aiModified: false) == "Full take, transcribing 42%")
+        #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .review, text: "Needs review"), transcribed: true, transcribing: false,
+                                       duration: "36 seconds", export: nil, aiModified: false) == "Full take, needs review, 36 seconds after cuts")
+        #expect(FullTakeRow.spokenName(line: ShelfLine(kind: .meta, text: "Not transcribed"), transcribed: false, transcribing: false,
+                                       duration: "0 seconds", export: nil, aiModified: false) == "Full take, not transcribed")
+    }
 
     @Test func theOpenProjectUsesTheSharedPrecedence() {
         // A video that can't be read beats review and the duration; review beats a running job; a job beats the duration.
@@ -174,6 +270,202 @@ import Testing
 
     // The panel checks read DEBUG evidence (DebugRightColumn), so they build only with DEBUG, as the release lane compiles tests without it.
     #if DEBUG
+    /// The Projects panel rendered offscreen, read through its DEBUG evidence.
+    @MainActor final class Panel {
+        let host: NSView
+        let window: NSWindow
+        init(_ shell: WorkspaceShell, size: NSSize = NSSize(width: 224, height: 720)) {
+            host = NSHostingView(rootView: ExplorerView(shell: shell).environment(shell.app).frame(width: size.width, height: size.height))
+            window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: size.width, height: size.height), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            host.frame = NSRect(origin: .zero, size: size)
+        }
+        var texts: [String: String] { DebugRightColumn.texts(in: host) }
+        var frames: [String: CGRect] { DebugRightColumn.markers(in: host) }
+        func settle(until key: String) async {
+            for _ in 0..<120 {
+                host.layoutSubtreeIfNeeded()
+                if texts[key] != nil { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        func settle(whileShowing key: String) async {
+            for _ in 0..<120 {
+                host.layoutSubtreeIfNeeded()
+                if texts[key] == nil { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        func close() { window.contentView = nil; window.close() }
+    }
+
+    @Test func rowIdentifiersAreScopedBySection() async throws {
+        // One project in Recent and in an open group: each row has its own identifier.
+        let app = makeApp()
+        let small = url("Small Hours")
+        app.recent = [small]
+        var groups = ProjectGroups(nil)
+        let created = groups.create("Field recordings")
+        let field = try #require(created)
+        _ = groups.add(.init(id: "small", path: small.path), to: field)
+        app.projectGroups = groups
+        app.shell.setShelfGroupExpanded(field, true)
+        let panel = Panel(app.shell)
+        defer { panel.close() }
+        await panel.settle(until: "explorer.row.group.\(field).small")
+        #expect(panel.texts["explorer.row.recent.\(small.path)"] == "Small Hours")
+        #expect(panel.texts["explorer.row.group.\(field).small"] == "Small Hours")
+        #expect(panel.texts["explorer.row.\(small.path)"] == nil)
+    }
+
+    /// Home with one Recent project, a manual group "Field recordings" holding it (open) and an empty "Studio diary".
+    private func groupsApp() throws -> (AppModel, String, String, URL) {
+        let app = makeApp()
+        let small = url("Small Hours")
+        app.recent = [small]
+        var groups = ProjectGroups(nil)
+        let fieldID = groups.create("Field recordings"), diaryID = groups.create("Studio diary")
+        let field = try #require(fieldID), diary = try #require(diaryID)
+        _ = groups.add(.init(id: "small", path: small.path), to: field)
+        app.projectGroups = groups
+        app.shell.setShelfGroupExpanded(field, true)
+        return (app, field, diary, small)
+    }
+
+    @Test func anOpenGroupShowsNoEditChrome() async throws {
+        let (app, field, _, small) = try groupsApp()
+        let panel = Panel(app.shell)
+        defer { panel.close() }
+        await panel.settle(until: "explorer.row.group.\(field).small")
+        let texts = panel.texts
+        #expect(texts["voxclip.explorer.group.\(field)"] == "Field recordings")
+        #expect(texts["explorer.groupName"] == nil && texts["explorer.groupRename.\(field)"] == nil)
+        #expect(texts["explorer.removeTarget"] == nil)
+        #expect(Self.placeholders(in: panel.host).isEmpty)
+    }
+
+    @Test func createAndRenameAreInlineRows() async throws {
+        let (app, field, _, _) = try groupsApp()
+        let shell = app.shell
+        let panel = Panel(shell)
+        defer { panel.close() }
+        shell.beginCreatingGroup()
+        await panel.settle(until: "explorer.groupName")
+        #expect(panel.texts["explorer.groupName"] == "Group name")
+        #expect(panel.texts["explorer.groupNameReason"] == "Enter a unique group name.")
+        #expect(abs((panel.frames["explorer.groupName"]?.minX ?? 0) - 16) < 1)
+        // Escape, or a click elsewhere, reverts.
+        shell.cancelCreatingGroup()
+        await panel.settle(whileShowing: "explorer.groupName")
+        #expect(panel.texts["explorer.groupName"] == nil && !shell.creatingGroup)
+        #expect(!shell.commitNewGroup("field RECORDINGS") && !shell.commitNewGroup("  "))
+        shell.beginCreatingGroup()
+        #expect(shell.commitNewGroup("Night walks") && !shell.creatingGroup)
+        #expect(app.projectGroups.entries.map(\.name) == ["Field recordings", "Studio diary", "Night walks"])
+        // Rename edits the header in place; Escape reverts and Return commits.
+        shell.beginRenamingGroup(field)
+        await panel.settle(until: "explorer.groupRename.\(field)")
+        #expect(panel.texts["explorer.groupRename.\(field)"] == "Field recordings")
+        #expect(panel.texts["voxclip.explorer.group.\(field)"] == nil)
+        shell.cancelGroupRename()
+        await panel.settle(whileShowing: "explorer.groupRename.\(field)")
+        #expect(panel.texts["voxclip.explorer.group.\(field)"] == "Field recordings")
+        shell.beginRenamingGroup(field)
+        #expect(!shell.commitGroupRename("studio diary") && shell.renamingGroup == field)
+        #expect(shell.commitGroupRename("Field notes") && shell.renamingGroup == nil)
+        #expect(app.projectGroups.entries.first?.name == "Field notes")
+    }
+
+    @Test func theRemoveTargetShowsOnlyDuringAMemberDrag() async throws {
+        let (app, field, _, small) = try groupsApp()
+        let shell = app.shell
+        let panel = Panel(shell)
+        defer { panel.close() }
+        await panel.settle(until: "explorer.row.group.\(field).small")
+        #expect(panel.texts["explorer.removeTarget"] == nil)
+        // A Recent row's drag can't be removed from anything.
+        shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: "small", path: small.path), title: "Small Hours"))
+        try? await Task.sleep(for: .milliseconds(100))
+        panel.host.layoutSubtreeIfNeeded()
+        #expect(panel.texts["explorer.removeTarget"] == nil)
+        shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: "small", path: small.path), groupID: field, title: "Small Hours"))
+        await panel.settle(until: "explorer.removeTarget")
+        #expect(panel.texts["explorer.removeTarget"] == "Drop here to remove from Field recordings")
+        let idle = try #require(panel.frames["explorer.removeTarget"])
+        #expect(abs(idle.minX - 8) < 1 && abs(idle.maxX - 216) < 1)
+        shell.dropTarget = .remove
+        await panel.settle(until: "explorer.dropTarget")
+        #expect(panel.texts["explorer.dropTarget"] == "Remove from Field recordings")
+        let targeted = try #require(panel.frames["explorer.dropTarget"])
+        #expect(targeted.height == idle.height && targeted.minX == idle.minX)
+        shell.deleteGroup(field)
+        await panel.settle(whileShowing: "explorer.dropTarget")
+        #expect(panel.texts["explorer.dropTarget"] == nil)
+        shell.endProjectDrag()
+        await panel.settle(whileShowing: "explorer.removeTarget")
+        #expect(panel.texts["explorer.removeTarget"] == nil && panel.texts["explorer.dropTarget"] == nil)
+    }
+
+    @Test func aTargetedGroupSaysWhatADropDoes() async throws {
+        let (app, field, diary, small) = try groupsApp()
+        let shell = app.shell
+        let panel = Panel(shell)
+        defer { panel.close() }
+        let drag = ProjectGroupDrag(project: .init(id: "small", path: small.path), title: "Small Hours")
+        shell.beginProjectDrag(drag)
+        shell.dropTarget = .group(diary)
+        await panel.settle(until: "explorer.dropTarget")
+        #expect(panel.texts["explorer.dropTarget"] == "Add to Studio diary")
+        shell.dropTarget = .group(field)
+        for _ in 0..<60 where panel.texts["explorer.dropTarget"] != "Already in Field recordings" {
+            panel.host.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(panel.texts["explorer.dropTarget"] == "Already in Field recordings")
+        // The drop changes nothing and says so in the line under Groups.
+        #expect(!shell.drop([drag], title: "Small Hours", on: field))
+        shell.endProjectDrag()
+        await panel.settle(until: "explorer.groupNotice")
+        #expect(panel.texts["explorer.groupNotice"] == "“Small Hours” is already in Field recordings.")
+        #expect(panel.texts["explorer.groupUndo"] == nil)
+    }
+
+    @Test func theUndoLineFollowsADelete() async throws {
+        let (app, _, diary, _) = try groupsApp()
+        let shell = app.shell
+        let panel = Panel(shell)
+        defer { panel.close() }
+        shell.deleteGroup(diary)
+        await panel.settle(until: "explorer.groupNotice")
+        #expect(panel.texts["explorer.groupNotice"] == "Deleted “Studio diary”.")
+        #expect(panel.texts["explorer.groupUndo"] == "Undo")
+        shell.undoGroupEdit()
+        await panel.settle(whileShowing: "explorer.groupNotice")
+        #expect(app.projectGroups.entries.map(\.name) == ["Field recordings", "Studio diary"])
+    }
+
+    @Test func theSuggestionSitsUnderFullTake() async throws {
+        let app = makeApp()
+        app.set("llm.connector", .string("claude-code"))
+        let project = try fixtureProject()
+        let document = VoxClipDocument(project: project, demo: false)
+        document.fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("open-\(UUID().uuidString).voxclip")
+        await app.shell.attachForTesting(document, selection: .fullTake, preview: nil)
+        defer { app.shell.editor?.close() }
+        app.shell.showProjectGroupOfferForTesting(ProjectGroupOffer(projectID: project.id, connectorID: "claude-code", name: "Interviews"))
+        let panel = Panel(app.shell)
+        defer { panel.close() }
+        await panel.settle(until: "explorer.groupOffer")
+        let frames = panel.frames
+        let offer = try #require(frames["explorer.groupOffer"])
+        let fullTake = try #require(frames["explorer.header.take"])
+        let groups = try #require(frames["explorer.header.groups"])
+        #expect(panel.texts["explorer.groupOffer"] == "Add to Interviews")
+        // Beneath Full Take in the take section, above Recent and Groups (flipped coordinates: larger y is lower).
+        #expect(offer.minY > fullTake.maxY && offer.maxY <= groups.minY)
+    }
+
     @Test func homeShowsTheShelfWithoutPermanentGroupChrome() async throws {
         let app = makeApp()
         let shell = app.shell
@@ -203,7 +495,7 @@ import Testing
         #expect(texts["explorer.header.recent"] == "Recent, 2 items")
         #expect(texts["explorer.header.groups"] == "Groups, 1 item")
         // Each project row is 40 high and a long camera name stays on one line.
-        let row = try #require(frames["explorer.row.\(url("DJI_20261205024901_0060_D").path)"])
+        let row = try #require(frames["explorer.row.recent.\(url("DJI_20261205024901_0060_D").path)"])
         #expect(row.height == ExplorerMetrics.libraryRowHeight)
         #expect(frames["explorer.header.recent"]?.height == ExplorerMetrics.rowHeight)
         // The sidebar list adds no system disclosure beside the custom chevrons.
@@ -292,6 +584,31 @@ import Testing
         if let field { app.shell.setShelfGroupExpanded(field, true) }
         try await render(app.shell, name: "02-home-group-open-dark-224", width: 224)
         try await render(app.shell, name: "03-home-light-224", width: 224, appearance: .aqua)
+
+        // Package 2: groups without permanent chrome, inline create and rename, drag targets and the Undo line.
+        if let field, let diary {
+            let shell = app.shell
+            try await render(shell, name: "p2-01-home-group-open-dark-224", width: 224)
+            shell.beginCreatingGroup()
+            try await render(shell, name: "p2-02-create-row-dark-224", width: 224)
+            shell.cancelCreatingGroup()
+            shell.beginRenamingGroup(field)
+            try await render(shell, name: "p2-03-rename-dark-224", width: 224)
+            shell.cancelGroupRename()
+            shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: projects[0].id, path: urls[0].path), title: "Small Hours"))
+            shell.dropTarget = .group(diary)
+            try await render(shell, name: "p2-04-drag-targets-group-dark-224", width: 224)
+            shell.endProjectDrag()
+            shell.beginProjectDrag(ProjectGroupDrag(project: .init(id: projects[1].id, path: urls[1].path), groupID: field, title: "Room between takes"))
+            try await render(shell, name: "p2-05-remove-target-dark-224", width: 224)
+            shell.dropTarget = .remove
+            try await render(shell, name: "p2-06-remove-target-targeted-dark-224", width: 224)
+            shell.endProjectDrag()
+            shell.deleteGroup(diary)
+            try await render(shell, name: "p2-07-undo-after-delete-dark-224", width: 224)
+            try await render(shell, name: "p2-08-undo-after-delete-light-224", width: 224, appearance: .aqua)
+            shell.undoGroupEdit()
+        }
 
         // The editor with Small Hours open: its take first, Recent without it, then Groups and Import history.
         let editorApp = makeApp()

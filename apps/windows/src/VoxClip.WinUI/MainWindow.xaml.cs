@@ -67,7 +67,12 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         InitializeComponent();
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+            if (args.WindowActivationState == WindowActivationState.Deactivated)
+            {
+                EndGroupDrag(null, DataPackageOperation.None);
+                return;
+            }
+            home.RecheckFailedRecents();
             RefreshProjectGroupCalendar();
             editor?.RefreshRecordingMedia();
             editor?.RefreshChatAvailability();
@@ -493,7 +498,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         ProjectPath = path;
         if (editor is { IsDemo: false } current)
         {
-            ChangeProjectGroups(groups => groups.UpdatePath(current.ViewModel.Project.Id, path));
+            RepairProjectGroups(groups => groups.UpdatePath(current.ViewModel.Project.Id, path));
             MoveProjectImport(current.ViewModel.Project.Id, path);
         }
     }
@@ -597,7 +602,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Shell.NoneFound = editor?.FindClips.NoneFound;
         home.ViewModel.HasOpenProject = editor is not null;
         TryProjectGroupSuggestion();
-        // The Library view's rows come from one projection: Recent and the groups footer list each project once.
+        // Recent lists files; each group lists its own projects, including any also in Recent.
         SyncProjectGroups();
         ProjectsRailCurrent.DataContext = home.ViewModel.RecentProjects.FirstOrDefault(recent => recent.Path.Equals(ProjectPath, StringComparison.OrdinalIgnoreCase));
         FitProjects(Root.ActualWidth);
@@ -610,8 +615,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void SyncSelection()
     {
         var target = ShowingHome ? Shell.Home : Shell.ScopeRow(editor!.ViewModel.State?.ActiveClipId);
-        // The pane keeps the open project's row selected by project ID, apart from the clip strip's selection (design.md §3.4).
-        var pane = ShowingHome ? target : Shell.PaneRow(false, editor?.ViewModel.Project.Id);
+        // The pane selects the open file, not a copy with the same project ID.
+        var pane = ShowingHome ? target : Shell.PaneRow(false, editor?.ViewModel.Project.Id, ProjectPath);
         if (target is null && pane is null) return;
         syncingSelection = true;
         try
@@ -1059,6 +1064,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (!row.IsEnabled) return;
         if (row.Kind == SidebarKind.Recent && row.Recent is { } recent) await OpenPathAsync(recent.Path, ShellPath.RecentRow);
         else if (row.Kind == SidebarKind.RecentHeader) SetShelfExpanded(ShelfExpansion.RecentKey, !Shell.RecentExpanded);
+        else if (row.Key == ShellViewModel.GroupOfferKey) AcceptProjectGroupOffer();
         else if (row.Key == "action:make") editor?.MakeClipFromPane();
         else if (row.Key == "action:find") editor?.ShowFindClips(clipToolsButton);
     }

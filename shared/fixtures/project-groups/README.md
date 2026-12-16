@@ -1,6 +1,8 @@
 `automatic-sections.json` is a hand-written synthetic sidebar fixture shared by the Mac and Windows workspace tests. It fixes a local Monday–Sunday week and distinguishes folders with the same leaf name by full path and import day.
 
-`shelf-cases.json` is a hand-written synthetic table for the Projects panel's Library view (design.md §3.4), read by both Cores' `ProjectShelf` tests: a row's second line and its precedence (file warning, Needs review, job, meta), the meta and title fallbacks, middle truncation that keeps a file name's suffix, and the projection: each section lists a project once, only the open project leaves Recent, and Recent is never thinned by groups.
+`shelf-cases.json` is a hand-written synthetic table for the Projects panel's Library view (design.md §3.4), read by both Cores' `ProjectShelf` tests: a row's second line and its precedence (file warning, Needs review, job, meta), the meta and title fallbacks, middle truncation that keeps a file name's suffix, and the projection: each section lists a project once (Recent by file, so two files with one project ID both show), only the open file leaves Recent, and Recent is never thinned by groups.
+
+`group-edits.json` is a hand-written synthetic table for editing manual groups (design.md §3.4), read by the Mac and Windows workspace tests: the group header's context menu with its disabled reasons, name validation, the inline Undo line after a delete or move, and what a drop on a group or on the remove target does and says.
 
 The following hand-written synthetic vectors pin the local contract for #150 package 4 and #151. Edit expectations by hand only when that contract changes, explaining the change here.
 

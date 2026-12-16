@@ -95,29 +95,33 @@ public sealed class ShellViewModelTests
         shell.Update(editor, false, [open, focused], open.Path);
         var row = Assert.Single(shell.ProjectRows, item => item.Recent == focused);
         var otherRow = Assert.Single(shell.ProjectRows, item => item.Kind == SidebarKind.RecentHeader);
-        Assert.Equal(focused.GroupReference, ProjectGroups.MembershipTarget(row));
-        Assert.Null(ProjectGroups.MembershipTarget(otherRow));
+        Assert.Equal(focused.GroupReference, ProjectGroups.MembershipTarget(row, null));
+        Assert.Null(ProjectGroups.MembershipTarget(otherRow, null));
     }
 
     [Fact]
-    public void ArrivingSuggestionPreservesTheGroupRenameDraftAndSelection()
+    public void ArrivingSuggestionKeepsAnInlineRename()
     {
         var sidebar = new ProjectGroupSidebarState();
-        var group = new ProjectGroup("tips", "Tips", []);
         var offer = new ProjectGroupOffer("new-project", "scripted", "Interviews");
-        var selection = new ProjectGroupRenameFocus(group.Id, 3, 4);
-        sidebar.EditRename(group, "New tips");
-        sidebar.RenameFocus = selection;
         var offerUpdates = new List<ProjectGroupOffer?>();
         sidebar.OfferChanged += () => offerUpdates.Add(sidebar.Offer);
         sidebar.SetOffer(offer);
         sidebar.SetOffer(offer);
         Assert.Equal(offer, Assert.Single(offerUpdates));
-        Assert.Equal("New tips", sidebar.RenameText(group));
-        Assert.Equal(selection, sidebar.RenameFocus);
-        Assert.Equal("Other", sidebar.RenameText(new("other", "Other", [])));
-        Assert.Equal("New tips", sidebar.RenameText(group with { Name = "New tips" }));
-        Assert.Equal("Saved elsewhere", sidebar.RenameText(group with { Name = "Saved elsewhere" }));
+        // The suggestion is a list row under the project; the group being renamed keeps its footer signature, so its field stays.
+        var settings = new AppSettings("voxclip-settings/1");
+        var groups = ProjectGroups.Read(settings);
+        var id = Assert.IsType<string>(groups.Create("Tips"));
+        var shelf = Shelf.Project(settings, groups, [], [], null, true);
+        ShelfEntry Renaming() => ShelfFooter.Entries(shelf, true, false, renaming: id).Single(entry => entry.Key == "group:" + id);
+        var shell = new ShellViewModel();
+        shell.Update(null, true, [], null, shelf);
+        var before = ShelfFooter.Signature(Renaming(), groups);
+        shell.GroupOffer = new("Interviews", false);
+        shell.Update(null, true, [], null, shelf);
+        Assert.Equal(before, ShelfFooter.Signature(Renaming(), groups));
+        Assert.True(Renaming().Renaming);
     }
 
     [Fact]
@@ -326,6 +330,9 @@ public sealed class ShellViewModelTests
         var full = shell.Rows.Single(row => row.Kind == SidebarKind.FullTake);
         Assert.Equal(EditorViewModel.Duration(editor.FullTakeDuration), full.Meta);
         Assert.Equal($"Full take, {ShellViewModel.Spoken(editor.FullTakeDuration)} after cuts", full.AccessibleName);
+        shell.TakeMedia = new MediaTile("take", null, null, new MediaStatus.Missing());
+        shell.Update(editor, false, [], null);
+        Assert.Equal($"Full take, video not found, {ShellViewModel.Spoken(editor.FullTakeDuration)} after cuts", full.AccessibleName);
         Assert.InRange(editor.FullTakeDuration, 1, editor.Project.Media.Source.DurationSeconds);
     }
 

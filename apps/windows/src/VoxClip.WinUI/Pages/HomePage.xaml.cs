@@ -79,6 +79,12 @@ public sealed partial class HomePage : Page
         RefreshRecents();
         RefreshCachedConnector(activated);
     }
+    internal void RecheckFailedRecents()
+    {
+        foreach (var row in ViewModel.RecentProjects.Where(row => row.ShowsFileGlyph && !loadedAt.ContainsKey(row.Path)))
+            _ = LoadRecentAsync(row, recentLoads.Token);
+    }
+
     internal void RefreshRecents()
     {
         var paths = App.Services.Get<string[]>("general.recentProjects", []);
@@ -170,6 +176,7 @@ public sealed partial class HomePage : Page
         {
             // An unreadable project keeps its tile so the user can show it in Explorer or remove it, and says why, also when
             // it loaded before (a deleted file replaces its old row). It is read again when the project file changes.
+            canceled?.Invoke();
             row.Fail(missingFile: !File.Exists(row.Path));
             App.Services.Log.Write(Core.Services.Logging.LogLevel.Warn, "home", $"action=Recent project code={(exception is VoxClipException known ? known.WireCode : exception.GetType().Name)}");
         }

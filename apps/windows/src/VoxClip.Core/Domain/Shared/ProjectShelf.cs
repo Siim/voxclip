@@ -130,24 +130,28 @@ public static class ProjectShelf
         return (head == 0 ? "" : info.SubstringByTextElements(0, head)) + "…" + (tail == 0 ? "" : info.SubstringByTextElements(length - tail, tail));
     }
 
-    /// <summary>Each section lists a project once, by project ID. Only the open project leaves Recent; Recent keeps its limit and
-    /// is never thinned by groups or Import history, and an expanded group or import section lists every member. Collapsed
-    /// sections only count, and empty import sections are left out.</summary>
+    /// <summary>Each section lists a project once: Recent by file, groups and import sections by project ID. Only the open file
+    /// leaves Recent; Recent keeps its limit and is never thinned by groups or Import history, and an expanded group or import
+    /// section lists every member. Collapsed sections only count, and empty import sections are left out.</summary>
     public static ShelfProjection Project(ShelfInput input)
     {
+        // Recent is keyed by file, as before the Library view: a copy that keeps the project ID still shows.
         var listed = new HashSet<string>(StringComparer.Ordinal);
-        if (input.Open is { } open) listed.Add(open.Id);
+        if (input.Open is { } open) listed.Add(FileKey(open));
         var recent = new List<ShelfReference>();
         foreach (var item in input.Recent)
         {
             if (input.RecentLimit is { } limit && recent.Count >= limit) break;
-            if (listed.Add(item.Id)) recent.Add(item);
+            if (listed.Add(FileKey(item))) recent.Add(item);
         }
         var groups = input.Groups.Select(group => Section(group, group.Expanded)).ToArray();
         var history = input.History.Where(section => section.Members.Count > 0)
             .Select(section => Section(section, input.HistoryExpanded && section.Expanded)).ToArray();
         return new(recent, groups, history, history.Length, input.HistoryExpanded);
     }
+
+    /// <summary>A Recent row's key: its file, or its ID when it has no path.</summary>
+    private static string FileKey(ShelfReference reference) => reference.Path ?? reference.Id;
 
     private static ShelfSection Section(ShelfGroupInput group, bool shows)
     {

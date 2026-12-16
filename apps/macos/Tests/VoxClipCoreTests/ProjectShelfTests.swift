@@ -76,7 +76,7 @@ import Testing
             func sections(_ list: [ShelfSection]) -> [SectionExpect] {
                 list.map { SectionExpect(id: $0.id, count: $0.count, rows: $0.rows.map(\.id)) }
             }
-            #expect(projection.recent.map(\.id) == item.expect.recent, "\(item.name)")
+            #expect(projection.recent.map { $0.path ?? $0.id } == item.expect.recent, "\(item.name)")
             #expect(sections(projection.groups) == item.expect.groups, "\(item.name)")
             #expect(projection.historyCount == item.expect.historyCount, "\(item.name)")
             #expect(sections(projection.history) == item.expect.history, "\(item.name)")

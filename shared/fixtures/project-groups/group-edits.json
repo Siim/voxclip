@@ -1,0 +1,38 @@
+{
+  "schema": "voxclip-project-group-edits/1",
+  "groups": [
+    {"id": "g1", "name": "Field recordings", "projects": [{"id": "a", "path": "/p/a.voxclip"}]},
+    {"id": "g2", "name": "Studio diary", "projects": []},
+    {"id": "g3", "name": "Interviews", "projects": [{"id": "b", "path": "/p/b.voxclip"}]}
+  ],
+  "collisions": [
+    {"id":"g1","name":"Field recordings","projects":[{"id":"a","path":"/p/a.voxclip"}]},
+    {"id":"g1","name":"Copy","projects":[{"id":"b","path":"/p/b.voxclip"}]},
+    {"id":"g1-2","name":"Reserved","projects":[]}
+  ],
+  "menus": [
+    {"name": "the first group can't move up", "group": "g1", "expect": [{"title": "Rename", "enabled": true, "reason": null}, {"title": "Move Up", "enabled": false, "reason": "This is the first group."}, {"title": "Move Down", "enabled": true, "reason": null}, {"title": "Delete Group", "enabled": true, "reason": null}]},
+    {"name": "a middle group moves both ways", "group": "g2", "expect": [{"title": "Rename", "enabled": true, "reason": null}, {"title": "Move Up", "enabled": true, "reason": null}, {"title": "Move Down", "enabled": true, "reason": null}, {"title": "Delete Group", "enabled": true, "reason": null}]},
+    {"name": "the last group can't move down", "group": "g3", "expect": [{"title": "Rename", "enabled": true, "reason": null}, {"title": "Move Up", "enabled": true, "reason": null}, {"title": "Move Down", "enabled": false, "reason": "This is the last group."}, {"title": "Delete Group", "enabled": true, "reason": null}]}
+  ],
+  "names": [
+    {"name": "an empty name", "input": "   ", "excluding": null, "expect": null},
+    {"name": "a name another group has, in any case", "input": " field RECORDINGS ", "excluding": null, "expect": null},
+    {"name": "a new name is trimmed", "input": "  Night walks ", "excluding": null, "expect": "Night walks"},
+    {"name": "a group may keep its own name in another case", "input": "Field Recordings", "excluding": "g1", "expect": "Field Recordings"},
+    {"name": "a rename can't take another group's name", "input": "studio diary", "excluding": "g1", "expect": null}
+  ],
+  "edits": [
+    {"name": "delete leaves the other groups and their projects", "kind": "delete", "group": "g2", "by": 0, "order": ["g1", "g3"], "undo": "Deleted “Studio diary”."},
+    {"name": "move down", "kind": "move", "group": "g1", "by": 1, "order": ["g2", "g1", "g3"], "undo": "Moved “Field recordings” down."},
+    {"name": "move up", "kind": "move", "group": "g3", "by": -1, "order": ["g1", "g3", "g2"], "undo": "Moved “Interviews” up."}
+  ],
+  "drops": [
+    {"name":"a verified replacement at a member's old path adds", "project":{"id":"replacement","path":"/p/b.voxclip"}, "title":"Replacement", "source":null, "target":"g3", "expect":{"label":"Add to Interviews","glyph":"plus","changes":true,"notice":null}},
+    {"name": "a Recent project adds", "project": {"id": "c", "path": "/p/c.voxclip"}, "title": "Small Hours", "source": null, "target": "g1", "expect": {"label": "Add to Field recordings", "glyph": "plus", "changes": true, "notice": null}},
+    {"name": "a project already in the group changes nothing and says so", "project": {"id": "a", "path": "/p/a.voxclip"}, "title": "One good cut", "source": null, "target": "g1", "expect": {"label": "Already in Field recordings", "glyph": null, "changes": false, "notice": "“One good cut” is already in Field recordings."}},
+    {"name": "a member dropped on its own group changes nothing and says so", "project": {"id": "a", "path": "/p/a.voxclip"}, "title": "One good cut", "source": "g1", "target": "g1", "expect": {"label": "Already in Field recordings", "glyph": null, "changes": false, "notice": "“One good cut” is already in Field recordings."}},
+    {"name": "a member dropped on another group is added there and stays in its own", "project": {"id": "a", "path": "/p/a.voxclip"}, "title": "One good cut", "source": "g1", "target": "g2", "expect": {"label": "Add to Studio diary", "glyph": "plus", "changes": true, "notice": null}},
+    {"name": "the remove target removes from the source group only", "project": {"id": "a", "path": "/p/a.voxclip"}, "title": "One good cut", "source": "g1", "target": null, "expect": {"label": "Remove from Field recordings", "glyph": "minus", "changes": true, "notice": null}}
+  ]
+}
