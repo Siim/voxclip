@@ -87,7 +87,7 @@ public sealed class ProjectShelfTests
                 item.GetProperty("recent").EnumerateArray().Select(Reference).ToArray(), limit,
                 Groups(item.GetProperty("groups")), Groups(item.GetProperty("history")), item.GetProperty("historyExpanded").GetBoolean()));
             var expect = item.GetProperty("expect");
-            Assert.True(string.Join(",", projection.Recent.Select(row => row.Id)) == string.Join(",", expect.GetProperty("recent").EnumerateArray().Select(row => row.GetString())), name);
+            Assert.True(string.Join(",", projection.Recent.Select(row => row.Path ?? row.Id)) == string.Join(",", expect.GetProperty("recent").EnumerateArray().Select(row => row.GetString())), name);
             Assert.True(Sections(projection.Groups) == Sections(expect.GetProperty("groups")), $"{name}: {Sections(projection.Groups)}");
             Assert.True(projection.HistoryCount == expect.GetProperty("historyCount").GetInt32(), name);
             Assert.True(Sections(projection.History) == Sections(expect.GetProperty("history")), $"{name}: {Sections(projection.History)}");
