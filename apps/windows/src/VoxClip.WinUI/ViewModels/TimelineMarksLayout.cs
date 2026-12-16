@@ -123,6 +123,30 @@ internal static class TimelineMarksLayout
         return (left, top + 1, length, TimelineGraphics.MinimumHitTarget);
     }
 
+    /// <summary>The drawn seam a double-click at track (<paramref name="x"/>, <paramref name="y"/>) restores, or null (G18, K2, L1).
+    /// Only an open Parts or Voice row inside the scrolled view, and only a visible snapped mark within half the 32 epx
+    /// target. A collapsed strip, the join row, a row scrolled out of view, or seams hidden while a scope change animates
+    /// restores nothing. The mark names and restores only its own cut.</summary>
+    internal static TimelineSeamMark? EditedSeam(double x, double y, TimelineTrackGeometry metrics, double scroll, double viewport,
+        IReadOnlySet<TimelineLane> collapsed, IReadOnlyList<TimelineSeamMark> marks, bool seamsShown)
+    {
+        if (!seamsShown || marks.Count == 0 || !OpenPartsOrVoice(y, metrics, scroll, viewport, collapsed)) return null;
+        return TimelineGraphics.SeamMark(x, marks, TimelineGraphics.MinimumHitTarget / 2);
+    }
+
+    /// <summary>Whether <paramref name="y"/> is on the open Parts or Voice row inside the scrolled view. A 10 epx sliver is closed.</summary>
+    private static bool OpenPartsOrVoice(double y, TimelineTrackGeometry metrics, double scroll, double viewport, IReadOnlySet<TimelineLane> collapsed)
+    {
+        if (viewport > 0 && (y < scroll || y >= scroll + viewport)) return false;
+        foreach (var lane in new[] { TimelineLane.V1, TimelineLane.A1 })
+        {
+            if (collapsed.Contains(lane) || metrics.RowHeight(lane) <= 10) continue;
+            var top = metrics.Top(lane);
+            if (y >= top && y < top + metrics.LaneHeight(lane)) return true;
+        }
+        return false;
+    }
+
     /// <summary>Each closed cut the lanes draw (G18, L2): the tile's own <paramref name="marks"/>, keyed by the cut's time so its
     /// Narrator target survives a redraw (G17), at its lane x, with what Narrator reads ("Cut, 1.2 s removed").</summary>
     internal static IReadOnlyList<(double Key, double X, string Label)> Seams(IReadOnlyList<TimelineSeamMark> marks, TimelineSpeech? speech = null)

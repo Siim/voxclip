@@ -1,4 +1,5 @@
 #if WIN_UI_TESTS
+using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
@@ -546,6 +547,157 @@ public sealed class TimelineGraphicsUiTests
         AssertInOrder(ControlSource("TimelineView.Items.cs"), "private bool ItemPressed(",
             "InterruptScopeAnimation(); slider.Focus(FocusState.Pointer); slider.CapturePointer(args.Pointer);", "private bool ItemMoved(");
         Assert.DoesNotContain("trimStart = start; animation.Stop();", view);
+    }
+
+    /// <summary>A double-click restores the drawn seam on an open Parts or Voice row (G18, K2, L1): the snapped mark within
+    /// 16 epx, not a cut the shared rule left out, clipped, or hid while the scope animates, and not a sliver, the join
+    /// row, or a row scrolled out of the view.</summary>
+    [Fact]
+    public void EditedSeamHitsOnlyAVisibleSnappedMarkOnOpenPartsOrVoice()
+    {
+        var clustered = new TimelinePieces([
+            new TimelinePiece(new(0, 1), new(0, 1)),
+            new TimelinePiece(new(1.5, 2), new(1, 1.5)),
+            new TimelinePiece(new(2.2, 3), new(1.2, 2))
+        ]);
+        var marks = TimelineGraphics.SeamMarks(clustered, 0, 10, 100);
+        var drawn = Assert.Single(marks);
+        Assert.Equal(1, drawn.Cut.Time, 6);
+        Assert.Equal(1, drawn.Hidden);
+        var (metrics, collapsed) = OpenLanes();
+        var voice = metrics.AudioTop + 4;
+        Assert.Equal(drawn.Cut.Time, Hit(drawn.X, voice, metrics, collapsed, marks).Cut.Time);
+        Assert.Equal(drawn.Cut.Time, Hit(12, voice, metrics, collapsed, marks).Cut.Time);
+        Assert.Equal(drawn.Cut.Time, Hit(drawn.X + TimelineGraphics.MinimumHitTarget / 2, voice, metrics, collapsed, marks).Cut.Time);
+        Assert.Null(TimelineMarksLayout.EditedSeam(drawn.X + TimelineGraphics.MinimumHitTarget / 2 + .1, voice, metrics, 0, metrics.Height, collapsed, marks, true));
+        Assert.Equal(drawn.Cut.Time, Hit(drawn.X, metrics.VideoTop + 4, metrics, collapsed, marks).Cut.Time);
+        Assert.Null(TimelineMarksLayout.EditedSeam(drawn.X, metrics.JoinTop + 2, metrics, 0, metrics.Height, collapsed, marks, true));
+        Assert.Null(TimelineMarksLayout.EditedSeam(drawn.X, voice, metrics, 0, metrics.Height, collapsed, marks, false));
+        Assert.Null(TimelineMarksLayout.EditedSeam(drawn.X, metrics.VideoTop + 4, metrics, metrics.AudioTop, metrics.AudioHeight, collapsed, marks, true));
+        Assert.Equal(drawn.Cut.Time, Hit(drawn.X, voice, metrics, collapsed, marks, metrics.AudioTop, metrics.AudioHeight).Cut.Time);
+
+        var partsClosed = new HashSet<TimelineLane>(collapsed) { TimelineLane.V1 };
+        var sliver = TimelineLayout.Tracks(1, null, null, partsClosed, TimelineMarksLayout.JoinRowHeight);
+        Assert.Null(TimelineMarksLayout.EditedSeam(drawn.X, sliver.VideoTop + 2, sliver, 0, sliver.Height, partsClosed, marks, true));
+        Assert.Equal(drawn.Cut.Time, TimelineMarksLayout.EditedSeam(drawn.X, sliver.AudioTop + 4, sliver, 0, sliver.Height, partsClosed, marks, true)!.Value.Cut.Time);
+
+        var plan = new EditPlan(100, 120, [new MediaInterval(50, 60), new MediaInterval(63, 70)],
+            [new MediaInterval(0, 50), new MediaInterval(60, 63), new MediaInterval(70, 120)], 103, []);
+        var fractional = TimelineGraphics.SeamMarks(new TimelinePieces(new RenderTimeline.Legacy(plan)), .479, 100, 100, 1.25, .75);
+        var shown = Assert.Single(fractional);
+        Assert.Equal(.53, shown.Cut.Time, 3);
+        var hidden = TimelineGraphics.ClosedCuts(new TimelinePieces(new RenderTimeline.Legacy(plan))).Single(cut => Math.Abs(cut.Time - shown.Cut.Time) > .001);
+        var hiddenX = (hidden.Time - .479) * 100;
+        Assert.Equal(shown.Cut.Time, Hit(hiddenX, voice, metrics, collapsed, fractional).Cut.Time);
+        Assert.Equal(shown.Cut.Time, Hit(shown.X, voice, metrics, collapsed, fractional).Cut.Time);
+        Assert.Null(TimelineMarksLayout.EditedSeam(shown.X + 40, voice, metrics, 0, metrics.Height, collapsed, fractional, true));
+    }
+
+    /// <summary>The seam restores only its own cut, a clustered neighbour stays cut, Undo puts it back, and Source, a
+    /// read-only project and a busy editor keep the behaviour they already had.</summary>
+    [Fact]
+    public void RestoringASeamReturnsThatCutsWordsAndUndoes()
+    {
+        var early = CutIds(4);
+        var late = CutIds(6);
+        var model = Take();
+        model.Apply(new EditOperation.RestoreCuts());
+        model.Select(4); model.CutSelection();
+        model.Select(6); model.CutSelection();
+        var pieces = new TimelinePieces(new RenderTimeline.Legacy(TimelineLayout.Plan(model)));
+        var duration = Math.Max(.001, pieces.EditedDuration);
+        var separated = TimelineGraphics.SeamMarks(pieces, 0, 8000 / duration, 8000);
+        Assert.Equal(2, separated.Count);
+        var gap = separated[1].Cut.Time - separated[0].Cut.Time;
+        var width = TimelineGraphics.SeamSpacing * duration / gap * .5;
+        var clustered = TimelineGraphics.SeamMarks(pieces, 0, width / duration, width);
+        var drawn = Assert.Single(clustered);
+        Assert.Equal(separated[0].Cut.Time, drawn.Cut.Time, 6);
+        Assert.True(drawn.Hidden >= 1);
+        var bothWords = model.State!.CutWordIds.Order(StringComparer.Ordinal).ToArray();
+        var bothPauses = model.State.CutPauseIds.Order(StringComparer.Ordinal).ToArray();
+        Assert.True(model.RestoreTimelineCut(drawn.Cut.Time, true, .5 * duration / width));
+        Assert.Equal(early.Words, bothWords.Except(model.State.CutWordIds).Order(StringComparer.Ordinal));
+        Assert.Equal(early.Pauses, bothPauses.Except(model.State.CutPauseIds).Order(StringComparer.Ordinal));
+        Assert.Equal(late.Words, model.State.CutWordIds.Order(StringComparer.Ordinal));
+        Assert.Equal(late.Pauses, model.State.CutPauseIds.Order(StringComparer.Ordinal));
+        Assert.Equal("Restore cut", model.UndoActionName);
+        model.Undo();
+        Assert.Equal(bothWords, model.State.CutWordIds.Order(StringComparer.Ordinal));
+        Assert.Equal(bothPauses, model.State.CutPauseIds.Order(StringComparer.Ordinal));
+
+        Assert.True(model.RestoreTimelineCut(separated[1].Cut.Time, true, .5 * duration / 8000));
+        Assert.Equal(late.Words, bothWords.Except(model.State.CutWordIds).Order(StringComparer.Ordinal));
+        Assert.Equal(early.Words, model.State.CutWordIds.Order(StringComparer.Ordinal));
+        model.Undo();
+
+        var steps = model.CanUndo;
+        model.Busy = true;
+        Assert.False(model.RestoreTimelineCut(separated[0].Cut.Time, true, .5));
+        Assert.Equal(steps, model.CanUndo);
+        Assert.Equal(bothWords, model.State.CutWordIds.Order(StringComparer.Ordinal));
+        model.Busy = false;
+        model.SetMediaUnavailable(true);
+        Assert.False(model.RestoreTimelineCut(separated[0].Cut.Time, true, .5));
+        Assert.Equal(bothWords, model.State.CutWordIds.Order(StringComparer.Ordinal));
+
+        var source = Take();
+        source.Apply(new EditOperation.RestoreCuts());
+        source.Select(4); source.CutSelection();
+        source.Select(6); source.CutSelection();
+        var word = source.Words[4];
+        Assert.True(source.RestoreTimelineCut((word.Start + word.End) / 2, false, 0));
+        Assert.DoesNotContain(word.Id, source.State!.CutWordIds);
+        Assert.Contains(source.Words[6].Id, source.State.CutWordIds);
+        Assert.Null(source.UndoActionName);
+        source.Undo();
+        Assert.Contains(word.Id, source.State.CutWordIds);
+    }
+
+    /// <summary>An item under the pointer opens, and a read-only or busy editor restores nothing. Edited uses the visible
+    /// snapped marks; Source still restores the cut under the pointer.</summary>
+    [Fact]
+    public void TheTimelineRestoresASeamOnlyWhenThePointerMissesAnItem()
+    {
+        var view = ControlSource("TimelineView.cs");
+        AssertInOrder(view, "slider.DoubleTapped += RestoreCut;", "private void RestoreCut(",
+            "if (HitItem(args.GetPosition(track)) is { } hit) { OpenItem(hit.Item); args.Handled = true; return; }",
+            "if (model is null || model.IsReadOnly || model.Busy) return;",
+            "TimelineMarksLayout.EditedSeam(point.X, point.Y, metrics, laneScroll.VerticalOffset, laneScroll.ViewportHeight, CollapsedLanes(), visibleSeams, !animation.IsEnabled)",
+            "model.RestoreTimelineCut(seam.Cut.Time, true, 0.5 * view.Duration / Math.Max(1, track.ActualWidth))",
+            "model.RestoreTimelineCut(source, false, 0)");
+        AssertInOrder(view, "var seamsShown = !animation.IsEnabled;", "visibleSeams = seamsShown && Edited ? tile.SeamMarks : [];");
+    }
+
+    private static TimelineSeamMark Hit(double x, double y, TimelineTrackGeometry metrics, IReadOnlySet<TimelineLane> collapsed,
+        IReadOnlyList<TimelineSeamMark> marks, double scroll = 0, double viewport = 0) =>
+        TimelineMarksLayout.EditedSeam(x, y, metrics, scroll, viewport > 0 ? viewport : metrics.Height, collapsed, marks, true)!.Value;
+
+    private static (TimelineTrackGeometry Metrics, IReadOnlySet<TimelineLane> Collapsed) OpenLanes()
+    {
+        var collapsed = TimelineMarksLayout.Collapsed(false, None, false);
+        return (TimelineLayout.Tracks(1, null, null, collapsed, TimelineMarksLayout.JoinRowHeight), collapsed);
+    }
+
+    private readonly record struct CutSnapshot(string[] Words, string[] Pauses);
+
+    private static CutSnapshot CutIds(int index)
+    {
+        var model = Take();
+        model.Apply(new EditOperation.RestoreCuts());
+        model.Select(index);
+        model.CutSelection();
+        return new(model.State!.CutWordIds.Order(StringComparer.Ordinal).ToArray(), model.State.CutPauseIds.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    private static EditorViewModel Take()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var path = Path.Combine(directory.FullName, "shared", "fixtures", "projects", "interview-take.voxclip");
+            if (File.Exists(path)) return new(ProjectSerialization.Deserialize(File.ReadAllText(path)), DemoProject.Reduce, DemoProject.Summarize);
+        }
+        throw new FileNotFoundException("Shared project fixture not found.");
     }
 
     /// <summary>A story's parts that count each part read, by index or in a loop.</summary>

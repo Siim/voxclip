@@ -649,7 +649,7 @@ public sealed class TimelineTests
         var view = TimelineControlSource("TimelineView.cs");
         AssertSourceOrder(view, "slider.DoubleTapped += RestoreCut;", "private void RestoreCut(",
             "if (HitItem(args.GetPosition(track)) is { } hit) { OpenItem(hit.Item); args.Handled = true; return; }",
-            "if (Edited || model?.State is not { } state");
+            "if (model is null || model.IsReadOnly || model.Busy) return;");
         AssertSourceOrder(view, "private void Draw()", "RefreshItemBar();");
 
         var items = TimelineControlSource("TimelineView.Items.cs");

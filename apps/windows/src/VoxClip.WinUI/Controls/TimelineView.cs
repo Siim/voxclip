@@ -62,6 +62,9 @@ public sealed partial class TimelineView : UserControl
     private readonly Run total = new();
     private readonly CommunityToolkit.WinUI.Controls.Segmented mode = new() { Height = 32, VerticalAlignment = VerticalAlignment.Center };
     private readonly DispatcherTimer animation = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    /// <summary>The closed cuts the lanes are showing: the tile's snapped marks while seams are drawn, none while a scope
+    /// change animates or Source is showing. A double-click restores one of these.</summary>
+    private IReadOnlyList<TimelineSeamMark> visibleSeams = [];
     private readonly Stopwatch animationClock = new();
     private EditorViewModel? model;
     private readonly TimelineViewportState viewport = new();
@@ -822,11 +825,17 @@ public sealed partial class TimelineView : UserControl
     private void RestoreCut(object sender, DoubleTappedRoutedEventArgs args)
     {
         if (HitItem(args.GetPosition(track)) is { } hit) { OpenItem(hit.Item); args.Handled = true; return; }
-        if (Edited || model?.State is not { } state || model.IsReadOnly || model.Busy) return;
-        var source = FromDisplay(view.Time(args.GetPosition(track).X, track.ActualWidth));
-        var ids = model.Words.Where(word => word.Start <= source && source < word.End && state.CutWordIds.Contains(word.Id)).Select(word => word.Id)
-            .Concat(state.Pauses.Where(pause => pause.Start <= source && source < pause.End && state.CutPauseIds.Contains(pause.Id)).Select(pause => pause.Id)).ToArray();
-        if (ids.Length > 0) model.Apply(new EditOperation.RestoreSelection(ids));
+        if (model is null || model.IsReadOnly || model.Busy) return;
+        var point = args.GetPosition(track);
+        if (Edited)
+        {
+            if (TimelineMarksLayout.EditedSeam(point.X, point.Y, metrics, laneScroll.VerticalOffset, laneScroll.ViewportHeight, CollapsedLanes(), visibleSeams, !animation.IsEnabled) is { } seam)
+                model.RestoreTimelineCut(seam.Cut.Time, true, 0.5 * view.Duration / Math.Max(1, track.ActualWidth));
+            args.Handled = true;
+            return;
+        }
+        var source = FromDisplay(view.Time(point.X, track.ActualWidth));
+        model.RestoreTimelineCut(source, false, 0);
         args.Handled = true;
     }
 
@@ -973,6 +982,7 @@ public sealed partial class TimelineView : UserControl
         // While a scope change animates, the tile spans both windows under a moving transform, so its seams would be spaced and
         // snapped for the wrong view: they wait for the final draw, picked and snapped for the view it ends on (L11).
         var seamsShown = !animation.IsEnabled;
+        visibleSeams = seamsShown && Edited ? tile.SeamMarks : [];
         var namedPiece = tile.Video.FirstOrDefault(piece => piece.Width >= 60);
         videoName.Visibility = namedPiece.Width >= 60 && metrics.VideoHeight > 0 ? Visibility.Visible : Visibility.Collapsed;
         Canvas.SetLeft(videoName, namedPiece.X + 4); videoName.Width = Math.Max(0, namedPiece.Width - 8);

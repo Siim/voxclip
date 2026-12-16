@@ -1817,6 +1817,7 @@ member VoxClip.App.Controls.TimelineView :: field private view
 member VoxClip.App.Controls.TimelineView :: field private viewport
 member VoxClip.App.Controls.TimelineView :: field private viewportTransform
 member VoxClip.App.Controls.TimelineView :: field private visibleJoins
+member VoxClip.App.Controls.TimelineView :: field private visibleSeams
 member VoxClip.App.Controls.TimelineView :: field private waveformRequest
 member VoxClip.App.Controls.TimelineView :: field private waveformUnavailable
 member VoxClip.App.Controls.TimelineView :: field private wordAnchored
@@ -6726,6 +6727,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal ResolveShowCuts
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ResolvedRecordingPath(VoxClip.Core.Domain.Shared.MediaReference)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RestoreExactRange(VoxClip.App.ViewModels.TimelineScrubRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RestoreFolderImportRetakeReview(VoxClip.Core.Domain.Editing.SpokenEditCommands+Proposal)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal RestoreTimelineCut(double,bool,double)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RestoreTimelineDrag(VoxClip.App.ViewModels.TimelineDragOrigin,VoxClip.App.ViewModels.TimelineStory,System.Action`1<VoxClip.App.ViewModels.TimelineSeek>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ResumeEditing()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RetrackProjectEffectAsync(string,string,System.Nullable`1<VoxClip.Core.Domain.Effects.ClipEffectRect>,VoxClip.Core.Domain.Editing.AgentEffectCard,System.Threading.CancellationToken)
@@ -6962,6 +6964,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private FinalizeRetained
 member VoxClip.App.ViewModels.EditorViewModel :: method private FindTrimTarget(VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FinishAsync(VoxClip.App.ViewModels.MakeItRun,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItServices,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FinishClaudeModeAsync()
+member VoxClip.App.ViewModels.EditorViewModel :: method private FirstEndingAfter(int,System.Func`2<int,bool>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FullTakeRecordingKeys(VoxClip.Core.Domain.Editing.ProjectClock)
 member VoxClip.App.ViewModels.EditorViewModel :: method private IllustrationAssetId(System.Text.Json.JsonElement,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private IndexOfSpeechStart(int)
@@ -6998,6 +7001,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private NotifySpokenReta
 member VoxClip.App.ViewModels.EditorViewModel :: method private Number(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private OnProjectClock(VoxClip.App.ViewModels.TimelineExactRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method private OnlyQueuedRowsChanged(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.App.ViewModels.EditorViewModel :: method private OverlappingCuts(VoxClip.Core.Domain.Editing.EditState,VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method private PerformAndSaveMakeItAsync(System.IDisposable,System.Func`1<System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private PerformAsync(VoxClip.App.ViewModels.MakeItRun,VoxClip.App.ViewModels.MakeItServices)
 member VoxClip.App.ViewModels.EditorViewModel :: method private PerformSeriesAsync(VoxClip.App.ViewModels.MakeItRun[],VoxClip.Core.Domain.Autopilot.WordSpan[],VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.App.ViewModels.MakeItServices,VoxClip.Core.Domain.Autopilot.ClaudeModeClock,VoxClip.Core.Domain.Shared.Project,bool)
@@ -7034,11 +7038,14 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private RewriteSessionCh
 member VoxClip.App.ViewModels.EditorViewModel :: method private SameCaptions(VoxClip.Core.Domain.Shared.ProjectCaptions,VoxClip.Core.Domain.Shared.ProjectCaptions)
 member VoxClip.App.ViewModels.EditorViewModel :: method private SavedPaidRewriteScopes(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ScopeKeepsWords(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method private SeamCutIds(VoxClip.Core.Domain.Editing.EditState,double,double)
+member VoxClip.App.ViewModels.EditorViewModel :: method private SeamGap(VoxClip.Core.Domain.Editing.TimelinePieces,double,double)
 member VoxClip.App.ViewModels.EditorViewModel :: method private SelectWordsInside(VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method private SetPaidSpotRetry(VoxClip.App.ViewModels.EditorViewModel+PaidSpotRetry)
 member VoxClip.App.ViewModels.EditorViewModel :: method private SetSelectionIndices(int,int)
 member VoxClip.App.ViewModels.EditorViewModel :: method private SetSpokenRetakeReview(VoxClip.Core.Domain.Editing.SpokenEditCommands+Proposal)
 member VoxClip.App.ViewModels.EditorViewModel :: method private SnapToScopeWords(VoxClip.Core.Domain.Shared.TimeRange,bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method private SourceCutIds(VoxClip.Core.Domain.Editing.EditState,double)
 member VoxClip.App.ViewModels.EditorViewModel :: method private StartClaudeMode(System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private StartMakeIt(string,bool,VoxClip.App.ViewModels.MakeItBudget,VoxClip.App.ViewModels.SkillRunNotices)
 member VoxClip.App.ViewModels.EditorViewModel :: method private StoreExactRange(VoxClip.App.ViewModels.TimelineExactRange,VoxClip.Core.Domain.Shared.TimeRange)
@@ -12974,6 +12981,7 @@ member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal AllTracksSe
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Brackets(double,double,double,double)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Build(VoxClip.Core.Domain.Editing.TimelineJoinIndex,VoxClip.App.ViewModels.TimelineWindow,double,System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.TimelineMark>)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Collapsed(bool,System.Collections.Generic.IReadOnlySet`1<VoxClip.Core.Domain.Editing.TimelineLane>,bool)
+member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal EditedSeam(double,double,VoxClip.App.ViewModels.TimelineTrackGeometry,double,double,System.Collections.Generic.IReadOnlySet`1<VoxClip.Core.Domain.Editing.TimelineLane>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TimelineSeamMark>,bool)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal HatchStripes(double,double,double,double)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Join(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>,int,double)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal JoinButton(double,double,double,double)
@@ -12990,6 +12998,7 @@ member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Speech(Syst
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal StepLines(double,double,double,double)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal get_LaneLayers()
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method private .cctor()
+member VoxClip.App.ViewModels.TimelineMarksLayout :: method private OpenPartsOrVoice(double,VoxClip.App.ViewModels.TimelineTrackGeometry,double,double,System.Collections.Generic.IReadOnlySet`1<VoxClip.Core.Domain.Editing.TimelineLane>)
 member VoxClip.App.ViewModels.TimelineMediaGeometry`1 :: method internal .ctor(VoxClip.App.ViewModels.TimelineMediaTile,System.Func`3<VoxClip.App.ViewModels.TimelineMark[],bool,!0>)
 member VoxClip.App.ViewModels.TimelineMediaGeometry`1 :: method internal get_Baseline()
 member VoxClip.App.ViewModels.TimelineMediaGeometry`1 :: method internal get_Capsules()
