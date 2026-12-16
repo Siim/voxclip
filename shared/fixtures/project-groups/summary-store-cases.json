@@ -1,0 +1,32 @@
+{
+  "fallbacks": [null, "{broken", "[]", "{\"projects\":{\"bad\":{}}}", "{\"projects\":{},\"viewMode\":\"future\"}"],
+  "seed": {
+    "viewMode": "activity",
+    "extra": true,
+    "projects": {
+      "cut": {
+        "projectID": "cut", "title": "First cut", "editedDurationSeconds": 12.25, "sourceDurationSeconds": 120.5,
+        "clipCount": 3, "pendingDecisionCount": 2, "lastOpenedAt": "2026-10-01T10:11:12.123Z",
+        "lastModifiedAt": "2026-10-02T10:11:12.000Z", "lastExportState": "failed", "lastTranscriptionState": "succeeded",
+        "hasAIVoice": true, "posterPath": "posters/cut.jpg", "extra": 1
+      }
+    }
+  },
+  "saved": {
+    "projectID": "cut", "title": "Saved", "editedDurationSeconds": 4, "sourceDurationSeconds": 120.5,
+    "clipCount": 1, "pendingDecisionCount": 0, "lastModifiedAt": "2026-10-03T11:00:00.000Z",
+    "lastExportState": "unfinished", "lastTranscriptionState": "succeeded", "hasAIVoice": false
+  },
+  "openedAt": "2026-10-04T11:23:45.678Z",
+  "closed": {
+    "projectID": "cut", "title": "Closed", "editedDurationSeconds": 5.5, "sourceDurationSeconds": 120.5,
+    "clipCount": 2, "pendingDecisionCount": 1, "lastModifiedAt": "2026-10-04T11:30:00.000Z",
+    "lastExportState": "succeeded", "lastTranscriptionState": "none", "hasAIVoice": true
+  },
+  "other": {
+    "projectID": "other", "title": "Another", "editedDurationSeconds": 2, "sourceDurationSeconds": 3,
+    "clipCount": 0, "pendingDecisionCount": 0, "lastModifiedAt": "2026-10-01T11:00:00.000Z",
+    "lastExportState": "none", "lastTranscriptionState": "unfinished", "hasAIVoice": false
+  },
+  "retain": ["other"]
+}
