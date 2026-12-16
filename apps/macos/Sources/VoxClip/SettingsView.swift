@@ -380,12 +380,12 @@ extension AppModel {
     defer { app.testingProviders.remove(provider.id) }
     let codex = provider.id == "codex"
     let draft = codex ? app.codexDraftModel : nil
+    let endpoint = app.connectorEndpoint(provider)
     let saved = app.savedModel(for: provider)
     let model = (draft ?? app.effectiveModel(for: provider)).trimmingCharacters(in: .whitespacesAndNewlines)
-    let path = app.string("llm.cliPath.\(provider.id)")
     func isCurrent() -> Bool {
-        !Task.isCancelled && (!codex || (draft == app.codexDraftModel && saved == app.savedModel(for: provider)
-            && path == app.string("llm.cliPath.\(provider.id)")))
+        !Task.isCancelled && app.connectorEndpoint(provider) == endpoint
+            && (!codex || (draft == app.codexDraftModel && saved == app.savedModel(for: provider)))
     }
     if codex, model.isEmpty || app.modelUnavailable(model, for: provider) { return "Choose an available Codex model." }
     do {

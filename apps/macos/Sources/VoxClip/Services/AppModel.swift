@@ -207,7 +207,33 @@ extension ProviderChoice {
     /// When each connector and CLI path's sign-in was last probed, on the recency counter chat checks also use (#112). Every
     /// completed probe takes a new number, the same answer included.
     private(set) var cliProbeRecency: [String: UInt64] = [:]
-    var detectedConnectorStatus: [String: ConnectorStatus] = [:]
+    struct ConnectorEndpoint: Hashable {
+        let providerID: String
+        let model: String
+        let baseURL: String
+        let cliPath: String
+    }
+
+    private var connectorStatuses: [ConnectorEndpoint: ConnectorStatus] = [:]
+    @ObservationIgnored private var currentProbes: [String: UUID] = [:]
+
+    func connectorEndpoint(_ provider: ProviderChoice) -> ConnectorEndpoint {
+        let address = string("llm.baseUrl.\(provider.id)")
+        return ConnectorEndpoint(providerID: provider.id, model: effectiveModel(for: provider),
+                                 baseURL: address.isEmpty ? provider.baseUrl ?? "" : address,
+                                 cliPath: string("llm.cliPath.\(provider.id)"))
+    }
+
+    func detectedStatus(_ provider: ProviderChoice) -> ConnectorStatus? {
+        connectorStatuses[connectorEndpoint(provider)]
+    }
+
+    var detectedConnectorStatus: [String: ConnectorStatus] {
+        get { Dictionary(uniqueKeysWithValues: providers.compactMap { provider in detectedStatus(provider).map { (provider.id, $0) } }) }
+        set {
+            for provider in providers { connectorStatuses[connectorEndpoint(provider)] = newValue[provider.id] }
+        }
+    }
     var codexDraftModel: String?
     private(set) var codexLiveModels: [LLMModel]?
     private(set) var codexModelListWarning: String?
@@ -221,21 +247,47 @@ extension ProviderChoice {
     }
     func localServerHost(_ provider: ProviderChoice) -> String? {
         guard provider.privacy == "localServer" else { return nil }
-        return LocalServerAddress.remoteHost(string("llm.baseUrl.\(provider.id)", fallback: provider.baseUrl ?? ""))
+        return LocalServerAddress.remoteHost(connectorEndpoint(provider).baseURL)
     }
+
+    private func beginProbe(_ provider: ProviderChoice) -> (ConnectorStatus) -> Bool {
+        let endpoint = connectorEndpoint(provider)
+        let generation = UUID()
+        currentProbes[provider.id] = generation
+        return { [weak self] status in
+            guard let self, !Task.isCancelled, status != .cancelled, status != .unavailable(reason: ""),
+                  self.currentProbes[provider.id] == generation, self.connectorEndpoint(provider) == endpoint else { return false }
+            self.connectorStatuses[endpoint] = status
+            return true
+        }
+    }
+
+    func beginChatProbe(_ binding: AgentChatBinding) -> ((ConnectorStatus) -> Void)? {
+        guard let provider = providers.first(where: { $0.id == binding.connectorID.rawValue }),
+              connectorEndpoint(provider) == ConnectorEndpoint(providerID: provider.id, model: binding.model,
+                                                               baseURL: binding.baseURL, cliPath: binding.cliPath) else { return nil }
+        let record = beginProbe(provider)
+        return { _ = record($0) }
+    }
+
     func connectorStatus(_ provider: ProviderChoice, using supplied: (any LLMConnector)? = nil) async -> ConnectorStatus? {
-        guard supplied != nil || !Self.isTestSession || connectorOverride != nil else { return nil }
+        guard !Task.isCancelled, supplied != nil || !Self.isTestSession || connectorOverride != nil else { return nil }
+        let record = beginProbe(provider)
         let path = string("llm.cliPath.\(provider.id)")
         let connector = supplied ?? connector(provider.id)
         var result = await connector.status()
+        var method: String?
         if provider.group == "cli" {
-            let method = await connector.knownCLIAuthMethod()
-            guard !Task.isCancelled, path == string("llm.cliPath.\(provider.id)") else { return nil }
-            knownCLIAuthMethods[provider.id + ":" + path] = result == .ready ? provider.detectedBillingMethod(method) : nil
-            cliProbeRecency[provider.id + ":" + path] = BillingRecency.next()
-            if result == .ready && knownCLIAuthMethods[provider.id + ":" + path] == nil { result = .cliSignedOut }
+            if result == .ready {
+                method = provider.detectedBillingMethod(await connector.knownCLIAuthMethod())
+                if method == nil { result = .cliSignedOut }
+            }
         }
-        detectedConnectorStatus[provider.id] = result
+        guard record(result) else { return nil }
+        if provider.group == "cli" {
+            knownCLIAuthMethods[provider.id + ":" + path] = method
+            cliProbeRecency[provider.id + ":" + path] = BillingRecency.next()
+        }
         return result
     }
 
@@ -505,11 +557,13 @@ extension ProviderChoice {
         let serverHost = key.hasPrefix("llm.baseUrl.") ? LocalServerAddress.remoteHost(string(key)) : nil
         // A lower cache limit is enforced at once, in the background (architecture §8.2).
         let lowersCacheLimit = if key == "cache.limitGB", case .number(let limit) = value { limit < number(key, fallback: 5) } else { false }
+        let changedProvider = providers.first { key == "llm.model.\($0.id)" || key == "llm.baseUrl.\($0.id)" || key == "llm.cliPath.\($0.id)" }
+        let previousEndpoint = changedProvider.map(connectorEndpoint)
         settings.values[key] = value
+        if let changedProvider, previousEndpoint != connectorEndpoint(changedProvider) { currentProbes[changedProvider.id] = nil }
         if key == ClipsMode.key, settings.clipsAutopilot.mode == .claude { activeEditor?.keepSpokenRetakes() }
         if key == "llm.cliPath.codex" {
             codexConnector = nil
-            detectedConnectorStatus["codex"] = nil
             codexRefreshID = nil
             codexModelsRefreshing = false
             codexLiveModels = nil
@@ -711,7 +765,7 @@ extension ProviderChoice {
         }
         if selected == .appleFoundation { return FoundationModelsConnector(log: log) }
         let provider = providers.first { $0.id == id }
-        let base = string("llm.baseUrl.\(id)", fallback: provider?.baseUrl ?? "")
+        let base = provider.map { connectorEndpoint($0).baseURL } ?? ""
         let path = string("llm.cliPath.\(id)")
         if selected == .codex {
             if let codexConnector, codexConnector.path == path { return codexConnector.cli }

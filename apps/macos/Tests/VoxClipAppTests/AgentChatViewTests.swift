@@ -906,6 +906,128 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.agentChat.focusRevision == 3)
     }
 
+    @Test func endpointStatusFollowsModelAndResolvedServer() async throws {
+        let connector = ScriptedConnector(id: .lmstudio, script: [], availability: { .noModels })
+        let editor = try open(connector)
+        defer { editor.close() }
+        let app = editor.app
+        let chat = editor.agentChat
+        let provider = try #require(chat.provider)
+        app.set("llm.model.lmstudio", .string("lantern"))
+        _ = await app.connectorStatus(provider)
+        #expect(chat.connectorDisabledReason != nil)
+        app.set("llm.baseUrl.lmstudio", .string(try #require(provider.baseUrl)))
+        #expect(chat.connectorDisabledReason != nil)
+        app.set("llm.model.lmstudio", .string("copper"))
+        #expect(chat.connectorDisabledReason == nil)
+        _ = await app.connectorStatus(provider)
+        app.set("llm.baseUrl.lmstudio", .string("http://localhost:4321"))
+        #expect(chat.connectorDisabledReason == nil)
+        #expect(chat.providerReason(provider) == nil)
+    }
+
+    enum ProbeChange: CaseIterable { case unchanged, switched, returned, returnedWithoutProbe }
+
+    @Test(arguments: [ConnectorID.lmstudio, .claudeCode], ProbeChange.allCases)
+    func endpointProbeFinishingLastCannotReplaceNewerResult(_ id: ConnectorID, change: ProbeChange) async throws {
+        let started = ParallelGate(), finish = ParallelGate()
+        let slow = ScriptedConnector(id: id, script: [], availability: {
+            started.open()
+            await finish.wait()
+            return .unavailable(reason: "Earlier failure")
+        })
+        let editor = try open(slow)
+        defer { editor.close() }
+        let app = editor.app
+        let chat = editor.agentChat
+        let provider = try #require(chat.provider)
+        let key = id == .lmstudio ? "llm.baseUrl.lmstudio" : "llm.cliPath.claude-code"
+        let first = id == .lmstudio ? "http://localhost:4321" : "/fixture/a"
+        let second = id == .lmstudio ? "http://localhost:4322" : "/fixture/b"
+        if id == .lmstudio { app.set("llm.model.lmstudio", .string("lantern")) }
+        app.set(key, .string(first))
+        let earlier = Task { await app.connectorStatus(provider) }
+        await started.wait()
+        if change != .unchanged { app.set(key, .string(second)) }
+        if change == .returned || change == .returnedWithoutProbe { app.set(key, .string(first)) }
+        if change != .returnedWithoutProbe {
+            let newer = await app.connectorStatus(provider, using: ScriptedConnector(id: id, replies: []))
+            #expect(newer == .ready)
+        }
+        finish.open()
+        #expect(await earlier.value == nil)
+        #expect(chat.connectorDisabledReason == nil)
+    }
+
+    @Test func endpointCancelledProbeLeavesReadyStatusAlone() async throws {
+        let started = ParallelGate(), finish = ParallelGate()
+        let slow = ScriptedConnector(id: .lmstudio, script: [], availability: {
+            started.open()
+            await finish.wait()
+            return .unavailable(reason: "")
+        })
+        let editor = try open(slow)
+        defer { editor.close() }
+        editor.app.set("llm.model.lmstudio", .string("lantern"))
+        let provider = try #require(editor.agentChat.provider)
+        _ = await editor.app.connectorStatus(provider, using: ScriptedConnector(id: .lmstudio, replies: []))
+        let probe = Task { await editor.app.connectorStatus(provider) }
+        await started.wait()
+        probe.cancel()
+        finish.open()
+        #expect(await probe.value == nil)
+        #expect(editor.app.detectedConnectorStatus[provider.id] == .ready)
+        #expect(editor.agentChat.connectorDisabledReason == nil)
+    }
+
+    @Test func endpointLateRefusalDoesNotBlockReplacementServer() async throws {
+        let started = ParallelGate(), finish = ParallelGate()
+        let slow = ScriptedConnector(id: .lmstudio, script: [], availability: {
+            started.open()
+            await finish.wait()
+            return .notRunning(url: "http://localhost:4321")
+        })
+        let editor = try open(slow)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let provider = try #require(chat.provider)
+        editor.app.set("llm.model.lmstudio", .string("lantern"))
+        editor.app.set("llm.baseUrl.lmstudio", .string("http://localhost:4321"))
+        chat.draft = "Trim the opening"
+        let sending = Task { await chat.submitDraft() }
+        await started.wait()
+        editor.app.set("llm.baseUrl.lmstudio", .string("http://localhost:4322"))
+        _ = await editor.app.connectorStatus(provider, using: ScriptedConnector(id: .lmstudio, replies: []))
+        finish.open()
+        await sending.value
+        #expect(chat.connectorDisabledReason == nil)
+        #expect(chat.status == .idle)
+    }
+
+    @Test func endpointSettingsTestClearsRefusalAndFirstSendKeepsDraft() async throws {
+        let down = ScriptedConnector(id: .lmstudio, script: [], availability: { .notRunning(url: "http://localhost:4321") })
+        let editor = try open(down)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let provider = try #require(chat.provider)
+        editor.app.set("llm.model.lmstudio", .string("lantern"))
+        let ready = ScriptedConnector(id: .lmstudio, replies: [.object(["ok": .bool(true), "echo": .string("voxclip")])])
+        _ = await editor.app.connectorStatus(provider, using: ready)
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.attach(captions)
+        chat.draft = "  Trim the opening  "
+        await chat.submitDraft()
+        #expect(chat.connectorDisabledReason != nil)
+        #expect(chat.draft == "  Trim the opening  ")
+        #expect(chat.attachments == [captions])
+        #expect(chat.quote.isEmpty)
+        editor.app.connectorOverride = { _ in ready }
+        #expect(await testProvider(provider, app: editor.app).hasPrefix("Works"))
+        #expect(chat.connectorDisabledReason == nil)
+        #expect(chat.draftReason == nil)
+        #expect(chat.status == .idle)
+    }
+
     @Test func localServerWithNoSelectedModelKeepsTheDraftAndSendsNothing() async throws {
         let connector = ScriptedConnector(id: .lmstudio, replies: [.object(["say": .string("Ready"), "calls": .array([]), "done": .bool(true)])])
         let editor = try open(connector)
@@ -3453,7 +3575,7 @@ struct ChatTestKeys: ProviderKeyStore {
             _ = await chat.answer(answer, to: question.turn)
             await chat.waitUntilIdle()
             // The failed check disabled Send (#112); a probe that finds the agent ready brings the card back.
-            chat.providerProbed(try #require(chat.provider), result: .ready)
+            await chat.refreshProvider(try #require(chat.provider), using: ScriptedConnector(replies: []))
         }
         #expect(chat.quote.map(\.request.text) == ["Crisp", "Warm"])
         #expect(chat.quote.allSatisfy { $0.reason == AgentChatSession.checkFailedReason })
@@ -3690,7 +3812,7 @@ struct ChatTestKeys: ProviderKeyStore {
         // it is sent again while the agent is still down at its own check, and quoted again, never twice.
         #expect(chat.editQuoted(key: entry.key))
         #expect(chat.draft == "Crisp, and keep it short" && chat.attachments == [captions])
-        chat.providerProbed(try #require(chat.provider), result: .ready)
+        await chat.refreshProvider(try #require(chat.provider), using: ScriptedConnector(replies: []))
         await chat.submitDraft()
         await chat.waitUntilIdle()
         #expect(chat.quote.map(\.request.text) == ["Crisp, and keep it short"] && chat.draft.isEmpty)
@@ -4011,7 +4133,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
         // The agent is back, and the picker's probe says so.
         await agent.set(down: false)
-        chat.providerProbed(try #require(chat.provider), result: .ready)
+        await chat.refreshProvider(try #require(chat.provider), using: ScriptedConnector(replies: []))
         chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
         await chat.waitUntilIdle()
         #expect(await connector.requests.count == 1)
@@ -4061,7 +4183,7 @@ struct ChatTestKeys: ProviderKeyStore {
 
         // The probe says the agent is ready again, then it goes down before the click.
         await agent.set(down: false)
-        chat.providerProbed(try #require(chat.provider), result: .ready)
+        await chat.refreshProvider(try #require(chat.provider), using: ScriptedConnector(replies: []))
         await agent.set(down: true)
         chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
         await chat.waitUntilIdle()
@@ -4069,7 +4191,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(spoken() == 2)
 
         editor.refresh()
-        chat.providerProbed(try #require(chat.provider), result: .ready)
+        await chat.refreshProvider(try #require(chat.provider), using: ScriptedConnector(replies: []))
         #expect(spoken() == 2)
         #expect(await connector.requests.isEmpty)
     }
@@ -8046,9 +8168,9 @@ struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let chat = editor.agentChat
         let provider = try #require(chat.provider)
-        chat.providerProbed(provider, result: .ready)
+        await chat.refreshProvider(provider, using: ScriptedConnector(replies: []))
         #expect(chat.reviewQuestion?.text == "Open on the result?")
-        chat.providerProbed(provider, result: .ready)
+        await chat.refreshProvider(provider, using: ScriptedConnector(replies: []))
         #expect(editor.announcements.filter { Self.asksOpenOnTheResult($0) }.count == 1)
     }
 

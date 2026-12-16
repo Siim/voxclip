@@ -55,7 +55,7 @@ import VoxClipCore
         .onChange(of: chat.modeMenuRevision, initial: true) { _, _ in
             if chat.consumeModeMenuRequest() { toggle(.mode) }
         }
-        .task(id: chat.provider?.id) { await chat.refreshProviders() }
+        .task(id: chat.endpoint) { await chat.refreshProviders() }
     }
 
     private var messageBox: some View {
