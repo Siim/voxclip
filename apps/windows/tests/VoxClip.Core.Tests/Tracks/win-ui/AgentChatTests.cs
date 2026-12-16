@@ -7018,7 +7018,8 @@ public sealed class AgentChatTests
             chat.SetAim(AgentAim.Clip("fq-clip-1"));
             await chat.SendAsync("Make it warmer.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.False(session.IsAnswerWaiting(card.Turn));
-            Assert.Equal(3, connector.Requests.Count);
+            // The answer has moved to Clip 2 (#145), so Clip 1 is free: the new message goes out, and it is not another answer.
+            Assert.Equal(4, connector.Requests.Count);
         }
         finally { release.TrySetResult(); releaseSecond.TrySetResult(); }
         await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);

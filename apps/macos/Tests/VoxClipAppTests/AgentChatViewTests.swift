@@ -8226,11 +8226,17 @@ struct ChatTestKeys: ProviderKeyStore {
         let (released, release) = AsyncStream<Void>.makeStream()
         let (enteredSecond, startedSecond) = AsyncStream<Void>.makeStream()
         let (releasedSecond, releaseSecond) = AsyncStream<Void>.makeStream()
+        let (enteredFourth, startedFourth) = AsyncStream<Void>.makeStream()
         let finished: ScriptedConnector.Reply = { _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }
+        let fourth: ScriptedConnector.Reply = { _, model in
+            startedFourth.yield(())
+            startedFourth.finish()
+            return RawCompletion(object: Self.doneReply, model: model, stop: .complete)
+        }
         let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.openingQuestion, model: model, stop: .complete) },
                                                    held(working, entered: started, released: released),
                                                    held(Self.doneReply, entered: startedSecond, released: releasedSecond),
-                                                   finished, finished])
+                                                   fourth, finished])
         let editor = try openFiveQuestions(connector)
         defer { editor.close() }
         let chat = editor.agentChat
@@ -8268,7 +8274,9 @@ struct ChatTestKeys: ProviderKeyStore {
         chat.aim = .clip("fq-clip-1")
         await chat.send("Make it warmer.")
         chat.clearAim()
-        #expect(await connector.requests.count == 3)
+        // The answer has moved to Clip 2 (#145), so Clip 1 is free: the new message goes out, and it is not another answer.
+        for await _ in enteredFourth { break }
+        #expect(await connector.requests.count == 4)
         releaseSecond.yield(())
         releaseSecond.finish()
         #expect(await answering.value)
