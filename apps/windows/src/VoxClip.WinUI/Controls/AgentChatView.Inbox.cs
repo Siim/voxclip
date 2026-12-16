@@ -79,16 +79,19 @@ public sealed partial class AgentChatView
         ReviewPanel.Children.Add(safeHeader);
         if (keepReason is not null) ReviewPanel.Children.Add(DetailLine(keepReason));
         foreach (var row in safe) ReviewPanel.Children.Add(RenderReviewRow(row));
-        var workingRows = model.WorkingRows;
-        var queuedRows = model.QueuedBubbles;
-        if (workingRows.Count > 0 || queuedRows.Count > 0)
+        var activity = model.ActivityList;
+        if (activity.Any(item => item.Kind is "running" or "waiting"))
         {
-            var workingHeader = new Grid();
-            workingHeader.Children.Add(ReviewHeading("Working", workingRows.Count));
-            ReviewPanel.Children.Add(workingHeader);
-            foreach (var row in workingRows) ReviewPanel.Children.Add(RenderWorkingTurnRow(row));
-            if (queuedRows.Count > 0 && model.QueueRunOn is { } runOn) ReviewPanel.Children.Add(RenderQueueRunOnHeader(runOn, model.SendReason));
-            foreach (var item in queuedRows) ReviewPanel.Children.Add(RenderQueuedWorkingRow(item));
+            ReviewPanel.Children.Add(ReviewHeading("Working", activity.Count(item => item.Kind == "running")));
+            foreach (var item in activity)
+            {
+                if (item.Kind == "running" && model.WorkingRows.FirstOrDefault(row => row.Id == item.Id) is { } row)
+                    ReviewPanel.Children.Add(RenderWorkingTurnRow(row));
+                else if (item.Kind == "runOn" && model.QueueRunOn is { } runOn)
+                    ReviewPanel.Children.Add(RenderQueueRunOnHeader(runOn, model.SendReason));
+                else if (item.Kind == "waiting" && model.QueuedBubbles.FirstOrDefault(bubble => bubble.Id == item.Id) is { } queued)
+                    ReviewPanel.Children.Add(RenderQueuedWorkingRow(queued));
+            }
         }
         else if (model.Session?.Status is AgentChatSession.SessionStatus.Running running)
         {
@@ -227,13 +230,18 @@ public sealed partial class AgentChatView
         }
         if (item.Queued is { } queued)
         {
-            if (holder.Primary is { } title)
+            var request = QueuedRequestLabel(queued);
+            var status = $"{queued.StatusLabel} · {queued.ScopeLabel}";
+            if (holder.Primary is { } title && title.Text != request) title.Text = request;
+            if (holder.Secondary is { } line && line.Text != status) line.Text = status;
+            if (holder.Detail is { } reason)
             {
-                if (title.Text != queued.WorkingRowLabel) title.Text = queued.WorkingRowLabel;
+                reason.Text = queued.RemoveReason ?? "";
+                reason.Visibility = queued.RemoveReason is null ? Visibility.Collapsed : Visibility.Visible;
             }
             if (holder.Action is { } remove)
             {
-                AutomationProperties.SetName(remove, $"Remove queued request: {queued.Text}");
+                AutomationProperties.SetName(remove, $"Remove {queued.StatusLabel} {queued.ScopeLabel}");
                 // The × on screen follows its reason on every update (r25 E5).
                 SetAvailable(remove, queued.RemoveReason);
             }
@@ -288,20 +296,34 @@ public sealed partial class AgentChatView
         return grid;
     }
 
+    private static string QueuedRequestLabel(AgentQueuedBubble item) =>
+        item.SkillName is { } skill ? $"/{skill} {item.Text}".Trim()
+        : item.StyleKitName is { } kit ? $"@{kit} {item.Text}".Trim()
+        : item.Text;
+
     private StackPanel RenderQueuedWorkingRow(AgentQueuedBubble item, string? key = null)
     {
         var box = Ui.Stack(2);
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var title = DetailLine(item.WorkingRowLabel);
+        var title = Line(QueuedRequestLabel(item));
+        title.TextWrapping = TextWrapping.NoWrap;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
         title.VerticalAlignment = VerticalAlignment.Center;
-        var remove = ActionButton("×", item.RemoveReason, () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.WorkingQueued.{item.Id}.remove");
+        var remove = ActionButton("×", item.RemoveReason, () => model.RemoveQueued(item.Id),
+            $"Remove {item.StatusLabel} {item.ScopeLabel}", $"Chat.WorkingQueued.{item.Id}.remove");
         Grid.SetColumn(remove, 1);
         grid.Children.Add(title);
         grid.Children.Add(remove);
         box.Children.Add(grid);
-        if (key is not null) box.Tag = new WorkingRowHolder(key, Primary: title, Action: remove);
+        var status = DetailLine($"{item.StatusLabel} · {item.ScopeLabel}");
+        box.Children.Add(status);
+        var reason = DetailLine(item.RemoveReason ?? "");
+        reason.Visibility = item.RemoveReason is null ? Visibility.Collapsed : Visibility.Visible;
+        box.Children.Add(reason);
+        AutomationProperties.SetAutomationId(box, $"Chat.Activity.{item.Id}");
+        if (key is not null) box.Tag = new WorkingRowHolder(key, Primary: title, Secondary: status, Detail: reason, Action: remove);
         return box;
     }
 

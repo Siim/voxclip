@@ -16,6 +16,9 @@ internal sealed record AgentWorkingTurnRow(string Id, string ScopeLabel, string 
 internal sealed record AgentQueuedBubble(string Id, string Text, string ScopeLabel, string StatusLabel,
     string WorkingRowLabel, string? SkillName, string? StyleKitName, string? RemoveReason = null);
 
+/// <summary>One row in the activity list Chat and Changes share. Waiting requests are not also thread bubbles.</summary>
+internal sealed record AgentActivityItem(string Id, string Kind, string Text, string ScopeLabel, string StatusLabel);
+
 internal sealed record AgentQuestionPresentation(string ScopeLabel, string HeaderText, string SpokenHeader,
     IReadOnlyList<(string Label, string SpokenName, string Answer)> Answers);
 
@@ -102,6 +105,24 @@ internal sealed partial class AgentChatViewModel
             return new AgentQueuedBubble(item.Id, item.Request.Text, scopeLabel, statusLabel,
                 $"Queued · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName(), RemoveQueuedReason(item.Id));
         }).ToArray();
+
+    /// <summary>One keyed activity list for Chat and Changes. A waiting request appears here once. A worker is not a row.
+    /// Running and waiting rows use the request id.</summary>
+    internal IReadOnlyList<AgentActivityItem> ActivityList
+    {
+        get
+        {
+            var items = new List<AgentActivityItem>();
+            foreach (var row in WorkingRows)
+                items.Add(new(row.Id, "running", row.Label, row.ScopeLabel, row.Stopping ? "Stopping" : "Stop"));
+            var queued = QueuedBubbles;
+            if (queued.Count > 0 && QueueRunOn is { } runOn)
+                items.Add(new("run-on", "runOn", runOn.Action, "", runOn.Header ?? ""));
+            foreach (var item in queued)
+                items.Add(new(item.Id, "waiting", item.Text, item.ScopeLabel, item.StatusLabel));
+            return items;
+        }
+    }
 
     /// <summary>The saved queue's header and its one action (#112). After Not Now or reopening, the queue waits for the
     /// creator: the header names the agent it would run on now, and the action carries that agent's binding, so a change

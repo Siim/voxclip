@@ -7018,7 +7018,8 @@ public sealed class AgentChatTests
             chat.SetAim(AgentAim.Clip("fq-clip-1"));
             await chat.SendAsync("Make it warmer.", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.False(session.IsAnswerWaiting(card.Turn));
-            Assert.Equal(3, connector.Requests.Count);
+            // The answer has moved to Clip 2 (#145), so Clip 1 is free: the new message goes out, and it is not another answer.
+            Assert.Equal(4, connector.Requests.Count);
         }
         finally { release.TrySetResult(); releaseSecond.TrySetResult(); }
         await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);
@@ -10105,6 +10106,236 @@ public sealed class AgentChatTests
             Assert.Single(connector.Requests);
         }
         finally { releaseProbe.TrySetResult(); releaseAll.TrySetResult(); }
+    }
+
+    // #135: one activity list. Two clips run, a same-clip request waits once, and Clip 1 stays while Clip 2 runs.
+    [Fact]
+    public Task OneActivityListOwnsEachRequestOnce() => OnUiThread(async () =>
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        var entered = 0;
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("First on Clip 1", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref entered) == 2) bothIn.TrySetResult();
+                await releaseClip1.Task.WaitAsync(token);
+            }
+            else if (message.Contains("Work on Clip 2", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref entered) == 2) bothIn.TrySetResult();
+                await releaseClip2.Task.WaitAsync(token);
+            }
+            return Completion(model);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var thread = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.xaml.cs"));
+        Assert.DoesNotContain("foreach (var queued in model.QueuedBubbles) next.Add(queued);", thread);
+        Assert.Contains("model.ActivityList", thread);
+        Assert.Contains("timerTickOnly", thread);
+        var inbox = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.Inbox.cs"));
+        Assert.Contains("model.ActivityList", inbox);
+
+        try
+        {
+            chat.SetAim(AgentAim.Clip(clip1));
+            var first = chat.SendAsync("First on Clip 1", ct);
+            await WaitUntilAsync(() => chat.WorkingRows.Count >= 1, ct);
+            chat.SetAim(AgentAim.Clip(clip2));
+            await chat.SendAsync("Work on Clip 2", ct);
+            await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.SetAim(AgentAim.Clip(clip1));
+            await chat.SendAsync("Again on Clip 1", ct);
+
+            Assert.Equal(["Clip 1", "Clip 2"], chat.ActivityList.Where(item => item.Kind == "running").Select(item => item.ScopeLabel));
+            Assert.Equal(["Again on Clip 1"], chat.ActivityList.Where(item => item.Kind == "waiting").Select(item => item.Text));
+            Assert.Equal(chat.ActivityList.Count, chat.ActivityList.Select(item => item.Id).Distinct().Count());
+            Assert.Equal(chat.WorkingRows.Count + chat.QueuedBubbles.Count, chat.ActivityList.Count(item => item.Id != "run-on"));
+            var shown = chat.ActivityList;
+            chat.ShowChanges = true;
+            Assert.Equal(shown, chat.ActivityList);
+            chat.ShowChanges = false;
+            Assert.Equal(ComposerStopKind.All, chat.ComposerStop);
+
+            var queued = Assert.Single(chat.QueuedBubbles);
+            Assert.True(chat.RemoveQueued(queued.Id));
+            Assert.Empty(chat.QueuedBubbles);
+            Assert.Equal(["Clip 1", "Clip 2"], chat.WorkingRows.Select(row => row.ScopeLabel).Order());
+            Assert.Contains(chat.WorkingRows, row => row.Id == chat.ActivityFocusId);
+
+            releaseClip1.TrySetResult();
+            releaseClip2.TrySetResult();
+            await first.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+        }
+        finally { releaseClip1.TrySetResult(); releaseClip2.TrySetResult(); }
+    });
+
+    // #135: Stop and hold is the named command when one run has waiting work. A check with no running row still shows Stop.
+    [Fact]
+    public async Task StopAndHoldNamesTheQueueHoldAndPreflightKeepsStop()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            if (CurrentPromptMessage(request.Instruction).Contains("Run Clip 1", StringComparison.Ordinal)) started.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return Completion(model);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var announcements = new List<string>();
+        chat.Announced += (_, item) => announcements.Add(item.Text);
+        chat.CurrentBinding = () => (new AgentChatBinding(ConnectorId.ClaudeCode, "fixture"), "Claude Code");
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            chat.Draft = "Keep this";
+            var running = chat.SendAsync("Run Clip 1", ct);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => chat.WorkingRows.Count == 1, ct);
+            await chat.SendAsync("Queued on Clip 1", ct);
+            Assert.Equal(ComposerStopKind.Hold, chat.ComposerStop);
+            Assert.Equal("Stop and hold", chat.ComposerStopLabel);
+            Assert.Equal("Stop this request and hold queued work. Escape.", chat.ComposerStopHelp);
+            Assert.Equal(AgentChatKey.StopAndHold, AgentChatViewModel.ComposerKey("Escape", false, false, false, empty: true, running: true, holdQueue: true));
+            Assert.Equal(AgentChatKey.None, AgentChatViewModel.ComposerKey("Escape", false, false, false, empty: false, running: true, holdQueue: true));
+            chat.StopFromComposer();
+            Assert.Contains("Stopping this request and holding queued work.", announcements);
+            release.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+            Assert.Equal(["Queued on Clip 1"], chat.QueuedBubbles.Select(item => item.Text));
+            Assert.StartsWith("Run on", chat.QueueRunOn?.Action);
+            Assert.Equal("Keep this", chat.Draft);
+            Assert.Single(connector.Requests);
+        }
+        finally { release.TrySetResult(); }
+
+        var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedConnector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(Completion(model)))
+        {
+            StatusProbe = async (_, token) =>
+            {
+                probing.TrySetResult();
+                await releaseProbe.Task.WaitAsync(token);
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var checking = new EditorViewModel(FiveQuestions());
+        var preflight = new AgentChatViewModel(() => checking.Project, checking.ReplaceChatProject,
+            saveProposal: checking.SaveChatProposal) { WorkspaceEditor = checking };
+        checking.Changed += (_, _) => preflight.UpdateProject();
+        preflight.AttachSession(new(checking.Project, FixtureLoader.SharedRoot, checkedConnector, "fixture"));
+        try
+        {
+            preflight.SetAim(AgentAim.Clip("fq-clip-1"));
+            var sending = preflight.SendAsync("Check Clip 1", ct);
+            await probing.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Empty(preflight.WorkingRows);
+            Assert.Equal(ComposerStopKind.Preflight, preflight.ComposerStop);
+            Assert.Equal("Stop", preflight.ComposerStopLabel);
+            preflight.StopFromComposer();
+            releaseProbe.TrySetResult();
+            await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await preflight.WaitUntilIdleAsync(ct);
+            Assert.Empty(preflight.WorkingRows);
+            Assert.Empty(checkedConnector.Requests);
+        }
+        finally { releaseProbe.TrySetResult(); }
+    }
+
+    // #135: promotion keeps the draft. Reopening waits behind Run on, a relink holds ×, and a stale Run on is refused.
+    [Fact]
+    public async Task PromotionKeepsTheComposerAndReopenHoldsTheQueue()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var firstIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Run Clip 1", StringComparison.Ordinal))
+            {
+                firstIn.TrySetResult();
+                await releaseFirst.Task.WaitAsync(token);
+            }
+            else if (message.Contains("Queued on Clip 1", StringComparison.Ordinal))
+            {
+                secondIn.TrySetResult();
+                await releaseSecond.Task.WaitAsync(token);
+            }
+            return Completion(model);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            chat.Draft = "Keep this";
+            var running = chat.SendAsync("Run Clip 1", ct);
+            await firstIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => chat.WorkingRows.Count == 1, ct);
+            await chat.SendAsync("Queued on Clip 1", ct);
+            releaseFirst.TrySetResult();
+            await secondIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => chat.QueuedBubbles.Count == 0 && chat.WorkingRows.Count == 1, ct);
+            Assert.Equal("Keep this", chat.Draft);
+            Assert.Equal(chat.ActivityList.Count, chat.ActivityList.Select(item => item.Id).Distinct().Count());
+            Assert.DoesNotContain(chat.ActivityList, item => item.Kind == "waiting");
+            releaseSecond.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+        }
+        finally { releaseFirst.TrySetResult(); releaseSecond.TrySetResult(); }
+
+        var rows = new[] { "Hold this", "And this" }.Select((text, index) => new AgentTurn($"t{index + 1}", AgentTurnKind.Agent,
+            DateTimeOffset.UnixEpoch.AddSeconds(index), new(text, []), "claude-code", "fixture", "", [], AgentTurnState.Queued, [], [], []));
+        var held = new EditorViewModel(FiveQuestions() with { AgentThread = new("held", AgentMode.Propose, [.. rows]) });
+        var queue = new AgentChatViewModel(() => held.Project, held.ReplaceChatProject) { WorkspaceEditor = held };
+        held.Changed += (_, _) => queue.UpdateProject();
+        var heldConnector = new ScriptedConnector(Array.Empty<JsonNode?>(), ConnectorId.ClaudeCode);
+        queue.CurrentBinding = () => (new AgentChatBinding(ConnectorId.ClaudeCode, "fixture"), "Claude Code");
+        queue.AttachSession(new(held.Project, FixtureLoader.SharedRoot, heldConnector, "fixture"));
+        Assert.StartsWith("Run on", queue.QueueRunOn?.Action);
+        Assert.Equal(["Hold this", "And this"], queue.ActivityList.Where(item => item.Kind == "waiting").Select(item => item.Text));
+        Assert.Empty(heldConnector.Requests);
+        var shown = queue.ActivityList;
+        queue.ShowChanges = true;
+        Assert.Equal(shown, queue.ActivityList);
+        queue.IsRelinking = () => true;
+        var firstId = queue.QueuedBubbles[0].Id;
+        Assert.Equal(AgentChatViewModel.RelinkingQueueReason, queue.RemoveQueuedReason(firstId));
+        Assert.False(queue.RemoveQueued(firstId));
+        Assert.Equal(["Hold this", "And this"], queue.QueuedBubbles.Select(item => item.Text));
+        queue.IsRelinking = () => false;
+        await queue.ResumeQueuedAsync("stale-binding", ct);
+        Assert.Equal(AgentChatSession.AgentChangedReason, queue.Notice?.Text);
+        Assert.True(queue.NeedsResumeQueued);
+        Assert.Empty(heldConnector.Requests);
+        Assert.True(queue.RemoveQueued(firstId));
+        Assert.Equal(queue.QueuedBubbles[0].Id, queue.ActivityFocusId);
     }
 
     // Adding an earlier clip renumbers a running request's clip. Its Stop button keeps the visible text "Stop", but its

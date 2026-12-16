@@ -1059,6 +1059,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal const string RelinkingQueueReason = "Finish locating the recording first.";
 
+    /// <summary>Where focus goes after × removes a waiting row: the next activity row, or the composer.</summary>
+    internal string? ActivityFocusId { get; private set; }
+    internal bool ActivityFocusComposer { get; private set; }
+    internal void ClearActivityFocus() { ActivityFocusId = null; ActivityFocusComposer = false; }
+
     /// <summary>Whether a relink waits for its confirmation (r24 D1): the page's answer. A queued row's × waits for it.</summary>
     internal Func<bool>? IsRelinking { get; set; }
 
@@ -1070,19 +1075,28 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal bool RemoveQueued(string id)
     {
         if (RemoveQueuedReason(id) is not null) return false;
+        bool removed;
         if (session is { } active)
         {
             // From the editor's latest project first, as Send does (r24 D1).
             active.UpdateProject(project());
             syncedSessionProjectRevision = active.ProjectRevision;
-            return active.RemoveQueued(id);
+            removed = active.RemoveQueued(id);
         }
-        var current = project();
-        if (current.AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Queued) != true)
-            return false;
-        var updated = AgentTurns.RemoveQueued(current, id, PinnedTurnIds);
-        if (!(WorkspaceEditor?.MergeChatRows(updated) ?? replaceProject(updated, "Remove queued request"))) return false;
-        Refresh();
+        else
+        {
+            var current = project();
+            if (current.AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Queued) != true)
+                return false;
+            var updated = AgentTurns.RemoveQueued(current, id, PinnedTurnIds);
+            if (!(WorkspaceEditor?.MergeChatRows(updated) ?? replaceProject(updated, "Remove queued request"))) return false;
+            Refresh();
+            removed = true;
+        }
+        if (!removed) return false;
+        var next = ActivityList.FirstOrDefault(item => item.Id != id && item.Kind is "running" or "waiting");
+        if (next is null) ActivityFocusComposer = true;
+        else ActivityFocusId = next.Id;
         return true;
     }
 

@@ -43,9 +43,6 @@ import VoxClipCore
                             }.font(.callout).padding(.leading, 12)
                         }
                     }
-                    ForEach(chat.queuedBubbles) { item in
-                        AgentQueuedRequestBubble(chat: chat, item: item)
-                    }
                     AgentWorkingActivity(chat: chat)
                     ForEach(chat.quote) { entry in
                         AgentQuoteRow(chat: chat, entry: entry)
@@ -89,93 +86,40 @@ import VoxClipCore
 
     var body: some View {
         if chat.showsWorkingActivity {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                activity(at: context.date)
-            }
-        } else {
-            activity(at: .now)
-        }
-    }
-
-    @ViewBuilder private func activity(at time: Date) -> some View {
-        let runningRows = chat.workingRows
-        let queuedRows = chat.queuedBubbles
-        if let header = chat.workingHeader(at: time, reduceMotion: reduceMotion) {
             VStack(alignment: .leading, spacing: 5) {
-                if let title = header.title, let spokenLabel = header.spokenLabel {
-                    Label {
-                        Text(title).monospacedDigit()
-                    } icon: {
-                        Image(systemName: "sparkle")
-                            .symbolEffect(.pulse, options: .repeating, isActive: header.animates)
+                if let spoken = chat.workingHeader(at: .now, reduceMotion: reduceMotion)?.spokenLabel {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        if let title = chat.workingHeader(at: context.date, reduceMotion: reduceMotion)?.title {
+                            Label {
+                                Text(title).monospacedDigit().accessibilityHidden(true)
+                            } icon: {
+                                Image(systemName: "sparkle")
+                                    .symbolEffect(.pulse, options: .repeating, isActive: chat.workingHeader(at: context.date, reduceMotion: reduceMotion)?.animates == true)
+                            }
+                            .font(.callout.weight(.semibold))
+                        }
                     }
-                    .font(.callout.weight(.semibold))
-                    .accessibilityLabel(spokenLabel)
+                    .accessibilityLabel(spoken)
                 }
-                ForEach(runningRows) { row in
-                    AgentWorkingTurnRowView(chat: chat, row: row, reduceMotion: reduceMotion)
-                }
-                if runningRows.isEmpty, let step = header.step { Text(step).font(.callout) }
-                if let thought = header.thought { Text(thought).font(.caption).foregroundStyle(.secondary) }
-                if let count = header.agentCount { Text(count).font(.caption).foregroundStyle(.secondary) }
-                ForEach(header.workers) { worker in
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(worker.label).fontWeight(.semibold)
-                        Text(worker.state).foregroundStyle(.secondary)
-                        Spacer(minLength: 4)
-                        Text(worker.elapsed).monospacedDigit().foregroundStyle(.secondary)
+                AgentActivityRows(chat: chat, reduceMotion: reduceMotion)
+                if chat.workingRows.isEmpty, let step = chat.currentStepLabel { Text(step).font(.callout) }
+                if let header = chat.workingHeader(at: .now, reduceMotion: reduceMotion) {
+                    if let thought = header.thought { Text(thought).font(.caption).foregroundStyle(.secondary) }
+                    if let count = header.agentCount { Text(count).font(.caption).foregroundStyle(.secondary) }
+                    ForEach(header.workers) { worker in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(worker.label).fontWeight(.semibold)
+                            Text(worker.state).foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Text(worker.elapsed).monospacedDigit().foregroundStyle(.secondary).accessibilityHidden(true)
+                        }
+                        .font(.caption)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(worker.announcement)
                     }
-                    .font(.caption)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(worker.spokenLabel)
-                }
-                if !queuedRows.isEmpty, let runOn = chat.queueRunOn {
-                    AgentQueueRunOnHeader(chat: chat, runOn: runOn)
-                }
-                ForEach(queuedRows) { item in
-                    AgentQueuedWorkingRowView(chat: chat, item: item)
                 }
             }
         }
-    }
-}
-
-@MainActor private struct AgentQueuedRequestBubble: View {
-    let chat: AgentChatViewModel
-    let item: AgentChatViewModel.QueuedBubble
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let skill = item.skillName {
-                    Text("/\(skill)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                }
-                if let kit = item.styleKitName {
-                    Text("@\(kit)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                }
-                Text(item.text).font(.callout)
-                Spacer(minLength: 4)
-                Button {
-                    _ = chat.removeQueued(id: item.id)
-                } label: {
-                    Image(systemName: "xmark").font(.caption2.weight(.semibold))
-                }
-                .buttonStyle(.plain)
-                .disabled(chat.removeQueuedReason(id: item.id) != nil)
-                .help(chat.removeQueuedReason(id: item.id) ?? "Remove queued request")
-                .accessibilityLabel("Remove queued request")
-                .accessibilityHint(chat.removeQueuedReason(id: item.id) ?? "")
-            }
-            HStack(spacing: 6) {
-                Text(item.statusLabel).font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Text("·").font(.caption).foregroundStyle(.secondary)
-                Text(item.scopeLabel).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

@@ -13,7 +13,9 @@ namespace VoxClip.App.ViewModels;
 
 internal sealed record AgentChatAgent(ConnectorId Id, string Name, string Billing, string? InstallHint = null, string? SignInHint = null, bool? UsesApiKey = null);
 internal sealed record AgentChatAnnouncement(string Text, string Activity, bool Queue = false);
-internal enum AgentChatKey { None, Send, Steer, Stop }
+internal enum AgentChatKey { None, Send, Steer, Stop, StopAndHold }
+
+internal enum ComposerStopKind { Hidden, Preflight, All, Hold }
 
 internal sealed partial class AgentChatViewModel
 {
@@ -638,10 +640,33 @@ internal sealed partial class AgentChatViewModel
 
     // Requests the composer's Stop cancels: running turns and those still checking their connector.
     internal int StopAllCount => Math.Max(Activity.StoppableRequestCount, WorkingRows.Count);
-    internal string ComposerStopLabel => StopAllCount > 1 ? $"Stop all ({StopAllCount})" : "Stop";
-    internal string ComposerStopHelp => StopAllCount > 1
-        ? $"Stop all {StopAllCount} running requests at the next safe point"
-        : "Stop at the next safe point";
+
+    /// <summary>One running row owns Stop. One run with waiting work is Stop and hold. A check with no running row keeps
+    /// Stop. Several stoppable requests are Stop all.</summary>
+    internal ComposerStopKind ComposerStop
+    {
+        get
+        {
+            if (!StopAvailable) return ComposerStopKind.Hidden;
+            if (StopAllCount > 1) return ComposerStopKind.All;
+            if (WorkingRows.Count > 0) return QueuedBubbles.Count > 0 ? ComposerStopKind.Hold : ComposerStopKind.Hidden;
+            return ComposerStopKind.Preflight;
+        }
+    }
+
+    internal string ComposerStopLabel => ComposerStop switch
+    {
+        ComposerStopKind.All => $"Stop all ({StopAllCount})",
+        ComposerStopKind.Hold => "Stop and hold",
+        _ => "Stop",
+    };
+
+    internal string ComposerStopHelp => ComposerStop switch
+    {
+        ComposerStopKind.All => $"Stop all {StopAllCount} running requests at the next safe point",
+        ComposerStopKind.Hold => "Stop this request and hold queued work. Escape.",
+        _ => "Stop at the next safe point",
+    };
 
     /// <summary>A card's answer (#114 V4, XW1; #112): an ordinary request with the option's text that answers its own card. It
     /// keeps the composer's chip and attached context only when the chip (its stored aim, never the open clip it falls back
@@ -684,15 +709,23 @@ internal sealed partial class AgentChatViewModel
     internal void StopFromComposer()
     {
         if (!CanStop || session is null) return;
+        var command = ComposerStop;
         var count = StopAllCount;
         Stop();
-        Announced?.Invoke(this, new(count > 1 ? $"Stopping all {count} requests." : "Stopping request.", "chat.stop"));
+        var text = command switch
+        {
+            ComposerStopKind.All => $"Stopping all {count} requests.",
+            ComposerStopKind.Hold => "Stopping this request and holding queued work.",
+            _ => "Stopping request.",
+        };
+        Announced?.Invoke(this, new(text, "chat.stop"));
     }
 
     internal static AgentChatKey ComposerKey(string key, bool shift, bool control, bool alt, bool empty, bool running,
-        bool? stoppable = null) => key switch
+        bool? stoppable = null, bool holdQueue = false) => key switch
     {
         "Enter" when !shift && !alt => control && running ? AgentChatKey.Steer : AgentChatKey.Send,
+        "Escape" when !shift && !control && !alt && empty && holdQueue => AgentChatKey.StopAndHold,
         "Escape" when !shift && !control && !alt && empty && (stoppable ?? running) => AgentChatKey.Stop,
         _ => AgentChatKey.None,
     };
