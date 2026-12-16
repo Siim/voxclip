@@ -224,7 +224,7 @@ public struct LLMResult: Sendable, Equatable {
 
 /// Capability status; AI §3.1. Skeleton reports unavailable rather than ready.
 public enum ConnectorStatus: Sendable, Equatable {
-    case ready, needsKey, noModels, cliMissing, cliSignedOut
+    case ready, needsKey, noModels, cliMissing, cliSignedOut, cancelled
     case notRunning(url: String)
     case unavailable(reason: String)
     case cliTooOld(version: String, missing: [String])
@@ -340,6 +340,7 @@ public actor LLMRunner {
         try Task.checkCancellation()
         switch status {
         case .ready: return
+        case .cancelled: throw LLMError.cancelled
         case .needsKey: throw LLMError.missingKey
         case .noModels: throw LLMError.noModels
         case .cliMissing: throw LLMError.cliMissing

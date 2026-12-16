@@ -94,6 +94,7 @@ extension AppModel {
         case .notRunning(let url): return .unavailable(UserMessages.localServerUnavailable(name: provider.shortName, url: url))
         case .noModels: return .unavailable("no model loaded")
         case .cliMissing: return .unavailable("not installed")
+        case .cancelled: return .unknown
         case .cliSignedOut: return .unavailable("not signed in")
         case .cliTooOld: return .unavailable("needs an update")
         case .unavailable: return .unavailable("unavailable")

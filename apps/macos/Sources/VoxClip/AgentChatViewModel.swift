@@ -1069,7 +1069,7 @@ import VoxClipMedia
 
     func connectorReason(_ status: ConnectorStatus, provider: ProviderChoice) -> String? {
         switch status {
-        case .ready: nil
+        case .ready, .cancelled: nil
         case .cliTooOld(let version, _): "\(provider.shortName) \(version) can't use VoxClip's chat tools. Update \(provider.shortName), or switch to Claude Code."
         case .cliMissing: "\(provider.shortName) isn't installed. \(provider.cli?.installHint ?? "Set it up in Settings › AI.")"
         case .cliSignedOut: "\(provider.shortName) isn't signed in. \(provider.cli?.signInHint ?? "Sign in from Settings › AI.")"

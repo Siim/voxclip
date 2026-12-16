@@ -167,6 +167,7 @@ extension AppModel {
         var needsKey = false
         switch status {
         case .ready: break
+        case .cancelled: return false
         case .needsKey: needsKey = true
         case .noModels: throw LLMError.noModels
         case .cliMissing: throw LLMError.cliMissing

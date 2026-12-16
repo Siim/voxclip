@@ -169,6 +169,7 @@ public struct LLMResult: Sendable {
 
 public enum ConnectorStatus: Sendable, Equatable {
     case ready
+    case cancelled                                  // no result; never cached or shown
     case needsKey
     case notRunning(url: String)                    // Ollama, LM Studio
     case noModels                                   // server up, no chat model installed

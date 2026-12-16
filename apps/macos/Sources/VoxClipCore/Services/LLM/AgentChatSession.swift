@@ -280,6 +280,7 @@ public enum BillingRecency {
         set { storedContext = newValue }
     }
     public var onChange: (() -> Void)?
+    public var beginStatusProbe: ((AgentChatBinding) -> ((ConnectorStatus) -> Void)?)?
     public var saveProposal: ((Project) -> Project?)?
     /// Whether the editor holds a run's running row, asked at the connector gate right before each send (r24 D8, r25 E1).
     /// The chat puts the row into the editor then; false means the editor couldn't take it, so the run stops there and a
@@ -2501,10 +2502,24 @@ public enum BillingRecency {
     private var threadID: String { project.agentThread?.id ?? "agent-\(project.id)" }
 
     private func preflight() async -> Status? {
+        let report = binding.flatMap { beginStatusProbe?($0) }
+        let blocker = await checkConnector()
+        if !Task.isCancelled {
+            switch blocker {
+            case .unavailable(let status): report?(status)
+            case nil, .approvalRequired: report?(.ready)
+            default: break
+            }
+        }
+        return blocker
+    }
+
+    private func checkConnector() async -> Status? {
         guard [.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains(connector.id) else {
             return .unavailable(.unavailable(reason: "This connector isn't available for agent chat."))
         }
         let availability = await connector.status()
+        guard availability != .cancelled, !Task.isCancelled else { return .stopped }
         guard availability == .ready else { return .unavailable(availability) }
         if connector.id.isLocalServer { return nil }
         let signIn: CLISignIn?
