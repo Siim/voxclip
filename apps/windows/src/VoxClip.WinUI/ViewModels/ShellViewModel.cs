@@ -260,6 +260,7 @@ public sealed class ShellViewModel
     /// <summary>Rebuild the rows for this window. Existing rows are updated in place; only added or removed rows change the collection.</summary>
     /// <summary>Recent's header expands and collapses its rows; kept in <c>ui.explorer.recent</c> by the window.</summary>
     public bool RecentExpanded { get; set; } = true;
+    internal bool FilteringProjects { get; set; }
 
     public void Update(EditorViewModel? editor, bool showingHome, IEnumerable<RecentProject> recent, string? openPath, ShelfProjection? shelf = null)
     {
@@ -520,7 +521,7 @@ public sealed class ShellViewModel
             {
                 var row = Row(SidebarKind.Recent, "recent:" + item.Path.ToUpperInvariant(), recent: item);
                 row.Title = item.Title;
-                row.AccessibleName = item.AccessibleName;
+                row.AccessibleName = item.ShelfAccessibleName;
                 next.Add(row);
                 if (!offered && openPath is not null && item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase) && OfferRow() is { } editorOffer)
                 {
@@ -532,7 +533,7 @@ public sealed class ShellViewModel
             if (!offered && OfferRow() is { } fallback) next.Insert(next.IndexOf(header) + 1, fallback);
         }
         Reconcile(next);
-        ReconcileRows(ProjectRows, next.Where(row => row.Kind is SidebarKind.Home or SidebarKind.RecentHeader or SidebarKind.Recent || row.Key == GroupOfferKey
+        ReconcileRows(ProjectRows, FilteringProjects ? [] : next.Where(row => row.Kind is SidebarKind.Home or SidebarKind.RecentHeader or SidebarKind.Recent || row.Key == GroupOfferKey
             || showingHome && row.Kind is SidebarKind.Project or SidebarKind.FullTake).ToArray());
         ReconcileRows(ClipStripRows, next.Where(row => row.Kind is SidebarKind.Clip or SidebarKind.Suggestion).ToArray());
         ReconcileRows(ClipToolRows, next.Where(row => row.Key != GroupOfferKey && row.Kind is SidebarKind.FullTake or SidebarKind.OutlineHeader or SidebarKind.Outline or SidebarKind.OmittedRecordingLine or SidebarKind.Action

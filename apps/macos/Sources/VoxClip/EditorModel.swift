@@ -166,7 +166,7 @@ struct EditorRenderSnapshot {
     var effectTrackingProgress: String?
     @ObservationIgnored var effectRetrackTask: Task<Void, Never>?
     @ObservationIgnored var effectRetrackGeneration: UInt64 = 0
-    @ObservationIgnored private var loadedAgentChat: AgentChatViewModel?
+    private var loadedAgentChat: AgentChatViewModel?
     var agentChat: AgentChatViewModel {
         if let loadedAgentChat { return loadedAgentChat }
         let chat = AgentChatViewModel(editor: self)

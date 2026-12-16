@@ -46,7 +46,12 @@ import VoxClipCore
     @Bindable var shell: WorkspaceShell
     var overlay = false
     @FocusState private var listFocused: Bool
-    @State private var highlightedRecent: URL?
+    @State private var filterText = ""
+    @State private var scroll = ShelfScroll()
+    private var highlightedRecent: URL? {
+        if case .recent(let url) = shell.shelfFocus { return url }
+        return nil
+    }
     @State private var calendarRefresh = Date.now
 
     var body: some View {
@@ -55,7 +60,7 @@ import VoxClipCore
                 // A rename ends, and keeps its text, when the selection changes.
                 .onChange(of: shell.selection) { _, row in
                     shell.endRename()
-                    highlightedRecent = nil
+                    shell.shelfFocus = nil
                     rows.scrollTo(row)
                 }
                 .accessibilityLabel("Explorer")
@@ -65,6 +70,16 @@ import VoxClipCore
     private var content: some View {
         VStack(spacing: 0) {
             ShelfTitle(shell: shell, showsNew: overlay)
+            filterBar
+            if let undo = shell.recoveryUndo {
+                HStack {
+                    Text(undo.message).accessibilityIdentifier("voxclip.explorer.recovery.notice")
+                    Button("Undo") { Task { await shell.undoRecovery() } }.help(undo.message).accessibilityIdentifier("voxclip.explorer.recovery.undo")
+                }.font(.system(size: VCTokens.sizeShelfLabelText)).padding(.horizontal, 12)
+            }
+            if shell.app.recentProjects.libraryState == "recovery", shell.shelfFilter.query.isEmpty {
+                Text("Projects need attention").accessibilityIdentifier("voxclip.explorer.recovery")
+            }
             keys(list)
             ShelfImportRow(shell: shell)
             if !shell.showsHome, let editor = shell.editor {
@@ -73,19 +88,58 @@ import VoxClipCore
         }
         .background(DesignValues.color("bg.window"))
     }
+    private var filterBar: some View {
+        HStack(spacing: 4) {
+            TextField("Filter projects", text: $filterText).textFieldStyle(.plain)
+                .accessibilityLabel("Filter projects").accessibilityIdentifier("voxclip.explorer.filter")
+                .onKeyPress(.escape) {
+                    if shell.repairID != nil { shell.repairID = nil; return .handled }
+                    guard !filterText.isEmpty else { return .ignored }
+                    filterText = ""
+                    return .handled
+                }
+            if !shell.shelfFilter.query.isEmpty {
+                Button("Clear") { filterText = "" }.buttonStyle(.plain)
+                    .accessibilityLabel("Clear filter").accessibilityIdentifier("voxclip.explorer.filter.clear")
+            }
+        }.font(.system(size: VCTokens.sizeShelfRowText)).padding(.horizontal, 16).frame(height: 28)
+        .onAppear { filterText = shell.shelfFilter.query }
+        .onChange(of: filterText) { _, value in
+            let bookmark = ShelfBookmark(focus: shell.shelfFocus, offset: scroll.offset)
+            if let restore = shell.shelfFilter.update(value, bookmark: bookmark) {
+                shell.shelfFocus = restore.focus
+                Task { await Task.yield(); scroll.restore(restore.offset) }
+            } else if !shell.shelfFilter.query.isEmpty { shell.shelfFocus = nil }
+            if value != shell.shelfFilter.query { shell.repairID = nil }
+        }
+    }
+
+    @ViewBuilder private var results: some View {
+        let hits = shell.filteredShelf
+        Text(hits.isEmpty ? "No matching projects" : hits.count == 1 ? "1 matching project" : "\(hits.count) matching projects")
+            .font(.system(size: VCTokens.sizeShelfLabelText)).accessibilityIdentifier("voxclip.explorer.filter.status").selectionDisabled()
+        ForEach(hits) { hit in
+            ProjectShelfRow(row: hit.row, shell: shell, emphasized: listFocused && shell.shelfFocus == .shelf(hit.id), scope: "filter", occurrence: hit)
+                .contextMenu { ProjectGroupMembershipMenu(shell: shell, project: hit.row.reference) }
+                .tag(SidebarItem.shelf(hit.id)).modifier(ShelfRowInsets(level: 0))
+        }
+    }
+
     private var list: some View {
         let projection = shell.shelfProjection(now: calendarRefresh)
-        let history: [URL] = projection.history.flatMap(\.rows).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let history: [URL] = shell.app.projectImports.compactMap { $0.reference.path.map { URL(fileURLWithPath: $0) } }
         let members: [ShelfReference] = shell.app.projectGroups.entries.flatMap(\.projects)
         let memberURLs: [URL] = members.compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
         let refreshKey: [URL] = shell.app.recent + memberURLs + history
-        return List(selection: Binding(get: { highlightedRecent.map(SidebarItem.recent) ?? shell.selection }, set: { row in
-            if case .recent(let url) = row { highlightedRecent = url }
+        return List(selection: Binding(get: { shell.shelfFocus ?? shell.selection }, set: { row in
+            if case .recent = row { shell.shelfFocus = row }
+            else if case .shelf = row { shell.shelfFocus = row }
             else {
-                highlightedRecent = nil
+                shell.shelfFocus = nil
                 if let row { shell.choose(row) }
             }
         })) {
+            if !shell.shelfFilter.query.isEmpty { results } else {
             if shell.showsHome {
                 Label("Home", systemImage: "house").font(.system(size: VCTokens.sizeShelfRowText)).frame(height: ExplorerMetrics.rowHeight)
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -98,10 +152,11 @@ import VoxClipCore
             }
             RecentSection(shell: shell, projection: projection, highlightedRecent: listFocused ? highlightedRecent : nil)
             ProjectGroupsSection(shell: shell, projection: projection)
+            }
         }
         .listStyle(.sidebar)
+        .background(ShelfScrollReader(scroll: scroll))
         .task(id: refreshKey) {
-            shell.app.recentProjects.shelfExtras = history
             shell.app.recentProjects.refresh(shell.app.recent)
         }
         // Automatic sections follow the local calendar: midnight, a clock or time-zone change and window activation.
@@ -119,7 +174,17 @@ import VoxClipCore
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in shell.app.recentProjects.recheckFailed() }
         .onAppear { shell.app.recentProjects.recheckFailed() }
         .onChange(of: shell.shelfKnownLocations, initial: true) { _, known in
-            shell.repairGroupPaths { $0.repairPaths(from: known) }
+            let cache = shell.app.recentProjects
+            let candidates = known.filter { candidate in
+                let members = shell.app.projectGroups.entries.flatMap(\.projects).filter { $0.id == candidate.id }
+                return members.allSatisfy { member in
+                    guard let path = member.path else { return true }
+                    return cache.failed[URL(fileURLWithPath: path).standardizedFileURL] != nil
+                }
+            }
+            shell.repairGroupPaths { groups in
+                groups.repairPaths(from: candidates) { path in cache.items[URL(fileURLWithPath: path).standardizedFileURL]?.importedProject?.reference.id }
+            }
         }
         .scrollContentBackground(.hidden)
         .background(DesignValues.color("bg.window"))
@@ -148,12 +213,13 @@ import VoxClipCore
     private func keys(_ list: some View) -> some View {
         list
             .onKeyPress(.return) {
-                guard shell.renaming == nil, let url = highlightedRecent else { return .ignored }
-                Task { await shell.openRecent(url) }
+                guard shell.renaming == nil, shell.repairID == nil, let item = shell.shelfFocus, shell.invokeShelf(item) else { return .ignored }
                 return .handled
             }
             .onKeyPress(.escape) {
                 guard shell.renaming == nil else { return .ignored }
+                if shell.repairID != nil { shell.repairID = nil; return .handled }
+                if !shell.shelfFilter.query.isEmpty { filterText = ""; return .handled }
                 if let editor = shell.editor, editor.finding { editor.findTask?.cancel(); return .handled }
                 guard overlay else { return .ignored }
                 shell.sidebarOverlay = false
@@ -1126,7 +1192,7 @@ private struct ExplorerVoiceGlyph: View {
                 .help("Projects")
             ForEach(shell.app.recent.prefix(3), id: \.self) { url in
                 let title = recents.items[url]?.title ?? url.deletingPathExtension().lastPathComponent
-                Button { Task { await shell.openRecent(url) } } label: {
+                Button { shell.invokeRecentShortcut(url) } label: {
                     MediaThumbnail(status: recents.status(url), sources: recents.sources(url, row: true), surface: .row,
                                    unread: recents.items[url] == nil, cornerRadius: 3).frame(width: 26, height: 18)
                 }
@@ -1180,17 +1246,32 @@ private struct ExplorerVoiceGlyph: View {
     var groupID: String? = nil
     /// "Remove", for a missing member of a manual group.
     var remove: (label: String, action: () -> Void)? = nil
+    var occurrence: ShelfOccurrence? = nil
 
     private var identifier: String {
-        let key = scope == "recent" ? row.reference.path ?? row.reference.id : row.reference.id
-        return "explorer.row.\(scope).\(key)"
+        if let occurrence { return occurrence.id }
+        if scope == "recent", let url = row.url { return shell.recentIdentifier(url) }
+        return "explorer.row.\(scope).\(row.reference.id)"
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
         if row.drag.hasProjectID {
             content.draggable(shell.dragPayload(ProjectGroupDrag(project: row.drag, groupID: groupID, title: row.title)) { sourceFocused = true })
         } else {
             content
+        }
+        if row.file == .videoMissing || row.file == .videoUnreadable {
+            Button("Locate…", action: open)
+                .buttonStyle(.borderless)
+                .help("Locate the source video in the editor.")
+                .accessibilityIdentifier(identifier + ".recovery.relink")
+        } else if shell.repairID == identifier {
+            let source = occurrence?.source ?? groupID.map { "group." + $0 } ?? (scope.hasPrefix("history.") && shell.app.projectImports.contains { $0.reference == row.reference } ? "imports" : "recent")
+            ShelfRepair(shell: shell, row: row, source: source, identifier: identifier)
+        }
+        }.onChange(of: shell.repairID) { old, new in
+            if old == identifier && new == nil { sourceFocused = true }
         }
     }
 
@@ -1213,6 +1294,8 @@ private struct ExplorerVoiceGlyph: View {
             .accessibilityLabel(row.spokenLabel)
             .accessibilityValue(row.spokenValue)
             .accessibilityIdentifier(identifier)
+            .help(rowHelp)
+            .overlay { if sourceFocused || emphasized { RoundedRectangle(cornerRadius: 4).strokeBorder(DesignValues.color("focus.ring"), lineWidth: 2) } }
             // The open project's member row cancels its transcription the same way Full Take does.
             if row.isOpen, let editor = shell.editor, editor.progress != nil {
                 Button { editor.workTask?.cancel(); editor.progress = nil } label: { Text("Cancel").modifier(SidebarActionTarget()) }
@@ -1232,14 +1315,18 @@ private struct ExplorerVoiceGlyph: View {
         }
         .modifier(ExplorerRowForeground(emphasized: emphasized))
         .modifier(ShelfHover())
-        .help(row.reference.path ?? row.title)
-        .columnLayoutEvidence(identifier, text: row.title)
+        .help(rowHelp)
+        .columnLayoutEvidence(scope == "recent" ? "explorer.row.recent." + (row.reference.path ?? row.reference.id) : identifier, text: row.title)
+    }
+
+    private var rowHelp: String {
+        let path = row.reference.path ?? row.title
+        guard let names = occurrence?.memberships else { return path }
+        return "Groups: " + names + "\n" + path
     }
 
     private func open() {
-        if row.isOpen { shell.choose(.fullTake); return }
-        guard let url = row.url else { return }
-        Task { await shell.openRecent(url, expectedProjectID: row.expectedProjectID) }
+        shell.invokeShelf(row, id: identifier)
     }
 
     @ViewBuilder private var poster: some View {
@@ -1259,7 +1346,10 @@ private struct ExplorerVoiceGlyph: View {
         }
     }
 
-    private var secondLine: some View { ShelfLineText(line: row.line, emphasized: emphasized) }
+    private var secondLine: some View {
+        let line = row.line.kind == .meta ? occurrence?.memberships.map { ShelfLine(kind: .meta, text: $0) } ?? row.line : row.line
+        return ShelfLineText(line: line, emphasized: emphasized)
+    }
 }
 
 /// A row's second line: a warning or Needs review in `status.warning` with its glyph, a job or the meta in the meta colour.

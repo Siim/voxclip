@@ -161,6 +161,7 @@
                     <InfoBar.ActionButton><Button Content="{x:Bind ViewModel.CurrentAiCallout.Action, Mode=OneWay}" Click="AiActionClicked"/></InfoBar.ActionButton>
                 </InfoBar>
 
+                <Button Content="Projects need attention" Visibility="{x:Bind ViewModel.NeedsRecovery, Mode=OneWay}" Click="RecoveryClicked" IsEnabled="{x:Bind ViewModel.CanChooseStartFile, Mode=OneWay}"/>
                 <!-- Continue editing featured card -->
                 <Border x:Name="ContinueCard" CornerRadius="12" Background="{ThemeResource VcBgWindowBrush}" BorderBrush="{ThemeResource VcLineEdgeBrush}" BorderThickness="1"
                     Visibility="{x:Bind ViewModel.ShowsContinueEditing, Mode=OneWay}"

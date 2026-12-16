@@ -1,0 +1,58 @@
+{
+  "schema":"voxclip-project-filter-cases/1",
+  "files":{
+    "a":{"id":"a","path":"/Vault/cam.01.voxclip","title":"Café [A]+ 🎬"},
+    "a2":{"id":"a","path":"C:\\Vault\\alternate.02.voxclip","title":"Second cut"},
+    "b":{"id":"b","path":"C:\\Vault\\DJI_0060_D.voxclip","title":"Small Hours"},
+    "c":{"id":"c","path":"/Vault/Room.v2.voxclip","title":null},
+    "d":{"id":"d","path":null,"title":"Draft #4"},
+    "e":{"id":"e","path":"/Vault/late.voxclip","title":"Night train"},
+    "f":{"id":"f","path":"/Vault/cam.01.voxclip","title":"Lost take"},
+    "p":{"id":null,"path":"/Vault/offline.voxclip","title":null},
+    "q":{"id":null,"path":"/Vault/offline-2.voxclip","title":null}
+  },
+  "recent":["a","b","a2","c","p","q"],
+  "groups":[
+    {"id":"g2","name":"Studio & Film","members":["b","a","d"]},
+    {"id":"g1","name":"Été (2026)","members":["a2","c","a","f"]}
+  ],
+  "history":[{"id":"week","name":"This week","members":["c","e","a"]},{"id":"day","name":"Vault · Dec 5","members":["e"]}],
+  "state":{"open":"b","recentLimit":2,"recentExpanded":true,"groupsExpanded":true,"expandedGroups":["g2"],"historyExpanded":false,"expandedHistory":["week"],"selection":"explorer.row.group.g2.b","focus":"explorer.row.group.g2.a","anchor":"voxclip.explorer.group.g2","offset":7},
+  "hits":{
+    "A":{"file":"a","groups":["g2","g1"],"secondary":"Studio & Film · Été (2026)"},
+    "A2":{"file":"a2","groups":["g2","g1"],"secondary":"Studio & Film · Été (2026)"},
+    "B":{"file":"b","groups":["g2"],"secondary":"Studio & Film"},
+    "C":{"file":"c","groups":["g1"],"secondary":"Été (2026)"},
+    "D":{"file":"d","groups":["g2"],"secondary":"Studio & Film"},
+    "E":{"file":"e","groups":[],"secondary":null},
+    "F":{"file":"f","groups":["g1"],"secondary":"Été (2026)"},
+    "P":{"file":"p","groups":[],"secondary":null},
+    "Q":{"file":"q","groups":[],"secondary":null}
+  },
+  "queries":[
+    {"name":"mixed case trimmed title including open file","query":"  mALL hOu  ","expect":["B"]},
+    {"name":"Windows leaf despite saved title","query":"dJi_0060_d.VOX","expect":["B"]},
+    {"name":"different IDs sharing POSIX leaf survive","query":"CAM.01","expect":["A","F"]},
+    {"name":"copy alone matches after cap","query":"ALTERNATE.02","expect":["A2"]},
+    {"name":"copy title remains searchable","query":"sEcoND CUT","expect":["A2"]},
+    {"name":"mixed fields one hit per ID in source order","query":".voxclip","expect":["A","B","C","P","Q","F","E"]},
+    {"name":"collapsed group includes all members and all labels","query":"éTÉ (2026)","expect":["A","C","F"]},
+    {"name":"expanded group includes pathless member","query":"STUDIO &","expect":["A","B","D"]},
+    {"name":"fallback title and last extension","query":"ROOM.v2","expect":["C"]},
+    {"name":"history only with repeated automatic membership","query":"TRAIN","expect":["E"]},
+    {"name":"two unknown IDs are not one","query":"offline","expect":["P","Q"]},
+    {"name":"literal punctuation and emoji","query":"[a]+ 🎬","expect":["A"]},
+    {"name":"decomposed accent","query":"CAFE\u0301","expect":["A"]},
+    {"name":"unaccented keyboard input","query":"cafe","expect":["A"]},
+    {"name":"no pattern language","query":".*","expect":[]},
+    {"name":"no parent folder match","query":"Vault","expect":[]},
+    {"name":"automatic titles are not manual names","query":"This week","expect":[]},
+    {"name":"zero is not onboarding","query":"no such film","expect":[]}
+  ],
+  "sessions":[
+    {"name":"clear after changing query","enter":"studio","focus":"explorer.row.filter.d","then":"no such film","exit":"clear","expect":"state"},
+    {"name":"Escape before overlay dismissal","enter":"room","focus":"explorer.row.filter.c","then":"room","exit":"escape","expect":"state"},
+    {"name":"delete final character","enter":"train","focus":"explorer.row.filter.e","then":"train","exit":"","expect":"state"},
+    {"name":"whitespace only","enter":"train","focus":"explorer.row.filter.e","then":"train","exit":" \t\n ","expect":"state"}
+  ]
+}

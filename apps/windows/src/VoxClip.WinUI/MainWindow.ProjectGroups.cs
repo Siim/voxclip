@@ -14,6 +14,11 @@ using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Pickers;
+using Launcher = Windows.System.Launcher;
+using VirtualKey = Windows.System.VirtualKey;
+using Microsoft.UI.Xaml.Media;
+using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.App;
 
@@ -21,6 +26,328 @@ public sealed partial class MainWindow
 {
     private const string GroupDragFormat = "VoxClip.GroupProject";
     private static readonly SemaphoreSlim projectGroupWrites = new(1);
+    private readonly Dictionary<string, bool> pendingDisclosures = [];
+    private readonly Dictionary<RecentProject, StackPanel> recentRepairs = [];
+    private string? repairKey;
+    private readonly ShelfFilterSession<ShelfPosition> filterSession = new();
+    private sealed record ShelfPosition(string? Selection, double Offset, string? Focus);
+    private sealed record RecoveryEdit(Dictionary<string, List<ShelfReference>> Before, Dictionary<string, List<ShelfReference>> After,
+        List<ImportedProject> Imports, string Notice);
+    private RecoveryEdit? recoveryEdit;
+
+    private void ClearShelfUndo()
+    {
+        recoveryEdit = null;
+        RecoveryNotice.Visibility = RecoveryUndo.Visibility = Visibility.Collapsed;
+    }
+
+    private async void UndoRecoveryClicked(object sender, RoutedEventArgs args)
+    {
+        if (recoveryEdit is { } undo) await ChangeShelfAsync(new("", null), "", "", null, false, undo);
+    }
+
+    internal Task RemoveShelfRecentAsync(string path) => home.Snapshot(path) is { } row
+        ? ChangeShelfAsync(TrustedReference(row), "recent", row.Title, null, true) : Task.CompletedTask;
+
+    private async Task ChangeShelfAsync(ProjectGroupReference project, string source, string title, string? candidate, bool remove, RecoveryEdit? undo = null)
+    {
+        RecoveryEdit? applied = null;
+        try
+        {
+            await projectGroupWrites.WaitAsync(lifetime.Token);
+            try
+            {
+                await App.Services.EditShelfAsync(settings =>
+                {
+                    var groups = ProjectGroups.Read(settings);
+                    var imports = ProjectGroups.ReadImports(settings);
+                    var paths = settings.Values.TryGetValue("general.recentProjects", out var recent) ? recent.Deserialize<string[]>() ?? [] : Array.Empty<string>();
+                    static ShelfReference Ref(ProjectGroupReference item) => new(item.Id, item.Path);
+                    var stores = groups.Entries.ToDictionary(group => "group." + group.Id, group => group.Projects.Select(Ref).ToList());
+                    stores["imports"] = imports.Select(item => Ref(item.Reference)).ToList();
+                    stores["recent"] = paths.Select(path => home.Snapshot(path) is { } row ? Ref(TrustedReference(row)) : new ShelfReference(path, path)).ToList();
+                    var before = stores.ToDictionary(pair => pair.Key, pair => pair.Value.ToList());
+                    string message;
+                    if (undo is not null)
+                    {
+                        if (undo != recoveryEdit) return settings;
+                        foreach (var (key, original) in undo.Before)
+                        {
+                            var expected = undo.After[key];
+                            if (original.SequenceEqual(expected)) continue;
+                            if (!stores.TryGetValue(key, out var current)) return settings;
+                            for (var index = 0; index < original.Count; index++)
+                            {
+                                var old = original[index];
+                                if (expected.Contains(old)) continue;
+                                if (original.Count > expected.Count)
+                                {
+                                    if (!current.Contains(old)) current.Insert(Math.Min(index, current.Count), old);
+                                }
+                                else
+                                {
+                                    var slot = current.IndexOf(expected[index]);
+                                    if (slot < 0) return settings;
+                                    current[slot] = old;
+                                }
+                            }
+                        }
+                        message = "";
+                    }
+                    else if (remove)
+                    {
+                        var group = groups.Entries.FirstOrDefault(item => "group." + item.Id == source);
+                        var deletion = ShelfRecovery.Remove(stores, source, Ref(project), title, group?.Name ?? "");
+                        if (deletion is null) return settings;
+                        message = deletion.Notice;
+                    }
+                    else
+                    {
+                        if (candidate is null || !project.Verified || !stores.TryGetValue(source, out var owner) || !owner.Contains(Ref(project))) return settings;
+                        ShelfRecovery.Locate(stores, source, Ref(project), candidate, project.Id);
+                        message = $"Located “{title}”.";
+                    }
+                    foreach (var group in groups.Entries)
+                    {
+                        group.Projects.Clear();
+                        group.Projects.AddRange(stores["group." + group.Id].Select(item => new ProjectGroupReference(item.Id, item.Path)));
+                    }
+                    var records = stores["imports"].Select(item => imports.Concat(undo?.Imports ?? []).First(record => record.Reference.Id == item.Id)
+                        with { Reference = new(item.Id, item.Path) }).ToArray();
+                    applied = new(before, stores, imports, message);
+                    return settings.With(ProjectGroups.Key, groups.Encode()).With(ProjectGroups.ImportsKey, ProjectGroups.EncodeImports(records))
+                        .With("general.recentProjects", JsonSerializer.SerializeToElement(stores["recent"].Select(item => item.Path)));
+                }, lifetime.Token);
+            }
+            finally { projectGroupWrites.Release(); }
+            if (applied is null) return;
+            foreach (var window in App.Windows) { window.home.RefreshRecents(); window.SyncProjectGroups(); }
+            CloseShelfRepair();
+            ShowGroupNotice(null);
+            ClearShelfUndo();
+            if (undo is not null) return;
+            recoveryEdit = applied;
+            RecoveryNotice.Text = applied.Notice;
+            AutomationProperties.SetHelpText(RecoveryUndo, applied.Notice);
+            RecoveryNotice.Visibility = RecoveryUndo.Visibility = Visibility.Visible;
+            await Task.Delay(TimeSpan.FromSeconds(8), lifetime.Token);
+            if (ReferenceEquals(recoveryEdit, applied)) ClearShelfUndo();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception exception) { ShowError(exception, "Projects"); }
+    }
+
+    private static IEnumerable<FrameworkElement> ShelfChildren(DependencyObject root)
+    {
+        if (root is FrameworkElement element) yield return element;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+            foreach (var child in ShelfChildren(VisualTreeHelper.GetChild(root, index))) yield return child;
+    }
+
+    private void FilterProjectsChanged(object sender, TextChangedEventArgs args)
+    {
+        if (Nav is null || home is null) return;
+        var scroll = ShelfChildren(Nav).OfType<ScrollViewer>().FirstOrDefault();
+        var focus = Root.XamlRoot is null ? null : FocusManager.GetFocusedElement(Root.XamlRoot) as FrameworkElement;
+        var restore = filterSession.Update(ShelfFilter.Text, new((Nav.SelectedItem as SidebarRow)?.Key, scroll?.VerticalOffset ?? 0,
+            focus is null ? null : AutomationProperties.GetAutomationId(focus)));
+        FilterStatus.Visibility = ClearShelfFilter.Visibility = filterSession.Query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CloseShelfRepair();
+        if (restore is not null) DispatcherQueue.TryEnqueue(() =>
+        {
+            if (filterSession.Query.Length != 0) return;
+            Nav.UpdateLayout();
+            syncingSelection = true;
+            try { Nav.SelectedItem = Shell.ProjectRows.FirstOrDefault(row => row.Key == restore.Selection) ?? Shell.PaneRow(ShowingHome, CurrentGroupedProject?.Reference.Id, ProjectPath); }
+            finally { syncingSelection = false; }
+            scroll?.ChangeView(null, restore.Offset, null, true);
+            if (ShelfFilter.FocusState != FocusState.Unfocused && !string.IsNullOrEmpty(restore.Focus))
+                ShelfChildren(Nav).OfType<Control>().FirstOrDefault(control => AutomationProperties.GetAutomationId(control) == restore.Focus)?.Focus(FocusState.Keyboard);
+        });
+    }
+
+    private void ClearFilterClicked(object sender, RoutedEventArgs args) { ShelfFilter.Focus(FocusState.Keyboard); ShelfFilter.Text = ""; }
+    private void FilterProjectsKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key != VirtualKey.Escape) return;
+        if (repairKey is not null) CloseShelfRepair();
+        else if (ShelfFilter.Text.Length > 0) ShelfFilter.Text = "";
+        else return;
+        args.Handled = true;
+    }
+
+    private IReadOnlyList<ShelfEntry> FilterEntries(ProjectGroups groups, IReadOnlyList<ProjectGroup> automatic, IEnumerable<RecentProject> recent)
+    {
+        var files = new List<(ProjectGroupReference File, string Section, bool Manual)>();
+        foreach (var row in recent) files.Add((TrustedReference(row), "recent", false));
+        foreach (var group in groups.Entries) foreach (var file in group.Projects) files.Add((file, group.Id, true));
+        foreach (var group in automatic) foreach (var file in group.Projects) files.Add((file, group.Id, false));
+        var candidates = files.Select(item =>
+        {
+            var model = home.Snapshot(item.File.Path);
+            var title = model?.GroupReference.Id == item.File.Id ? model.Title : null;
+            return new ShelfCandidate(item.File.Verified ? item.File.Id : null, item.File.Path, title);
+        }).ToArray();
+        var manual = groups.Entries.Select(group => new ShelfMembership(group.Id, group.Name, group.Projects.Select(file => file.Id).ToArray()));
+        return ShelfSearch.Match(ShelfFilter.Text, candidates, manual).Select(hit =>
+        {
+            var item = files[hit.Index];
+            return new ShelfEntry(ShelfEntryKind.Member, candidates[hit.Index].FilterId, hit.Secondary ?? "", SectionId: item.Section,
+                Project: new(item.File.Id, item.File.Path), Manual: item.Manual);
+        }).ToArray();
+    }
+
+    internal void ShelfProbeFinished() => SyncProjectGroups();
+    internal void ShowShelfRecovery()
+    {
+        Nav.IsPaneOpen = true;
+        RefreshProjectsChrome();
+        ShelfFilter.Text = ".voxclip";
+        ShelfFilter.Focus(FocusState.Keyboard);
+    }
+
+    private static ProjectGroupReference TrustedReference(RecentProject row)
+    {
+        if (row.GroupReference.Verified) return row.GroupReference;
+        var settings = App.Services.Settings;
+        var ids = ProjectGroups.Read(settings).Entries.SelectMany(group => group.Projects).Concat(ProjectGroups.ReadImports(settings).Select(item => item.Reference))
+            .Where(item => item.Verified && string.Equals(item.Path, row.Path, StringComparison.OrdinalIgnoreCase)).Select(item => item.Id).Distinct().Take(2).ToArray();
+        return ids.Length == 1 ? new(ids[0], row.Path) : row.GroupReference;
+    }
+
+    internal async Task InvokeRecentAsync(string path, ShellPath via)
+    {
+        if (home.Snapshot(path) is not { } row) return;
+        if (row.ShowsFileGlyph && via != ShellPath.RecentRow)
+        {
+            Nav.IsPaneOpen = true;
+            ShelfFilter.Text = "";
+            if (!Shell.RecentExpanded) SetShelfExpanded(ShelfExpansion.RecentKey, true);
+            RefreshProjectsChrome();
+            if (Shell.ProjectRows.FirstOrDefault(item => item.Recent == row) is { } destination) Nav.ScrollIntoView(destination);
+            else { ShelfFilter.Text = Path.GetFileName(path); }
+        }
+        var reference = TrustedReference(row);
+        var key = filterSession.Query.Length == 0 ? row.ShelfAutomationId : new ShelfCandidate(reference.Verified ? reference.Id : null, path, row.Title).FilterId;
+        await InvokeShelfAsync(reference, "recent", key, row, via);
+    }
+
+    private async Task InvokeShelfAsync(ProjectGroupReference project, string source, string key, RecentProject? model, ShellPath via)
+    {
+        if (home.ViewModel.IsImporting) return;
+        if (model is { IsLoaded: false, ShowsFileGlyph: false }) return;
+        if (project.Path is not { } path || model is null || model.ShowsFileGlyph || project.Verified && model.GroupReference.Id != project.Id)
+        {
+            repairKey = key;
+            Nav.CloseRepair = CloseShelfRepair;
+            RefreshRepairs();
+            return;
+        }
+        var id = await DecodedIdAsync(path);
+        if (lifetime.IsCancellationRequested || home.Snapshot(path) != model || id is null || id != project.Id) { home.RecheckFailedRecents(); return; }
+        if (model.Missing || model.Unreadable) await LocateProjectAsync(path);
+        else await OpenPathAsync(path, via);
+    }
+
+    private async Task<string?> DecodedIdAsync(string path)
+    {
+        try { return await Task.Run(async () => ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, lifetime.Token)).Id, lifetime.Token); }
+        catch (Exception) { return null; }
+    }
+
+    private void RecentRepairLoaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is not StackPanel { Tag: RecentProject row } panel) return;
+        recentRepairs[row] = panel;
+        RenderRecentRepair(row, panel);
+    }
+    private void RecentRepairUnloaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is StackPanel { Tag: RecentProject row } panel && recentRepairs.GetValueOrDefault(row) == panel) recentRepairs.Remove(row);
+    }
+    private void RenderRecentRepair(RecentProject row, StackPanel panel)
+    {
+        panel.Children.Clear();
+        if (repairKey == row.ShelfAutomationId) panel.Children.Add(RepairActions(TrustedReference(row), "recent", repairKey, row.Title));
+    }
+    private void RefreshRepairs()
+    {
+        foreach (var (row, panel) in recentRepairs.ToArray()) RenderRecentRepair(row, panel);
+        SyncProjectGroups();
+    }
+    private void CloseShelfRepair()
+    {
+        var previous = repairKey;
+        repairKey = null;
+        Nav.CloseRepair = null;
+        RefreshRepairs();
+        if (previous is not null) DispatcherQueue.TryEnqueue(() =>
+        {
+            var target = ShelfChildren(Nav).OfType<Control>().FirstOrDefault(control => AutomationProperties.GetAutomationId(control) == previous);
+            target?.Focus(FocusState.Keyboard);
+        });
+    }
+
+    private StackPanel RepairActions(ProjectGroupReference project, string source, string key, string title)
+    {
+        var panel = new StackPanel { Spacing = 4 };
+        AutomationProperties.SetAutomationId(panel, key + ".recovery");
+        AutomationProperties.SetName(panel, "Recovery for " + title);
+        var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        AutomationProperties.SetAutomationId(error, key + ".recovery.error");
+        AutomationProperties.SetLiveSetting(error, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
+        void Fail(string text) { error.Text = text; error.Visibility = Visibility.Visible; }
+        if (project.Path is { } path)
+        {
+            var locate = GroupButton("Locate…", () => { });
+            locate.Click += async (_, _) =>
+            {
+                try
+                {
+                    var picker = new FileOpenPicker();
+                    WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+                    picker.FileTypeFilter.Add(".voxclip");
+                    var picked = await picker.PickSingleFileAsync();
+                    if (picked is null || repairKey != key) return;
+                    var id = await DecodedIdAsync(picked.Path);
+                    if (repairKey != key) return;
+                    if (id is null) Fail("Can't read project");
+                    else if (id != project.Id) Fail("This is a different project. Choose the original project.");
+                    else await ChangeShelfAsync(project, source, title, picked.Path, false);
+                    if (repairKey == key) locate.Focus(FocusState.Keyboard);
+                }
+                catch (Exception) { Fail("Can't read project"); }
+            };
+            AutomationProperties.SetAutomationId(locate, key + ".recovery.locate");
+            locate.IsEnabled = project.Verified;
+            panel.Children.Add(locate);
+            if (!project.Verified) panel.Children.Add(new TextBlock { Text = "The original project ID is unknown.", TextWrapping = TextWrapping.Wrap });
+            var reveal = GroupButton("Show in File Explorer", async () =>
+            {
+                var folder = await Task.Run(() => Pages.HomePage.ReachableParent(path));
+                if (folder is null) { Fail("No parent folder is reachable."); return; }
+                try { await Launcher.LaunchFolderPathAsync(folder); }
+                catch (Exception) { Fail("No parent folder is reachable."); }
+            });
+            reveal.IsEnabled = home.ParentFor(path) is not null;
+            AutomationProperties.SetAutomationId(reveal, key + ".recovery.reveal");
+            panel.Children.Add(reveal);
+            if (!reveal.IsEnabled) panel.Children.Add(new TextBlock { Text = "No parent folder is reachable.", TextWrapping = TextWrapping.Wrap });
+        }
+        else panel.Children.Add(new TextBlock { Text = "This project hasn't been saved.", TextWrapping = TextWrapping.Wrap });
+        var group = ProjectGroups.Read(App.Services.Settings).Entries.FirstOrDefault(item => "group." + item.Id == source);
+        var remove = GroupButton(group is null ? "Remove from list" : "Remove from " + group.Name, () => _ = ChangeShelfAsync(project, source, title, null, true));
+        AutomationProperties.SetAutomationId(remove, key + (group is null ? ".recovery.removeList" : ".recovery.removeGroup." + group.Id));
+        AutomationProperties.SetHelpText(remove, source == "recent" ? "Remove from Recent" : group is null ? "Remove from Import history" : "Remove from " + group.Name);
+        panel.Children.Add(remove);
+        panel.Children.Add(error);
+        panel.Tapped += (_, args) => args.Handled = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (repairKey == key && panel.IsLoaded) panel.Children.OfType<Button>().FirstOrDefault(button => button.IsEnabled)?.Focus(FocusState.Keyboard);
+        });
+        return panel;
+    }
     private readonly HashSet<RecentProject> watchedProjectGroupRecents = [];
     private readonly ShelfFooterParts<UIElement> footerParts = new();
     private readonly ShelfMemberModels shelfMembers = new();
@@ -61,6 +388,7 @@ public sealed partial class MainWindow
 
     private void StartProjectGroupCalendar()
     {
+        Nav.SetRecentExpanded = expanded => SetShelfExpanded(ShelfExpansion.RecentKey, expanded);
         groupSidebar.OfferChanged += RefreshProjectGroupOffer;
         ProjectGroupsHost.ActualThemeChanged += FooterThemeChanged;
         footerHighContrast = Ui.HighContrast;
@@ -158,6 +486,7 @@ public sealed partial class MainWindow
                 var (didChange, line, undo) = change(groups);
                 if (didChange)
                 {
+                    if (repair is null) ClearShelfUndo();
                     var after = groups.Encode();
                     if (repair is not null) groupNotice = groupNotice?.Repair(repair);
                     await App.Services.SetAsync(ProjectGroups.Key, after, lifetime.Token);
@@ -277,24 +606,31 @@ public sealed partial class MainWindow
         var groups = ProjectGroups.Read(App.Services.Settings);
         if (groupNotice?.AppliesTo(groups) == false) ShowGroupNotice(null);
         var known = GroupProjectLocations();
-        var repair = groups.RepairPaths(known);
+        home.SyncFiles(groups.Entries.SelectMany(group => group.Projects).Concat(imports.Select(item => item.Reference)));
+        RecoveryHeading.Visibility = home.ViewModel.NeedsRecovery && string.IsNullOrWhiteSpace(ShelfFilter.Text) ? Visibility.Visible : Visibility.Collapsed;
         SyncProjectGroupOffer(groups);
         var settings = App.Services.Settings;
+        foreach (var (key, expanded) in pendingDisclosures) settings = settings.With(key, JsonSerializer.SerializeToElement(expanded));
         // Needs review and the export are the open project's live state only (#150 package 1); closed projects wait for package 4.
         var reviewing = editor?.ViewModel.Chat?.NeedsYouCount > 0;
         var exporting = editor?.ViewModel.ExportStatus(null) is { State: ClipExportState.Exporting } export ? new ShelfJob(ShelfJobKind.Exporting, export.Progress) : null;
         foreach (var item in recent) MarkOpenProject(item, reviewing, exporting);
         var shelf = Shelf.Project(settings, groups, automatic, recent, current?.Reference, ShowingHome);
         Shell.RecentExpanded = ShelfExpansion.Recent(settings);
+        Shell.FilteringProjects = !string.IsNullOrWhiteSpace(ShelfFilter.Text);
         Shell.Update(editor?.ViewModel, ShowingHome, recent, ProjectPath, shelf);
         if (renamingGroupId is not null && groups.Entries.All(group => group.Id != renamingGroupId)) renamingGroupId = null;
         var visibleNotice = groupNotice is { } notice && groupFeedback is not null ? notice with { Text = notice.Text + " " + groupFeedback } : groupNotice;
         var entries = ShelfFooter.Entries(shelf, ShelfExpansion.Groups(settings), creatingProjectGroup, activeGroupDrag?.GroupId, renamingGroupId, visibleNotice);
+        if (!string.IsNullOrWhiteSpace(ShelfFilter.Text))
+        {
+            entries = FilterEntries(groups, automatic, recent);
+            FilterStatus.Text = entries.Count switch { 0 => "No matching projects", 1 => "1 matching project", _ => $"{entries.Count} matching projects" };
+        }
         var members = ShelfMembers(entries, recent, known, current, reviewing, exporting);
         validateGroupDraft?.Invoke();
         var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), entries, current, creatingProjectGroup, groupEditGeneration,
-            recents = recent.Select(item => item.Path), locations = groups.Entries.Concat(automatic)
-                .SelectMany(group => group.Projects).Select(project => ProjectGroups.ResolvePath(project, known)) });
+            recents = recent.Select(item => item.Path), locations = members.Values.Select(member => new { member.Path, loaded = member.Model?.IsLoaded, file = member.Model?.ShelfFile }), repairKey });
         if (snapshot == projectGroupsSnapshot) return;
         projectGroupsSnapshot = snapshot;
         // Keyed parts, never cleared: an unchanged entry keeps its view, and a changed one rebuilds in place keeping focus (R4).
@@ -302,7 +638,6 @@ public sealed partial class MainWindow
         foreach (var entry in entries) byKey.TryAdd(entry.Key, entry);
         footerParts.Sync(ProjectGroupsHost.Children, entries.Select(entry => (entry.Key, FooterSignature(entry, groups, members))).ToArray(),
             _ => new Border(), (key, part) => RebuildFooterPart((Border)part, byKey[key], members));
-        if (repair) RepairProjectGroups(updated => updated.RepairPaths(known));
     }
 
     private void MarkOpenProject(RecentProject item, bool reviewing, ShelfJob? exporting)
@@ -323,11 +658,12 @@ public sealed partial class MainWindow
         {
             if (entry is not { Kind: ShelfEntryKind.Member, Project: { } reference }) continue;
             var project = new ProjectGroupReference(reference.Id, reference.Path);
-            var path = ProjectGroups.ResolvePath(project, known);
+            var file = home.Snapshot(project.Path);
+            var path = file is { IsLoaded: true } && project.Verified && file.GroupReference.Id != project.Id ? null : project.Path;
             RecentProject? model = null;
             if (path is not null)
             {
-                model = shelfMembers.For(path, recent).Model;
+                model = file ?? shelfMembers.For(path, recent).Model;
                 if (!recent.Contains(model))
                 {
                     own.Add(path);
@@ -337,7 +673,8 @@ public sealed partial class MainWindow
                     home.LoadShelfMember(model);
                 }
             }
-            members[entry.Key] = new(project, entry.Manual ? entry.SectionId : null, path, model, current?.Reference.Id == project.Id, ShelfFooter.RowAutomationId(entry));
+            var filtered = entry.Key.StartsWith("explorer.row.filter", StringComparison.Ordinal);
+            members[entry.Key] = new(project, entry.Manual ? entry.SectionId : null, path, model, current?.Reference.Id == project.Id, filtered ? entry.Key : ShelfFooter.RowAutomationId(entry));
         }
         shelfMembers.Keep(own);
         return members;
@@ -345,9 +682,10 @@ public sealed partial class MainWindow
 
     /// <summary>What a footer part's view depends on beyond the live models it binds; a part rebuilds only when this changes.</summary>
     private string FooterSignature(ShelfEntry entry, ProjectGroups groups, IReadOnlyDictionary<string, ShelfMember> members) =>
+        (members.TryGetValue(entry.Key, out var owner) && owner.AutomationId == repairKey ? "repair:" : "") +
         (entry.Kind == ShelfEntryKind.NameField || entry.Renaming ? $"edit:{groupEditGeneration}:" : "") +
         ShelfFooter.Signature(entry, groups, members.TryGetValue(entry.Key, out var member)
-            ? $"{member.Path}|{member.IsOpen}|{(member.Model is { } model ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(model) : 0)}" : null);
+            ? $"{member.Path}|{member.IsOpen}|{member.Model?.ShowsFileGlyph}|{(member.Model is { } model ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(model) : 0)}" : null);
 
     /// <summary>Rebuilds one footer part in place. Focus inside it moves to its new first control (the disclosure header), with the
     /// same focus state, so toggling from the keyboard keeps focus on that header.</summary>
@@ -421,6 +759,8 @@ public sealed partial class MainWindow
     /// <summary>Saves an expanded state under its stable key and redraws the panel.</summary>
     private async void SetShelfExpanded(string key, bool expanded)
     {
+        pendingDisclosures[key] = expanded;
+        SyncProjectGroups();
         try
         {
             await App.Services.SetAsync(key, JsonSerializer.SerializeToElement(expanded), lifetime.Token);
@@ -428,6 +768,11 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception exception) { ShowError(exception, "Project groups"); }
+        finally
+        {
+            if (pendingDisclosures.TryGetValue(key, out var latest) && latest == expanded) pendingDisclosures.Remove(key);
+            SyncProjectGroups();
+        }
     }
 
     private FrameworkElement ShelfEntryView(ShelfEntry entry, IReadOnlyDictionary<string, ShelfMember> members) => entry.Kind switch
@@ -436,7 +781,7 @@ public sealed partial class MainWindow
         ShelfEntryKind.GroupsNotice => GroupNoticeRow(entry),
         ShelfEntryKind.NameField => GroupNameField(),
         ShelfEntryKind.Group => entry.Renaming ? GroupRenameRow(entry) : GroupSection(entry),
-        ShelfEntryKind.Member => Indented(GroupProjectRow(members[entry.Key])),
+        ShelfEntryKind.Member => Indented(GroupProjectRow(members[entry.Key], entry.Title, entry.SectionId)),
         ShelfEntryKind.Note => Indented(new TextBlock { Text = entry.Title, FontSize = LabelText, TextWrapping = TextWrapping.Wrap, Foreground = ShelfBrush("VcTextSecondaryBrush") }),
         ShelfEntryKind.RemoveTarget => RemoveTarget(entry),
         ShelfEntryKind.HistoryHeader => ShelfDisclosure(entry.Title, ArchiveGlyph, entry.Count, entry.Expanded, "voxclip.explorer.history", compact: false,
@@ -649,7 +994,7 @@ public sealed partial class MainWindow
         var number = new TextBlock { Text = count.ToString(System.Globalization.CultureInfo.InvariantCulture), FontSize = LabelText, Foreground = secondary, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(number, 3);
         layout.Children.Add(number);
-        var button = new Button
+        var button = new ShelfDisclosureButton(expanded, toggle)
         {
             Content = groupId is null ? layout : chevron, MinHeight = 28, Padding = new Thickness(4, 0, 4, 0),
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -886,15 +1231,12 @@ public sealed partial class MainWindow
     /// <summary>A Groups or Import history member: the same row as Recent, live from its display model (title, length, clip
     /// count, video state, job), with open, drag, the membership menu, Cancel while it transcribes and, for a missing member
     /// of a manual group, Remove. The open project's row is its Recent row's model (design.md §3.4).</summary>
-    private FrameworkElement GroupProjectRow(ShelfMember member)
+    private FrameworkElement GroupProjectRow(ShelfMember member, string memberships, string? section)
     {
         var (project, groupId, path, model, _, automationId) = member;
-        var row = GroupButton("", async () =>
-        {
-            var verifiedPath = ProjectGroups.ResolvePath(project, GroupProjectLocations());
-            if (verifiedPath is not null) await OpenPathAsync(verifiedPath, ShellPath.RecentRow);
-            else SyncProjectGroups();
-        });
+        var source = groupId is not null ? "group." + groupId : section == "recent" || !ProjectGroups.ReadImports(App.Services.Settings).Any(item => item.Reference == project) ? "recent" : "imports";
+        var row = GroupButton("", async () => await InvokeShelfAsync(project, source, automationId, model, ShellPath.RecentRow));
+        if (memberships.Length > 0) AutomationProperties.SetHelpText(row, "Groups: " + memberships);
         if (Application.Current.Resources.TryGetValue("SubtleButtonStyle", out var subtle)) row.Style = subtle as Style;
         row.HorizontalAlignment = HorizontalAlignment.Stretch;
         row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -950,13 +1292,13 @@ public sealed partial class MainWindow
         void Apply()
         {
             name = model?.Title ?? ProjectShelf.Title(null, project.Path);
-            var status = Shelf.MemberLine(model, project, path);
+            var status = path is null && project.Path is not null ? ProjectShelf.Status(ShelfFileState.ProjectMissing, false, null, "") : Shelf.MemberLine(model, project, path);
             var isWarning = status.Kind is ShelfLineKind.Warning or ShelfLineKind.Review;
             ShelfTitleFit.SetText(title, name);
-            plain.Text = status.Text;
+            plain.Text = status.Kind == ShelfLineKind.Meta && memberships.Length > 0 ? memberships : status.Text;
             warningText.Text = status.Text;
             warningIcon.Glyph = status.Kind == ShelfLineKind.Review ? ReviewGlyph : WarningGlyph;
-            plain.Visibility = !isWarning && status.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            plain.Visibility = !isWarning && plain.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             warning.Visibility = isWarning ? Visibility.Visible : Visibility.Collapsed;
             if (poster is not null) poster.Visibility = model!.ShowsPoster ? Visibility.Visible : Visibility.Collapsed;
             glyph.Visibility = model is null || model.ShowsFileGlyph ? Visibility.Visible : Visibility.Collapsed;
@@ -967,15 +1309,22 @@ public sealed partial class MainWindow
         }
         Apply();
         FrameworkElement content = line;
-        if (path is null && project.Path is not null && groupId is not null)
+        if ((path is null || model?.ShowsFileGlyph == true) && project.Path is not null && groupId is not null)
         {
             var actions = new StackPanel();
             actions.Children.Add(line);
-            var remove = GroupButton("Remove", () => ChangeProjectGroups(updated => updated.Remove(groupId, project.Id)));
+            var remove = GroupButton("Remove", () => _ = ChangeShelfAsync(project, source, name, null, true));
             AutomationProperties.SetAutomationId(remove, automationId + ".remove");
             AutomationProperties.SetName(remove, $"Remove {name} from its group");
             actions.Children.Add(remove);
             content = actions;
+        }
+        if (repairKey == automationId)
+        {
+            var expanded = new StackPanel();
+            expanded.Children.Add(content);
+            expanded.Children.Add(RepairActions(project, source, automationId, name));
+            content = expanded;
         }
         var host = new Border { Child = content, CanDrag = true, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         host.DragStarting += (_, args) => StartGroupDrag(args, project with { Path = path ?? project.Path }, groupId, model?.Title ?? ProjectShelf.Title(null, project.Path));

@@ -9,6 +9,117 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 /// its middle truncation, replayed from the vectors the Mac Core reads too (shared/fixtures/project-groups/shelf-cases.json).</summary>
 public sealed class ProjectShelfTests
 {
+    private static JsonElement Vectors(string name, params string[] suites)
+    {
+        using var document = FixtureLoader.ReadJson(Path.Combine("fixtures", "project-groups", name + "-cases.json"));
+        var root = document.RootElement.Clone();
+        Assert.Equal($"voxclip-project-{name}-cases/1", root.GetProperty("schema").GetString());
+        foreach (var suite in suites)
+        {
+            var names = root.GetProperty(suite).EnumerateArray().Select(row => row.GetProperty("name").GetString()!).ToArray();
+            Assert.NotEmpty(names);
+            Assert.Distinct(names);
+        }
+        return root;
+    }
+
+    private static void Compare(JsonElement expected, object actual, JsonElement row) =>
+        Assert.True(JsonElement.DeepEquals(expected, JsonSerializer.SerializeToElement(actual)), $"{row}: {JsonSerializer.Serialize(actual)}");
+
+    [Fact]
+    public void FilterVectors()
+    {
+        var root = Vectors("filter", "queries", "sessions");
+        var files = root.GetProperty("files");
+        var groups = root.GetProperty("groups").EnumerateArray().ToArray();
+        var order = root.GetProperty("recent").EnumerateArray().Concat(groups.Concat(root.GetProperty("history").EnumerateArray())
+            .SelectMany(group => group.GetProperty("members").EnumerateArray())).Select(key => key.GetString()!).ToArray();
+        var entries = order.Select(key => files.GetProperty(key)).Select(file => new ShelfCandidate(file.GetProperty("id").GetString(),
+            file.GetProperty("path").GetString(), file.GetProperty("title").GetString())).ToArray();
+        var manual = groups.Select(group => new ShelfMembership(group.GetProperty("id").GetString()!, group.GetProperty("name").GetString()!,
+            group.GetProperty("members").EnumerateArray().Select(key => files.GetProperty(key.GetString()!).GetProperty("id").GetString()!).ToArray())).ToArray();
+        foreach (var row in root.GetProperty("queries").EnumerateArray())
+        {
+            var results = ShelfSearch.Match(row.GetProperty("query").GetString()!, entries, manual);
+            var expected = row.GetProperty("expect").EnumerateArray().Select(key => root.GetProperty("hits").GetProperty(key.GetString()!));
+            Compare(JsonSerializer.SerializeToElement(expected), results.Select(hit => new { file = order[hit.Index], groups = hit.Groups, secondary = hit.Secondary }), row);
+        }
+        foreach (var row in root.GetProperty("sessions").EnumerateArray())
+        {
+            var session = new ShelfFilterSession<JsonElement>();
+            session.Update(row.GetProperty("enter").GetString()!, root.GetProperty("state"));
+            session.Update(row.GetProperty("then").GetString()!, row.GetProperty("focus"));
+            var exit = row.GetProperty("exit").GetString()!;
+            Compare(root.GetProperty("state"), session.Update(exit is "clear" or "escape" ? "" : exit, default), row);
+            Assert.Empty(session.Query);
+        }
+    }
+
+    [Fact]
+    public void RecoveryVectors()
+    {
+        var root = Vectors("recovery", "probes", "parents", "locate", "remove", "union");
+        var probes = new Dictionary<string, ShelfDiagnosis>();
+        foreach (var row in root.GetProperty("probes").EnumerateArray())
+        {
+            var input = row.GetProperty("probe");
+            var result = ShelfDiagnosis.Classify(input[0].GetString(), input[1].GetString(), input[2].GetString());
+            probes.Add(row.GetProperty("name").GetString()!, result);
+            Compare(row.GetProperty("expect"), new object?[] { result.State, result.Cause, result.Warning, result.Action, result.Action == "repair", result.Action == "open" }, row);
+        }
+        foreach (var row in root.GetProperty("union").EnumerateArray())
+            Assert.Equal(row.GetProperty("expect").GetString(), ShelfDiagnosis.Library(row.GetProperty("sources").EnumerateArray()
+                .SelectMany(list => list.EnumerateArray()).Select(key => probes[key.GetString()!])));
+        foreach (var row in root.GetProperty("parents").EnumerateArray())
+        {
+            var reachable = row.GetProperty("reachable").Deserialize<string[]>()!;
+            var result = ShelfRecovery.Parent(row.GetProperty("path").GetString(), row.GetProperty("root").GetString(), path => reachable.Contains(path));
+            Assert.Equal(row.GetProperty("expect").GetString(), result.Path);
+            Assert.Equal(row.GetProperty("reason").GetString(), result.Reason);
+        }
+        var refs = root.GetProperty("refs").EnumerateObject().ToDictionary(pair => pair.Name, pair => new ShelfReference(pair.Value[0].GetString()!, pair.Value[1].GetString()));
+        List<ShelfReference> Resolve(JsonElement list) => list.EnumerateArray().Select(key => refs[key.GetString()!]).ToList();
+        Dictionary<string, List<ShelfReference>> Store(string key) => root.GetProperty("stores").GetProperty(key).EnumerateObject().ToDictionary(pair => pair.Name, pair => Resolve(pair.Value));
+        foreach (var row in root.GetProperty("locate").EnumerateArray())
+        {
+            var current = Store("base");
+            var candidate = row.GetProperty("candidate");
+            var error = ShelfRecovery.Locate(current, row.GetProperty("from").GetString()!, refs[row.GetProperty("target").GetString()!],
+                candidate.ValueKind == JsonValueKind.Null ? null : candidate[0].GetString(), candidate.ValueKind == JsonValueKind.Null ? null : candidate[2].GetString());
+            Assert.Equal(row.GetProperty("error").GetString(), error);
+            Compare(JsonSerializer.SerializeToElement(Store(row.GetProperty("expect").GetString()!)), current, row);
+        }
+        foreach (var row in root.GetProperty("remove").EnumerateArray())
+        {
+            var current = Store("base");
+            var undo = ShelfRecovery.Remove(current, row.GetProperty("from").GetString()!, refs[row.GetProperty("target").GetString()!], "Small Hours", "Field recordings")!;
+            Assert.Equal(row.GetProperty("label").GetString(), undo.Label);
+            Assert.Equal(row.GetProperty("notice").GetString(), undo.Notice);
+            Compare(JsonSerializer.SerializeToElement(row.GetProperty("remaining").EnumerateArray().Select(Resolve)), new[] { "recent", "imports", "g1", "g2" }.Select(key => current[key]), row);
+            undo.Restore(current);
+            Compare(JsonSerializer.SerializeToElement(Store(row.GetProperty("undo").GetString()!)), current, row);
+        }
+    }
+
+    [Fact]
+    public void SplitterVectors()
+    {
+        const string key = "ui.layout.explorerWidth";
+        foreach (var row in Vectors("splitter-rail", "cases").GetProperty("cases").EnumerateArray())
+        {
+            var saved = row.GetProperty("settings").Deserialize<Dictionary<string, double?>>()!;
+            var layout = new ShelfDock();
+            foreach (var step in row.GetProperty("steps").EnumerateArray())
+            {
+                var command = step.EnumerateObject().Single(item => item.Name != "expect");
+                if (command.Name is "load" or "reload") layout = new ShelfDock(saved.GetValueOrDefault(key));
+                if (command.Name == "drag") saved[key] = layout.Commit(command.Value.GetDouble());
+                layout.Measure(command.Name == "drag" ? null : command.Value.GetDouble(), row.GetProperty("surface").GetString() == "home");
+                Compare(step.GetProperty("expect"), new object[] { layout.Width, layout.Rail, layout.AutoClose, layout.Occupied, layout.Enabled }, step);
+            }
+            Compare(row.GetProperty("saved"), saved, row);
+        }
+    }
     private static JsonDocument Cases() => FixtureLoader.ReadJson(Path.Combine("fixtures", "project-groups", "shelf-cases.json"));
 
     private static string? Text(JsonElement item, string name) => item.GetProperty(name).ValueKind == JsonValueKind.Null ? null : item.GetProperty(name).GetString();

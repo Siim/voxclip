@@ -4,6 +4,10 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using VoxClip.App.Controls;
 using VoxClip.App.ViewModels;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using VoxClip.Core.Domain.Shared;
+using Windows.System;
 
 namespace VoxClip.App;
 
@@ -108,10 +112,43 @@ public sealed partial class MainWindow
 
     private bool projectsRail;
     private bool restoreProjectsPane;
+    private const string ExplorerWidthKey = "ui.layout.explorerWidth";
+    private readonly ShelfDock dock = new(App.Services.Settings.GetDouble(ExplorerWidthKey));
+    private bool gripChanged;
+
+    private void AdjustExplorer(double delta)
+    {
+        if (projectsRail || !Nav.IsPaneOpen) return;
+        var old = dock.Width;
+        dock.Commit(old + delta);
+        gripChanged |= old != dock.Width;
+        RefreshProjectsChrome();
+    }
+
+    private async void SaveExplorerWidth()
+    {
+        if (!gripChanged || projectsRail || !Nav.IsPaneOpen) return;
+        gripChanged = false;
+        try { await App.Services.SetAsync(ExplorerWidthKey, dock.Width, lifetime.Token); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception error) { ShowError(error, "Projects sidebar width"); }
+    }
+
+    private void ExplorerDragDelta(object sender, DragDeltaEventArgs args) => AdjustExplorer(args.HorizontalChange);
+    private void ExplorerDragCompleted(object sender, DragCompletedEventArgs args) { if (!args.Canceled) SaveExplorerWidth(); }
+    private void ExplorerGripKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is not (VirtualKey.Left or VirtualKey.Right)) return;
+        AdjustExplorer(args.Key == VirtualKey.Left ? -1 : 1);
+        args.Handled = true;
+    }
+    private void ExplorerGripKeyUp(object sender, KeyRoutedEventArgs args) { if (args.Key is VirtualKey.Left or VirtualKey.Right) SaveExplorerWidth(); }
 
     private void FitProjects(double windowWidth)
     {
-        var layout = EditorLayout.WorkspaceLayout(windowWidth, Shell.WorkspaceVariant);
+        if (windowWidth <= 0) return;
+        dock.Measure(windowWidth, ShowingHome);
+        var layout = EditorLayout.WorkspaceLayout(windowWidth, Shell.WorkspaceVariant, dock.Width);
         var useRail = !ShowingHome && windowWidth > 0 && layout.ProjectsRail;
         if (projectsRail != useRail)
         {
@@ -121,17 +158,25 @@ public sealed partial class MainWindow
                 restoreProjectsPane = Nav.IsPaneOpen;
                 Nav.IsPaneOpen = false;
             }
-            else Nav.IsPaneOpen = restoreProjectsPane && (!ShowingHome || windowWidth >= 1000);
+            else Nav.IsPaneOpen = restoreProjectsPane;
             ProjectsColumn.Width = useRail ? new(layout.ProjectsWidth) : GridLength.Auto;
             Grid.SetColumnSpan(ExplorerColumn, useRail ? 2 : 1);
             Canvas.SetZIndex(ExplorerColumn, useRail ? 1 : 0);
         }
+        if (dock.AutoClose) Nav.IsPaneOpen = false;
         RefreshProjectsChrome();
     }
 
     private void RefreshProjectsChrome()
     {
         var rail = projectsRail || !ShowingHome && Shell.WorkspaceVariant.TimelineInCanvas() && !Nav.IsPaneOpen;
+        ExplorerColumn.Width = Nav.IsPaneOpen ? dock.Width : rail ? 48 : 0;
+        ShelfTools.Visibility = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        ExplorerSplitter.IsTabStop = Nav.IsPaneOpen && !rail;
+        ExplorerSplitter.PaneWidth = dock.Width;
+        ExplorerSplitter.ResizePane = value => { AdjustExplorer(value - dock.Width); SaveExplorerWidth(); };
+        ExplorerSplitter.Visibility = ExplorerSplitter.IsTabStop ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetItemStatus(ExplorerSplitter, dock.Width.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
         ProjectsRailToggle.Visibility = rail ? Visibility.Visible : Visibility.Collapsed;
         ProjectsRailShortcuts.Visibility = rail && !Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         ProjectsFooter.Visibility = !ShowingHome && Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;

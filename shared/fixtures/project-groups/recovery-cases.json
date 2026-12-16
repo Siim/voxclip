@@ -1,0 +1,55 @@
+{
+  "schema":"voxclip-project-recovery-cases/1",
+  "probes":[
+    {"name":"gone","path":"/p/a.voxclip","probe":["notFound",null,null],"expect":["projectMissing","notFound","Project missing","repair",true,false]},
+    {"name":"denied","path":"/p/a.voxclip","probe":["permissionDenied",null,null],"expect":["projectUnreadable","permissionDenied","Can't read project","repair",true,false]},
+    {"name":"io","path":"/p/a.voxclip","probe":["readError",null,null],"expect":["projectUnreadable","readError","Can't read project","repair",true,false]},
+    {"name":"corrupt","path":"/p/a.voxclip","probe":["read","invalid",null],"expect":["projectUnreadable","decodeFailed","Can't read project","repair",true,false]},
+    {"name":"missingMedia","path":"/p/a.voxclip","probe":["read","valid","notFound"],"expect":["videoMissing","mediaNotFound","Video not found","openAndRelinkMedia",false,false]},
+    {"name":"badMedia","path":"/p/a.voxclip","probe":["read","valid","unreadable"],"expect":["videoUnreadable","mediaUnreadable","Can't read video","openAndRelinkMedia",false,false]},
+    {"name":"draft","path":null,"probe":[null,null,null],"expect":["unsaved","unsaved","Unsaved project","explain",false,false]},
+    {"name":"pending","path":"/p/a.voxclip","probe":["pending",null,null],"expect":["checking",null,null,"wait",false,false]},
+    {"name":"ready","path":"/p/b.voxclip","probe":["read","valid","ready"],"expect":["available",null,null,"open",false,true]}
+  ],
+  "parents":[
+    {"name":"immediate parent not file","path":"/p/a.voxclip","root":"/","reachable":["/","/p"],"expect":"/p","reason":null},
+    {"name":"two missing folders","path":"/work/cuts/old/day/film.voxclip","root":"/","reachable":["/","/work","/work/cuts"],"expect":"/work/cuts","reason":null},
+    {"name":"drive nested","path":"D:\\work\\cuts\\old\\day\\film.voxclip","root":"D:\\","reachable":["D:\\","D:\\work","D:\\work\\cuts"],"expect":"D:\\work\\cuts","reason":null},
+    {"name":"mounted root is a directory","path":"D:\\old\\film.voxclip","root":"D:\\","reachable":["D:\\"],"expect":"D:\\","reason":null},
+    {"name":"unmounted volume never escapes to Volumes","path":"/Volumes/Card/takes/a.voxclip","root":"/Volumes/Card","reachable":["/","/Volumes"],"expect":null,"reason":"No parent folder is reachable."},
+    {"name":"offline drive","path":"Z:\\archive\\a.voxclip","root":"Z:\\","reachable":["C:\\"],"expect":null,"reason":"No parent folder is reachable."},
+    {"name":"offline UNC share never opens server","path":"\\\\nas\\cuts\\2026\\a.voxclip","root":"\\\\nas\\cuts","reachable":["\\\\nas"],"expect":null,"reason":"No parent folder is reachable."},
+    {"name":"no saved file","path":null,"root":null,"reachable":[],"expect":null,"reason":"This project hasn't been saved."}
+  ],
+  "refs":{
+    "old":["a","/p/a.voxclip"],"older":["a","/archive/a.voxclip"],"new":["a","/fixed/a.voxclip"],
+    "copy":["a","/other/copy.voxclip"],"b":["b","/p/b.voxclip"],"c":["c","/p/c.voxclip"],"other":["z","/p/a.voxclip"]
+  },
+  "importInfo":{"a":["/camera/Card","2026-12-05T12:00:00Z"],"b":["/camera/B","2026-12-06T12:00:00Z"]},
+  "stores":{
+    "base":{"recent":["b","old","copy","c"],"imports":["old","b"],"g1":["b","old","c"],"g2":["older","other"]},
+    "fixed":{"recent":["b","new","copy","c"],"imports":["new","b"],"g1":["b","new","c"],"g2":["new","other"]}
+  },
+  "locate":[
+    {"name":"from a group repairs every reference","from":"g1","target":"old","candidate":["/fixed/a.voxclip","valid","a"],"expect":"fixed","error":null},
+    {"name":"from Recent also repairs collapsed group","from":"recent","target":"old","candidate":["/fixed/a.voxclip","valid","a"],"expect":"fixed","error":null},
+    {"name":"same basename wrong ID","from":"g1","target":"old","candidate":["/fixed/a.voxclip","valid","z"],"expect":"base","error":"This is a different project. Choose the original project."},
+    {"name":"undecodable candidate","from":"recent","target":"old","candidate":["/fixed/a.voxclip","invalid",null],"expect":"base","error":"Can't read project"},
+    {"name":"picker cancelled","from":"g1","target":"old","candidate":null,"expect":"base","error":null}
+  ],
+  "remove":[
+    {"name":"Recent file only","from":"recent","target":"old","label":"Remove from list","remaining":[["b","copy","c"],["old","b"],["b","old","c"],["older","other"]],"notice":"Removed “Small Hours” from Recent.","undo":"base"},
+    {"name":"import record not Recent","from":"imports","target":"old","label":"Remove from list","remaining":[["b","old","copy","c"],["b"],["b","old","c"],["older","other"]],"notice":"Removed “Small Hours” from Import history.","undo":"base"},
+    {"name":"one manual membership only","from":"g1","target":"old","label":"Remove from Field recordings","remaining":[["b","old","copy","c"],["old","b"],["b","c"],["older","other"]],"notice":"Removed “Small Hours” from Field recordings.","undo":"base"}
+  ],
+  "union":[
+    {"name":"no references even with empty groups","sources":[[],[],[]],"expect":"firstRun"},
+    {"name":"only Recent","sources":[["gone"],[],[]],"expect":"recovery"},
+    {"name":"only hidden imports","sources":[[],["corrupt"],[]],"expect":"recovery"},
+    {"name":"only collapsed group","sources":[[],[],["draft"]],"expect":"recovery"},
+    {"name":"all stale","sources":[["gone"],["corrupt"],["denied","draft"]],"expect":"recovery"},
+    {"name":"pending prevents premature recovery","sources":[["gone"],["pending"],[]],"expect":"checking"},
+    {"name":"valid project needs media","sources":[[],["missingMedia"],["gone"]],"expect":"library"},
+    {"name":"healthy member wins","sources":[["gone"],["corrupt"],["ready"]],"expect":"library"}
+  ]
+}

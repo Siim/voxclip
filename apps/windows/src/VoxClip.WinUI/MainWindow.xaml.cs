@@ -1062,7 +1062,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private async Task InvokeRowAsync(SidebarRow row)
     {
         if (!row.IsEnabled) return;
-        if (row.Kind == SidebarKind.Recent && row.Recent is { } recent) await OpenPathAsync(recent.Path, ShellPath.RecentRow);
+        if (row.Kind == SidebarKind.Recent && row.Recent is { } recent) await InvokeRecentAsync(recent.Path, ShellPath.RecentRow);
         else if (row.Kind == SidebarKind.RecentHeader) SetShelfExpanded(ShelfExpansion.RecentKey, !Shell.RecentExpanded);
         else if (row.Key == ShellViewModel.GroupOfferKey) AcceptProjectGroupOffer();
         else if (row.Key == "action:make") editor?.MakeClipFromPane();
@@ -1071,7 +1071,6 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void PaneToggleRequested(TitleBar sender, object args) => ToggleExplorer();
     private void RootSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (ShowingHome && args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
         FitProjects(args.NewSize.Width);
         if (Workspace.ActualHeight > 0) Palette.MaxHeight = Math.Max(120, Workspace.ActualHeight - 32);
     }

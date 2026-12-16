@@ -268,7 +268,7 @@ import VoxClipCore
     }
     @objc private func showMainWindow(_ sender: Any?) { MainWindowController.shared.show() }
     @objc private func openRecent(_ item: NSMenuItem) {
-        if let url = item.representedObject as? URL { openFile(url, app: model) }
+        if let url = item.representedObject as? URL { model.shell.invokeRecentShortcut(url) }
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -961,11 +961,15 @@ Voice Lab (only when you turn it on; each provider action requires your approval
 }
 
 @MainActor func chooseFile(app: AppModel, projectsOnly: Bool = false, moviesOnly: Bool = false) {
+    if let url = chooseFileURL(projectsOnly: projectsOnly, moviesOnly: moviesOnly) { openFile(url, app: app) }
+}
+
+@MainActor func chooseFileURL(projectsOnly: Bool, moviesOnly: Bool = false) -> URL? {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = projectsOnly ? [.voxclipProject] : moviesOnly ? [.movie] : [.voxclipProject, .movie]
     panel.canChooseDirectories = !projectsOnly
     panel.allowsMultipleSelection = false
-    if panel.runModal() == .OK, let url = panel.url { openFile(url, app: app) }
+    return panel.runModal() == .OK ? panel.url : nil
 }
 @MainActor func openFile(_ url: URL, app: AppModel) { app.fileRouter.receive([url]) }
 /// Imports a movie as a new project in the main window (ADR-R29).

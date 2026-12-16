@@ -1,7 +1,28 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import Observation
 import VoxClipCore
+
+private final class ShelfFileWatch: @unchecked Sendable {
+    private let sources: [DispatchSourceFileSystemObject]
+
+    init(files: Set<URL>, changed: @escaping @Sendable () -> Void) {
+        var watched = Set<URL>()
+        sources = files.compactMap { file in
+            let target = FileManager.default.fileExists(atPath: file.path) ? file : file.deletingLastPathComponent()
+            guard target.path != "/", watched.insert(target).inserted else { return nil }
+            let descriptor = open(target.path, O_EVTONLY | O_CLOEXEC)
+            guard descriptor >= 0 else { return nil }
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete, .attrib, .revoke], queue: .global(qos: .utility))
+            source.setEventHandler(handler: changed)
+            source.setCancelHandler { close(descriptor) }
+            source.resume()
+            return source
+        }
+    }
+    deinit { for source in sources { source.cancel() } }
+}
 
 /// What Home shows for one recent project (design §7 and §5.4).
 struct RecentProject: Equatable, Sendable {
@@ -49,9 +70,40 @@ struct RecentProject: Equatable, Sendable {
     private(set) var failed: [URL: ShelfFileState] = [:]
     /// The import-history rows the Projects panel shows, loaded with Recent and the group members.
     @ObservationIgnored var shelfExtras: [URL] = []
-    @ObservationIgnored private var requested: [URL] = []
+    private var requested: [URL] = []
+    private var listed = Set<URL>()
+    private(set) var parents: [URL: String] = [:]
+    @ObservationIgnored var resolveParent: @Sendable (URL) -> String? = RecentProjects.parent
+    private(set) var diagnoses: [URL: ShelfDiagnosis] = [:]
+    @ObservationIgnored private var queue: [URL] = []
+    @ObservationIgnored private var generations: [URL: UUID] = [:]
+    @ObservationIgnored private var active = 0
+
+    var libraryState: String {
+        let members = app.projectGroups.entries.flatMap(\.projects) + app.projectImports.map(\.reference)
+        let recent = Set((app.recent + requested + shelfExtras).map(\.standardizedFileURL))
+        var states = recent.map { diagnoses[$0] ?? ShelfDiagnosis(read: "pending") }
+        for member in members {
+            guard let path = member.path else { states.append(.init(read: nil)); continue }
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            if let loaded = items[url]?.importedProject?.reference.id, loaded != member.id {
+                states.append(.init(read: "notFound"))
+            } else { states.append(diagnoses[url] ?? .init(read: "pending")) }
+        }
+        return ShelfDiagnosis.library(states)
+    }
+
+    nonisolated static func parent(_ url: URL) -> String? {
+        let components = url.pathComponents
+        let root = components.count > 2 && components[1] == "Volumes" ? "/Volumes/" + components[2] : "/"
+        return ShelfRecovery.parent(url.path, root: root) { path in
+            var directory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue && FileManager.default.isExecutableFile(atPath: path)
+        }.path
+    }
     @ObservationIgnored private var knownIDs: [URL: String] = [:]
-    @ObservationIgnored private var loadedDates: [URL: Date] = [:]
+    @ObservationIgnored private var watches: [URL: ShelfFileWatch] = [:]
+    @ObservationIgnored private var invalidations: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored private var cardKeys: [URL: CardKey] = [:]
     @ObservationIgnored private var tasks: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored private unowned let app: AppModel
@@ -87,32 +139,49 @@ struct RecentProject: Equatable, Sendable {
     /// style changed, and forgets projects no longer listed.
     func refresh(_ urls: [URL]) {
         requested = urls.map(\.standardizedFileURL)
-        let members = app.projectGroups.entries.flatMap(\.projects).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let members = (app.projectGroups.entries.flatMap(\.projects) + app.projectImports.map(\.reference)).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
         let urls = requested + (members + shelfExtras).map(\.standardizedFileURL)
-        let listed = Set(urls)
-        for url in Set(items.keys).union(tasks.keys).union(failed.keys).union(knownIDs.keys).subtracting(listed) {
+        let previous = listed
+        listed = Set(urls)
+        queue.removeAll { !listed.contains($0) }
+        for url in previous.subtracting(listed) {
             tasks.removeValue(forKey: url)?.cancel()
+            generations[url] = nil
+            watches[url] = nil
+            invalidations.removeValue(forKey: url)?.cancel()
+            diagnoses[url] = nil
+            parents[url] = nil
             forget(url)
             failed[url] = nil
             knownIDs[url] = nil
         }
-        let wordsVisible = app.bool("general.showPlaceholderWords", fallback: true)
-        let defaultStyle = app.string("captions.defaultStyleId", fallback: "vox-highlight")
-        for url in urls where tasks[url] == nil {
-            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            // No date means the file can't be read now: reload so a deleted project says so instead of its old row.
-            if let item = items[url], date != nil, loadedDates[url] == date,
-               AppModel.cardStyle(item.projectStyleId, default: defaultStyle, in: app.styles)?.id ?? "" == item.styleId {
-                guard cardKeys[url] != cardKey(item, wordsVisible: wordsVisible) else { continue }
-                tasks[url] = Task { [weak self] in
-                    await self?.drawCard(item, wordsVisible: wordsVisible)
-                    if !Task.isCancelled { self?.tasks[url] = nil }
+        var scheduled = Set(queue).union(tasks.keys)
+        for url in urls where scheduled.insert(url).inserted { queue.append(url) }
+        drain()
+    }
+
+    private func drain() {
+        while active < 4, !queue.isEmpty {
+            let url = queue.removeFirst()
+            let token = UUID()
+            generations[url] = token
+            active += 1
+            let wordsVisible = app.bool("general.showPlaceholderWords", fallback: true)
+            tasks[url] = Task { [weak self, app] in
+                guard let self else { return }
+                defer {
+                    withExtendedLifetime(app) {}
+                    active -= 1
+                    if generations[url] == token { tasks[url] = nil }
+                    drain()
                 }
-                continue
-            }
-            tasks[url] = Task { [weak self] in
-                await self?.load(url, date: date, wordsVisible: wordsVisible)
-                if !Task.isCancelled { self?.tasks[url] = nil }
+                let resolve = resolveParent
+                let info = await Task.detached(priority: .utility) {
+                    ((try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate, resolve(url))
+                }.value
+                guard !Task.isCancelled, generations[url] == token else { return }
+                parents[url] = info.1
+                await load(url, date: info.0, wordsVisible: wordsVisible)
             }
         }
     }
@@ -120,12 +189,11 @@ struct RecentProject: Equatable, Sendable {
     /// Drops everything cached for a project; the failure state is the caller's to set or clear.
     private func forget(_ url: URL) {
         items[url] = nil; frames[url] = nil; cards[url] = nil; rowCards[url] = nil; drawn[url] = nil; unreadable.remove(url)
-        loadedDates[url] = nil; cardKeys[url] = nil
+        cardKeys[url] = nil
     }
 
     /// Reads failed rows again (the app became active or the panel appeared), so a restored file clears its warning.
     func recheckFailed() {
-        guard !failed.isEmpty else { return }
         refresh(requested)
     }
 
@@ -133,14 +201,44 @@ struct RecentProject: Equatable, Sendable {
     func knownProjectID(_ url: URL) -> String? { knownIDs[url.standardizedFileURL] }
 
     func cancel() {
+        watches.removeAll()
+        invalidations.values.forEach { $0.cancel() }
+        invalidations.removeAll()
+        queue.removeAll()
+        generations.removeAll()
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
     }
 
+    private func watch(_ url: URL, media: URL? = nil) async {
+        guard let generation = generations[url] else { return }
+        let files = Set([url, media].compactMap { $0 })
+        let watch = await Task.detached(priority: .utility) { [weak self] in
+            ShelfFileWatch(files: files) { [weak self] in
+                Task { @MainActor in self?.invalidate(url, generation: generation) }
+            }
+        }.value
+        if generations[url] == generation && !Task.isCancelled { watches[url] = watch }
+    }
+
+    private func invalidate(_ url: URL, generation: UUID) {
+        guard generations[url] == generation else { return }
+        invalidations[url]?.cancel()
+        invalidations[url] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self, generations[url] == generation, listed.contains(url) else { return }
+            tasks.removeValue(forKey: url)?.cancel()
+            invalidations[url] = nil
+            if !queue.contains(url) { queue.append(url) }
+            drain()
+        }
+    }
+
     private func load(_ url: URL, date: Date?, wordsVisible: Bool) async {
         let styles = app.styles, defaultStyle = app.string("captions.defaultStyleId", fallback: "vox-highlight"), resources = app.captionResources
-        let decoded = await Task.detached(priority: .utility) { () -> (project: Project, title: String, words: CaptionCardText, titleWords: CaptionCardText, styleId: String, frameTime: Double, editedDuration: Double?)? in
-            guard let data = try? Data(contentsOf: url), let project = try? JSONProjectStore.decode(data) else { return nil }
+        let result = await Task.detached(priority: .utility) { () throws -> (project: Project, title: String, words: CaptionCardText, titleWords: CaptionCardText, styleId: String, frameTime: Double, editedDuration: Double?) in
+            let data = try Data(contentsOf: url)
+            let project = try JSONProjectStore.decode(data)
             let title = WorkspaceShell.projectTitle(project, fileURL: url)
             let style = AppModel.cardStyle(project.captions.styleId, default: defaultStyle, in: styles)
             func card(_ wordsVisible: Bool) -> CaptionCardText {
@@ -158,19 +256,24 @@ struct RecentProject: Equatable, Sendable {
                 return Double(plan.outputSamples) / plan.sampleRate
             }()
             return (project, title, card(true), card(false), style?.id ?? "", first?.start ?? 0, editedDuration)
-        }.value
+        }.result
         guard !Task.isCancelled else { return }
-        guard let decoded else {
-            // A decoder error is not proof the file is gone: only an absent file reads as missing.
-            let exists = await Task.detached(priority: .utility) { FileManager.default.fileExists(atPath: url.path) }.value
+        guard case .success(let decoded) = result else {
+            await watch(url)
             guard !Task.isCancelled else { return }
+            guard case .failure(let error) = result else { return }
+            let code = (error as? CocoaError)?.code
+            let missing = code == .fileReadNoSuchFile || code == .fileNoSuchFile
+            let read = missing ? "notFound" : code == .fileReadNoPermission ? "permissionDenied" : error is DecodingError ? "read" : "readError"
+            diagnoses[url] = ShelfDiagnosis(read: read)
             forget(url)
-            failed[url] = exists ? .projectUnreadable : .projectMissing
+            failed[url] = missing ? .projectMissing : .projectUnreadable
             return
         }
         failed[url] = nil
         let project = decoded.project
         let media = try? await app.projectStore.resolveSource(for: project, projectURL: url)
+        await watch(url, media: media ?? URL(fileURLWithPath: project.media.source.absolutePath))
         guard !Task.isCancelled else { return }
         let item = RecentProject(url: url, title: decoded.title, duration: project.media.source.durationSeconds,
             keptClips: project.edits.clips.filter { $0.origin == .manual || $0.selected }.count, modified: date ?? project.modifiedAt,
@@ -179,8 +282,8 @@ struct RecentProject: Equatable, Sendable {
             projectStyleId: project.captions.styleId, overrides: project.captions.overrides, language: project.transcript?.language,
             importedProject: .init(project: project, url: url), editedDuration: decoded.editedDuration)
         items[url] = item
+        diagnoses[url] = ShelfDiagnosis(read: "read", decode: "valid", media: media == nil ? "notFound" : "ready")
         knownIDs[url] = project.id
-        loadedDates[url] = date
         frames[url] = nil
         unreadable.remove(url)
         await drawCard(item, wordsVisible: wordsVisible)
@@ -216,9 +319,12 @@ struct RecentProject: Equatable, Sendable {
         guard let media = item.media, item.hasVideo else { return }
         let result = await ThumbnailCache.shared.frame(of: media, contentKey: item.contentKey, at: item.frameTime, scope: 0...max(0, item.duration),
                                                        filling: CGSize(width: 280, height: 158), cache: app.locations.cache)
+        guard !Task.isCancelled else { return }
         switch result {
         case .frame(let image)?: frames[item.url] = image
-        case .unreadable?: unreadable.insert(item.url)
+        case .unreadable?:
+            unreadable.insert(item.url)
+            diagnoses[item.url] = ShelfDiagnosis(read: "read", decode: "valid", media: "unreadable")
         case .black?, nil: break
         }
     }

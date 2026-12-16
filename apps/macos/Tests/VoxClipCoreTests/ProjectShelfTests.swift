@@ -5,6 +5,102 @@ import Testing
 /// The Projects panel's Library view (design.md §3.4): each section lists a project once and only the open project leaves Recent, its second line, its title and its
 /// middle truncation, replayed from the vectors both Cores read (shared/fixtures/project-groups/shelf-cases.json).
 @Suite(.offlineFixtures) struct ProjectShelfTests {
+    private typealias Object = [String: Any]
+    private func vectors(_ name: String, suites: [String]) throws -> Object {
+        let data = try FixtureLoader.data("fixtures/project-groups/\(name)-cases.json")
+        let root = try #require(JSONSerialization.jsonObject(with: data) as? Object)
+        try #require(root["schema"] as? String == "voxclip-project-\(name)-cases/1")
+        for suite in suites {
+            let rows = try #require(root[suite] as? [Object])
+            let names = rows.compactMap { $0["name"] as? String }
+            try #require(!rows.isEmpty && Set(names).count == rows.count)
+        }
+        return root
+    }
+
+    @Test func filterVectors() throws {
+        let root = try vectors("filter", suites: ["queries", "sessions"])
+        let files = root["files"] as! [String: Object]
+        let groups = root["groups"] as! [Object]
+        let order = (root["recent"] as! [String]) + (groups + (root["history"] as! [Object])).flatMap { $0["members"] as! [String] }
+        let entries = order.map { key in
+            ShelfCandidate(id: files[key]!["id"] as? String, path: files[key]!["path"] as? String, title: files[key]!["title"] as? String)
+        }
+        let manual = groups.map { group in
+            ShelfMembership(id: group["id"] as! String, name: group["name"] as! String, ids: (group["members"] as! [String]).map { files[$0]!["id"] as! String })
+        }
+        let hits = root["hits"] as! [String: Object]
+        for row in root["queries"] as! [Object] {
+            let results = ShelfSearch.match(row["query"] as! String, entries, manual)
+            let actual: [Object] = results.map { ["file": order[$0.index], "groups": $0.groups, "secondary": $0.secondary as Any? ?? NSNull()] }
+            let expected = (row["expect"] as! [String]).map { hits[$0]! }
+            #expect(NSArray(array: actual).isEqual(to: expected), "\(row)")
+        }
+        for row in root["sessions"] as! [Object] {
+            var session = ShelfFilterSession<NSDictionary>()
+            let state = root["state"] as! NSDictionary
+            _ = session.update(row["enter"] as! String, bookmark: state)
+            _ = session.update(row["then"] as! String, bookmark: ["focus": row["focus"]!])
+            let exit = row["exit"] as! String
+            let restored = session.update(["clear", "escape"].contains(exit) ? "" : exit, bookmark: [:])
+            #expect(restored == state && session.query.isEmpty, "\(row)")
+        }
+    }
+
+    @Test func recoveryVectors() throws {
+        let root = try vectors("recovery", suites: ["probes", "parents", "locate", "remove", "union"])
+        var probes = [String: ShelfDiagnosis]()
+        for row in root["probes"] as! [Object] {
+            let input = (row["probe"] as! [Any]).map { $0 as? String }
+            let result = ShelfDiagnosis(read: input[0], decode: input[1], media: input[2])
+            probes[row["name"] as! String] = result
+            let values: [Any] = [result.state, result.cause as Any? ?? NSNull(), result.warning as Any? ?? NSNull(), result.action, result.action == "repair", result.action == "open"]
+            #expect(NSArray(array: values).isEqual(row["expect"]), "\(row)")
+        }
+        for row in root["union"] as! [Object] {
+            let items = (row["sources"] as! [[String]]).flatMap { $0 }.map { probes[$0]! }
+            #expect(ShelfDiagnosis.library(items) == row["expect"] as? String, "\(row)")
+        }
+        for row in root["parents"] as! [Object] {
+            let result = ShelfRecovery.parent(row["path"] as? String, root: row["root"] as? String, reachable: (row["reachable"] as! [String]).contains)
+            #expect(result.path == row["expect"] as? String && result.reason == row["reason"] as? String, "\(row)")
+        }
+        let refs = (root["refs"] as! [String: [String]]).mapValues { ShelfReference(id: $0[0], path: $0[1]) }
+        let stores = (root["stores"] as! [String: [String: [String]]]).mapValues { store in store.mapValues { keys in keys.map { refs[$0]! } } }
+        for row in root["locate"] as! [Object] {
+            var current = stores["base"]!
+            let candidate = row["candidate"] as? [Any]
+            let error = ShelfRecovery.locate(&current, source: row["from"] as! String, target: refs[row["target"] as! String]!, path: candidate?[0] as? String, decodedID: candidate?[2] as? String)
+            #expect(current == stores[row["expect"] as! String] && error == row["error"] as? String, "\(row)")
+        }
+        for row in root["remove"] as! [Object] {
+            var current = stores["base"]!
+            let undo = try #require(ShelfRecovery.remove(&current, source: row["from"] as! String, target: refs[row["target"] as! String]!, title: "Small Hours", group: "Field recordings"))
+            let expected = (row["remaining"] as! [[String]]).map { keys in keys.map { refs[$0]! } }
+            #expect(["recent", "imports", "g1", "g2"].map { current[$0]! } == expected, "\(row)")
+            #expect(undo.label == row["label"] as? String && undo.notice == row["notice"] as? String)
+            undo.restore(&current)
+            #expect(current == stores[row["undo"] as! String])
+        }
+    }
+
+    @Test func splitterVectors() throws {
+        let root = try vectors("splitter-rail", suites: ["cases"])
+        let key = "ui.layout.explorerWidth"
+        for row in root["cases"] as! [Object] {
+            var saved = row["settings"] as! Object
+            var layout = ShelfDock()
+            for step in row["steps"] as! [Object] {
+                if step["load"] != nil || step["reload"] != nil { layout = ShelfDock(saved[key] as? Double) }
+                if let drag = step["drag"] as? Double { saved[key] = layout.commit(drag) }
+                let width = (step["load"] ?? step["reload"] ?? step["resize"]) as? Double
+                layout.measure(width, home: row["surface"] as? String == "home")
+                let actual: [Any] = [layout.width, layout.rail, layout.autoClose, layout.occupied, layout.enabled]
+                #expect(NSArray(array: actual).isEqual(step["expect"]), "\(row) \(step)")
+            }
+            #expect(NSDictionary(dictionary: saved).isEqual(row["saved"]))
+        }
+    }
     private struct Job: Decodable { let kind: String; let fraction: Double? }
     private struct Line: Decodable { let kind: String; let text: String }
     private struct StatusCase: Decodable { let name: String; let file: String; let needsReview: Bool; let job: Job?; let meta: String; let expect: Line }

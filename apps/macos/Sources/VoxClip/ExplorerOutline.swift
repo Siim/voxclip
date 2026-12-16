@@ -166,7 +166,11 @@ extension WorkspaceShell {
             if media == .missing { file = .videoMissing } else if media == .unreadable { file = .videoUnreadable }
             return ShelfRowModel(reference: current.reference, title: projectTitle, line: line, url: fileURL, item: item, media: media, isOpen: true, file: file)
         }
-        switch ProjectGroups.memberFile(reference, resolvedPath: ProjectGroups.resolvePath(reference, known: shelfKnownLocations)) {
+        let cache = app.recentProjects
+        let location = reference.path.map { URL(fileURLWithPath: $0).standardizedFileURL }
+        let loadedID = location.flatMap { cache.items[$0]?.importedProject?.reference.id }
+        let verified = loadedID == reference.id ? reference.path : nil
+        switch ProjectGroups.memberFile(reference, resolvedPath: verified) {
         case .available(let path):
             let row = shelfRow(url: URL(fileURLWithPath: path))
             return ShelfRowModel(reference: ShelfReference(id: reference.id, path: path), title: row.title, line: row.line, url: row.url,
@@ -175,7 +179,7 @@ extension WorkspaceShell {
             return ShelfRowModel(reference: reference, title: ProjectShelf.title(saved: nil, path: nil),
                                  line: ProjectShelf.status(file: .unsaved, needsReview: false, job: nil, meta: ""), url: nil, file: .unsaved)
         case .missing:
-            let state = reference.path.map { ProjectGroups.unavailableState(atPath: $0) } ?? .projectMissing
+            let state: ShelfFileState = loadedID != nil ? .projectMissing : location.flatMap { cache.failed[$0] } ?? .available
             return ShelfRowModel(reference: reference, title: ProjectShelf.title(saved: nil, path: reference.path),
                                  line: ProjectShelf.status(file: state, needsReview: false, job: nil, meta: ""), url: nil, file: state)
         }
@@ -243,6 +247,7 @@ extension WorkspaceShell {
     /// Native List primary action is double-click. Return keeps its existing Keep/Rename path.
     func pinExplorerRows(_ rows: Set<SidebarItem>) {
         guard rows.count == 1, let row = rows.first else { return }
+        if invokeShelf(row) { return }
         choose(row, byClick: true)
         if case .clip(let id) = row, let tab = tabs.open.first(where: { $0.clipID == id }) { tabs.keepOpen(tab) }
     }
