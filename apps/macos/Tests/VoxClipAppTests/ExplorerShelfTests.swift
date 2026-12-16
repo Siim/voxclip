@@ -223,8 +223,8 @@ import Testing
             ProjectGroups.Imported(reference: .init(id: "missing-\(index)", path: url.path), created: december5, folder: work.appendingPathComponent("Desktop").path)
         }
 
-        func render(_ shell: WorkspaceShell, name: String, width: CGFloat, appearance: NSAppearance.Name = .darkAqua) async throws {
-            let size = NSSize(width: width, height: 720)
+        func render(_ shell: WorkspaceShell, name: String, width: CGFloat, height: CGFloat = 720, appearance: NSAppearance.Name = .darkAqua) async throws {
+            let size = NSSize(width: width, height: height)
             let host = NSHostingView(rootView: ExplorerView(shell: shell).environment(shell.app).frame(width: size.width, height: size.height))
             let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: size.width, height: size.height), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -278,6 +278,15 @@ import Testing
         document.fileURL = urls[0]
         await editorApp.shell.attachForTesting(document, selection: .fullTake, preview: nil)
         try await render(editorApp.shell, name: "04-editor-dark-224", width: 224)
+        // A group open in the editor: the open take and a project Recent lists too, both as full member rows.
+        if let field {
+            var withOpen = groups
+            _ = withOpen.add(.init(id: projects[0].id, path: urls[0].path), to: field)
+            editorApp.projectGroups = withOpen
+            editorApp.shell.setShelfGroupExpanded(field, true)
+            try await loaded(editorApp)
+            try await render(editorApp.shell, name: "07-editor-group-open-dark-224", width: 224, height: 960)
+        }
         editorApp.shell.editor?.close()
 
         // Only missing projects, Import history open, at the 220 pt minimum.
