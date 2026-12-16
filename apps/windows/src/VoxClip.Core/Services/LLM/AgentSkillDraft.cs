@@ -15,37 +15,89 @@ public static class AgentSkillDraft
     public sealed class Dispatch(Action? onSent = null)
     {
         private const int Idle = 0, Sending = 1, Sent = 2, Withdrawn = 3;
+        private readonly Lock gate = new();
         private int state;
-        /// <summary>Whether the request went out, or is going out now, so it may have been charged.</summary>
-        public bool WasSent => Volatile.Read(ref state) is Sending or Sent;
-        public bool WasWithdrawn => Volatile.Read(ref state) == Withdrawn;
+        private Action<bool>? waiters;
+        private bool withdrawRequested;
+        public bool WasSent { get { lock (gate) return state == Sent; } }
+        public bool WasWithdrawn { get { lock (gate) return state == Withdrawn; } }
+        public bool IsWithdrawRequested { get { lock (gate) return state == Withdrawn || withdrawRequested; } }
 
         /// <summary>Claims the request right before it goes out. False when its owner withdrew it: nothing may be sent.</summary>
         public bool BeginSend()
         {
-            var previous = Interlocked.CompareExchange(ref state, Sending, Idle);
-            return previous != Withdrawn;
+            lock (gate)
+            {
+                if (state == Idle) state = Sending;
+                return state != Withdrawn;
+            }
         }
 
         /// <summary>Withdraws a request that hasn't started going out. False once it has: it may have been charged.</summary>
-        public bool Withdraw() => Interlocked.CompareExchange(ref state, Withdrawn, Idle) == Idle;
+        public bool Withdraw()
+        {
+            lock (gate)
+            {
+                if (state != Idle) return false;
+                state = Withdrawn;
+                return true;
+            }
+        }
+
+        public void RequestWithdraw(Action<bool> onSettled)
+        {
+            bool withdrawn;
+            lock (gate)
+            {
+                if (state == Sending)
+                {
+                    withdrawRequested = true;
+                    waiters += onSettled;
+                    return;
+                }
+                if (state == Idle) state = Withdrawn;
+                withdrawn = state == Withdrawn;
+            }
+            onSettled(withdrawn);
+        }
+
+        public Task<bool> SettleForLeaveAsync()
+        {
+            var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            RequestWithdraw(result.SetResult);
+            return result.Task;
+        }
 
         /// <summary>The request couldn't start (its process didn't launch), so nothing went out (r25 E3): it isn't sent,
         /// isn't charged, and its owner can still withdraw it.</summary>
-        public void FailedToStart() => Interlocked.CompareExchange(ref state, Idle, Sending);
+        public void FailedToStart()
+        {
+            Action<bool>? settled;
+            lock (gate)
+            {
+                if (state != Sending) return;
+                state = withdrawRequested ? Withdrawn : Idle;
+                settled = waiters;
+                waiters = null;
+            }
+            settled?.Invoke(true);
+        }
 
         /// <summary>The request went out. False, telling no one, when it had been withdrawn.</summary>
         public bool MarkSent()
         {
-            while (true)
+            Action<bool>? settled;
+            lock (gate)
             {
-                var current = Volatile.Read(ref state);
-                if (current == Withdrawn) return false;
-                if (current == Sent) return true;
-                if (Interlocked.CompareExchange(ref state, Sent, current) != current) continue;
-                onSent?.Invoke();
-                return true;
+                if (state == Withdrawn) return false;
+                if (state == Sent) return true;
+                state = Sent;
+                settled = waiters;
+                waiters = null;
             }
+            try { onSent?.Invoke(); }
+            finally { settled?.Invoke(false); }
+            return true;
         }
     }
 

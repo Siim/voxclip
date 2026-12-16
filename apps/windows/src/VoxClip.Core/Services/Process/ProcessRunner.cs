@@ -76,6 +76,7 @@ public sealed partial class ProcessRunner
 
         void CheckLaunchDeadline()
         {
+            if (request.SkillDraftDispatch?.IsWithdrawRequested == true) throw new OperationCanceledException();
             ct.ThrowIfCancellationRequested();
             if (!deadline.IsCancellationRequested && stopwatch.Elapsed < request.Timeout) return;
             if (request.CaptureTimeoutOutput) throw new CliProcessTimeoutException("", "");
