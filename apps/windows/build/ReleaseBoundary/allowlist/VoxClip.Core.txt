@@ -13923,6 +13923,19 @@ member VoxClip.Core.Domain.Shared.ProjectShare :: method public get_Captions()
 member VoxClip.Core.Domain.Shared.ProjectShare :: method public op_Equality(VoxClip.Core.Domain.Shared.ProjectShare,VoxClip.Core.Domain.Shared.ProjectShare)
 member VoxClip.Core.Domain.Shared.ProjectShare :: method public op_Inequality(VoxClip.Core.Domain.Shared.ProjectShare,VoxClip.Core.Domain.Shared.ProjectShare)
 member VoxClip.Core.Domain.Shared.ProjectShare :: method public set_Captions(System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
+member VoxClip.Core.Domain.Shared.ProjectShelf :: field public NeedsReview
+member VoxClip.Core.Domain.Shared.ProjectShelf :: method private Section(VoxClip.Core.Domain.Shared.ShelfGroupInput,bool,VoxClip.Core.Domain.Shared.ProjectShelf+Claims)
+member VoxClip.Core.Domain.Shared.ProjectShelf :: method public JobText(VoxClip.Core.Domain.Shared.ShelfJob)
+member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Meta(string,string,System.Nullable`1<int>)
+member VoxClip.Core.Domain.Shared.ProjectShelf :: method public MiddleTruncated(string,int)
+member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Project(VoxClip.Core.Domain.Shared.ShelfInput)
+member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Status(VoxClip.Core.Domain.Shared.ShelfFileState,bool,VoxClip.Core.Domain.Shared.ShelfJob,string)
+member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Title(string,string)
+member VoxClip.Core.Domain.Shared.ProjectShelf :: method public Warning(VoxClip.Core.Domain.Shared.ShelfFileState)
+member VoxClip.Core.Domain.Shared.ProjectShelf+Claims :: field private ids
+member VoxClip.Core.Domain.Shared.ProjectShelf+Claims :: field private paths
+member VoxClip.Core.Domain.Shared.ProjectShelf+Claims :: method public .ctor()
+member VoxClip.Core.Domain.Shared.ProjectShelf+Claims :: method public Claim(VoxClip.Core.Domain.Shared.ShelfReference)
 member VoxClip.Core.Domain.Shared.RecordingNote :: method private .ctor(VoxClip.Core.Domain.Shared.RecordingNote)
 member VoxClip.Core.Domain.Shared.RecordingNote :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Shared.RecordingNote :: method private get_EqualityContract()
@@ -14078,6 +14091,152 @@ member VoxClip.Core.Domain.Shared.SavedBy :: method public op_Inequality(VoxClip
 member VoxClip.Core.Domain.Shared.SavedBy :: method public set_App(string)
 member VoxClip.Core.Domain.Shared.SavedBy :: method public set_Platform(string)
 member VoxClip.Core.Domain.Shared.SavedBy :: method public set_Version(string)
+member VoxClip.Core.Domain.Shared.ShelfFileState :: field public Available
+member VoxClip.Core.Domain.Shared.ShelfFileState :: field public ProjectMissing
+member VoxClip.Core.Domain.Shared.ShelfFileState :: field public ProjectUnreadable
+member VoxClip.Core.Domain.Shared.ShelfFileState :: field public Unsaved
+member VoxClip.Core.Domain.Shared.ShelfFileState :: field public VideoMissing
+member VoxClip.Core.Domain.Shared.ShelfFileState :: field public VideoUnreadable
+member VoxClip.Core.Domain.Shared.ShelfFileState :: field public value__
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method private .ctor(VoxClip.Core.Domain.Shared.ShelfGroupInput)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public .ctor(string,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>,bool)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public Deconstruct(string&,string&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>&,bool&)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public Equals(VoxClip.Core.Domain.Shared.ShelfGroupInput)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public Equals(object)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public GetHashCode()
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public ToString()
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public get_Expanded()
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public get_Id()
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public get_Members()
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public get_Name()
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public op_Equality(VoxClip.Core.Domain.Shared.ShelfGroupInput,VoxClip.Core.Domain.Shared.ShelfGroupInput)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public op_Inequality(VoxClip.Core.Domain.Shared.ShelfGroupInput,VoxClip.Core.Domain.Shared.ShelfGroupInput)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public set_Expanded(bool)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public set_Id(string)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public set_Members(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>)
+member VoxClip.Core.Domain.Shared.ShelfGroupInput :: method public set_Name(string)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method private .ctor(VoxClip.Core.Domain.Shared.ShelfInput)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public .ctor(VoxClip.Core.Domain.Shared.ShelfReference,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>,System.Nullable`1<int>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfGroupInput>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfGroupInput>,bool)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public Deconstruct(VoxClip.Core.Domain.Shared.ShelfReference&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>&,System.Nullable`1<int>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfGroupInput>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfGroupInput>&,bool&)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public Equals(VoxClip.Core.Domain.Shared.ShelfInput)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public Equals(object)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public GetHashCode()
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public ToString()
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public get_Groups()
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public get_History()
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public get_HistoryExpanded()
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public get_Open()
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public get_Recent()
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public get_RecentLimit()
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public op_Equality(VoxClip.Core.Domain.Shared.ShelfInput,VoxClip.Core.Domain.Shared.ShelfInput)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public op_Inequality(VoxClip.Core.Domain.Shared.ShelfInput,VoxClip.Core.Domain.Shared.ShelfInput)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public set_Groups(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfGroupInput>)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public set_History(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfGroupInput>)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public set_HistoryExpanded(bool)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public set_Open(VoxClip.Core.Domain.Shared.ShelfReference)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public set_Recent(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>)
+member VoxClip.Core.Domain.Shared.ShelfInput :: method public set_RecentLimit(System.Nullable`1<int>)
+member VoxClip.Core.Domain.Shared.ShelfJob :: method private .ctor(VoxClip.Core.Domain.Shared.ShelfJob)
+member VoxClip.Core.Domain.Shared.ShelfJob :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Shared.ShelfJob :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public .ctor(VoxClip.Core.Domain.Shared.ShelfJobKind,System.Nullable`1<double>)
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public Deconstruct(VoxClip.Core.Domain.Shared.ShelfJobKind&,System.Nullable`1<double>&)
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public Equals(VoxClip.Core.Domain.Shared.ShelfJob)
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public Equals(object)
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public GetHashCode()
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public ToString()
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public get_Fraction()
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public get_Kind()
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public op_Equality(VoxClip.Core.Domain.Shared.ShelfJob,VoxClip.Core.Domain.Shared.ShelfJob)
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public op_Inequality(VoxClip.Core.Domain.Shared.ShelfJob,VoxClip.Core.Domain.Shared.ShelfJob)
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public set_Fraction(System.Nullable`1<double>)
+member VoxClip.Core.Domain.Shared.ShelfJob :: method public set_Kind(VoxClip.Core.Domain.Shared.ShelfJobKind)
+member VoxClip.Core.Domain.Shared.ShelfJobKind :: field public Exporting
+member VoxClip.Core.Domain.Shared.ShelfJobKind :: field public Transcribing
+member VoxClip.Core.Domain.Shared.ShelfJobKind :: field public value__
+member VoxClip.Core.Domain.Shared.ShelfLine :: method private .ctor(VoxClip.Core.Domain.Shared.ShelfLine)
+member VoxClip.Core.Domain.Shared.ShelfLine :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Shared.ShelfLine :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public .ctor(VoxClip.Core.Domain.Shared.ShelfLineKind,string)
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public Deconstruct(VoxClip.Core.Domain.Shared.ShelfLineKind&,string&)
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public Equals(VoxClip.Core.Domain.Shared.ShelfLine)
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public Equals(object)
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public GetHashCode()
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public ToString()
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public get_Kind()
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public get_Text()
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public op_Equality(VoxClip.Core.Domain.Shared.ShelfLine,VoxClip.Core.Domain.Shared.ShelfLine)
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public op_Inequality(VoxClip.Core.Domain.Shared.ShelfLine,VoxClip.Core.Domain.Shared.ShelfLine)
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public set_Kind(VoxClip.Core.Domain.Shared.ShelfLineKind)
+member VoxClip.Core.Domain.Shared.ShelfLine :: method public set_Text(string)
+member VoxClip.Core.Domain.Shared.ShelfLineKind :: field public Job
+member VoxClip.Core.Domain.Shared.ShelfLineKind :: field public Meta
+member VoxClip.Core.Domain.Shared.ShelfLineKind :: field public Review
+member VoxClip.Core.Domain.Shared.ShelfLineKind :: field public Warning
+member VoxClip.Core.Domain.Shared.ShelfLineKind :: field public value__
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method private .ctor(VoxClip.Core.Domain.Shared.ShelfProjection)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public .ctor(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfSection>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfSection>,int,bool)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public Deconstruct(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfSection>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfSection>&,int&,bool&)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public Equals(VoxClip.Core.Domain.Shared.ShelfProjection)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public Equals(object)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public GetHashCode()
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public ToString()
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public get_Groups()
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public get_History()
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public get_HistoryCount()
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public get_HistoryExpanded()
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public get_Recent()
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public op_Equality(VoxClip.Core.Domain.Shared.ShelfProjection,VoxClip.Core.Domain.Shared.ShelfProjection)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public op_Inequality(VoxClip.Core.Domain.Shared.ShelfProjection,VoxClip.Core.Domain.Shared.ShelfProjection)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public set_Groups(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfSection>)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public set_History(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfSection>)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public set_HistoryCount(int)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public set_HistoryExpanded(bool)
+member VoxClip.Core.Domain.Shared.ShelfProjection :: method public set_Recent(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>)
+member VoxClip.Core.Domain.Shared.ShelfReference :: method private .ctor(VoxClip.Core.Domain.Shared.ShelfReference)
+member VoxClip.Core.Domain.Shared.ShelfReference :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Shared.ShelfReference :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public .ctor(string,string)
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public Deconstruct(string&,string&)
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public Equals(VoxClip.Core.Domain.Shared.ShelfReference)
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public Equals(object)
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public GetHashCode()
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public ToString()
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public get_Id()
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public get_Path()
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public op_Equality(VoxClip.Core.Domain.Shared.ShelfReference,VoxClip.Core.Domain.Shared.ShelfReference)
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public op_Inequality(VoxClip.Core.Domain.Shared.ShelfReference,VoxClip.Core.Domain.Shared.ShelfReference)
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public set_Id(string)
+member VoxClip.Core.Domain.Shared.ShelfReference :: method public set_Path(string)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method private .ctor(VoxClip.Core.Domain.Shared.ShelfSection)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public .ctor(string,string,int,bool,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>,int)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public Deconstruct(string&,string&,int&,bool&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>&,int&)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public Equals(VoxClip.Core.Domain.Shared.ShelfSection)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public Equals(object)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public GetHashCode()
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public ToString()
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public get_Count()
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public get_Expanded()
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public get_Id()
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public get_Name()
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public get_Rows()
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public get_ShownElsewhere()
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public op_Equality(VoxClip.Core.Domain.Shared.ShelfSection,VoxClip.Core.Domain.Shared.ShelfSection)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public op_Inequality(VoxClip.Core.Domain.Shared.ShelfSection,VoxClip.Core.Domain.Shared.ShelfSection)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public set_Count(int)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public set_Expanded(bool)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public set_Id(string)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public set_Name(string)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public set_Rows(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>)
+member VoxClip.Core.Domain.Shared.ShelfSection :: method public set_ShownElsewhere(int)
 member VoxClip.Core.Domain.Shared.SincResampler :: field private held
 member VoxClip.Core.Domain.Shared.SincResampler :: field private kept
 member VoxClip.Core.Domain.Shared.SincResampler :: field private kernels
@@ -27170,6 +27329,8 @@ type VoxClip.Core.Domain.Shared.ProjectJsonContext
 type VoxClip.Core.Domain.Shared.ProjectMedia
 type VoxClip.Core.Domain.Shared.ProjectSerialization
 type VoxClip.Core.Domain.Shared.ProjectShare
+type VoxClip.Core.Domain.Shared.ProjectShelf
+type VoxClip.Core.Domain.Shared.ProjectShelf+Claims
 type VoxClip.Core.Domain.Shared.RecordingNote
 type VoxClip.Core.Domain.Shared.RecordingNotes
 type VoxClip.Core.Domain.Shared.RecordingNotes+Entry
@@ -27180,6 +27341,16 @@ type VoxClip.Core.Domain.Shared.Redactor
 type VoxClip.Core.Domain.Shared.ReframeSettings
 type VoxClip.Core.Domain.Shared.RenderCallerInputs
 type VoxClip.Core.Domain.Shared.SavedBy
+type VoxClip.Core.Domain.Shared.ShelfFileState
+type VoxClip.Core.Domain.Shared.ShelfGroupInput
+type VoxClip.Core.Domain.Shared.ShelfInput
+type VoxClip.Core.Domain.Shared.ShelfJob
+type VoxClip.Core.Domain.Shared.ShelfJobKind
+type VoxClip.Core.Domain.Shared.ShelfLine
+type VoxClip.Core.Domain.Shared.ShelfLineKind
+type VoxClip.Core.Domain.Shared.ShelfProjection
+type VoxClip.Core.Domain.Shared.ShelfReference
+type VoxClip.Core.Domain.Shared.ShelfSection
 type VoxClip.Core.Domain.Shared.SincResampler
 type VoxClip.Core.Domain.Shared.SpokenRetakeReceipt
 type VoxClip.Core.Domain.Shared.SpokenSource
