@@ -45,7 +45,7 @@ public sealed partial class ExplorerTemplates : DataTemplateSelector
         SidebarKind.SuggestedHeader => SuggestedHeader,
         SidebarKind.Suggestion => Suggestion,
         SidebarKind.Action => row.Key switch { "action:add-part" => AddPart, "action:recordings" => RecordingActions, _ => Action },
-        SidebarKind.RecentHeader => RecentHeader,
+        SidebarKind.RecentHeader or SidebarKind.ActivityHeader => RecentHeader,
         SidebarKind.Empty => Empty,
         SidebarKind.Finding => Finding,
         SidebarKind.Callout => Callout,

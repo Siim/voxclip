@@ -52,6 +52,7 @@ internal sealed class TranscriptionDialog : InlineEditorJob
     /// <summary>The model download running from the licence page; Cancel or Esc stops only it and returns to the setup.</summary>
     private CancellationTokenSource? downloading;
     private readonly string? projectPath;
+    private readonly MainWindow window;
     private bool running;
     internal bool IsTranscribingRecording => recording is not null && running && transcribing is not null;
     private bool preparing;
@@ -71,6 +72,7 @@ internal sealed class TranscriptionDialog : InlineEditorJob
         this.model = model; this.recording = recording; this.receiveRecording = receiveRecording; this.recordingProgress = recordingProgress;
         this.importPreview = recording is null && !model.HasTranscript ? importPreview : null;
         projectPath = recording is null ? owner.ProjectPath : null;
+        window = owner;
         Title = recording is null ? ReplacesTranscript ? "Transcribe again" : "Transcribe video" : $"Transcribe {ProjectClock.Label(recording)}";
         PrimaryButtonText = "Transcribe"; CloseButtonText = "Not now";
         var engineMode = App.Services.Get("transcription.engineMode", "local");
@@ -466,6 +468,7 @@ internal sealed class TranscriptionDialog : InlineEditorJob
                     var aligned = await retry.FinishAsync(token);
                     RequireCurrent();
                     await ReceiveAsync(aligned, token);
+                    if (projectPath is not null) window.RecordSummary(model, transcription: ProjectJobState.Succeeded);
                     if (!closed) Hide();
                     return;
                 }
@@ -535,6 +538,7 @@ internal sealed class TranscriptionDialog : InlineEditorJob
                     TranscriptionSpendState.Shared.Completed(jobId, approvedDay, paid, transcript.FromCache);
                 RequireCurrent();
                 await ReceiveAsync(transcript, token);
+                if (projectPath is not null) window.RecordSummary(model, transcription: ProjectJobState.Succeeded);
                 if (!closed) Hide();
             }
             catch (OperationCanceledException)
@@ -545,6 +549,7 @@ internal sealed class TranscriptionDialog : InlineEditorJob
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
+                if (projectPath is not null && version == inputRevision && baseline.IsCurrent) window.RecordSummary(model, transcription: ProjectJobState.Failed);
                 if (exception is VoxClip.Core.Domain.Shared.VoxClipException { Code: VoxClip.Core.Domain.Shared.VoxClipErrorCode.KeyRejected or VoxClip.Core.Domain.Shared.VoxClipErrorCode.KeyPermissionMissing }) keySaved = false;
                 if (!closed && version == inputRevision && baseline.IsCurrent && (retry ?? retainedWords) is { } saved)
                 {

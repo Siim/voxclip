@@ -33,6 +33,7 @@ public sealed partial class ExplorerGrip : ContentControl
 public sealed partial class ExplorerPane : ListView
 {
     internal Action<bool>? SetRecentExpanded { get; set; }
+    internal Action<string, bool>? SetActivityExpanded { get; set; }
     internal Action? CloseRepair { get; set; }
     public bool IsPaneOpen
     {
@@ -47,8 +48,12 @@ public sealed partial class ExplorerPane : ListView
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         ChoosingItemContainer += (_, args) =>
         {
-            var container = args.Item is SidebarRow { Kind: SidebarKind.RecentHeader } header
-                ? new RecentDisclosure(header, value => SetRecentExpanded?.Invoke(value))
+            var container = args.Item is SidebarRow { Kind: SidebarKind.RecentHeader or SidebarKind.ActivityHeader } header
+                ? new RecentDisclosure(header, value =>
+                {
+                    if (header.Kind == SidebarKind.ActivityHeader) SetActivityExpanded?.Invoke(header.Key, value);
+                    else SetRecentExpanded?.Invoke(value);
+                })
                 : args.ItemContainer is RecentDisclosure ? new ListViewItem() : args.ItemContainer ?? new ListViewItem();
             container.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             container.Padding = new Thickness(8, 0, 8, 0);
@@ -114,8 +119,8 @@ public sealed partial class ExplorerPane : ListView
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
             foreach (var child in Stops(VisualTreeHelper.GetChild(root, index))) yield return child;
     }
-    private static bool IsDestination(SidebarRow row) => row.Kind is SidebarKind.Home or SidebarKind.FullTake or SidebarKind.Clip or SidebarKind.Suggestion or SidebarKind.RecentHeader or SidebarKind.Recent or SidebarKind.Action or SidebarKind.Outline;
-    private static bool IsHeading(SidebarRow row) => row.Kind is SidebarKind.Project or SidebarKind.SuggestedHeader or SidebarKind.RecentHeader or SidebarKind.ClipsHeader or SidebarKind.OutlineHeader;
+    private static bool IsDestination(SidebarRow row) => row.Kind is SidebarKind.Home or SidebarKind.FullTake or SidebarKind.Clip or SidebarKind.Suggestion or SidebarKind.RecentHeader or SidebarKind.Recent or SidebarKind.Action or SidebarKind.Outline or SidebarKind.ActivityHeader or SidebarKind.ActivityRow;
+    private static bool IsHeading(SidebarRow row) => row.Kind is SidebarKind.Project or SidebarKind.SuggestedHeader or SidebarKind.RecentHeader or SidebarKind.ClipsHeader or SidebarKind.OutlineHeader or SidebarKind.ActivityHeader;
 }
 
 internal sealed class RecentDisclosure(SidebarRow row, Action<bool> set) : ListViewItem

@@ -157,6 +157,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     {
         App.Services.ApplyTheme(Root);
         SyncProjectGroups();
+        SyncSelection();
         if (editor is not null) takeRefresh.Start();
     }
     private void TranscriptionChanged(object? sender, EventArgs args) => ApplyTake();
@@ -329,6 +330,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                 try
                 {
                     await App.Services.RememberOpenedAsync(fullPath, lifetime.Token);
+                    if (existing?.editor is { } held) existing.RecordSummary(held.ViewModel, opened: true);
                     existing!.home.RefreshRecents();
                     if (!ReferenceEquals(existing, this)) home.RefreshRecents();
                 }
@@ -435,7 +437,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         OpenStage("opened");
 #endif
             Watch(previous, incoming);
+            if (previous is not null) RecordSummary(previous.ViewModel);
             editor = incoming;
+            RecordSummary(incoming.ViewModel, opened: true);
             ResetProjectGroupSuggestion(newVideoImport ? project.Id : null);
             installed = true;
             if (folderImport is not null)
@@ -500,6 +504,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         {
             RepairProjectGroups(groups => groups.UpdatePath(current.ViewModel.Project.Id, path));
             MoveProjectImport(current.ViewModel.Project.Id, path);
+            RecordSummary(current.ViewModel);
         }
     }
     internal async Task LocateProjectAsync(string path)
@@ -940,8 +945,13 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void CancelRecentTranscriptionClicked(object sender, RoutedEventArgs args)
     {
         if (sender is not FrameworkElement { Tag: string path }) return;
-        FocusStayingRow(sender, Shell.Rows.FirstOrDefault(row => row.Recent?.Path == path));
-        TranscriptionActivity.Cancel(path);
+        FocusStayingRow(sender, Shell.ProjectRows.FirstOrDefault(row => row.Recent?.Path == path));
+        if (TranscriptionActivity.Status(path) is not null) TranscriptionActivity.Cancel(path);
+        else if (editor is not null && string.Equals(path, ProjectPath, StringComparison.OrdinalIgnoreCase))
+        {
+            if (editor.ViewModel.CancelShelfExport is { } cancel) cancel();
+            else editor.ViewModel.Chat?.Stop();
+        }
     }
     private async void RenameClipInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
@@ -1063,6 +1073,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     {
         if (!row.IsEnabled) return;
         if (row.Kind == SidebarKind.Recent && row.Recent is { } recent) await InvokeRecentAsync(recent.Path, ShellPath.RecentRow);
+        else if (row.Kind == SidebarKind.ActivityRow && row.Recent is { } activity) await InvokeActivityAsync(activity, row.Key);
+        else if (row.Kind == SidebarKind.ActivityHeader) SetShelfExpanded(row.Key, !row.IsExpanded);
         else if (row.Kind == SidebarKind.RecentHeader) SetShelfExpanded(ShelfExpansion.RecentKey, !Shell.RecentExpanded);
         else if (row.Key == ShellViewModel.GroupOfferKey) AcceptProjectGroupOffer();
         else if (row.Key == "action:make") editor?.MakeClipFromPane();
@@ -1282,7 +1294,11 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         takeLoads.Cancel();
         TranscriptionActivity.Changed -= TranscriptionChanged;
         home.Detach();
-        if (editor is not null) await editor.CloseAsync();
+        if (editor is not null)
+        {
+            RecordSummary(editor.ViewModel);
+            await editor.CloseAsync();
+        }
         App.Services.BusyChanged -= BusyChanged;
         App.Windows.Remove(this);
         if (App.Windows.Count == 0) { App.Settings?.Close(); await App.Services.DisposeAsync(); }

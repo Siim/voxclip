@@ -404,6 +404,9 @@ public sealed partial class EditorPage
         var pattern = App.Services.Get("export.fileNamePattern", "{project}-{clip}-{aspect}");
         List<string> files = [];
         ExportTarget? current = null;
+        using var exportCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        ct = exportCancellation.Token;
+        ViewModel.CancelShelfExport = exportCancellation.Cancel;
         ViewModel.Busy = true;
         App.Services.BusyOperations++;
         try
@@ -425,15 +428,23 @@ public sealed partial class EditorPage
                 current = null;
                 files.Add(result.Output);
             }
+            owner.RecordSummary(ViewModel, export: ProjectJobState.Succeeded);
             return files;
+        }
+        catch (OperationCanceledException)
+        {
+            if (current is not null) ViewModel.SetExportActivity(current, ClipExportState.None);
+            throw;
         }
         catch
         {
+            owner.RecordSummary(ViewModel, export: ProjectJobState.Failed);
             if (current is not null) ViewModel.SetExportActivity(current, ClipExportState.Failed);
             throw;
         }
         finally
         {
+            ViewModel.CancelShelfExport = null;
             ViewModel.Busy = false;
             App.Services.BusyOperations--;
         }

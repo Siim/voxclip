@@ -167,8 +167,54 @@ public sealed partial class MainWindow
         RefreshProjectsChrome();
     }
 
+    private void RefreshActivityChrome()
+    {
+        LibraryViewButton.IsChecked = !Shell.ActivityVisible;
+        ActivityViewButton.IsChecked = Shell.ActivityVisible;
+        var waiting = Shell.ReviewWaiting.Count;
+        ReviewWaitingButton.Visibility = Nav.IsPaneOpen && waiting > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ReviewWaitingCount.Text = waiting.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        AutomationProperties.SetName(ReviewWaitingButton, $"Review waiting, {waiting} {(waiting == 1 ? "project" : "projects")}");
+        var count = Shell.ActivityCount;
+        var empty = Shell.ActivityVisible && Shell.FilteringProjects && count == 0;
+        ActivityClear.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        ActivityCount.Visibility = Shell.ActivityVisible && (!Shell.FilteringProjects || empty) ? Visibility.Visible : Visibility.Collapsed;
+        ActivityCount.Text = empty ? $"No projects match “{ShelfFilter.Text}”." : count == 0 ? "Start with a take — Choose New or drop a video into the window."
+            : $"{count} {(count == 1 ? "project" : "projects")} in this workspace";
+    }
+
+    private async void ProjectsViewClicked(object sender, RoutedEventArgs args) => await SelectProjectsViewAsync(ReferenceEquals(sender, ActivityViewButton));
+
+    private async void ProjectsViewKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is not (VirtualKey.Left or VirtualKey.Right)) return;
+        args.Handled = true;
+        var activity = args.Key == VirtualKey.Right;
+        await SelectProjectsViewAsync(activity);
+        (activity ? ActivityViewButton : LibraryViewButton).Focus(FocusState.Keyboard);
+    }
+
+    private async Task SelectProjectsViewAsync(bool activity)
+    {
+        if (Shell.ActivityVisible == activity) { RefreshActivityChrome(); return; }
+        try
+        {
+            CloseShelfRepair();
+            await App.Services.SetAsync(ShelfView.Key, activity ? "activity" : "library", lifetime.Token);
+            Ui.Announce(ProjectsViewSwitch, activity ? "Activity view" : "Library view", "explorer.view");
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception exception) { RefreshActivityChrome(); ShowError(exception, "Projects view"); }
+    }
+
+    private async void ReviewWaitingClicked(object sender, RoutedEventArgs args)
+    {
+        if (Shell.ReviewWaiting.FirstOrDefault() is { } row) await InvokeActivityAsync(row, row.ShelfAutomationId);
+    }
+
     private void RefreshProjectsChrome()
     {
+        RefreshActivityChrome();
         var rail = projectsRail || !ShowingHome && Shell.WorkspaceVariant.TimelineInCanvas() && !Nav.IsPaneOpen;
         ExplorerColumn.Width = Nav.IsPaneOpen ? dock.Width : rail ? 48 : 0;
         ShelfTools.Visibility = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;

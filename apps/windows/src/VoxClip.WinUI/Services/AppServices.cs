@@ -39,6 +39,28 @@ internal sealed class AppServices : IAsyncDisposable
     internal IAudioExtractor Audio { get; } = new FfmpegAudioExtractor();
     internal IExporter Exporter { get; } = new Exporter();
     internal ExportLedger ExportLedger { get; }
+    private readonly ProjectSummaryFile summaryFile;
+    private Task summaryWrite = Task.CompletedTask;
+    internal ProjectSummaryStore ProjectSummaries { get; private set; } = new();
+
+    internal void RecordSummary(ProjectSummary summary, bool opened)
+    {
+        if (!opened && ProjectSummaries.Projects.GetValueOrDefault(summary.ProjectId) == summary) return;
+        var now = DateTimeOffset.UtcNow;
+        void Change(ProjectSummaryStore store)
+        {
+            store.RecordSave(summary);
+            if (opened) store.RecordOpen(summary, now);
+        }
+        Change(ProjectSummaries);
+        summaryWrite = WriteAsync(summaryWrite);
+        async Task WriteAsync(Task previous)
+        {
+            await previous;
+            try { await summaryFile.UpdateAsync(Change, CancellationToken.None); }
+            catch (Exception) { Log.Write(LogLevel.Warn, "project", "Could not save local project summary"); }
+        }
+    }
     internal IModelCatalog Models { get; } = new ModelCatalog();
     internal IModelDownloader Downloads { get; }
     internal ITranscriptionService Transcription { get; private set; } = null!;
@@ -231,10 +253,14 @@ internal sealed class AppServices : IAsyncDisposable
         // A lower cache limit is enforced at once (architecture §8.2).
         settingsWrites.Changed += key => CacheUpkeep.SettingChanged(key);
         ExportLedger = new(Path.Combine(Data.Root, "exports.json"));
+        summaryFile = new(Data.Root);
     }
 
     internal async Task InitializeAsync(CancellationToken ct)
     {
+        try { ProjectSummaries = await summaryFile.LoadAsync(ct); }
+        catch (IOException) { Log.Write(LogLevel.Warn, "project", "Could not load local project summaries"); }
+        catch (UnauthorizedAccessException) { Log.Write(LogLevel.Warn, "project", "Cannot access local project summaries"); }
         try { await ExportLedger.LoadAsync(ct); }
         catch (Exception exception) { StartupNotice = UiError.Message(exception, "Export history"); }
         // Share-text rules load now, so an invalid shared/data/share-text.json fails at launch, not in the Export dialog.
@@ -365,6 +391,8 @@ internal sealed class AppServices : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        await summaryWrite;
+        summaryFile.Dispose();
         if (voiceEnrollment is not null) await voiceEnrollment.DisposeAsync();
         voiceLab?.Dispose();
         try { await SettingsStore.FlushAsync(CancellationToken.None); }
