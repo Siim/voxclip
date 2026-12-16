@@ -9067,6 +9067,30 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.changePreviewCursor == nil)
         #expect(editor.agentPreviewMode == .proposed)
     }
+
+    #if DEBUG
+    /// A reload drops a quoted refusal only when this project brings that same request back.
+    @Test func aReloadDropsARefusedRowOnlyForTheSameProjectAndRequest() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        var project = editor.project
+        let aim = AgentAim.clip(editor.renderedActiveClipID)
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
+            AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000),
+                      request: .init(text: "Request A", aim: aim), connector: "fixture", model: "fixture", state: .queued),
+        ])
+        #expect(editor.replace(project, name: "Queue a row") != nil)
+        chat.quoteForTesting([
+            .init(request: .init(text: "Request A", aim: aim), reason: AgentChatSession.stoppedBeforeSentReason,
+                  key: "other", sequence: 1, sourceTurnID: "t1", sourceProjectID: "other-project"),
+            .init(request: .init(text: "Request A", aim: aim), reason: AgentChatSession.stoppedBeforeSentReason,
+                  key: "same", sequence: 2, sourceTurnID: "t1", sourceProjectID: editor.project.id),
+        ])
+        chat.resetOnReload()
+        #expect(chat.quote.map(\.key) == ["other"])
+    }
+    #endif
 }
 
 /// #114's single-question names, read through r16's per-question cards (#112). Each test that uses them asks one question at

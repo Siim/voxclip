@@ -506,4 +506,52 @@ public sealed class AgentChatStopOwnershipTests
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Equal(2, a.Requests.Count);
     }
+
+    public static TheoryData<string> CancelOrders => ["stop-then-cancel", "cancel-then-stop", "cancel-stop-resume"];
+
+    /// <summary>A caller's cancellation during the check wins over Stop, in either order, so Run on sends nothing.</summary>
+    [Theory]
+    [MemberData(nameof(CancelOrders))]
+    public async Task CallerCancellationDuringPreflightBeatsStop(string order)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector([Done()])
+        {
+            StatusProbe = async (_, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (project, clip1, _) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
+        var sending = session.SendAsync(Ask("Tighten clip one", clip1), cts.Token);
+        await entered.Task.WaitAsync(Bound, Cancellation);
+        if (order == "stop-then-cancel")
+        {
+            session.Stop();
+            cts.Cancel();
+        }
+        else
+        {
+            cts.Cancel();
+            session.Stop();
+            if (order == "cancel-stop-resume") session.ResumeQueued();
+        }
+        release.TrySetResult();
+        await sending.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.False(session.NeedsResume);
+        Assert.Empty(session.QueuedRequests);
+        Assert.DoesNotContain(session.Project.AgentThread?.Turns ?? [], turn => turn.State == AgentTurnState.Queued && turn.Request.Text == "Tighten clip one");
+        var quoted = session.TakeRefusedRequests();
+        Assert.Equal(AgentChatSession.StoppedBeforeSentReason, Assert.Single(quoted).Reason);
+        Assert.Equal("Tighten clip one", quoted[0].Request.Text);
+        Assert.Null(session.ResumeQueued());
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Empty(a.Requests);
+    }
 }

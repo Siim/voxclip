@@ -1236,9 +1236,14 @@ import VoxClipMedia
         allowRefusals.removeAll()
         // The file wins: a saved row it brings back as held replaces the quoted refusal of that same row, matched by the
         // row's ID and never by text, so the request is not both quoted and runnable.
-        let held = Set((editor.project.agentThread?.turns ?? []).filter { $0.state == .queued }.map(\.id))
-        let reconciled = quote.filter { $0.sourceTurnID.map(held.contains) == true }
-        quote.removeAll { $0.sourceTurnID.map(held.contains) == true }
+        let held = Dictionary(uniqueKeysWithValues: (editor.project.agentThread?.turns ?? []).filter { $0.state == .queued }.map { ($0.id, $0.request) })
+        let projectID = editor.project.id
+        let matches: (QuoteEntry) -> Bool = { entry in
+            guard entry.sourceProjectID == projectID, let id = entry.sourceTurnID, let row = held[id] else { return false }
+            return AgentChatSession.ran(entry.request, as: row, rowID: id)
+        }
+        let reconciled = quote.filter(matches)
+        quote.removeAll(where: matches)
         // Their speech goes with them (r23 C6): a later refusal of the same request, under its same acceptance number, is
         // said again, as Edit and Dismiss already allow.
         for entry in reconciled { announcedQuote.remove(entry.key) }
@@ -1314,6 +1319,8 @@ import VoxClipMedia
         let sequence: UInt64
         /// The saved queued row this request was refused from, so a reload that brings that row back replaces it (#112).
         var sourceTurnID: String? = nil
+        /// The project that row belonged to. Another project's row, or another request under a repeated id, leaves the quote.
+        var sourceProjectID: String? = nil
         var id: String { key }
     }
 
@@ -1357,7 +1364,7 @@ import VoxClipMedia
                 continue
             }
             let entry = QuoteEntry(key: item.key, request: item.request, reason: item.reason, sequence: item.sequence,
-                                   sourceTurnID: item.sourceTurnID)
+                                   sourceTurnID: item.sourceTurnID, sourceProjectID: item.sourceProjectID)
             place(entry)
             if announcedQuote.insert(entry.key).inserted { said.append(Self.quoteAnnouncement(entry)) }
         }

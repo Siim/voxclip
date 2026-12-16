@@ -1060,6 +1060,7 @@ public sealed class AgentChatStopTests
     {
         var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var a = new ScriptedConnector([Asking(), Done()])
         {
             StatusProbe = async (count, _) =>
@@ -1068,6 +1069,7 @@ public sealed class AgentChatStopTests
                 // The answer's check is done only once another clip's save holds the commit gate.
                 probing.TrySetResult();
                 await held.Task;
+                checkedGate.TrySetResult();
                 return checkPasses ? new ConnectorStatus.Ready() : new ConnectorStatus.Unavailable("Claude Code isn't running.");
             },
         };
@@ -1092,11 +1094,14 @@ public sealed class AgentChatStopTests
         {
             await holding.Task.WaitAsync(Bound, Cancellation);
             held.TrySetResult();
-            // Stop lands in the last gap (#112): the answer's check has finished, so nothing is checking any more, and its
-            // start waits for the commit gate this test holds. Wait for that transition itself, with a bound.
-            var deadline = DateTime.UtcNow + Bound;
-            while (session.IsRunning && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
-            Assert.False(session.IsRunning, "The answer's check never finished while the commit gate was held.");
+            // The check has finished and the start waits for the commit gate. The request stays running across that wait.
+            await checkedGate.Task.WaitAsync(Bound, Cancellation);
+            var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(400);
+            while (DateTime.UtcNow < deadline)
+            {
+                Assert.True(session.IsRunning, "The answer left IsRunning while it waited for the commit gate.");
+                await Task.Delay(20, Cancellation);
+            }
             session.Stop();
         }
         finally { release.Set(); }
@@ -1216,5 +1221,110 @@ public sealed class AgentChatStopTests
         Assert.Equal(3, a.Requests.Count);
         Assert.Null(session.ApprovalBanner);
         Assert.All(session.Project.AgentThread!.Turns, turn => Assert.Equal(AgentTurnState.Kept, turn.State));
+    }
+
+    /// <summary>A request promoted from a failed check is already running when that check notifies, so Stop catches it.</summary>
+    [Fact]
+    public async Task APromotedRequestIsRunningWhenTheFailedCheckNotifies()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var a = new ScriptedConnector([Done(), Done()])
+        {
+            StatusProbe = async (_, token) =>
+            {
+                if (Interlocked.Increment(ref checks) == 1)
+                {
+                    await release.Task.WaitAsync(token);
+                    return new ConnectorStatus.Unavailable("Claude Code isn't running.");
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (project, clip1) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        var watch = 0;
+        bool? running = null;
+        var saw = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.OnChange = () =>
+        {
+            if (Volatile.Read(ref watch) == 0 || running is not null) return;
+            if (session.QueuedRequests.Any(item => item.Request.Text == "Trim B") || a.Requests.Count != 0) return;
+            running = session.IsRunning && session.Activity.StoppableRequestCount >= 1;
+            saw.TrySetResult();
+            session.Stop();
+        };
+        var sending = session.SendAsync(Ask("Tighten A", clip1), Cancellation);
+        await UntilChecksAsync(1);
+        Assert.Null(await session.SendAsync(Ask("Trim B", clip1), Cancellation).WaitAsync(Bound, Cancellation));
+        Assert.Contains(session.QueuedRequests, item => item.Request.Text == "Trim B");
+        Volatile.Write(ref watch, 1);
+        release.TrySetResult();
+        await saw.Task.WaitAsync(Bound, Cancellation);
+        Assert.True(running);
+        await sending.WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Empty(a.Requests);
+
+        async Task UntilChecksAsync(int count)
+        {
+            var deadline = DateTime.UtcNow + Bound;
+            while (Volatile.Read(ref checks) < count && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
+            Assert.True(Volatile.Read(ref checks) >= count);
+        }
+    }
+
+    /// <summary>A request that has finished its check and is waiting for the commit gate is still running.</summary>
+    [Fact]
+    public async Task ARequestStaysRunningWhileItWaitsForTheCommitGate()
+    {
+        var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var leftProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector([Done()])
+        {
+            StatusProbe = async (_, _) =>
+            {
+                probing.TrySetResult();
+                await held.Task;
+                leftProbe.TrySetResult();
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (project, clip1) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture");
+        var sending = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await probing.Task.WaitAsync(Bound, Cancellation);
+        var commitGate = typeof(AgentChatSession).GetField("commitGate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(session)!;
+        using var release = new ManualResetEventSlim(false);
+        var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = Task.Factory.StartNew(() =>
+        {
+            lock (commitGate)
+            {
+                holding.TrySetResult();
+                return release.Wait(Bound);
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            await holding.Task.WaitAsync(Bound, Cancellation);
+            held.TrySetResult();
+            await leftProbe.Task.WaitAsync(Bound, Cancellation);
+            var idle = session.WaitUntilIdleAsync(Cancellation);
+            var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(400);
+            while (DateTime.UtcNow < deadline)
+            {
+                Assert.True(session.IsRunning, "The request left IsRunning while it waited for the commit gate.");
+                Assert.False(idle.IsCompleted);
+                await Task.Delay(20, Cancellation);
+            }
+            release.Set();
+            Assert.True(await holder.WaitAsync(Bound, Cancellation));
+            await sending.WaitAsync(Bound, Cancellation);
+            await idle.WaitAsync(Bound, Cancellation);
+        }
+        finally { release.Set(); }
+        Assert.Single(a.Requests);
     }
 }
