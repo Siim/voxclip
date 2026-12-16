@@ -803,6 +803,40 @@ public sealed class LearningsSettingsTests
         Assert.Equal(LearningsSettingsModel.OpenProjectReason, fixture.Model.ApproveReason(fixture.Learning));
     }
 
+    /// <summary>LL7: Allow and the first Approve wait on the same write reason as the priced confirmation.</summary>
+    [Fact]
+    public async Task AllowAndTheFirstApproveWaitWhileTheProjectCantBeWritten()
+    {
+        using var fixture = Open(usesApiKey: true);
+        var editor = new EditorViewModel(fixture.Project);
+        editor.SetMediaUnavailable(true);
+        fixture.Chat.WorkspaceEditor = editor;
+        editor.Chat = fixture.Chat;
+        Assert.Equal(EditorViewModel.ChatRecordingMissingReason, fixture.Chat.WriteReason);
+        Assert.Equal(EditorViewModel.ChatRecordingMissingReason, fixture.Model.ApproveReason(fixture.Learning));
+
+        var keyed = new ScriptedConnector(Array.Empty<ScriptedConnector.Reply>(), ConnectorId.ClaudeCode, authMethod: "api_key");
+        fixture.Model.Connector = _ => keyed;
+        var budget = new MakeItBudget(5m);
+        fixture.Chat.DetachLearnings();
+        var chat = new AgentChatViewModel(() => fixture.Project, (_, _) => false, cap: () => budget)
+        {
+            Provider = new(ConnectorId.ClaudeCode, "Claude Code", "billed to your key", UsesApiKey: true),
+            WorkspaceEditor = editor,
+        };
+        editor.Chat = chat;
+        chat.AttachLearnings(fixture.Model);
+        var binding = new AgentChatBinding(ConnectorId.ClaudeCode, "fixture");
+        chat.CurrentBinding = () => (binding, "Claude Code");
+        chat.AttachSession(chat.NewSession(fixture.Project, FixtureLoader.SharedRoot, () => new AgentChatProvision.Bound(binding, keyed)));
+        LearningRowState Row() => fixture.Model.RowState(fixture.Model.Learnings.Single());
+        Assert.NotNull(Row().Allow);
+        Assert.Equal(EditorViewModel.ChatRecordingMissingReason, Row().AllowReason);
+        await fixture.Model.AllowAsync(fixture.Learning.Id, Assert.IsType<AgentChatViewModel.PricedOffer>(Row().Offer), Cancellation);
+        Assert.NotNull(Row().Allow);
+        Assert.False(chat.KeyApproved(binding));
+    }
+
     /// <summary>Decision 1 (#112): a priced rule from a turn on another model than the one this thread allowed. Its own line
     /// offers Allow for that model; Approve then shows the price, and the edit goes to that model once.</summary>
     [Fact]

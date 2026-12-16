@@ -9,7 +9,7 @@ namespace VoxClip.App.ViewModels;
 /// <summary>The quiet line under an agent turn: "💡 Learned for music-bed: “…”" with Review and Decline, or "Declined." with Undo.</summary>
 internal sealed record LearningRowState(string Id, string Skill, LearningState State, DateTimeOffset CreatedAt, string? Status,
     string? Error, bool Busy, decimal? Price, string? Reason, bool Focused, EvidenceKinds Evidence, bool ProjectOpen, bool Checking,
-    string? Allow = null, AgentChatViewModel.PricedOffer? Offer = null);
+    string? Allow = null, AgentChatViewModel.PricedOffer? Offer = null, string? AllowReason = null);
 
 /// <summary>
 /// The kinds of a learning's evidence records, in order. A row's evidence parts are keyed by each record's index and kind, never by its
@@ -195,12 +195,13 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     {
         // The offer is part of the state, so a changed binding rebuilds the line's Allow (#112).
         var needed = NeededApproval(learning);
+        var allowReason = needed is null ? null : OpenChat(learning.ProjectId)?.WriteReason;
         return new(learning.Id, learning.Skill, learning.State, learning.CreatedAt,
             Status(learning), rowErrors.GetValueOrDefault(learning.Id), Busy == learning.Id,
             Quote is { } quote && quote.Id == learning.Id ? quote.Prepared.MaximumUsd : null,
             Quote?.Id == learning.Id ? PriceReason(learning) : ApproveReason(learning), Focused == learning.Id,
             new([.. learning.Evidence.Select(evidence => evidence.Kind)]),
-            OpenChat(learning.ProjectId) is not null, CheckingReason(learning) is not null, needed?.Label, needed?.Offer);
+            OpenChat(learning.ProjectId) is not null, CheckingReason(learning) is not null, needed?.Label, needed?.Offer, allowReason);
     }
 
     /// <summary>
@@ -292,6 +293,8 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         // A priced rule is drafted only on a binding its own project's chat can name and allow (#112). That chat's one
         // classification of the binding decides here as it does for the line's Allow; a closed project's rule waits for it.
         if (OpenChat(learning.ProjectId) is not { } chat) return OpenProjectReason;
+        // The same write reason as the priced confirmation (LL7).
+        if (chat.WriteReason is { } unwritable) return unwritable;
         return chat.Priced(learning.Connector, learning.Model) switch
         {
             PricedBinding.NeedsApproval => AgentSkillDraft.KeyApprovalReason,
@@ -312,9 +315,13 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     /// Approve then prices it. When anything changed since, nothing is granted and the line shows what it needs now.</summary>
     internal Task AllowAsync(string id, AgentChatViewModel.PricedOffer offer, CancellationToken ct = default)
     {
-        if (Learnings.FirstOrDefault(item => item.Id == id) is { } learning && OpenChat(learning.ProjectId) is { } chat &&
-            chat.AllowPriced(offer, id) && chat.AllowRefusalReason(id, learning.Connector, learning.Model) is { } refused)
-            rowErrors[id] = refused;
+        if (Learnings.FirstOrDefault(item => item.Id == id) is { } learning && OpenChat(learning.ProjectId) is { } chat)
+        {
+            // The same write reason as the priced confirmation: nothing is granted while the project can't be written (LL7).
+            if (chat.WriteReason is null && chat.AllowPriced(offer, id) &&
+                chat.AllowRefusalReason(id, learning.Connector, learning.Model) is { } refused)
+                rowErrors[id] = refused;
+        }
         Changed?.Invoke();
         return Task.CompletedTask;
     }
@@ -561,10 +568,6 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { rowErrors[id] = ReplyHeld; }
     }
 
-    /// <summary>
-    /// A failed request. Once it went out it may have been charged, so unless Claude's reply itself was unusable, the offer keeps its
-    /// request and shows as interrupted; the creator retries it knowingly. Before that, nothing started: Not saved.
-    /// </summary>
     internal const string ClosedBeforeSent = "The project closed before this was sent, so nothing was charged. Approve again to try.";
 
     /// <summary>The request was withdrawn before it went out because its project closed (r24 D3): nothing was sent or charged.</summary>
@@ -575,6 +578,10 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { rowErrors[id] = ClosedBeforeSent; }
     }
 
+    /// <summary>
+    /// A failed request. Once it went out it may have been charged, so unless Claude's reply itself was unusable, the offer keeps its
+    /// request and shows as interrupted; the creator retries it knowingly. Before that, nothing started: Not saved.
+    /// </summary>
     private void Fail(string id, string request, Exception error, bool sent)
     {
         if (sent && error is not SkillEditorStore.EditException) return;

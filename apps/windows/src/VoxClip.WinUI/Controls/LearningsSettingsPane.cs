@@ -246,7 +246,9 @@ internal sealed class LearningsSettingsPane : UserControl
                 case "allow":
                     allowOffer = state.Offer;
                     button.Content = $"Allow {state.Allow} for This Thread";
+                    button.IsEnabled = state.AllowReason is null;
                     AutomationProperties.SetName(button, $"Allow {state.Allow} for this thread");
+                    AutomationProperties.SetHelpText(button, state.AllowReason ?? "");
                     break;
                 case "decline":
                     AutomationProperties.SetName(button, $"Decline the rule for {learning.Skill}");
