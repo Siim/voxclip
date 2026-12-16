@@ -1011,7 +1011,7 @@ public sealed class LearningsSettingsTests
         fixture.Chat.Provider = new(ConnectorId.Codex, "Codex", "billed to your key", UsesApiKey: true);
         fixture.Chat.Agents = [fixture.Chat.Provider];
         fixture.Chat.PrepareSkill = (_, _) => throw new InvalidOperationException("No draft should start.");
-        fixture.Chat.OpenSkill = _ => { };
+        fixture.Chat.OpenSkill = (_, _) => { };
         fixture.Chat.Refresh();
         Assert.Equal("claude-code · fixture isn’t available now.", fixture.Model.ApproveReason(fixture.Learning));
         Assert.Null(fixture.Model.RowState(fixture.Learning).Allow);

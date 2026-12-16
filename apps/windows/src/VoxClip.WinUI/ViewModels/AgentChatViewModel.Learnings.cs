@@ -78,21 +78,24 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
     bool ILearningsChat.IsRunning => IsRunning;
 
     /// <summary>The record agent purchases use: a reopened editor rebuilds the video's spend from it.</summary>
-    void ILearningsChat.RecordCharge(string projectId, string turnId, string skill, decimal amount)
+    void ILearningsChat.RecordCharge(string projectId, string turnId, string skill, decimal amount) =>
+        RecordCharge(projectId, turnId, $"Learning for {skill}", amount);
+
+    private void RecordCharge(string projectId, string turnId, string label, decimal amount)
     {
         // A closed chat's page may be gone; its charges were settled when it closed (r24 D3). A leaving project settled its
         // charges at the leave boundary, and a receipt only ever goes to the project it names (r25 E2).
         if (sessionClosed || WorkspaceEditor?.IsLeaving == true) return;
         var live = project();
         if (live.Id != projectId) return;
-        var next = AgentOffers.RecordCharge(live, turnId, $"Learning for {skill}", amount, DateTimeOffset.UtcNow, Mode);
+        var next = AgentOffers.RecordCharge(live, turnId, label, amount, DateTimeOffset.UtcNow, Mode);
         if (!ReferenceEquals(live, next)) replaceProject(next, "Chat purchase");
     }
 
     /// <summary>Paid requests sent for this chat from outside it, until each is captured or ends (r24 D3).</summary>
     private readonly Dictionary<object, (AgentSkillDraft.Dispatch Dispatch, Action Capture, Action Withdrawn)> pendingCharges = [];
 
-    object? ILearningsChat.HoldCharge(AgentSkillDraft.Dispatch dispatch, Action capture, Action withdrawn)
+    public object? HoldCharge(AgentSkillDraft.Dispatch dispatch, Action capture, Action withdrawn)
     {
         if (sessionClosed || WorkspaceEditor?.IsLeaving == true) return null;
         var held = new object();
@@ -100,7 +103,7 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
         return held;
     }
 
-    void ILearningsChat.ReleaseCharge(object held) => pendingCharges.Remove(held);
+    public void ReleaseCharge(object held) => pendingCharges.Remove(held);
 
     /// <summary>Settles every held charge while the project can still take a receipt: at the leave boundary, before the last
     /// save or a path change (r25 E2), and at the latest when the page closes (r24 D3). One that hasn't started going out

@@ -698,9 +698,9 @@ public sealed class AgentChatTests
             Assert.False(Directory.Exists(Path.Combine(directory.FullName, "skills")));
             var editor = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.AgentChat.cs"));
             Assert.Contains("OpenSkill = OpenSkillDraft", editor);
-            Assert.Contains("App.Settings?.ShowSkillDraft(markdown);", editor);
+            Assert.Contains("SettingsWindow.ShowSkillDraft(store, markdown, paid);", editor);
             var window = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/SettingsWindow.xaml.cs"));
-            Assert.Contains("skills.OpenDraft(markdown);", window);
+            Assert.Contains("skills.OpenDraft(markdown, paid);", window);
             Assert.Contains("ShowSection(\"Skills\");", window);
         }
         finally { directory.Delete(recursive: true); }
@@ -765,7 +765,7 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; }, cap: () => budget)
         {
             PrepareSkill = (turn, ct) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, ct),
-            OpenSkill = _ => throw new InvalidOperationException("No skill request should start."),
+            OpenSkill = (_, _) => throw new InvalidOperationException("No skill request should start."),
             // While idle, approval reads the binding the page would start on (#112).
             CurrentBinding = () => (new AgentChatBinding(connector.Id, "fixture"), "Anthropic"),
         };
@@ -2668,7 +2668,7 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
         {
             PrepareSkill = (_, _) => throw new InvalidOperationException("Nothing is drafted here."),
-            OpenSkill = _ => { },
+            OpenSkill = (_, _) => { },
         };
         new Choice(cli, "Claude Code").Wire(chat, () => project);
         chat.Agents = [new(ConnectorId.OpenAI, "OpenAI key", "billed to your key")];
@@ -2728,7 +2728,7 @@ public sealed class AgentChatTests
             // As the page does: the quote is prepared only for a ready binding.
             PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
                 chatRef!.ReadyBinding(turn.Connector, turn.Model)),
-            OpenSkill = _ => { },
+            OpenSkill = (_, _) => { },
         };
         chatRef = chat;
         var choice = new Choice(cli, "Claude Code", "on your plan");
@@ -2766,7 +2766,7 @@ public sealed class AgentChatTests
             // As the page does: the quote is prepared only for a ready binding.
             PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
                 chatRef!.ReadyBinding(turn.Connector, turn.Model)),
-            OpenSkill = _ => { },
+            OpenSkill = (_, _) => { },
         };
         chatRef = chat;
         var choice = new Choice(cli, "Claude Code", "on your plan");
@@ -2798,7 +2798,7 @@ public sealed class AgentChatTests
         {
             PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
                 chatRef!.ReadyBinding(turn.Connector, turn.Model)),
-            OpenSkill = _ => { },
+            OpenSkill = (_, _) => { },
         };
         chatRef = chat;
         var choice = new Choice(cli, "Claude Code", "on your plan");
@@ -2849,7 +2849,7 @@ public sealed class AgentChatTests
         {
             PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
                 chatRef!.ReadyBinding(turn.Connector, turn.Model)),
-            OpenSkill = _ => { },
+            OpenSkill = (_, _) => { },
         };
         chatRef = chat;
         var choice = new Choice(cli, "Claude Code", "on your plan");
@@ -2893,7 +2893,7 @@ public sealed class AgentChatTests
             // As the page does: the quote is prepared only for a ready binding.
             PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
                 chatRef!.ReadyBinding(turn.Connector, turn.Model)),
-            OpenSkill = _ => { },
+            OpenSkill = (_, _) => { },
         };
         chatRef = chat;
         var choice = new Choice(cli, "Claude Code", "on your plan");
@@ -2939,7 +2939,7 @@ public sealed class AgentChatTests
             // As the page does: the quote is prepared only for a ready binding.
             PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, cli, token,
                 chatRef!.ReadyBinding(turn.Connector, turn.Model)),
-            OpenSkill = _ => { },
+            OpenSkill = (_, _) => { },
         };
         chatRef = chat;
         var choice = new Choice(cli, "Claude Code", "on your plan");
@@ -3167,7 +3167,7 @@ public sealed class AgentChatTests
         {
             PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, keyed, token,
                 chatRef!.RequestBinding(turn.Connector, turn.Model)),
-            OpenSkill = _ => { },
+            OpenSkill = (_, _) => { },
         };
         new Choice(keyed, "Anthropic") { Model = "model-y" }.Wire(chat, () => project);
         await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
@@ -3195,6 +3195,75 @@ public sealed class AgentChatTests
 
     /// <summary>Decision 1 (#112): a turn on X in a thread that allowed Y. Save as skill on the X turn's row offers Allow for X
     /// first, then shows the price, then sends to X once.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PricedSkillSurvivesLeave(bool switching)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var directory = Directory.CreateTempSubdirectory();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var recipe = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/save-as-skill.json"))!["recipe"]!.GetValue<string>();
+            var handedOff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var keyed = new ScriptedConnector(new ScriptedConnector.Reply[]
+            {
+                (_, model, _) => Task.FromResult(new RawCompletion(null, JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}"""), model, new StopKind.Complete(), null, null)),
+                async (request, model, token) =>
+                {
+                    if (request.SkillDraftDispatch?.BeginSend() != true) throw new OperationCanceledException();
+                    handedOff.SetResult();
+                    await gate.Task.WaitAsync(token);
+                    request.SkillDraftDispatch.MarkSent();
+                    return new RawCompletion(null, new JsonObject { ["markdown"] = recipe }, model, new StopKind.Complete(), null, null);
+                },
+            }, ConnectorId.Anthropic);
+            var store = new SkillEditorStore(FixtureLoader.SharedRoot, directory.FullName);
+            var settings = new SkillsSettingsModel();
+            settings.Load(store);
+            var editor = new EditorViewModel(FiveQuestions());
+            var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => editor.VideoSpendBudget)
+            {
+                WorkspaceEditor = editor,
+                OpenSkill = settings.OpenDraft,
+            };
+            editor.Chat = chat;
+            chat.PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, keyed, token,
+                chat.ReadyBinding(turn.Connector, turn.Model));
+            new Choice(keyed, "Anthropic") { Model = "claude-sonnet-5-5" }.Wire(chat, () => editor.Project);
+            await chat.SendAsync("Tighten the open clip", ct);
+            await chat.RespondAsync(Assert.IsType<AgentChatApproval>(chat.Approval), true, ct);
+            await chat.WaitUntilIdleAsync(ct);
+            var source = editor.Project.AgentThread!.Turns[^1];
+            AgentSkillDraftRow Row() => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == source.Id).SkillDraft);
+            if (Row().Offer is { } offer) Assert.True(chat.AllowPriced(offer, source.Id));
+            Assert.Null(Row().Reason);
+            await chat.PrepareSkillAsync(source, ct);
+            Assert.Null(Row().Error);
+            var price = Assert.IsType<decimal>(Row().Price);
+            var before = editor.VideoSpendBudget.Remaining;
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var drafting = chat.ConfirmSkillAsync(lifetime.Token);
+            await handedOff.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            if (switching) editor.BeginLeaving();
+            chat.CloseSession();
+            lifetime.Cancel();
+            var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
+            gate.SetResult();
+            await drafting.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            var reopened = new EditorViewModel(saved);
+            var recovered = new SkillsSettingsModel();
+            recovered.Load(store);
+            Assert.Multiple(
+                () => Assert.Equal(before - price, reopened.VideoSpendBudget.Remaining),
+                () => Assert.Equal(price, AgentOffers.Spent(saved)),
+                () => Assert.Equal(recipe, settings.Markdown),
+                () => Assert.Equal(recipe, Assert.Single(recovered.Drafts).Markdown));
+        }
+        finally { gate.TrySetResult(); directory.Delete(true); }
+    }
+
     [Fact]
     public async Task APricedDraftFromAnotherModelsTurnAllowsThatModelOnItsRowThenPricesAndSendsOnce()
     {
@@ -3220,7 +3289,7 @@ public sealed class AgentChatTests
             // As the page does: the quote is prepared only for a ready binding.
             PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, keyed, token,
                 chatRef!.ReadyBinding(turn.Connector, turn.Model)),
-            OpenSkill = markdown => opened = markdown,
+            OpenSkill = (markdown, _) => opened = markdown,
         };
         new Choice(keyed, "Anthropic") { Model = "model-y" }.Wire(chat, () => project);
         await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
@@ -3260,7 +3329,7 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; })
         {
             PrepareSkill = (turn, token) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, keyed, token),
-            OpenSkill = _ => { },
+            OpenSkill = (_, _) => { },
         };
         var choice = new Choice(keyed, "Anthropic");
         choice.Wire(chat, () => project);

@@ -26,14 +26,15 @@ internal sealed partial class AgentChatViewModel
     private AgentSkillDraft.Prepared? skillDraftQuote;
 
     internal Func<AgentTurn, CancellationToken, Task<AgentSkillDraft.Prepared>>? PrepareSkill { get; set; }
-    internal Action<string>? OpenSkill { get; set; }
+    internal Action<string, bool>? OpenSkill { get; set; }
+    internal Task PaidSkillDraft { get; private set; } = Task.CompletedTask;
 
     // A priced draft writes its receipt into this project (r25 E1).
     private string? SkillReason => WriteReason ?? (PrepareSkill is null || OpenSkill is null ? "The skill library is unavailable." :
         IsRunning ? "Wait until the running turn finishes." : skillDraftBusy ? "VoxClip is drafting a skill." :
         skillDraftQuote is not null ? "Answer the skill price first." : null);
 
-    private string? SkillPriceReason => WriteReason ?? (IsRunning ? "Wait until the running turn finishes." :
+    private string? SkillPriceReason => WriteReason ?? ReceiptRoomReason ?? (IsRunning ? "Wait until the running turn finishes." :
         skillDraftQuote is { } prepared && !KeyApproved(prepared.Binding) ? AgentSkillDraft.KeyApprovalReason :
         skillDraftQuote?.MaximumUsd is { } amount && cap()?.Remaining >= amount ? null : "This request would exceed the video's cap.");
 
@@ -89,31 +90,42 @@ internal sealed partial class AgentChatViewModel
         }, cancellationToken);
     }
 
-    internal async Task ConfirmSkillAsync(CancellationToken cancellationToken)
+    internal Task ConfirmSkillAsync(CancellationToken cancellationToken)
     {
-        if (skillDraftBusy || SkillPriceReason is not null || skillDraftQuote is not { MaximumUsd: { } amount } prepared ||
-            cap()?.ReservePurchase(amount) is not { } hold) return;
-        using (hold)
+        if (sessionClosed || cancellationToken.IsCancellationRequested || skillDraftBusy || SkillPriceReason is not null ||
+            skillDraftTurn is not { } turnId || skillDraftQuote is not { MaximumUsd: { } amount } prepared ||
+            cap()?.ReservePurchase(amount) is not { } hold) return Task.CompletedTask;
+        var projectId = project().Id;
+        skillDraftQuote = null;
+        return PaidSkillDraft = RunSkillDraftAsync(async () =>
         {
-            skillDraftQuote = null;
-            await RunSkillDraftAsync(async () =>
+            using (hold)
+            using (var cancellation = new CancellationTokenSource())
             {
-                cancellationToken.ThrowIfCancellationRequested();
                 var ui = SynchronizationContext.Current;
                 var captured = 0;
                 void Capture()
                 {
-                    if (Interlocked.Exchange(ref captured, 1) == 0) hold.Capture(amount);
+                    if (Interlocked.Exchange(ref captured, 1) != 0) return;
+                    hold.Capture(amount);
+                    RecordCharge(projectId, turnId, "Save as skill", amount);
                 }
                 var dispatch = new AgentSkillDraft.Dispatch(() =>
                 {
                     if (ui is null) Capture();
                     else ui.Post(_ => Capture(), null);
                 });
-                try { await OpenDraftAsync(prepared, true, cancellationToken, dispatch); }
-                finally { if (dispatch.WasSent) Capture(); }
-            }, cancellationToken);
-        }
+                var held = HoldCharge(dispatch, Capture, cancellation.Cancel);
+                if (held is null) return;
+                try { await OpenDraftAsync(prepared, true, cancellation.Token, dispatch); }
+                catch (OperationCanceledException) when (dispatch.WasWithdrawn) { }
+                finally
+                {
+                    ReleaseCharge(held);
+                    if (dispatch.WasSent) Capture();
+                }
+            }
+        }, cancellationToken);
     }
 
     internal void CancelSkillQuote()
@@ -133,7 +145,7 @@ internal sealed partial class AgentChatViewModel
         finally
         {
             skillDraftBusy = false;
-            if (!cancellationToken.IsCancellationRequested) Refresh();
+            if (!sessionClosed && !cancellationToken.IsCancellationRequested) Refresh();
         }
     }
 
@@ -142,8 +154,9 @@ internal sealed partial class AgentChatViewModel
     {
         // The Core sends a priced draft only when this thread approved the draft's own binding (#112).
         var markdown = await prepared.SendAsync(approved, session, cancellationToken, dispatch);
+        dispatch?.MarkSent();
         cancellationToken.ThrowIfCancellationRequested();
-        OpenSkill?.Invoke(markdown);
+        OpenSkill?.Invoke(markdown, approved);
         skillDraftTurn = null;
     }
 }
