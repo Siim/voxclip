@@ -1,0 +1,40 @@
+{
+  "schema":"voxclip-project-splitter-rail-cases/1",
+  "cases":[
+    {"name":"default editor strict edge","surface":"editor","settings":{},"steps":[
+      {"load":1201,"expect":[224,false,false,224,true]},
+      {"resize":1200,"expect":[224,false,false,224,true]},
+      {"resize":1199.5,"expect":[224,true,false,48,false]},
+      {"resize":999,"expect":[224,true,false,48,false]},
+      {"resize":1200,"expect":[224,false,false,224,true]}],"saved":{}},
+    {"name":"high setting normalized even on rail","surface":"editor","settings":{"ui.layout.explorerWidth":450},"steps":[
+      {"load":1199,"expect":[320,true,false,48,false]},
+      {"resize":1200,"expect":[320,false,false,320,true]},
+      {"resize":1280,"expect":[320,false,false,320,true]}],"saved":{"ui.layout.explorerWidth":450}},
+    {"name":"low setting before Home closes","surface":"home","settings":{"ui.layout.explorerWidth":180},"steps":[
+      {"load":1001,"expect":[220,false,false,220,true]},
+      {"resize":1000,"expect":[220,false,false,220,true]},
+      {"resize":999.5,"expect":[220,false,true,0,false]},
+      {"resize":980,"expect":[220,false,false,0,false]},
+      {"resize":1000,"expect":[220,false,false,0,false]}],"saved":{"ui.layout.explorerWidth":180}},
+    {"name":"narrow Home startup never editor rail","surface":"home","settings":{"ui.layout.explorerWidth":321},"steps":[
+      {"load":999,"expect":[320,false,true,0,false]}],"saved":{"ui.layout.explorerWidth":321}},
+    {"name":"Home open even below editor threshold","surface":"home","settings":{"ui.layout.explorerWidth":320},"steps":[
+      {"load":1000,"expect":[320,false,false,320,true]},
+      {"resize":1199,"expect":[320,false,false,320,true]}],"saved":{"ui.layout.explorerWidth":320}},
+    {"name":"drag saves and survives rail and relaunch","surface":"editor","settings":{"sentinel":7},"steps":[
+      {"load":1440,"expect":[224,false,false,224,true]},
+      {"drag":287,"expect":[287,false,false,287,true]},
+      {"reload":1199,"expect":[287,true,false,48,false]},
+      {"resize":1200,"expect":[287,false,false,287,true]},
+      {"reload":1440,"expect":[287,false,false,287,true]}],"saved":{"sentinel":7,"ui.layout.explorerWidth":287}},
+    {"name":"both drag bounds persisted","surface":"editor","settings":{"ui.layout.explorerWidth":224},"steps":[
+      {"load":1200,"expect":[224,false,false,224,true]},
+      {"drag":219,"expect":[220,false,false,220,true]},
+      {"reload":1200,"expect":[220,false,false,220,true]},
+      {"drag":321,"expect":[320,false,false,320,true]},
+      {"reload":1200,"expect":[320,false,false,320,true]}],"saved":{"ui.layout.explorerWidth":320}},
+    {"name":"null preference defaults","surface":"home","settings":{"ui.layout.explorerWidth":null},"steps":[
+      {"load":1000,"expect":[224,false,false,224,true]}],"saved":{"ui.layout.explorerWidth":null}}
+  ]
+}

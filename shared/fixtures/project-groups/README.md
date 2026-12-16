@@ -1,3 +1,5 @@
+`filter-cases.json`, `recovery-cases.json` and `splitter-rail-cases.json` are hand-written synthetic goldens for #150, design §3.4. Both Cores replay them to keep occurrence ordering, recovery scope and Windows layout thresholds identical. Edit only for a deliberate contract change and record its reason here. File handles identify occurrences, not project IDs; paths use the supplied syntax, independent of host OS.
+
 `automatic-sections.json` is a hand-written synthetic sidebar fixture shared by the Mac and Windows workspace tests. It fixes a local Monday–Sunday week and distinguishes folders with the same leaf name by full path and import day.
 
 `shelf-cases.json` is a hand-written synthetic table for the Projects panel's Library view (design.md §3.4), read by both Cores' `ProjectShelf` tests: a row's second line and its precedence (file warning, Needs review, job, meta), the meta and title fallbacks, middle truncation that keeps a file name's suffix, and the projection: each section lists a project once (Recent by file, so two files with one project ID both show), only the open file leaves Recent, and Recent is never thinned by groups.
