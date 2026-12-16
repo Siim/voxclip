@@ -35,6 +35,7 @@ internal static class AgentThreadWire
             turn.Request.StyleKit?.Validate();
             Require(turn.Changes.All(change => (change.Version ?? 1) > 0 && (change.Check is null || AgentChange.IsValidCheck(change.Check))),
                 "Invalid change review metadata.");
+            var offerIds = turn.Offers.Select(offer => offer.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var change in turn.Changes)
             {
                 if (change.Alternates is null)
@@ -49,11 +50,16 @@ internal static class AgentThreadWire
                     change.Alternates.Select(alt => alt.Id).SequenceEqual(expectedIds, StringComparer.Ordinal) &&
                     change.ChosenAlternate is not null && expectedIds.Contains(change.ChosenAlternate, StringComparer.Ordinal),
                     "Invalid change alternates.");
-                // Every version changes the project (#114 V2): an empty one would preview and keep as nothing.
                 foreach (var alt in change.Alternates)
-                    Require(alt.Patch is { Count: > 0 } && alt.Patch.All(item => item is not null && AgentPatchPath.IsValid(item)) &&
+                {
+                    Require(alt.Patch is not null && alt.Patch.All(item => item is not null && AgentPatchPath.IsValid(item)) &&
                         alt.Patch.Select(item => item.Path).Distinct(StringComparer.Ordinal).Count() == alt.Patch.Count,
                         "Invalid alternate checkpoint patch.");
+                    if (alt.OfferId is null)
+                        Require(alt.Patch!.Count > 0, "Invalid alternate checkpoint patch.");
+                    else
+                        Require(alt.OfferId.Length > 0 && offerIds.Contains(alt.OfferId), "Invalid alternate offer.");
+                }
             }
             Require(turn.Request.Context.All(item => item is not null && (item.Part ?? 1) > 0 && (item.Line ?? 1) > 0 &&
                 (item.ItemId is null || item.ItemId.Length > 0) && (item.ItemKind is null || item.ItemKind.Length > 0) &&

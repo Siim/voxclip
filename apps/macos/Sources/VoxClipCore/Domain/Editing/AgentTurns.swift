@@ -213,14 +213,22 @@ public enum AgentTurns {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard thread.turns[index].isPending else { throw Refusal.notPending }
+        if hasUnboundChosenAlternate(in: thread.turns[index]) {
+            throw Refusal.unavailable("Generate a version before keeping this change.")
+        }
         markKept(&thread.turns[index])
         return try finish(project, thread, pinned: pinned, decidedAt: at)
     }
 
     public static func keepAll(_ project: Project, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
         guard var thread = project.agentThread else { return project }
-        for index in thread.turns.indices where thread.turns[index].isPending { markKept(&thread.turns[index]) }
-        return try finish(project, thread, pinned: pinned, decidedAt: at)
+        var changed = false
+        for index in thread.turns.indices where thread.turns[index].isPending {
+            if hasUnboundChosenAlternate(in: thread.turns[index]) { continue }
+            markKept(&thread.turns[index])
+            changed = true
+        }
+        return changed ? try finish(project, thread, pinned: pinned, decidedAt: at) : project
     }
 
     public static func keepSafe(_ project: Project, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
@@ -271,6 +279,9 @@ public enum AgentTurns {
         guard let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId && $0.state == .applied }) else {
             throw Refusal.unknownChange
         }
+        if isChosenAlternateUnbound(turn.changes[changeIndex], in: turn) {
+            throw Refusal.unavailable("Generate a version before keeping this change.")
+        }
         var next = project
         turn.keepAddedClips(turn.changes[changeIndex], in: &next)
         turn.changes[changeIndex].review = .kept
@@ -280,17 +291,105 @@ public enum AgentTurns {
         return try finish(next, thread, pinned: pinned)
     }
 
+    /// Why a version can't be bound while its turn can still publish.
+    public static let waitForTurn = "Wait for this turn to finish."
+    /// Why a late bind is refused when its offer was withdrawn (via Keep, Undo or Revise).
+    public static let withdrawnTake = "This version was withdrawn, so its take wasn't placed. The take and its receipt are kept."
+    /// Why binding requires a bought offer first.
+    public static let generateBeforeBinding = "Generate this version's take before using it here."
+
+    /// Returns the basis snapshot on which a paid alternate should be built, without any sibling version's applied edits (#129 Invariant 2).
+    public static func alternateBasis(_ project: Project, offerId: String, publishingTurnID: String? = nil)
+        throws -> (basis: Project, turnId: String, changeId: String, alternateId: String, offer: AgentTurn.Offer) {
+        let found = try findAlternateByOffer(project, offerId: offerId, publishingTurnID: publishingTurnID)
+        if found.change.patch.isEmpty {
+            return (project, found.turn.id, found.change.id, found.alternate.id, found.offer)
+        }
+        let prepared = try prepareUndo(project, turnId: found.turn.id, changeId: found.change.id)
+        guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
+        let basis = try Self.project(from: prepared.document, basedOn: project)
+        return (basis, found.turn.id, found.change.id, found.alternate.id, found.offer)
+    }
+
+    /// Binds a generated take or music bed to the alternate matching `offerId` (#129 Invariants 2, 4, 5).
+    public static func bindAlternateByOffer(_ project: Project, basis: Project, placed: Project, offerId: String,
+                                            publishingTurnID: String? = nil, pinned: Set<String> = []) throws -> Project {
+        guard var thread = project.agentThread,
+              let loc = locateAlternateByOffer(thread, offerId: offerId) else {
+            throw Refusal.unavailable(withdrawnTake)
+        }
+        var turn = thread.turns[loc.turnIndex]
+        if let publishingTurnID, publishingTurnID == turn.id { throw Refusal.unavailable(waitForTurn) }
+        guard let offer = turn.offers.first(where: { $0.id == offerId }) else { throw Refusal.unavailable(withdrawnTake) }
+        guard offer.state == .bought else { throw Refusal.unavailable(generateBeforeBinding) }
+
+        let patch = try diff(basis, placed)
+        guard !patch.isEmpty else { throw Refusal.invalidPatch("/") }
+        try validateAlternateOfferPatch(patch, offer: offer, basis: basis, placed: placed)
+
+        var change = turn.changes[loc.changeIndex]
+        var alternates = change.alternates!
+        var alternate = alternates[loc.alternateIndex]
+
+        var liveBasisWire: JSONValue
+        if change.patch.isEmpty {
+            liveBasisWire = try document(project)
+        } else {
+            let prepared = try prepareUndo(project, turnId: turn.id, changeId: change.id)
+            guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
+            liveBasisWire = prepared.document
+        }
+
+        let mergedProject = try mergeVoiceLabPools(from: placed, into: project)
+        for item in patch { try AgentPatchPath.apply(item, to: &liveBasisWire, reverse: false) }
+        let liveWithPatch = try Self.project(from: liveBasisWire, basedOn: mergedProject)
+        do {
+            try VoiceLabProject.validate(liveWithPatch)
+            try MusicProject.validate(liveWithPatch)
+        } catch {
+            throw Refusal.conflict(patch[0].path)
+        }
+
+        let next: Project
+        if alternate.id == change.chosenAlternate {
+            let delta = try diff(project, liveWithPatch)
+            let later = thread.turns.dropFirst(loc.turnIndex + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
+            if let conflict = delta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
+                throw Refusal.conflict(conflict.path)
+            }
+            next = liveWithPatch
+            change.patch = patch
+        } else {
+            next = mergedProject
+        }
+
+        alternate.patch = patch
+        alternates[loc.alternateIndex] = alternate
+        change.alternates = alternates
+        turn.changes[loc.changeIndex] = change
+        thread.turns[loc.turnIndex] = turn
+        return try finish(next, thread, pinned: pinned)
+    }
+
     public static func previewAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String) throws -> Project {
         let thread = try thread(in: project)
         let turnIndex = try index(of: turnId, in: thread)
         let turn = thread.turns[turnIndex]
         guard let change = turn.changes.first(where: { $0.id == changeId && $0.state == .applied }),
-              let alternate = change.alternates?.first(where: { $0.id == alternateId }), !alternate.patch.isEmpty
+              let alternate = change.alternates?.first(where: { $0.id == alternateId })
         else { throw Refusal.unknownChange }
-        if alternate.id == change.chosenAlternate { return project }
-        let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
-        guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
-        var wire = prepared.document
+        if alternate.patch.isEmpty {
+            throw alternate.offerId != nil ? Refusal.unavailable("Generate to hear this version first.") : Refusal.unknownChange
+        }
+        if alternate.id == change.chosenAlternate && !change.patch.isEmpty { return project }
+        var wire: JSONValue
+        if change.patch.isEmpty {
+            wire = try document(project)
+        } else {
+            let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
+            guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
+            wire = prepared.document
+        }
         for patch in alternate.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
         return try Self.project(from: wire, basedOn: project)
     }
@@ -309,15 +408,26 @@ public enum AgentTurns {
             throw Refusal.unknownChange
         }
         let change = turn.changes[changeIndex]
-        // An empty version would keep as nothing; the readers refuse one, so this only guards a project built in memory (#114 V2).
-        guard let alternates = change.alternates, let chosen = alternates.first(where: { $0.id == alternateId }), !chosen.patch.isEmpty else {
+        guard let alternates = change.alternates, let chosen = alternates.first(where: { $0.id == alternateId }) else {
             throw Refusal.unknownChange
         }
+        if chosen.patch.isEmpty {
+            throw chosen.offerId != nil ? Refusal.unavailable("Generate this version before keeping it.") : Refusal.unknownChange
+        }
+        if let chosenOfferId = chosen.offerId,
+           turn.offers.first(where: { $0.id == chosenOfferId })?.state != .bought {
+            throw Refusal.unavailable("Generate this version before keeping it.")
+        }
         var next = project
-        if chosen.id != change.chosenAlternate {
-            let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
-            guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
-            var wire = prepared.document
+        if chosen.id != change.chosenAlternate || change.patch.isEmpty {
+            var wire: JSONValue
+            if change.patch.isEmpty {
+                wire = try document(project)
+            } else {
+                let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
+                guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
+                wire = prepared.document
+            }
             for patch in chosen.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
             next = try Self.project(from: wire, basedOn: project)
             let swapDelta = try diff(project, next)
@@ -325,6 +435,10 @@ public enum AgentTurns {
             if let conflict = swapDelta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
                 throw Refusal.conflict(conflict.path)
             }
+        }
+        let otherOfferIDs = Set(alternates.filter { $0.id != chosen.id }.compactMap(\.offerId))
+        if !otherOfferIDs.isEmpty {
+            turn.offers = declineOffers(turn.offers, ids: otherOfferIDs)
         }
         var updated = change
         updated.patch = chosen.patch
@@ -529,7 +643,8 @@ public enum AgentTurns {
                               reviewIfChecked: AgentChange.Review = .applied,
                               replacingChangeID: String? = nil,
                               alternates: [AgentChange.Alternate]? = nil,
-                              chosenAlternate: String? = nil, pinned: Set<String> = []) throws -> Project {
+                              chosenAlternate: String? = nil, pinned: Set<String> = [],
+                              offers: [AgentTurn.Offer] = []) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard replacingChangeID != nil || thread.turns[index].isPending else { throw Refusal.notPending }
@@ -539,25 +654,37 @@ public enum AgentTurns {
         guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
         let basis = try Self.project(from: prepared.document, basedOn: project)
         var revised = try change(from: basis, to: proposed, id: replacingChangeID ?? changeId, label: label, undoName: undoName)
+        if revised == nil, let alternates, alternates.count > 1, alternates.contains(where: { $0.offerId != nil }) {
+            revised = AgentChange(id: replacingChangeID ?? changeId, label: label, undoName: undoName, state: .applied, patch: [])
+        }
         let oldChange = selected.map { thread.turns[index].changes[$0] }
-        if let oldChange, let revised,
-           !AgentChangeContext.revisionStaysOnChange(oldChange, revised: revised, basis: basis, applied: project, proposed: proposed) {
+        let originalOffers = thread.turns[index].offers
+        if let oldChange, let revised, !revised.patch.isEmpty,
+           !AgentChangeContext.revisionStaysOnChange(oldChange, revised: revised, basis: basis, applied: project, proposed: proposed, originalOffers: originalOffers) {
             throw Refusal.outsideAim
         }
-        // Every stored version must pass the same item rule a lone revised proposal gets, since choosing one later
-        // applies its patch over this basis (preview and Keep do the same).
+        // Every stored version (free patches and paid offers alike) must pass the original row's item rule (#129 Invariant 1).
         if let oldChange, let alternates, alternates.count > 1 {
-            for alternate in alternates where alternate.id != chosenAlternate && !alternate.patch.isEmpty {
-                var wire = prepared.document
-                for patch in alternate.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
-                let version = try Self.project(from: wire, basedOn: project)
-                guard let versionChange = try change(from: basis, to: version, id: oldChange.id, label: label, undoName: undoName) else { continue }
-                if !AgentChangeContext.revisionStaysOnChange(oldChange, revised: versionChange, basis: basis, applied: project, proposed: version) {
-                    throw Refusal.outsideAim
+            for alternate in alternates {
+                if alternate.id != chosenAlternate && !alternate.patch.isEmpty {
+                    var wire = prepared.document
+                    for patch in alternate.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
+                    let version = try Self.project(from: wire, basedOn: project)
+                    if let versionChange = try change(from: basis, to: version, id: oldChange.id, label: label, undoName: undoName),
+                       !AgentChangeContext.revisionStaysOnChange(oldChange, revised: versionChange, basis: basis, applied: project, proposed: version, originalOffers: originalOffers) {
+                        throw Refusal.outsideAim
+                    }
+                }
+                if let altOfferId = alternate.offerId {
+                    guard let altOffer = offers.first(where: { $0.id == altOfferId }),
+                          AgentChangeContext.revisionOfferStaysOnChange(oldChange, originalOffers: originalOffers, offer: altOffer, basis: basis, applied: project) else {
+                        throw Refusal.outsideAim
+                    }
                 }
             }
         }
         let version = oldChange?.reviewVersion ?? thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
+        let chosenIsUnbound = chosenAlternate.flatMap { id in alternates?.first(where: { $0.id == id }) }?.patch.isEmpty == true
         revised?.version = min(version, Int(Int32.max) - 1) + 1
         revised?.previousLabel = oldChange?.label
         revised?.clipId = oldChange?.clipId
@@ -566,12 +693,23 @@ public enum AgentTurns {
         if revised != nil {
             let check = checkFromBasis?(basis)
             revised?.check = check
-            revised?.review = (alternates?.count ?? 0) > 1 || check != nil ? reviewIfChecked : .applied
+            revised?.review = chosenIsUnbound ? .needsYou
+                : (alternates?.count ?? 0) > 1 || check != nil ? reviewIfChecked : .applied
         }
         let revisionDelta = try diff(project, proposed)
         let later = thread.turns.dropFirst(index + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
         if let conflict = revisionDelta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
             throw Refusal.conflict(conflict.path)
+        }
+        let replacedChanges = oldChange.map { [$0] } ?? thread.turns[index].changes
+        let withdrawnOfferIDs = Set(replacedChanges.flatMap { $0.alternates ?? [] }.compactMap(\.offerId))
+        var updatedOffers = withdrawnOfferIDs.isEmpty ? thread.turns[index].offers : declineOffers(thread.turns[index].offers, ids: withdrawnOfferIDs)
+        if !offers.isEmpty {
+            var existingOfferIDs = Set(updatedOffers.map(\.id))
+            for offer in offers {
+                guard existingOfferIDs.insert(offer.id).inserted else { throw Refusal.conflict("/agentThread/offers") }
+            }
+            updatedOffers.append(contentsOf: offers)
         }
         if let selected {
             guard let revised else { return project }
@@ -583,7 +721,9 @@ public enum AgentTurns {
             thread.turns[index].changes[selected] = revised
         } else {
             thread.turns[index].changes = revised.map { [$0] } ?? []
+            if chosenIsUnbound { thread.turns[index].wasKept = nil }
         }
+        thread.turns[index].offers = updatedOffers
         thread.turns[index].revisionOf = revisionId
         thread.turns[index].state = .pending
         return try finish(proposed, thread, pinned: pinned)
@@ -627,7 +767,7 @@ public enum AgentTurns {
                 && (!pendingOnly || !target.isIndividuallyKept(change))
         }
         guard !selected.isEmpty else { throw Refusal.unknownChange }
-        guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty }) else {
+        guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty || target.changes[$0].hasAlternates }) else {
             throw Refusal.unavailable(prunedReason)
         }
         func targetPatch(_ change: AgentChange) -> [AgentPatch] {
@@ -698,9 +838,19 @@ public enum AgentTurns {
             }
             if action.change {
                 if thread.turns[action.turn].state == .kept { thread.turns[action.turn].wasKept = true }
-                let remaining = thread.turns[action.turn].changes[action.index].patch.filter { !action.patch.contains($0) }
-                if remaining.isEmpty { thread.turns[action.turn].changes[action.index].state = .undone }
-                else { thread.turns[action.turn].changes[action.index].patch = remaining }
+                let change = thread.turns[action.turn].changes[action.index]
+                let remaining = change.patch.filter { !action.patch.contains($0) }
+                if remaining.isEmpty {
+                    thread.turns[action.turn].changes[action.index].state = .undone
+                    if let alternates = change.alternates {
+                        let undoneOfferIDs = Set(alternates.compactMap(\.offerId))
+                        if !undoneOfferIDs.isEmpty {
+                            thread.turns[action.turn].offers = declineOffers(thread.turns[action.turn].offers, ids: undoneOfferIDs)
+                        }
+                    }
+                } else {
+                    thread.turns[action.turn].changes[action.index].patch = remaining
+                }
             } else {
                 let remaining = thread.turns[action.turn].events[action.index].patch?.compactMap {
                     AgentPatchPath.handFields($0, watched: action.patch, remainder: true)
@@ -872,5 +1022,185 @@ public enum AgentTurns {
         // Redo of the only regional edit brings back a v10 field to a project Undo left at v8. The writer picks the version.
         if project.schemaVersion >= ProjectMigrations.frameVersion { original["schemaVersion"] = ProjectMigrations.currentVersion }
         return try ProjectJSON.decode(JSONSerialization.data(withJSONObject: original))
+    }
+
+    private static func isChosenAlternateUnbound(_ change: AgentChange, in turn: AgentTurn) -> Bool {
+        guard change.state == .applied, change.hasAlternates else { return false }
+        guard let chosen = change.alternates?.first(where: { $0.id == change.chosenAlternate }),
+              !chosen.patch.isEmpty else { return true }
+        if let offerId = chosen.offerId {
+            return turn.offers.first(where: { $0.id == offerId })?.state != .bought
+        }
+        return false
+    }
+
+    private static func hasUnboundChosenAlternate(in turn: AgentTurn) -> Bool {
+        turn.changes.contains { isChosenAlternateUnbound($0, in: turn) }
+    }
+
+    private static func declineOffers(_ offers: [AgentTurn.Offer], ids: Set<String>) -> [AgentTurn.Offer] {
+        offers.map { offer in
+            guard ids.contains(offer.id), offer.state == .offered else { return offer }
+            var copy = offer
+            copy.state = .declined
+            return copy
+        }
+    }
+
+    private static func locateAlternateByOffer(_ thread: AgentThread, offerId: String)
+        -> (turnIndex: Int, changeIndex: Int, alternateIndex: Int)? {
+        for (turnIndex, turn) in thread.turns.enumerated() {
+            for (changeIndex, change) in turn.changes.enumerated() {
+                guard change.state == .applied, let alternates = change.alternates else { continue }
+                if let alternateIndex = alternates.firstIndex(where: { $0.offerId == offerId }) {
+                    return (turnIndex, changeIndex, alternateIndex)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func findAlternateByOffer(_ project: Project, offerId: String, publishingTurnID: String?)
+        throws -> (turn: AgentTurn, change: AgentChange, alternate: AgentChange.Alternate, offer: AgentTurn.Offer) {
+        guard let thread = project.agentThread, let loc = locateAlternateByOffer(thread, offerId: offerId) else {
+            throw Refusal.unavailable(withdrawnTake)
+        }
+        let turn = thread.turns[loc.turnIndex]
+        if let publishingTurnID, publishingTurnID == turn.id { throw Refusal.unavailable(waitForTurn) }
+        guard let offer = turn.offers.first(where: { $0.id == offerId }) else { throw Refusal.unavailable(withdrawnTake) }
+        let change = turn.changes[loc.changeIndex]
+        return (turn, change, change.alternates![loc.alternateIndex], offer)
+    }
+
+    private static func validateAlternateOfferPatch(_ patch: [AgentPatch], offer: AgentTurn.Offer, basis: Project, placed: Project) throws {
+        guard let target = offer.target, !target.isEmpty else { throw Refusal.invalidPatch(patch[0].path) }
+        switch offer.kind {
+        case .generateMusic:
+            for item in patch {
+                guard let tokens = AgentPatchPath.tokens(item.path), tokens.count >= 2,
+                      tokens[0] == .key("music"), case .member(let trackID) = tokens[1] else {
+                    throw Refusal.invalidPatch(item.path)
+                }
+                let clipID = placed.music.first(where: { $0.id == trackID })?.clipId
+                    ?? basis.music.first(where: { $0.id == trackID })?.clipId
+                    ?? item.after[ai: "clipId"].aiString
+                    ?? item.before[ai: "clipId"].aiString
+                guard clipID == target else { throw Refusal.invalidPatch(item.path) }
+            }
+        case .revoice:
+            guard let clip = basis.edits.clips.first(where: { $0.id == target }) else {
+                throw Refusal.invalidPatch(patch[0].path)
+            }
+            let clock = ProjectClock.build(basis)
+            let words = clock.words
+            var targetWordIDs = Set<String>()
+            for range in clip.playPartIndices(in: words) ?? [] {
+                for i in range where words.indices.contains(i) { targetWordIDs.insert(words[i].id) }
+            }
+            let pauses = (try? clock.pauses(thresholdSeconds: basis.edits.pauseThresholdSeconds)) ?? []
+            let targetPauseIDs = Set(pauses.filter { pause in
+                words.indices.contains(pause.afterIndex) && words.indices.contains(pause.afterIndex + 1) &&
+                (targetWordIDs.contains(words[pause.afterIndex].id) || targetWordIDs.contains(words[pause.afterIndex + 1].id))
+            }.map(\.id))
+
+            for item in patch {
+                guard let tokens = AgentPatchPath.tokens(item.path), !tokens.isEmpty else {
+                    throw Refusal.invalidPatch(item.path)
+                }
+                if tokens[0] == .key("voiceLab"), tokens.count >= 2 {
+                    if tokens[1] == .key("segments") {
+                        if tokens.count >= 3, case .member(let segID) = tokens[2] {
+                            let seg = placed.voiceLab.segments.first(where: { $0.id == segID })
+                                ?? basis.voiceLab.segments.first(where: { $0.id == segID })
+                            guard let seg, targetWordIDs.contains(seg.replace.firstWordId), targetWordIDs.contains(seg.replace.lastWordId) else {
+                                throw Refusal.invalidPatch(item.path)
+                            }
+                        }
+                        continue
+                    }
+                    if tokens.count == 2, tokens[1] == .key("cleanAudio"),
+                       item.before == .null, item.after[ai: "mode"].aiString == "off" {
+                        continue
+                    }
+                    throw Refusal.invalidPatch(item.path)
+                }
+                if tokens[0] == .key("edits") {
+                    if item.path == "/edits/cutWordIds", let cutWords = AgentPatchPath.cutDelta(item)?.compactMap(\.aiString),
+                       cutWords.allSatisfy(targetWordIDs.contains) { continue }
+                    if item.path == "/edits/cutPauseIds", let cutPauses = AgentPatchPath.cutDelta(item)?.compactMap(\.aiString),
+                       cutPauses.allSatisfy(targetPauseIDs.contains) { continue }
+                    if tokens.count == 3, (tokens[1] == .key("cutEdges") || tokens[1] == .key("corrections")),
+                       case .key(let wordID) = tokens[2], targetWordIDs.contains(wordID) { continue }
+                }
+                throw Refusal.invalidPatch(item.path)
+            }
+        default:
+            throw Refusal.unavailable(withdrawnTake)
+        }
+    }
+
+    private static func mergeVoiceLabPools(from placed: Project, into live: Project) throws -> Project {
+        var result = live
+        if let incomingAssets = placed.voiceLab.assets, !incomingAssets.isEmpty {
+            var list = result.voiceLab.assets ?? []
+            var byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for asset in incomingAssets {
+                if let existing = byID[asset.id] {
+                    guard existing == asset else { throw Refusal.conflict("/voiceLab/assets[id=\(asset.id)]") }
+                } else {
+                    list.append(asset)
+                    byID[asset.id] = asset
+                }
+            }
+            result.voiceLab.assets = list
+        }
+        if let incomingVoices = placed.voiceLab.voices, !incomingVoices.isEmpty {
+            var list = result.voiceLab.voices ?? []
+            var byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for voice in incomingVoices {
+                if let existing = byID[voice.id] {
+                    guard existing.provider == voice.provider && existing.voiceId == voice.voiceId &&
+                          existing.consentRecordId == voice.consentRecordId && existing.displayName == voice.displayName else {
+                        throw Refusal.conflict("/voiceLab/voices[id=\(voice.id)]")
+                    }
+                } else {
+                    list.append(voice)
+                    byID[voice.id] = voice
+                }
+            }
+            result.voiceLab.voices = list
+        }
+        if let incomingVideos = placed.voiceLab.videoAssets, !incomingVideos.isEmpty {
+            var list = result.voiceLab.videoAssets ?? []
+            var byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for video in incomingVideos {
+                if let existing = byID[video.id] {
+                    guard existing == video else { throw Refusal.conflict("/voiceLab/videoAssets[id=\(video.id)]") }
+                } else {
+                    list.append(video)
+                    byID[video.id] = video
+                }
+            }
+            result.voiceLab.videoAssets = list
+        }
+        if let incomingRates = placed.voiceLab.speakingRateSamples, !incomingRates.isEmpty {
+            var merged = result.voiceLab.speakingRateSamples ?? [:]
+            for (key, samples) in incomingRates {
+                var list = merged[key] ?? []
+                var byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                for sample in samples {
+                    if let existing = byID[sample.id] {
+                        guard existing == sample else { throw Refusal.conflict("/voiceLab/speakingRateSamples/\(key)") }
+                    } else {
+                        list.append(sample)
+                        byID[sample.id] = sample
+                    }
+                }
+                if list.count > 10 { list = Array(list.suffix(10)) }
+                merged[key] = list
+            }
+            result.voiceLab.speakingRateSamples = merged
+        }
+        return result
     }
 }

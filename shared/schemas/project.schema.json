@@ -815,6 +815,15 @@
                           ]
                         }
                       }
+                    },
+                    "offers": {
+                      "items": {
+                        "not": {
+                          "required": [
+                            "musicShape"
+                          ]
+                        }
+                      }
                     }
                   }
                 }
@@ -5743,7 +5752,6 @@
       ],
       "properties": {
         "id": {
-          "description": "The turn's ID. Turns made since #112 round 25 are t<N>-<8 hex>: the turn's number and eight random hex digits, so two versions of a file never give different requests the same ID. Older files keep t<N>; a reload compares only those by request text.",
           "type": "string",
           "minLength": 1
         },
@@ -6438,6 +6446,10 @@
               "type": "null"
             }
           ]
+        },
+        "musicShape": {
+          "$ref": "#/$defs/agentMusicShape",
+          "description": "Schema v10 and later (#129)."
         }
       }
     },
@@ -7208,15 +7220,102 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/agentPatch"
-          },
-          "minItems": 1
+          }
         },
         "check": {
           "type": "string",
           "minLength": 1,
           "maxLength": 140
+        },
+        "offerId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "not": {
+          "required": [
+            "offerId"
+          ]
+        }
+      },
+      "then": {
+        "properties": {
+          "patch": {
+            "minItems": 1
+          }
         }
       }
+    },
+    "agentMusicShape": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "fadeIn": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "fadeOut": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "duckDb": {
+          "type": "number",
+          "minimum": -24,
+          "maximum": 0
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "startWord",
+              "endWord"
+            ],
+            "properties": {
+              "startWord": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "endWord": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "songFrom": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1800
+              },
+              "loop": {
+                "type": "boolean"
+              },
+              "gainDb": {
+                "type": "number",
+                "minimum": -40,
+                "maximum": 12
+              },
+              "fadeIn": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10
+              },
+              "fadeOut": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10
+              }
+            }
+          },
+          "maxItems": 8
+        }
+      },
+      "minProperties": 1
     }
   }
 }

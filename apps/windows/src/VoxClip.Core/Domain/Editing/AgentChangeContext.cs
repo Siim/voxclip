@@ -212,6 +212,7 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
                 "/clipEffects" => ("effect", id),
                 "/motionCues" => ("motion", id),
                 "/music" => ("music", id),
+                "/voiceLab/segments" => ("voiceSegment", id),
                 _ => ("field", Path(tokens.Take(index + 1)))
             };
         }
@@ -324,13 +325,102 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
         };
     }
 
+    /// <summary>The original row's items: patch-derived items, words covered by any bound voice segment, and offer-derived
+    /// word or music items from its alternates (#129 Invariant 1).</summary>
+    internal static List<(string Kind, string Id)> OriginalItems(AgentChange change, AgentTurn turn, Project basis, Project applied) =>
+        OriginalItems(change, turn.Offers, basis, applied);
+
+    internal static List<(string Kind, string Id)> OriginalItems(AgentChange change, IReadOnlyList<AgentOffer> originalOffers, Project basis, Project applied)
+    {
+        var result = new List<(string Kind, string Id)>();
+        var seen = new HashSet<(string Kind, string Id)>();
+        void Insert((string Kind, string Id) item)
+        {
+            if (seen.Add(item)) result.Add(item);
+        }
+        var patchItems = Items(change);
+        foreach (var item in patchItems) Insert(item);
+        var words = ProjectClock.Build(applied).Words;
+        var positions = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < words.Count; index++) positions.TryAdd(words[index].Id, index);
+        foreach (var (kind, id) in patchItems)
+        {
+            if (kind != "voiceSegment") continue;
+            var seg = applied.VoiceLab.Segments.FirstOrDefault(s => s.Id == id)
+                ?? basis.VoiceLab.Segments.FirstOrDefault(s => s.Id == id);
+            if (seg is not null && positions.TryGetValue(seg.Replace.FirstWordId, out var first) &&
+                positions.TryGetValue(seg.Replace.LastWordId, out var last) && first <= last)
+                for (var idx = first; idx <= last; idx++) Insert(("word", words[idx].Id));
+        }
+        if (change.Alternates is { Count: > 0 })
+        {
+            foreach (var offerId in change.Alternates.Select(alt => alt.OfferId).OfType<string>())
+            {
+                var offer = originalOffers.FirstOrDefault(o => o.Id == offerId);
+                if (offer is null) continue;
+                if (offer.Kind == AgentOfferKind.Revoice && offer.Words is { Count: > 0 })
+                    foreach (var wordId in offer.Words) Insert(("word", wordId));
+                else if (offer.Kind == AgentOfferKind.GenerateMusic && offer.Target is { Length: > 0 } target)
+                    Insert(("musicOffer", target));
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Whether a revision's paid offer stays on the original row's item rule (#129 Invariant 1).</summary>
+    internal static bool RevisionOfferStaysOnChange(AgentChange original, IReadOnlyList<AgentOffer> originalOffers, AgentOffer offer,
+        Project basis, Project applied)
+    {
+        var origItems = OriginalItems(original, originalOffers, basis, applied);
+        if (offer.Kind == AgentOfferKind.Revoice)
+        {
+            if (offer.Target is not { Length: > 0 } target || offer.Words is not { Count: > 0 } offerWords) return false;
+            var expectedClipId = original.ClipId ?? AgentTurns.RevisionClipId(original, applied);
+            if (expectedClipId is null && original.Patch.Count == 0 && original.Alternates is { Count: > 0 })
+            {
+                var targets = original.Alternates.Select(alt => alt.OfferId).OfType<string>()
+                    .Select(id => originalOffers.FirstOrDefault(o => o.Id == id)?.Target)
+                    .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+                if (targets.Length == 1) expectedClipId = targets[0];
+            }
+            if (expectedClipId != target) return false;
+            var words = ProjectClock.Build(applied).Words;
+            var positions = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var index = 0; index < words.Count; index++) positions.TryAdd(words[index].Id, index);
+            var ranges = applied.Edits.Clips.FirstOrDefault(clip => clip.Id == target)?.PlayPartIndices(words);
+            if (ranges is not { Count: > 0 }) return false;
+            var offerIndices = new List<int>(offerWords.Count);
+            foreach (var wordId in offerWords)
+            {
+                if (!positions.TryGetValue(wordId, out var idx) || !ranges.Any(r => r.Start <= idx && idx <= r.End)) return false;
+                offerIndices.Add(idx);
+            }
+            var origWordIndices = origItems.Where(item => item.Kind == "word" && positions.ContainsKey(item.Id))
+                .Select(item => positions[item.Id]).ToList();
+            if (origWordIndices.Count == 0) return false;
+            var minIndex = origWordIndices.Min();
+            var maxIndex = origWordIndices.Max();
+            return offerIndices.All(idx => idx >= minIndex && idx <= maxIndex);
+        }
+        if (offer.Kind == AgentOfferKind.GenerateMusic)
+        {
+            if (offer.Target is not { Length: > 0 } target) return false;
+            return origItems.Any(item =>
+                (item.Kind == "music" && (applied.Music.FirstOrDefault(m => m.Id == item.Id)?.ClipId == target ||
+                    basis.Music.FirstOrDefault(m => m.Id == item.Id)?.ClipId == target)) ||
+                (item.Kind == "musicOffer" && item.Id == target));
+        }
+        return false;
+    }
+
     /// <summary>Whether a revision stays on its change (doc/spec/agent-chat-proposals.md, Revise): it touches only the original
     /// change's items, adding none except cut words inside the original cut's span and replacements, and each clip, effect or
     /// cue overlaps its own span before or after the original change. Items match by id first. Each new item the revision adds
     /// then stands in, one to one and in order, for an item of the same kind on the same clip that the original change added
     /// and the revision drops, and must overlap that item's span. <paramref name="basis"/> is the project without the original change,
     /// <paramref name="applied"/> with it, and <paramref name="proposed"/> with the revision.</summary>
-    internal static bool RevisionStaysOnChange(AgentChange original, AgentChange revised, Project basis, Project applied, Project proposed)
+    internal static bool RevisionStaysOnChange(AgentChange original, AgentChange revised, Project basis, Project applied, Project proposed,
+        IReadOnlyList<AgentOffer>? originalOffers = null)
     {
         var words = ProjectClock.Build(applied).Words;
         var positions = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -353,11 +443,16 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
                 case "motion":
                     return project.MotionCues.FirstOrDefault(cue => cue.Id == item.Id) is { } cue
                         ? [(Math.Min(cue.SourceStart, cue.SourceEnd), Math.Max(cue.SourceStart, cue.SourceEnd))] : null;
+                case "voiceSegment":
+                    return project.VoiceLab.Segments.FirstOrDefault(seg => seg.Id == item.Id) is { } seg &&
+                        positions.TryGetValue(seg.Replace.FirstWordId, out var segFirst) &&
+                        positions.TryGetValue(seg.Replace.LastWordId, out var segLast) && segFirst <= segLast
+                        ? [(segFirst, segLast)] : null;
                 default: return null;
             }
         }
-        // The item's kind and clip when it is in the project and may be replaced: a clip, an effect, a cue or a track.
-        static string? Scope((string Kind, string Id) item, Project project)
+        // The item's kind and clip when it is in the project and may be replaced: a clip, an effect, a cue, a track or a voice segment.
+        static string? Scope((string Kind, string Id) item, Project project, bool isApplied)
         {
             switch (item.Kind)
             {
@@ -370,19 +465,21 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
                     return null;
                 case "motion": return project.MotionCues.FirstOrDefault(cue => cue.Id == item.Id) is { } cue ? $"motion {cue.ClipID}" : null;
                 case "music": return project.Music.FirstOrDefault(track => track.Id == item.Id) is { } track ? $"music {track.ClipId ?? ""}" : null;
+                case "musicOffer": return isApplied ? $"music {item.Id}" : null;
+                case "voiceSegment": return project.VoiceLab.Segments.Any(seg => seg.Id == item.Id) ? "voiceLab" : null;
                 default: return null;
             }
         }
-        var originalItems = Items(original);
+        var originalItems = OriginalItems(original, originalOffers ?? [], basis, applied);
         var revisedItems = Items(revised);
         var known = originalItems.ToHashSet();
         var touched = revisedItems.ToHashSet();
-        var dropped = originalItems.Where(item => !touched.Contains(item) && Scope(item, basis) is null && Scope(item, applied) is not null).ToList();
+        var dropped = originalItems.Where(item => !touched.Contains(item) && Scope(item, basis, false) is null && Scope(item, applied, true) is not null).ToList();
         var partners = new Dictionary<(string Kind, string Id), (string Kind, string Id)>();
         foreach (var item in revisedItems)
         {
-            if (known.Contains(item) || Scope(item, basis) is not null || Scope(item, proposed) is not { } kind) continue;
-            var index = dropped.FindIndex(other => Scope(other, applied) == kind);
+            if (known.Contains(item) || Scope(item, basis, false) is not null || Scope(item, proposed, false) is not { } kind) continue;
+            var index = dropped.FindIndex(other => Scope(other, applied, true) == kind);
             if (index < 0) continue;
             partners[item] = dropped[index];
             dropped.RemoveAt(index);

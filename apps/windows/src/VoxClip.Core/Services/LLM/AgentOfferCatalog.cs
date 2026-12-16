@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.Project;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
@@ -9,7 +10,7 @@ namespace VoxClip.Core.Services.LLM;
 
 internal static partial class AgentOfferCatalog
 {
-    internal static AgentOffer Make(string id, JsonObject fields, ClipProject project)
+    internal static AgentOffer Make(string id, JsonObject fields, ClipProject project, ClipPlanMusicShape? musicShape = null)
     {
         var kind = AgentChatPrompt.String(fields["kind"]) switch
         {
@@ -32,7 +33,7 @@ internal static partial class AgentOfferCatalog
         };
         var words = (fields["words"] as JsonArray)?.Select(AgentChatPrompt.String).OfType<string>().ToArray();
         return new(id, kind.Value, label, Currency(amount), AgentOfferState.Offered, Target: target,
-            Brief: AgentChatPrompt.String(fields["brief"]), Words: words);
+            Brief: AgentChatPrompt.String(fields["brief"]), Words: words, MusicShape: musicShape);
     }
 
     private static string MusicLabel(ClipProject project, string target)

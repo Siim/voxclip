@@ -85,11 +85,15 @@ def populate(schema):
         'itemId': nullable(text), 'itemKind': nullable(text),
         'startSeconds': nullable({'type': 'number'}), 'endSeconds': nullable({'type': 'number'}),
     })
-    defs['agentChangeAlternate'] = obj(
-        # Every version changes the project (#114 V2): an empty one would preview and keep as nothing.
-        {'id': choice('A', 'B', 'C'), 'label': text, 'patch': arr(ref('agentPatch'), minItems=1)},
-        {'check': {'type': 'string', 'minLength': 1, 'maxLength': 140}},
-    )
+    defs['agentChangeAlternate'] = {
+        **obj(
+            {'id': choice('A', 'B', 'C'), 'label': text, 'patch': patch},
+            {'check': {'type': 'string', 'minLength': 1, 'maxLength': 140}, 'offerId': identifier},
+        ),
+        # Free alternates always carry a non-empty patch; paid alternates (with offerId) start empty until generated (#129).
+        'if': {'not': {'required': ['offerId']}},
+        'then': {'properties': {'patch': {'minItems': 1}}},
+    }
     # A version set is modelled whole: A, B, then C in that order, and a chosen version from the set. JSON Schema can't
     # compare chosenAlternate with the IDs present, but the IDs are fixed by position, so the set's length decides which
     # letters it may name.
@@ -113,11 +117,21 @@ def populate(schema):
         'beforeMissing': nullable({'const': True}), 'afterMissing': nullable({'const': True}),
         'beforeIndex': nullable(integer), 'afterIndex': nullable(integer), 'previousId': nullable(text), 'nextId': nullable(text),
     })
+    number_range = lambda minimum, maximum: {'type': 'number', 'minimum': minimum, 'maximum': maximum}
+    music_fades = {'fadeIn': number_range(0, 10), 'fadeOut': number_range(0, 10)}
+    music_segment = obj({'startWord': integer, 'endWord': integer}, {
+        'songFrom': number_range(0, 1800), 'loop': boolean, 'gainDb': number_range(-40, 12), **music_fades,
+    })
+    defs['agentMusicShape'] = {
+        **obj({}, {**music_fades, 'duckDb': number_range(-24, 0), 'segments': arr(music_segment, maxItems=8)}),
+        'minProperties': 1,
+    }
     defs['agentOffer'] = obj({'id': identifier, 'kind': choice('generateMusic', 'revoice', 'illustration', 'lipSync', 'makeItPostable'),
                               'label': text, 'quoteUSD': {**text, 'pattern': r'^[0-9]+\.[0-9]{2}$'},
                               'state': choice('offered', 'bought', 'declined', 'failed')}, {
         'assetId': nullable(text), 'target': nullable(text), 'brief': nullable(text),
         'words': nullable({'type': 'array', 'maxItems': 500, 'items': text}),
+        'musicShape': {**ref('agentMusicShape'), 'description': 'Schema v10 and later (#129).'},
     })
     defs['agentEvent'] = obj({'kind': choice('hand', 'keep', 'undo', 'redo', 'bought'), 'undoName': text,
                               'target': text, 'at': ref('timestamp')}, {'patch': nullable(patch)})
@@ -154,7 +168,8 @@ def populate(schema):
                 'state': {'not': {'const': 'queued'}},
                 'request': {'properties': {
                     'aim': {'not': {'required': ['kind'], 'properties': {'kind': {'const': 'mark'}}}}}},
-                'changes': {'items': change_fields}}}}}},
+                'changes': {'items': change_fields},
+                'offers': {'items': {'not': {'required': ['musicShape']}}}}}}}},
             'media': {'properties': {'footage': without_region}},
             'motionCues': without_region,
         }},
@@ -165,6 +180,12 @@ def populate(schema):
 
 
 if __name__ == '__main__':
+    import sys
     schema = json.loads(PATH.read_text())
     populate(schema)
-    PATH.write_text(json.dumps(schema, indent=2, ensure_ascii=False) + '\n')
+    generated = json.dumps(schema, indent=2, ensure_ascii=False) + '\n'
+    if '--check' in sys.argv:
+        if not PATH.exists() or PATH.read_text() != generated:
+            raise SystemExit('project.schema.json is stale; run tools/schemas/generate_agent_thread_schema.py')
+    else:
+        PATH.write_text(generated)

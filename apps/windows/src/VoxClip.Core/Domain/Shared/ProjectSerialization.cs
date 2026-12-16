@@ -134,7 +134,8 @@ public static class ProjectSerialization
         project.AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued ||
             (turn.Request.Aim is { } aim && (aim.Kind == AgentAimKind.Mark || aim.Shape is not null || aim.SourceSeconds is not null)) ||
             turn.Changes.Any(change => change.ClipId is not null || change.PreviousLabel is not null ||
-                change.Alternates is not null || change.ChosenAlternate is not null || change.DecidedAt is not null)) == true ||
+                change.Alternates is not null || change.ChosenAlternate is not null || change.DecidedAt is not null) ||
+            turn.Offers.Any(offer => offer.MusicShape is not null)) == true ||
         project.Media.Footage?.Any(entry => entry.Region is not null) == true || project.MotionCues.Any(cue => cue.Region is not null);
 
     /// <summary>The version written: raised to <see cref="RequiredVersion"/>; lowered from 10 once its fields are gone, to 9 with

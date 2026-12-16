@@ -750,8 +750,20 @@
     },
     {
       "name": "paid voice versions",
-      "valid": false,
-      "refusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
+      "valid": true,
+      "count": 2,
+      "labels": [
+        "Two clients weekly",
+        "One call changed everything"
+      ],
+      "offerKinds": [
+        "revoice",
+        "revoice"
+      ],
+      "emptyPatches": [
+        true,
+        true
+      ],
       "args": {
         "clipId": "clip-main",
         "label": "Hook voice",
@@ -782,8 +794,22 @@
     },
     {
       "name": "a generated bed version",
-      "valid": false,
-      "refusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
+      "valid": true,
+      "count": 2,
+      "labels": [
+        "Loud synth",
+        "Soft piano bed"
+      ],
+      "offerKinds": [
+        null,
+        "generateMusic"
+      ],
+      "emptyPatches": [
+        false,
+        true
+      ],
+      "musicQuoteUSD": "0.02",
+      "musicShapeDuckDb": -12,
       "args": {
         "clipId": "clip-main",
         "label": "Music",
@@ -800,6 +826,195 @@
               "brief": "Soft piano bed",
               "duckDb": -12
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "two generated music beds",
+      "valid": true,
+      "count": 2,
+      "labels": [
+        "Soft piano bed",
+        "Warm string pad"
+      ],
+      "offerKinds": [
+        "generateMusic",
+        "generateMusic"
+      ],
+      "emptyPatches": [
+        true,
+        true
+      ],
+      "args": {
+        "clipId": "clip-main",
+        "label": "Music",
+        "reason": "New soft piano bed.",
+        "music": {
+          "brief": "Soft piano bed",
+          "duckDb": -12
+        },
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "Warm string pad.",
+            "music": {
+              "brief": "Warm string pad",
+              "duckDb": -15
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate paid voice versions",
+      "valid": false,
+      "refusal": "Alternate versions must be different.",
+      "args": {
+        "clipId": "clip-main",
+        "label": "Hook voice",
+        "reason": "Punchier spoken hook.",
+        "rewrites": [
+          {
+            "startWord": 0,
+            "endWord": 2,
+            "text": "Two clients weekly",
+            "reason": "Shorter phrasing."
+          }
+        ],
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "Same voice rewrite.",
+            "rewrites": [
+              {
+                "startWord": 0,
+                "endWord": 2,
+                "text": "Two clients weekly",
+                "reason": "Same phrasing."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate generated music beds",
+      "valid": false,
+      "refusal": "Alternate versions must be different.",
+      "args": {
+        "clipId": "clip-main",
+        "label": "Music",
+        "reason": "New soft piano bed.",
+        "music": {
+          "brief": "Soft piano bed",
+          "duckDb": -12
+        },
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "Same generated bed.",
+            "music": {
+              "brief": "Soft piano bed",
+              "duckDb": -12
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "mixed voice rewrite spans",
+      "valid": false,
+      "refusal": "All alternate versions must replace the same slot of the same kind.",
+      "args": {
+        "clipId": "clip-main",
+        "label": "Hook voice",
+        "reason": "Punchier spoken hook.",
+        "rewrites": [
+          {
+            "startWord": 0,
+            "endWord": 2,
+            "text": "Two clients weekly",
+            "reason": "Shorter phrasing."
+          }
+        ],
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "Different span.",
+            "rewrites": [
+              {
+                "startWord": 6,
+                "endWord": 8,
+                "text": "Every single call",
+                "reason": "Different span."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "mixed voice rewrite and hook cut",
+      "valid": false,
+      "refusal": "All alternate versions must replace the same slot of the same kind.",
+      "args": {
+        "clipId": "clip-main",
+        "label": "Hook voice",
+        "reason": "Punchier spoken hook.",
+        "rewrites": [
+          {
+            "startWord": 0,
+            "endWord": 2,
+            "text": "Two clients weekly",
+            "reason": "Shorter phrasing."
+          }
+        ],
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "Cut the opening words.",
+            "cuts": [
+              {
+                "startWord": 0,
+                "endWord": 1,
+                "kind": "falseStart",
+                "reason": "Drop first two words."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "paid illustration as version",
+      "valid": false,
+      "args": {
+        "clipId": "clip-main",
+        "label": "Illustration",
+        "reason": "Show a desk sketch.",
+        "effects": [
+          {
+            "kind": "illustration",
+            "startWord": 0,
+            "endWord": 2,
+            "prompt": "A desk sketch",
+            "reason": "Show a desk sketch."
+          }
+        ],
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "Show a studio sketch.",
+            "effects": [
+              {
+                "kind": "illustration",
+                "startWord": 0,
+                "endWord": 2,
+                "prompt": "A studio sketch",
+                "reason": "Show a studio sketch."
+              }
+            ]
           }
         ]
       }

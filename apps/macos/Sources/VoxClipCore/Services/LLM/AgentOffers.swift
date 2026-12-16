@@ -1,7 +1,7 @@
 import Foundation
 
 enum AgentOfferCatalog {
-    static func make(id: String, fields: [String: JSONValue], project: Project) throws -> AgentTurn.Offer {
+    static func make(id: String, fields: [String: JSONValue], project: Project, musicShape: ClipPlanMusicShape? = nil) throws -> AgentTurn.Offer {
         guard let kind = fields["kind"]?.aiString.flatMap(AgentTurn.Offer.Kind.init(rawValue:)),
               let target = fields["target"]?.aiString, let amount = amount(fields["quote"]?.aiString) else {
             throw HarnessError.invalid("A local price isn't available for this offer.")
@@ -18,7 +18,7 @@ enum AgentOfferCatalog {
         }
         let words = fields["words"]?.aiArray.compactMap(\.aiString)
         return .init(id: id, kind: kind, label: label, quoteUSD: currency(amount),
-                     target: target, brief: fields["brief"]?.aiString, words: words)
+                     target: target, brief: fields["brief"]?.aiString, words: words, musicShape: musicShape)
     }
 
     static func amount(_ formatted: String?) -> Decimal? {
@@ -96,7 +96,7 @@ enum AgentOfferCatalog {
         defer { buying.remove(offerId) }
         do {
             let result = try HarnessChatTools.offer(AgentOfferCatalog.fields(offer), project: snapshot, shared: shared, postableCap: left)
-            let current = try AgentOfferCatalog.make(id: offerId, fields: result.fields, project: snapshot)
+            let current = try AgentOfferCatalog.make(id: offerId, fields: result.fields, project: snapshot, musicShape: offer.musicShape)
             guard current.quoteUSD == offer.quoteUSD else {
                 updateOffer(current, in: turn, projectID: snapshot.id)
                 return .priceChanged

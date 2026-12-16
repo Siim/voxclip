@@ -105,10 +105,14 @@ public sealed class AgentChatProtocolTests
         var output = prompt.GetProperty("output");
         Assert.Equal("agent_step", output.GetProperty("name").GetString());
         Assert.Equal(6, output.GetProperty("schema").GetProperty("properties").GetProperty("calls").GetProperty("maxItems").GetInt32());
-        // Versions are for free changes only (#114); paid versions are #129. The prompt and the live tool schema both say so.
-        Assert.Contains("only for changes that need no purchase", prompt.GetProperty("request").GetProperty("reviewRule").GetString());
-        Assert.Contains("Only for changes that need no purchase",
-            File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "schemas", "agent-tools.schema.json")));
+        // Paid voice rewrites and generated music beds are valid versions (#129); unsupported paid kinds stay forbidden.
+        var reviewRule = prompt.GetProperty("request").GetProperty("reviewRule").GetString()!;
+        Assert.Contains("Voice rewrites and generated music beds may be offered as versions; they are quoted locally and never generated without a creator click.", reviewRule);
+        Assert.Contains("Never offer illustrations, lip sync, or Make it postable as versions.", reviewRule);
+        Assert.DoesNotContain("only for changes that need no purchase", reviewRule);
+        var tools = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "schemas", "agent-tools.schema.json"));
+        Assert.Contains("May include voice rewrites or generated music beds, which are quoted locally and never generated without a creator click", tools);
+        Assert.DoesNotContain("Only for changes that need no purchase", tools);
         var learn = output.GetProperty("schema").GetProperty("properties").GetProperty("learn").GetProperty("properties");
         Assert.Equal(200, learn.GetProperty("rule").GetProperty("maxLength").GetInt32());
         Assert.Equal(5, learn.GetProperty("evidence").GetProperty("maxItems").GetInt32());

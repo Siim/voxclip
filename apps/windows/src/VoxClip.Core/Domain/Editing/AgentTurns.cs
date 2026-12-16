@@ -3,7 +3,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Effects;
+using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.VoiceLab;
 
 namespace VoxClip.Core.Domain.Editing;
 
@@ -338,12 +340,24 @@ public static class AgentTurns
         var index = Index(thread, turnId);
         var turns = thread.Turns.ToArray();
         if (!turns[index].IsPending) throw new AgentTurnException(AgentTurnError.NotPending);
+        if (HasUnboundChosenAlternate(turns[index]))
+            throw new AgentTurnException(AgentTurnError.Unavailable, "Generate a version before keeping this change.");
         turns[index] = MarkKept(turns[index]);
         return Finish(project, thread with { Turns = turns }, Decided(at, automatic), pinned);
     }
 
-    public static Project KeepAll(Project project, DateTimeOffset? at = null, IReadOnlySet<string>? pinned = null) => project.AgentThread is { } thread
-        ? Finish(project, thread with { Turns = thread.Turns.Select(turn => turn.IsPending ? MarkKept(turn) : turn).ToArray() }, at ?? DateTimeOffset.UtcNow, pinned) : project;
+    public static Project KeepAll(Project project, DateTimeOffset? at = null, IReadOnlySet<string>? pinned = null)
+    {
+        if (project.AgentThread is not { } thread) return project;
+        var changed = false;
+        var turns = thread.Turns.Select(turn =>
+        {
+            if (!turn.IsPending || HasUnboundChosenAlternate(turn)) return turn;
+            changed = true;
+            return MarkKept(turn);
+        }).ToArray();
+        return changed ? Finish(project, thread with { Turns = turns }, at ?? DateTimeOffset.UtcNow, pinned) : project;
+    }
 
     public static Project KeepSafe(Project project, DateTimeOffset? at = null, IReadOnlySet<string>? pinned = null)
     {
@@ -395,10 +409,102 @@ public static class AgentTurns
         var changeIndex = Array.FindIndex(changes, change => change.Id == changeId && change.State == AgentChangeState.Applied);
         if (changeIndex < 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
         var change = changes[changeIndex];
+        if (IsChosenAlternateUnbound(change, turn))
+            throw new AgentTurnException(AgentTurnError.Unavailable, "Generate a version before keeping this change.");
         turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
         changes[changeIndex] = change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
         turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
         return Finish(project, thread with { Turns = turns }, pinned: pinned);
+    }
+
+    /// <summary>Why a version can't be bound while its turn can still publish.</summary>
+    public const string WaitForTurn = "Wait for this turn to finish.";
+    /// <summary>Why a late bind is refused when its offer was withdrawn (via Keep, Undo or Revise).</summary>
+    public const string WithdrawnTake = "This version was withdrawn, so its take wasn't placed. The take and its receipt are kept.";
+    /// <summary>Why binding requires a bought offer first.</summary>
+    public const string GenerateBeforeBinding = "Generate this version's take before using it here.";
+
+    public sealed record AlternateBasisResult(Project Basis, string TurnId, string ChangeId, string AlternateId, AgentOffer Offer);
+
+    /// <summary>Returns the basis snapshot on which a paid alternate should be built, without any sibling version's applied edits (#129 Invariant 2).</summary>
+    public static AlternateBasisResult AlternateBasis(Project project, string offerId, string? publishingTurnId = null)
+    {
+        var (turn, change, alternate, offer) = FindAlternateByOffer(project, offerId, publishingTurnId);
+        if (change.Patch.Count == 0) return new(project, turn.Id, change.Id, alternate.Id, offer);
+        var prepared = PrepareUndo(project, turn.Id, change.Id);
+        if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
+        return new(ProjectFrom(prepared.Document), turn.Id, change.Id, alternate.Id, offer);
+    }
+
+    /// <summary>Binds a generated take or music bed to the alternate matching <paramref name="offerId"/> (#129 Invariants 2, 4, 5).</summary>
+    public static Project BindAlternateByOffer(Project project, Project basis, Project placed, string offerId,
+        string? publishingTurnId = null, IReadOnlySet<string>? pinned = null)
+    {
+        if (project.AgentThread is not { } thread) throw new AgentTurnException(AgentTurnError.Unavailable, WithdrawnTake);
+        var (turnIndex, changeIndex, alternateIndex) = LocateAlternateByOffer(thread, offerId);
+        if (turnIndex < 0) throw new AgentTurnException(AgentTurnError.Unavailable, WithdrawnTake);
+        var turns = thread.Turns.ToArray();
+        var turn = turns[turnIndex];
+        if (publishingTurnId is not null && publishingTurnId == turn.Id)
+            throw new AgentTurnException(AgentTurnError.Unavailable, WaitForTurn);
+        var offer = turn.Offers.FirstOrDefault(item => item.Id == offerId)
+            ?? throw new AgentTurnException(AgentTurnError.Unavailable, WithdrawnTake);
+        if (offer.State != AgentOfferState.Bought)
+            throw new AgentTurnException(AgentTurnError.Unavailable, GenerateBeforeBinding);
+
+        var patch = Diff(basis, placed);
+        if (patch.Count == 0) throw new AgentTurnException(AgentTurnError.InvalidPatch, "/");
+        ValidateAlternateOfferPatch(patch, offer, basis, placed);
+
+        var changes = turn.Changes.ToArray();
+        var change = changes[changeIndex];
+        var alternates = change.Alternates!.ToArray();
+        var alternate = alternates[alternateIndex];
+
+        JsonObject liveBasisWire;
+        if (change.Patch.Count == 0)
+        {
+            liveBasisWire = Document(project);
+        }
+        else
+        {
+            var prepared = PrepareUndo(project, turn.Id, change.Id);
+            if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
+            liveBasisWire = prepared.Document;
+        }
+
+        var mergedProject = MergeVoiceLabPools(placed, project);
+        foreach (var item in patch) AgentPatchPath.Apply(item, liveBasisWire, reverse: false);
+        var liveWithPatch = MergeVoiceLabPools(placed, ProjectFrom(liveBasisWire));
+        try
+        {
+            VoiceLabProject.Validate(liveWithPatch);
+            MusicProject.Validate(liveWithPatch);
+        }
+        catch (Exception)
+        {
+            throw new AgentTurnException(AgentTurnError.Conflict, patch[0].Path);
+        }
+
+        Project next;
+        if (alternate.Id == change.ChosenAlternate)
+        {
+            var later = turns.Skip(turnIndex + 1).SelectMany(item => item.Changes)
+                .Where(item => item.State == AgentChangeState.Applied).SelectMany(item => item.Patch).ToArray();
+            var conflict = Diff(project, liveWithPatch).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
+            if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
+            next = liveWithPatch;
+            change = change with { Patch = patch };
+        }
+        else
+        {
+            next = mergedProject;
+        }
+
+        alternates[alternateIndex] = alternate with { Patch = patch };
+        changes[changeIndex] = change with { Alternates = alternates };
+        turns[turnIndex] = turn with { Changes = changes };
+        return Finish(next, thread with { Turns = turns }, pinned: pinned);
     }
 
     public static Project PreviewAlternate(Project project, string turnId, string changeId, string alternateId)
@@ -408,12 +514,24 @@ public static class AgentTurns
         var turn = thread.Turns[turnIndex];
         var change = turn.Changes.FirstOrDefault(item => item.Id == changeId && item.State == AgentChangeState.Applied)
             ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
-        var alternate = change.Alternates?.FirstOrDefault(item => item.Id == alternateId && item.Patch.Count > 0)
+        var alternate = change.Alternates?.FirstOrDefault(item => item.Id == alternateId)
             ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
-        if (alternate.Id == change.ChosenAlternate) return project;
-        var prepared = PrepareUndo(project, turnId, changeId);
-        if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
-        var wire = prepared.Document;
+        if (alternate.Patch.Count == 0)
+            throw alternate.OfferId is not null
+                ? new AgentTurnException(AgentTurnError.Unavailable, "Generate to hear this version first.")
+                : new AgentTurnException(AgentTurnError.UnknownChange);
+        if (alternate.Id == change.ChosenAlternate && change.Patch.Count > 0) return project;
+        JsonObject wire;
+        if (change.Patch.Count == 0)
+        {
+            wire = Document(project);
+        }
+        else
+        {
+            var prepared = PrepareUndo(project, turnId, changeId);
+            if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
+            wire = prepared.Document;
+        }
         foreach (var patch in alternate.Patch) AgentPatchPath.Apply(patch, wire, reverse: false);
         return ProjectFrom(wire);
     }
@@ -435,16 +553,29 @@ public static class AgentTurns
         if (changeIndex < 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
         var change = changes[changeIndex];
         var alternates = change.Alternates;
-        // An empty version would keep as nothing; the readers refuse one, so this only guards a project built in memory (#114 V2).
-        var chosen = alternates?.FirstOrDefault(item => item.Id == alternateId && item.Patch.Count > 0)
+        var chosen = alternates?.FirstOrDefault(item => item.Id == alternateId)
             ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
+        if (chosen.Patch.Count == 0)
+            throw chosen.OfferId is not null
+                ? new AgentTurnException(AgentTurnError.Unavailable, "Generate this version before keeping it.")
+                : new AgentTurnException(AgentTurnError.UnknownChange);
+        if (chosen.OfferId is { } chosenOfferId && turn.Offers.FirstOrDefault(item => item.Id == chosenOfferId)?.State != AgentOfferState.Bought)
+            throw new AgentTurnException(AgentTurnError.Unavailable, "Generate this version before keeping it.");
 
         var next = project;
-        if (chosen.Id != change.ChosenAlternate)
+        if (chosen.Id != change.ChosenAlternate || change.Patch.Count == 0)
         {
-            var prepared = PrepareUndo(project, turnId, changeId);
-            if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
-            var wire = prepared.Document;
+            JsonObject wire;
+            if (change.Patch.Count == 0)
+            {
+                wire = Document(project);
+            }
+            else
+            {
+                var prepared = PrepareUndo(project, turnId, changeId);
+                if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
+                wire = prepared.Document;
+            }
             foreach (var patch in chosen.Patch) AgentPatchPath.Apply(patch, wire, reverse: false);
             next = ProjectFrom(wire);
             var later = turns.Skip(turnIndex + 1).SelectMany(item => item.Changes)
@@ -452,6 +583,10 @@ public static class AgentTurns
             var conflict = Diff(project, next).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
             if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
         }
+
+        var withdrawnOffers = alternates!.Where(item => item.Id != chosen.Id).Select(item => item.OfferId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        if (withdrawnOffers.Count > 0)
+            turn = turn with { Offers = DeclineOffers(turn.Offers, withdrawnOffers) };
 
         var updated = change with
         {
@@ -575,7 +710,7 @@ public static class AgentTurns
     public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label,
         string undoName, Func<Project, string?>? checkFromBasis = null, AgentReviewState reviewIfChecked = AgentReviewState.Applied,
         string? replacingChangeId = null, IReadOnlyList<AgentChangeAlternate>? alternates = null, string? chosenAlternate = null,
-        IReadOnlySet<string>? pinned = null)
+        IReadOnlySet<string>? pinned = null, IReadOnlyList<AgentOffer>? offers = null)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
@@ -586,24 +721,40 @@ public static class AgentTurns
         var prepared = PrepareUndo(project, turnId, replacingChangeId);
         if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
         var basis = ProjectFrom(prepared.Document);
+        var newOffers = offers ?? [];
         var revised = Change(basis, proposed, replacingChangeId ?? changeId, label, undoName);
-        if (oldChange is not null && revised is not null && !AgentChangeContext.RevisionStaysOnChange(oldChange, revised, basis, project, proposed))
+        if (revised is null && alternates is { Count: > 1 } && alternates.Any(alt => alt.OfferId is not null))
+            revised = new AgentChange(replacingChangeId ?? changeId, label, undoName, AgentChangeState.Applied, []);
+        var originalOffers = turns[index].Offers;
+        if (oldChange is not null && revised is { Patch.Count: > 0 } &&
+            !AgentChangeContext.RevisionStaysOnChange(oldChange, revised, basis, project, proposed, originalOffers))
             throw new AgentTurnException(AgentTurnError.OutsideAim);
-        // Every stored version must pass the same item rule a lone revised proposal gets, since choosing one later
-        // applies its patch over this basis (preview and Keep do the same).
+        // Every stored version (free patches and paid offers alike) must pass the original row's item rule (#129 Invariant 1).
         if (oldChange is not null && alternates is { Count: > 1 })
         {
-            foreach (var alternate in alternates.Where(item => item.Id != chosenAlternate && item.Patch.Count > 0))
+            foreach (var alternate in alternates)
             {
-                var wire = (JsonObject)prepared.Document.DeepClone();
-                foreach (var patch in alternate.Patch) AgentPatchPath.Apply(patch, wire, reverse: false);
-                var versionProject = ProjectFrom(wire);
-                if (Change(basis, versionProject, oldChange.Id, label, undoName) is { } versionChange &&
-                    !AgentChangeContext.RevisionStaysOnChange(oldChange, versionChange, basis, project, versionProject))
-                    throw new AgentTurnException(AgentTurnError.OutsideAim);
+                if (alternate.Id != chosenAlternate && alternate.Patch.Count > 0)
+                {
+                    var wire = (JsonObject)prepared.Document.DeepClone();
+                    foreach (var patch in alternate.Patch) AgentPatchPath.Apply(patch, wire, reverse: false);
+                    var versionProject = ProjectFrom(wire);
+                    if (Change(basis, versionProject, oldChange.Id, label, undoName) is { } versionChange &&
+                        !AgentChangeContext.RevisionStaysOnChange(oldChange, versionChange, basis, project, versionProject, originalOffers))
+                        throw new AgentTurnException(AgentTurnError.OutsideAim);
+                }
+                if (alternate.OfferId is { } altOfferId)
+                {
+                    var altOffer = newOffers.FirstOrDefault(item => item.Id == altOfferId)
+                        ?? throw new AgentTurnException(AgentTurnError.OutsideAim);
+                    if (!AgentChangeContext.RevisionOfferStaysOnChange(oldChange, originalOffers, altOffer, basis, project))
+                        throw new AgentTurnException(AgentTurnError.OutsideAim);
+                }
             }
         }
         var version = oldChange?.ReviewVersion ?? turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
+        var chosenIsUnbound = chosenAlternate is not null &&
+            alternates?.FirstOrDefault(item => item.Id == chosenAlternate)?.Patch.Count == 0;
         if (revised is not null)
         {
             revised = revised with
@@ -615,18 +766,31 @@ public static class AgentTurns
             };
             var check = checkFromBasis?.Invoke(basis);
             revised = revised with { Version = Math.Min(version, int.MaxValue - 1) + 1, Check = check,
-                Review = alternates is { Count: > 1 } || check is not null ? reviewIfChecked : AgentReviewState.Applied };
+                Review = chosenIsUnbound ? AgentReviewState.NeedsYou
+                    : alternates is { Count: > 1 } || check is not null ? reviewIfChecked : AgentReviewState.Applied };
         }
         var later = turns.Skip(index + 1).SelectMany(turn => turn.Changes).Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
         var conflict = Diff(project, proposed).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
         if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
         if (oldChange is not null && revised is null) return project;
         var original = turns[index];
+        var replacedChanges = oldChange is not null ? [oldChange] : original.Changes;
+        var withdrawnOfferIds = replacedChanges.SelectMany(change => change.Alternates ?? [])
+            .Select(alt => alt.OfferId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var updatedOffers = withdrawnOfferIds.Count > 0 ? DeclineOffers(original.Offers, withdrawnOfferIds) : original.Offers;
+        if (newOffers.Count > 0)
+        {
+            var existingOfferIds = updatedOffers.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+            if (newOffers.Any(item => !existingOfferIds.Add(item.Id)))
+                throw new AgentTurnException(AgentTurnError.Conflict, "/agentThread/offers");
+            updatedOffers = [.. updatedOffers, .. newOffers];
+        }
         turns[index] = original with { Changes = oldChange is null ? (revised is null ? [] : [revised]) :
             original.Changes.Select(change => change.Id == replacingChangeId ? revised! :
                 original.ReviewState(change) == AgentReviewState.Kept && change.Review != AgentReviewState.Kept
                     ? change with { Review = AgentReviewState.Kept } : change).ToArray(),
-            WasKept = oldChange is null ? original.WasKept : null, RevisionOf = revisionId, State = AgentTurnState.Pending };
+            Offers = updatedOffers,
+            WasKept = oldChange is null && !chosenIsUnbound ? original.WasKept : null, RevisionOf = revisionId, State = AgentTurnState.Pending };
         return Finish(proposed, thread with { Turns = turns }, pinned: pinned);
     }
 
@@ -658,7 +822,7 @@ public static class AgentTurns
         var selected = target.Changes.Index().Where(item => item.Item.State == AgentChangeState.Applied && (changeId is null || item.Item.Id == changeId)
             && (!pendingOnly || !target.IsIndividuallyKept(item.Item))).ToArray();
         if (selected.Length == 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
-        if (selected.Any(item => item.Item.Patch.Count == 0))
+        if (selected.Any(item => item.Item.Patch.Count == 0 && !item.Item.HasAlternates))
             throw new AgentTurnException(AgentTurnError.Unavailable, PrunedReason);
         IReadOnlyList<AgentPatch> TargetPatch(AgentChange change) => pendingOnly
             ? change.Patch.Where(patch => !target.IsIndividuallyKept(patch)).ToArray() : change.Patch;
@@ -715,7 +879,13 @@ public static class AgentTurns
                 var change = changes[action.Index];
                 var remaining = change.Patch.Except(action.Patch).ToArray();
                 changes[action.Index] = remaining.Length == 0 ? change with { State = AgentChangeState.Undone } : change with { Patch = remaining };
-                turns[action.Turn] = turn with { Changes = changes, WasKept = turn.State == AgentTurnState.Kept ? true : turn.WasKept };
+                var offers = turn.Offers;
+                if (remaining.Length == 0 && change.Alternates is { Count: > 0 })
+                {
+                    var undoneOfferIds = change.Alternates.Select(alt => alt.OfferId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+                    if (undoneOfferIds.Count > 0) offers = DeclineOffers(offers, undoneOfferIds);
+                }
+                turns[action.Turn] = turn with { Changes = changes, Offers = offers, WasKept = turn.State == AgentTurnState.Kept ? true : turn.WasKept };
             }
             else
             {
@@ -898,4 +1068,237 @@ public static class AgentTurns
     }
 
     private static Project ProjectFrom(JsonObject document) => document.Deserialize(ProjectJsonContext.Default.Project)!;
+
+    private static bool IsChosenAlternateUnbound(AgentChange change, AgentTurn turn)
+    {
+        if (change.State != AgentChangeState.Applied || !change.HasAlternates) return false;
+        var chosen = change.Alternates?.FirstOrDefault(item => item.Id == change.ChosenAlternate);
+        if (chosen is null || chosen.Patch.Count == 0) return true;
+        return chosen.OfferId is { } offerId && turn.Offers.FirstOrDefault(item => item.Id == offerId)?.State != AgentOfferState.Bought;
+    }
+
+    private static bool HasUnboundChosenAlternate(AgentTurn turn) =>
+        turn.Changes.Any(change => IsChosenAlternateUnbound(change, turn));
+
+    private static IReadOnlyList<AgentOffer> DeclineOffers(IReadOnlyList<AgentOffer> offers, HashSet<string> ids) =>
+        offers.Select(offer => ids.Contains(offer.Id) && offer.State == AgentOfferState.Offered
+            ? offer with { State = AgentOfferState.Declined } : offer).ToArray();
+
+    private static (int TurnIndex, int ChangeIndex, int AlternateIndex) LocateAlternateByOffer(AgentThread thread, string offerId)
+    {
+        for (var t = 0; t < thread.Turns.Count; t++)
+        {
+            var changes = thread.Turns[t].Changes;
+            for (var c = 0; c < changes.Count; c++)
+            {
+                var change = changes[c];
+                if (change.State != AgentChangeState.Applied || change.Alternates is not { } alternates) continue;
+                for (var a = 0; a < alternates.Count; a++)
+                    if (alternates[a].OfferId == offerId) return (t, c, a);
+            }
+        }
+        return (-1, -1, -1);
+    }
+
+    private static (AgentTurn Turn, AgentChange Change, AgentChangeAlternate Alternate, AgentOffer Offer) FindAlternateByOffer(
+        Project project, string offerId, string? publishingTurnId)
+    {
+        if (project.AgentThread is not { } thread) throw new AgentTurnException(AgentTurnError.Unavailable, WithdrawnTake);
+        var (turnIndex, changeIndex, alternateIndex) = LocateAlternateByOffer(thread, offerId);
+        if (turnIndex < 0) throw new AgentTurnException(AgentTurnError.Unavailable, WithdrawnTake);
+        var turn = thread.Turns[turnIndex];
+        if (publishingTurnId is not null && publishingTurnId == turn.Id)
+            throw new AgentTurnException(AgentTurnError.Unavailable, WaitForTurn);
+        var offer = turn.Offers.FirstOrDefault(item => item.Id == offerId)
+            ?? throw new AgentTurnException(AgentTurnError.Unavailable, WithdrawnTake);
+        var change = turn.Changes[changeIndex];
+        return (turn, change, change.Alternates![alternateIndex], offer);
+    }
+
+    private static void ValidateAlternateOfferPatch(IReadOnlyList<AgentPatch> patch, AgentOffer offer, Project basis, Project placed)
+    {
+        if (offer.Target is not { Length: > 0 } target)
+            throw new AgentTurnException(AgentTurnError.InvalidPatch, patch[0].Path);
+
+        if (offer.Kind == AgentOfferKind.GenerateMusic)
+        {
+            foreach (var item in patch)
+            {
+                if (AgentPatchPath.Tokens(item.Path) is not [{ Name: "music", Member: false }, var second, ..])
+                    throw new AgentTurnException(AgentTurnError.InvalidPatch, item.Path);
+                if (!second.Member)
+                    throw new AgentTurnException(AgentTurnError.InvalidPatch, item.Path);
+                var trackId = second.Name;
+                var clipId = placed.Music.FirstOrDefault(m => m.Id == trackId)?.ClipId
+                    ?? basis.Music.FirstOrDefault(m => m.Id == trackId)?.ClipId
+                    ?? (item.After.ValueKind == JsonValueKind.Object && item.After.TryGetProperty("clipId", out var ac) && ac.ValueKind == JsonValueKind.String ? ac.GetString() : null)
+                    ?? (item.Before.ValueKind == JsonValueKind.Object && item.Before.TryGetProperty("clipId", out var bc) && bc.ValueKind == JsonValueKind.String ? bc.GetString() : null);
+                if (clipId != target) throw new AgentTurnException(AgentTurnError.InvalidPatch, item.Path);
+            }
+            return;
+        }
+
+        if (offer.Kind == AgentOfferKind.Revoice)
+        {
+            var clip = basis.Edits.Clips.FirstOrDefault(c => c.Id == target)
+                ?? throw new AgentTurnException(AgentTurnError.InvalidPatch, patch[0].Path);
+            var clock = ProjectClock.Build(basis);
+            var words = clock.Words;
+            var targetWordIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (start, end) in clip.PlayPartIndices(words) ?? [])
+                for (var i = start; i <= end && i < words.Count; i++) targetWordIds.Add(words[i].Id);
+            var targetPauseIds = clock.Pauses(basis.Edits.PauseThresholdSeconds)
+                .Where(p => p.AfterIndex >= 0 && p.AfterIndex + 1 < words.Count &&
+                    (targetWordIds.Contains(words[p.AfterIndex].Id) || targetWordIds.Contains(words[p.AfterIndex + 1].Id)))
+                .Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+
+            foreach (var item in patch)
+            {
+                var tokens = AgentPatchPath.Tokens(item.Path);
+                if (tokens is null || tokens.Length == 0) throw new AgentTurnException(AgentTurnError.InvalidPatch, item.Path);
+                if (tokens[0] is { Name: "voiceLab", Member: false } && tokens.Length >= 2)
+                {
+                    if (tokens[1] is { Name: "segments", Member: false })
+                    {
+                        if (tokens.Length >= 3 && tokens[2].Member)
+                        {
+                            var segId = tokens[2].Name;
+                            var seg = placed.VoiceLab.Segments.FirstOrDefault(s => s.Id == segId)
+                                ?? basis.VoiceLab.Segments.FirstOrDefault(s => s.Id == segId);
+                            if (seg is null || !targetWordIds.Contains(seg.Replace.FirstWordId) || !targetWordIds.Contains(seg.Replace.LastWordId))
+                                throw new AgentTurnException(AgentTurnError.InvalidPatch, item.Path);
+                        }
+                        continue;
+                    }
+                    if (tokens.Length == 2 && tokens[1] is { Name: "cleanAudio", Member: false } &&
+                        item.Before.ValueKind == JsonValueKind.Null &&
+                        item.After.ValueKind == JsonValueKind.Object && item.After.TryGetProperty("mode", out var modeProp) &&
+                        modeProp.ValueKind == JsonValueKind.String && modeProp.GetString() == "off")
+                        continue;
+                    throw new AgentTurnException(AgentTurnError.InvalidPatch, item.Path);
+                }
+                if (tokens[0] is { Name: "edits", Member: false })
+                {
+                    if (item.Path == "/edits/cutWordIds" && AgentPatchPath.CutDelta(item) is { } cutWords && cutWords.All(targetWordIds.Contains))
+                        continue;
+                    if (item.Path == "/edits/cutPauseIds" && AgentPatchPath.CutDelta(item) is { } cutPauses && cutPauses.All(targetPauseIds.Contains))
+                        continue;
+                    if (tokens.Length == 3 && !tokens[1].Member && tokens[1].Name is "cutEdges" or "corrections" &&
+                        !tokens[2].Member && targetWordIds.Contains(tokens[2].Name))
+                        continue;
+                }
+                throw new AgentTurnException(AgentTurnError.InvalidPatch, item.Path);
+            }
+            return;
+        }
+
+        throw new AgentTurnException(AgentTurnError.Unavailable, WithdrawnTake);
+    }
+
+    private static Project MergeVoiceLabPools(Project placed, Project live)
+    {
+        var liveVl = live.VoiceLab;
+        var placedVl = placed.VoiceLab;
+
+        IReadOnlyList<VoiceLabAsset>? assets = liveVl.Assets;
+        if (placedVl.Assets is { Count: > 0 } incomingAssets)
+        {
+            var list = (assets ?? []).ToList();
+            var byId = list.ToDictionary(item => item.Id, StringComparer.Ordinal);
+            foreach (var asset in incomingAssets)
+            {
+                if (byId.TryGetValue(asset.Id, out var existing))
+                {
+                    if (existing != asset) throw new AgentTurnException(AgentTurnError.Conflict, $"/voiceLab/assets[id={asset.Id}]");
+                }
+                else
+                {
+                    list.Add(asset);
+                    byId[asset.Id] = asset;
+                }
+            }
+            assets = list;
+        }
+
+        IReadOnlyList<VoiceLabVoiceReference>? voices = liveVl.Voices;
+        if (placedVl.Voices is { Count: > 0 } incomingVoices)
+        {
+            var list = (voices ?? []).ToList();
+            var byId = list.ToDictionary(item => item.Id, StringComparer.Ordinal);
+            foreach (var voice in incomingVoices)
+            {
+                if (byId.TryGetValue(voice.Id, out var existing))
+                {
+                    if (existing.Provider != voice.Provider || existing.VoiceId != voice.VoiceId ||
+                        existing.ConsentRecordId != voice.ConsentRecordId || existing.DisplayName != voice.DisplayName)
+                        throw new AgentTurnException(AgentTurnError.Conflict, $"/voiceLab/voices[id={voice.Id}]");
+                }
+                else
+                {
+                    list.Add(voice);
+                    byId[voice.Id] = voice;
+                }
+            }
+            voices = list;
+        }
+
+        IReadOnlyList<VoiceLabVideoAsset>? videoAssets = liveVl.VideoAssets;
+        if (placedVl.VideoAssets is { Count: > 0 } incomingVideos)
+        {
+            var list = (videoAssets ?? []).ToList();
+            var byId = list.ToDictionary(item => item.Id, StringComparer.Ordinal);
+            foreach (var video in incomingVideos)
+            {
+                if (byId.TryGetValue(video.Id, out var existing))
+                {
+                    if (existing != video) throw new AgentTurnException(AgentTurnError.Conflict, $"/voiceLab/videoAssets[id={video.Id}]");
+                }
+                else
+                {
+                    list.Add(video);
+                    byId[video.Id] = video;
+                }
+            }
+            videoAssets = list;
+        }
+
+        IReadOnlyDictionary<string, IReadOnlyList<VoiceLabRateSample>>? rates = liveVl.SpeakingRateSamples;
+        if (placedVl.SpeakingRateSamples is { Count: > 0 } incomingRates)
+        {
+            var merged = rates is null
+                ? new Dictionary<string, IReadOnlyList<VoiceLabRateSample>>(StringComparer.Ordinal)
+                : new Dictionary<string, IReadOnlyList<VoiceLabRateSample>>(rates, StringComparer.Ordinal);
+            foreach (var (key, samples) in incomingRates)
+            {
+                var list = merged.TryGetValue(key, out var existingList) ? existingList.ToList() : new List<VoiceLabRateSample>();
+                var byId = list.ToDictionary(item => item.Id, StringComparer.Ordinal);
+                foreach (var sample in samples)
+                {
+                    if (byId.TryGetValue(sample.Id, out var existing))
+                    {
+                        if (existing != sample) throw new AgentTurnException(AgentTurnError.Conflict, $"/voiceLab/speakingRateSamples/{key}");
+                    }
+                    else
+                    {
+                        list.Add(sample);
+                        byId[sample.Id] = sample;
+                    }
+                }
+                if (list.Count > 10) list = list.Skip(list.Count - 10).ToList();
+                merged[key] = list;
+            }
+            rates = merged;
+        }
+
+        return live with
+        {
+            VoiceLab = liveVl with
+            {
+                Assets = assets,
+                Voices = voices,
+                VideoAssets = videoAssets,
+                SpeakingRateSamples = rates,
+            }
+        };
+    }
 }

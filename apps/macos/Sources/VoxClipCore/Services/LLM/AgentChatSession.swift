@@ -2584,7 +2584,9 @@ public enum BillingRecency {
         switch outcome {
         case .finished:
             live.run.turn.completedAt = now()
-            live.run.turn.state = mode == .claude || live.run.turn.changes.isEmpty && live.run.turn.offers.isEmpty ? .kept : .pending
+            let hasUnboundVersions = live.run.turn.changes.contains { $0.state == .applied && $0.hasAlternates && $0.patch.isEmpty }
+            live.run.turn.state = (mode == .claude && !hasUnboundVersions) ||
+                (live.run.turn.changes.isEmpty && live.run.turn.offers.isEmpty) ? .kept : .pending
         case .question(let question):
             // A question ends its turn: it is finished, and its rows wait for review as usual (#114 round 8). The card is
             // recorded before the save, so whoever the save tells sees the open question.

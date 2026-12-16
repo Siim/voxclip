@@ -31,9 +31,11 @@ enum ProjectMigrations {
     /// motion cue.
     static func usesAgentFields(_ project: Project) -> Bool {
         project.agentThread?.turns.contains(where: { turn in
-            turn.state == .queued || turn.request.aim.map(hasMarkFields) == true || turn.changes.contains {
-                $0.clipId != nil || $0.previousLabel != nil || $0.alternates != nil || $0.chosenAlternate != nil || $0.decidedAt != nil
-            }
+            turn.state == .queued || turn.request.aim.map(hasMarkFields) == true ||
+                turn.offers.contains(where: { $0.musicShape != nil }) ||
+                turn.changes.contains {
+                    $0.clipId != nil || $0.previousLabel != nil || $0.alternates != nil || $0.chosenAlternate != nil || $0.decidedAt != nil
+                }
         }) == true ||
             project.media.footage.contains(where: { $0.region != nil }) || project.motionCues.contains(where: { $0.region != nil })
     }

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
@@ -8,15 +9,46 @@ using VoxClip.Core.Services.Project;
 namespace VoxClip.Core.Domain.Autopilot;
 
 /// <summary>Optional timeline shaping for a picked or generated music track.</summary>
-public sealed class ClipPlanMusicShape
+[JsonConverter(typeof(ClipPlanMusicShapeConverter))]
+public sealed class ClipPlanMusicShape : IEquatable<ClipPlanMusicShape>
 {
     internal static readonly string[] Keys = ["fadeIn", "fadeOut", "duckDb", "segments"];
     private readonly JsonObject fields;
     private ClipPlanMusicShape(JsonObject fields) => this.fields = fields;
 
+    /// <summary>Optional fade-in duration in seconds.</summary>
+    public double? FadeIn => AiJson.Number(fields["fadeIn"]);
+    /// <summary>Optional fade-out duration in seconds.</summary>
+    public double? FadeOut => AiJson.Number(fields["fadeOut"]);
+    /// <summary>Optional ducking attenuation in dB (negative or zero).</summary>
+    public double? DuckDb => AiJson.Number(fields["duckDb"]);
+    /// <summary>Whether explicit timed music segments are configured.</summary>
+    public bool HasSegments => fields["segments"] is JsonArray { Count: > 0 };
+
     /// <summary>Keeps the mix settings while letting the track play and loop across the whole clip.</summary>
     public ClipPlanMusicShape WholeBed => new(new JsonObject(fields.Where(pair => pair.Key != "segments")
         .Select(pair => KeyValuePair.Create(pair.Key, pair.Value?.DeepClone()))));
+
+    /// <inheritdoc />
+    public bool Equals(ClipPlanMusicShape? other) => other is not null && (ReferenceEquals(this, other) || JsonNode.DeepEquals(fields, other.fields));
+
+    /// <inheritdoc />
+    public override bool Equals(object? obj) => obj is ClipPlanMusicShape other && Equals(other);
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        foreach (var key in Keys)
+            if (fields.TryGetPropertyValue(key, out var value) && value is not null)
+            {
+                hash.Add(key, StringComparer.Ordinal);
+                hash.Add(value.ToJsonString(), StringComparer.Ordinal);
+            }
+        return hash.ToHashCode();
+    }
+
+    internal void WriteTo(Utf8JsonWriter writer) => fields.WriteTo(writer);
 
     internal static ClipPlanMusicShape? Read(JsonNode? value, bool provider = false)
     {
@@ -91,4 +123,22 @@ public sealed class ClipPlanMusicShape
         }).ToArray();
         return result with { Segments = segments };
     }
+}
+
+internal sealed class ClipPlanMusicShapeConverter : JsonConverter<ClipPlanMusicShape>
+{
+    public override ClipPlanMusicShape? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null) return null;
+        var node = JsonNode.Parse(ref reader);
+        if (node is not JsonObject obj || obj.Count == 0)
+            throw new JsonException("Expected a non-empty musicShape object.");
+        foreach (var property in obj)
+            if (!ClipPlanMusicShape.Keys.Contains(property.Key, StringComparer.Ordinal))
+                throw new JsonException($"Unknown field '{property.Key}' in musicShape.");
+        return ClipPlanMusicShape.Read(obj) ?? throw new JsonException("Expected a non-empty musicShape object.");
+    }
+
+    public override void Write(Utf8JsonWriter writer, ClipPlanMusicShape value, JsonSerializerOptions options) =>
+        value.WriteTo(writer);
 }

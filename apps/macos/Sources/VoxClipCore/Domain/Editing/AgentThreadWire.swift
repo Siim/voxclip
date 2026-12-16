@@ -56,12 +56,15 @@ enum AgentThreadWire {
                 try patch(change["patch"])
                 if let alternates = change["alternates"] {
                     for alt in try ProjectValidation.array(alternates, at: "agentThread/alternates") {
-                        let entry = try fields(alt, "id label patch", "check")
+                        let entry = try fields(alt, "id label patch", "check offerId")
                         try patch(entry["patch"])
                     }
                 }
             }
-            for offer in try ProjectValidation.array(turn["offers"]) { _ = try fields(offer, "id kind label quoteUSD state", "assetId target brief words") }
+            for item in try ProjectValidation.array(turn["offers"]) {
+                let offer = try fields(item, "id kind label quoteUSD state", "assetId target brief words" + (agentFields ? " musicShape" : ""))
+                if let shape = offer["musicShape"], shape != .null { try ClipPlanMusicShape.validateWire(shape) }
+            }
             if let check = turn["check"], check != .null { _ = try fields(check, "ok lines") }
             for item in try ProjectValidation.array(turn["events"]) {
                 let event = try fields(item, "kind undoName target at", "patch")
@@ -85,6 +88,7 @@ enum AgentThreadWire {
             try require(ids(turn.changes.map(\.id)) && ids(turn.offers.map(\.id)), "Invalid change or offer id")
             try require(turn.changes.allSatisfy { $0.reviewVersion > 0 && $0.check.map(AgentChange.isValidCheck) != false },
                         "Invalid change review metadata")
+            let offerIDs = Set(turn.offers.map(\.id))
             for change in turn.changes {
                 guard let alternates = change.alternates else {
                     try require(change.chosenAlternate == nil, "Invalid change alternates")
@@ -97,8 +101,14 @@ enum AgentThreadWire {
                             alternates.allSatisfy { !$0.label.isEmpty && $0.check.map(AgentChange.isValidCheck) != false },
                             "Invalid change alternates")
                 for alt in alternates {
-                    // Every version changes the project (#114 V2): an empty one would preview and keep as nothing.
-                    try require(!alt.patch.isEmpty && Set(alt.patch.map(\.path)).count == alt.patch.count &&
+                    // Free versions must carry a non-empty patch; paid versions (#129) reference an offer on this turn and may
+                    // keep an empty patch until bought and bound.
+                    if let offerId = alt.offerId {
+                        try require(!offerId.isEmpty && offerIDs.contains(offerId), "Invalid alternate offerId")
+                    } else {
+                        try require(!alt.patch.isEmpty, "Invalid alternate checkpoint patch")
+                    }
+                    try require(Set(alt.patch.map(\.path)).count == alt.patch.count &&
                                 alt.patch.allSatisfy(AgentPatchPath.isValid), "Invalid alternate checkpoint patch")
                 }
             }
@@ -109,7 +119,10 @@ enum AgentThreadWire {
                 ((context.startSeconds == nil && context.endSeconds == nil) ||
                  context.startSeconds.flatMap { start in context.endSeconds.map { end in start.isFinite && end.isFinite && start >= 0 && end > start } } == true)
             }, "Invalid context")
-            try require(turn.offers.allSatisfy { $0.quoteUSD.range(of: #"\A[0-9]+\.[0-9]{2}\z"#, options: .regularExpression) != nil }, "Invalid offer quote")
+            try require(turn.offers.allSatisfy { offer in
+                offer.quoteUSD.range(of: #"\A[0-9]+\.[0-9]{2}\z"#, options: .regularExpression) != nil &&
+                (offer.musicShape?.isValid ?? true)
+            }, "Invalid offer quote")
             for patch in turn.changes.map(\.patch) + turn.events.compactMap(\.patch) {
                 try require(Set(patch.map(\.path)).count == patch.count && patch.allSatisfy(AgentPatchPath.isValid), "Invalid checkpoint patch")
             }

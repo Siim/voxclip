@@ -3049,9 +3049,11 @@ public sealed partial class AgentChatSession : IDisposable
     private void Finish(LiveRun live, SessionStatus outcome)
     {
         var currentMode = Mode;
+        var hasUnboundVersions = live.Run.Turn.Changes.Any(change => change.State == AgentChangeState.Applied && change.HasAlternates && change.Patch.Count == 0);
         var state = outcome switch
         {
-            SessionStatus.Finished => currentMode == AgentMode.Claude || (live.Run.Turn.Changes.Count == 0 && live.Run.Turn.Offers.Count == 0) ? AgentTurnState.Kept : AgentTurnState.Pending,
+            SessionStatus.Finished => (currentMode == AgentMode.Claude && !hasUnboundVersions) ||
+                (live.Run.Turn.Changes.Count == 0 && live.Run.Turn.Offers.Count == 0) ? AgentTurnState.Kept : AgentTurnState.Pending,
             // A question ends its turn: it is finished, and its rows wait for review as usual (#114 round 8).
             SessionStatus.Waiting => live.Run.Turn.Changes.Count == 0 && live.Run.Turn.Offers.Count == 0 ? AgentTurnState.Kept : AgentTurnState.Pending,
             SessionStatus.Failed or SessionStatus.ModelUnavailable => live.Run.Turn.Changes.Count == 0 ? AgentTurnState.Failed : AgentTurnState.Partial,

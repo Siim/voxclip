@@ -10,9 +10,11 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
+using VoxClip.Core.Services.Speech;
 using VoxClip.Core.Services.VoiceLab;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
 
@@ -722,6 +724,7 @@ public sealed partial class AgentChatSession
         string? revisionCheck = null;
         IReadOnlyList<AgentChangeAlternate>? revisionAlternates = null;
         string? revisionChosenAlternate = null;
+        var revisionOffers = new List<AgentOffer>();
         var revisionRanges = new List<(string ClipId, IReadOnlyDictionary<string, string> Checks)>();
         var intents = proposal.Timelines;
         for (var index = 0; index < intents.Count; index++)
@@ -736,7 +739,7 @@ public sealed partial class AgentChatSession
             if (alternates is { Count: > 0 })
             {
                 var mainReview = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic,
-                    styleKit: turn.Request.StyleKit, ids: ids);
+                    styleKit: turn.Request.StyleKit, ids: ids, asVersion: true);
                 var mainLabel = index < labels.Count ? AgentChatPrompt.String(labels[index]) : null;
                 var mainChecks = checks ?? new Dictionary<string, string>();
                 var versions = new List<AgentAlternates.VersionInput>
@@ -749,13 +752,14 @@ public sealed partial class AgentChatSession
                     var altTranscript = alt.Timeline.RecordingKey is { } altKey
                         ? HarnessRecording.CachedTranscript(altKey, cache ?? DataLocations.Resolve().Cache) : null;
                     var altReview = altProposal.ReviewForClip(edited, sharedRoot, target, 0, altTranscript, preparedMusic: result.PreparedMusic,
-                        styleKit: turn.Request.StyleKit, ids: ids);
+                        styleKit: turn.Request.StyleKit, ids: ids, asVersion: true);
                     versions.Add(new(alt.Timeline, altReview.Project, altReview.Pending, alt.Label, alt.Checks));
                 }
                 var slot = AgentAlternates.Validate(versions, edited, target);
                 var cardLabel = mainLabel ?? AgentAlternates.DefaultCardLabel(slot);
                 var built = new List<AgentChangeAlternate>();
                 var claudeCandidates = new List<AgentAlternates.ClaudeCandidate>();
+                var nextOfferNumber = turn.Offers.Count + revisionOffers.Count;
                 for (var vIndex = 0; vIndex < versions.Count; vIndex++)
                 {
                     var version = versions[vIndex];
@@ -763,15 +767,33 @@ public sealed partial class AgentChatSession
                     var versionLabel = AgentAlternates.VersionLabel(version, versions, slot, edited, target, isMain: vIndex == 0);
                     var versionPatch = AgentTurns.Change(edited, version.Project, "alt", versionLabel, "Agent edit")?.Patch ?? [];
                     var versionCheck = version.Checks.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Value).FirstOrDefault();
-                    // A version that needs a purchase has nothing to play until it is bought (#129).
-                    if (version.Pending.Count > 0 || versionPatch.Count == 0) throw new HarnessException(AgentAlternates.FreeOnly);
-                    built.Add(new(letter, versionLabel, versionPatch, versionCheck));
-                    claudeCandidates.Add(new(version.Project, versionCheck));
+                    string? offerId = null;
+                    foreach (var pending in version.Pending)
+                    {
+                        nextOfferNumber++;
+                        var created = BuildAlternateOffer($"{turn.Id}-o{nextOfferNumber}", pending, version.Project, target);
+                        turn = turn with { Offers = [.. turn.Offers, created] };
+                        offerId ??= created.Id;
+                    }
+                    if (versionPatch.Count == 0 && offerId is null)
+                        throw new HarnessException("Every alternate version must change the project.");
+                    built.Add(new(letter, versionLabel, versionPatch, versionCheck, offerId));
+                    claudeCandidates.Add(new(version.Project, versionPatch, versionCheck, offerId));
+                }
+                if (revision is not null)
+                {
+                    // A revised row's versions resolve their offers on the row's own turn, named after that turn + revising turn so IDs never collide (#129 Invariant 4).
+                    var moved = built.Select(item => item.OfferId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+                    string RowId(string id) => $"{revision}-{id}";
+                    revisionOffers.AddRange(turn.Offers.Where(offer => moved.Contains(offer.Id)).Select(offer => offer with { Id = RowId(offer.Id) }));
+                    turn = turn with { Offers = turn.Offers.Where(offer => !moved.Contains(offer.Id)).ToArray() };
+                    built = built.Select(item => item.OfferId is { } id ? item with { OfferId = RowId(id) } : item).ToList();
                 }
                 var chosenIndex = Mode == AgentMode.Claude
                     ? AgentAlternates.PickForClaudeMode(claudeCandidates, edited, target, sharedRoot, projectPath)
-                    : 0;
+                    : built.FindIndex(item => item.Patch.Count > 0) is var firstFree and >= 0 ? firstFree : 0;
                 var chosen = built[chosenIndex];
+                var chosenUnbound = chosen.Patch.Count == 0;
                 if (revision is null)
                 {
                     var changeId = $"{turn.Id}-c{turn.Changes.Count + 1}";
@@ -779,7 +801,7 @@ public sealed partial class AgentChatSession
                     var row = (baseChange ?? new AgentChange(changeId, cardLabel, "Agent edit", AgentChangeState.Applied, [])) with
                     {
                         Check = chosen.Check,
-                        Review = Mode == AgentMode.Claude ? AgentReviewState.Kept : AgentReviewState.NeedsYou,
+                        Review = Mode == AgentMode.Claude && !chosenUnbound ? AgentReviewState.Kept : AgentReviewState.NeedsYou,
                         Version = 1,
                         ClipId = target,
                         Alternates = built,
@@ -851,17 +873,20 @@ public sealed partial class AgentChatSession
         fields["clipIds"] = new JsonArray([.. targets.Select(target => JsonValue.Create(target))]);
         var existingClips = basis.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
         turn = AgentClipReference.WithClipReferences(turn, targets.Where(id => !existingClips.Contains(id)), edited);
-        if (Mode == AgentMode.Claude) turn = turn with { WasKept = true };
+        if (Mode == AgentMode.Claude && !turn.Changes.Any(change => change.State == AgentChangeState.Applied && change.HasAlternates && change.Patch.Count == 0))
+            turn = turn with { WasKept = true };
         if (revision is null)
         {
             fields["changes"] = ChangeList(turn.Changes.Skip(priorChanges));
             return (edited, turn);
         }
-        if (edited == basis) return (live, turn);
+        if (edited == basis && revisionOffers.Count == 0) return (live, turn);
+        var revisionChosenUnbound = revisionAlternates is not null &&
+            revisionAlternates.FirstOrDefault(item => item.Id == revisionChosenAlternate)?.Patch.Count == 0;
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
             AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit", ReviewCheck,
-            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou, replacingChangeId,
-            revisionAlternates, revisionChosenAlternate, PinnedTurnIds);
+            Mode == AgentMode.Claude && !revisionChosenUnbound ? AgentReviewState.Applied : AgentReviewState.NeedsYou, replacingChangeId,
+            revisionAlternates, revisionChosenAlternate, PinnedTurnIds, offers: revisionOffers);
         if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)
@@ -872,7 +897,8 @@ public sealed partial class AgentChatSession
         var changes = revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [];
         if (replacingChangeId is not null) changes = changes.Where(change => change.Id == replacingChangeId).ToArray();
         fields["changes"] = ChangeList(changes);
-        if (Mode == AgentMode.Claude) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision, automatic: true, pinned: PinnedTurnIds)
+        if (revisionOffers.Count > 0) fields["offers"] = new JsonArray(revisionOffers.Select(QuoteResult).ToArray());
+        if (Mode == AgentMode.Claude && !revisionChosenUnbound) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision, automatic: true, pinned: PinnedTurnIds)
             : revisionAlternates is { Count: > 1 } ? AgentTurns.KeepVersions(revised, revision, replacingChangeId, PinnedTurnIds)
             : AgentTurns.KeepChange(revised, revision, replacingChangeId, automatic: true, pinned: PinnedTurnIds), turn);
         run.Claims.AddRange(AgentChatMatch.Kinds(changes));
@@ -900,6 +926,57 @@ public sealed partial class AgentChatSession
             }
             return revisionCheck;
         }
+    }
+
+    private AgentOffer BuildAlternateOffer(string offerId, ClipAutopilotOperation pending, ClipProject versionProject, string target)
+    {
+        var offerFields = new JsonObject { ["target"] = target };
+        switch (pending.Action)
+        {
+            case ClipAutopilotAction.Rewrite rewrite:
+                var words = ProjectClock.Build(versionProject).Words;
+                if (rewrite.Words is not { Start: >= 0, Count: > 0 and <= 500 } span || span.End >= words.Count)
+                    throw new HarnessException("The rewrite words are no longer available for an offer.");
+                offerFields["kind"] = "revoice";
+                offerFields["brief"] = rewrite.Text;
+                offerFields["quote"] = RevoiceCeilingQuote(versionProject, words, span, rewrite.Text, sharedRoot);
+                offerFields["words"] = new JsonArray([.. words.Skip(span.Start).Take(span.Count).Select(word => JsonValue.Create(word.Id))]);
+                return AgentOfferCatalog.Make(offerId, offerFields, versionProject);
+            case ClipAutopilotAction.Music music:
+                offerFields["kind"] = "generateMusic";
+                offerFields["brief"] = music.Cue.Picked.Prompt;
+                offerFields["quote"] = HarnessProposal.MusicPrice(versionProject, sharedRoot, target);
+                return AgentOfferCatalog.Make(offerId, offerFields, versionProject, musicShape: music.Cue.Picked.TimelineShape);
+            default:
+                throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+        }
+    }
+
+    /// <summary>Truthful single-click ceiling for an inline voice rewrite take run: <see cref="VoiceLabPricing.MaximumCandidates"/>
+    /// TTS takes (with up to <see cref="VoiceLabPatchConstants.SEAM_SEARCH_WORDS"/> bridge words on each side) plus Scribe QA per
+    /// candidate, rounded up to $0.01 (#129 §2.2).</summary>
+    internal static string? RevoiceCeilingQuote(ClipProject project, IReadOnlyList<TimedWord> words, WordSpan span, string replacementText, string sharedRoot)
+    {
+        var cut = project.Edits.CutWordIds.ToHashSet(StringComparer.Ordinal);
+        string TextOf(TimedWord word) => project.Edits.Corrections.GetValueOrDefault(word.Id) ?? word.Text;
+        var left = new List<string>(VoiceLabPatchConstants.SEAM_SEARCH_WORDS);
+        for (var i = span.Start - 1; i >= 0 && left.Count < VoiceLabPatchConstants.SEAM_SEARCH_WORDS; i--)
+            if (words[i].Kind == WordKind.Word && !cut.Contains(words[i].Id)) left.Add(TextOf(words[i]));
+        left.Reverse();
+        var right = new List<string>(VoiceLabPatchConstants.SEAM_SEARCH_WORDS);
+        for (var i = span.End + 1; i < words.Count && right.Count < VoiceLabPatchConstants.SEAM_SEARCH_WORDS; i++)
+            if (words[i].Kind == WordKind.Word && !cut.Contains(words[i].Id)) right.Add(TextOf(words[i]));
+        var script = string.Join(' ', left.Append(replacementText).Concat(right).Where(part => part.Length > 0));
+        var characters = Math.Max(1, script.EnumerateRunes().Count());
+        var catalog = VoiceLabPrices.Load(sharedRoot);
+        var tts = VoiceLabPricing.Estimate(VoiceLabPricedOperation.ElevenLabsTextToSpeech, "eleven_multilingual_v2",
+            characters, VoiceLabPricing.MaximumCandidates, null, catalog);
+        var qa = VoiceLabPricing.Estimate(VoiceLabPricedOperation.ElevenLabsSpeechToText, ElevenLabsScribe.ModelId,
+            VoiceLabTakeProcessing.MaximumQaSeconds, 1, null, catalog);
+        if (tts.Usd is not { } ttsUsd || qa.Usd is not { } qaUsd) return null;
+        var total = ttsUsd + qaUsd * VoiceLabPricing.MaximumCandidates;
+        var centsUp = Math.Ceiling(total * 100m) / 100m;
+        return centsUp.ToString("0.00", CultureInfo.InvariantCulture);
     }
 
     private static JsonArray ChangeList(IEnumerable<AgentChange> changes) => new([.. changes.Select(change => new JsonObject

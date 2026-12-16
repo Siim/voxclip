@@ -59,6 +59,8 @@ class V10FieldsSchemaTests(unittest.TestCase):
         # The set is modelled whole (#114 S7): A, B, then C in order, and a chosen version from the set, both or neither.
         malformed = CASES["malformed"]
         for case in malformed["cases"]:
+            if not case.get("schema", True):
+                continue
             with self.subTest(case=case["name"]):
                 project = json.loads((ROOT / "shared/fixtures" / malformed["project"]).read_text())
                 for pointer in case["remove"]:

@@ -325,7 +325,30 @@
             ]
           }
         ],
-        "offers": [],
+        "offers": [
+          {
+            "id": "t1-o1",
+            "kind": "generateMusic",
+            "label": "Generate a track for 0:08",
+            "quoteUSD": "0.02",
+            "state": "offered",
+            "target": "clip-main",
+            "brief": "Soft piano bed"
+          },
+          {
+            "id": "t1-o2",
+            "kind": "revoice",
+            "label": "Revoice in Rewrite",
+            "quoteUSD": "0.06",
+            "state": "offered",
+            "target": "clip-main",
+            "brief": "Two clients weekly",
+            "words": [
+              "w1",
+              "w2"
+            ]
+          }
+        ],
         "check": {
           "ok": true,
           "lines": [
