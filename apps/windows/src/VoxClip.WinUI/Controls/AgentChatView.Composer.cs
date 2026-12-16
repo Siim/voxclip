@@ -179,6 +179,9 @@ public sealed partial class AgentChatView
         SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", model.ComposerStopHelp);
         SetLine(CapLine, model.CapLine);
         SetLine(OptionReason, model.AgentChangeReason ?? model.OptionReason);
+        OptionReason.Foreground = Ui.ThemeBrush(this, "VcMarginDecisionBrush");
+        Composer.Background = Ui.ThemeBrush(this, "VcMarginSurfaceBrush");
+        Composer.BorderBrush = Ui.ThemeBrush(this, "VcMarginEdgeBrush");
         SetAvailable(ModeButton, model.OptionReason);
         SetAvailable(AgentButton, model.ProviderReason);
         if (model.OptionReason is not null) ModeOptions.Visibility = Visibility.Collapsed;
@@ -209,6 +212,7 @@ public sealed partial class AgentChatView
         SetAvailable(SendButton, model.DraftReason);
         SetButtonText(SendButton, model.IsRunning ? "Queue" : "Send", model.IsRunning ? "Queue message" : "Send message");
         SetLine(ComposerReason, model.DraftReason);
+        ComposerReason.Foreground = Ui.ThemeBrush(this, "VcMarginDecisionBrush");
     }
 
     private void RefreshFixes(IReadOnlyList<(string Label, Func<Task> Action)> fixes)
@@ -240,20 +244,20 @@ public sealed partial class AgentChatView
         SkillOptions.Children.Clear();
         SkillTag.Children.Clear();
         if (model.ChosenStyleKit is { } selectedKit)
-            SkillTag.Children.Add(ActionButton($"@{selectedKit.MentionName()} ✕", null, () =>
+            SkillTag.Children.Add(MarginChip(ActionButton($"@{selectedKit.MentionName()} ✕", null, () =>
             {
                 model.RemoveStyleKit();
                 RefreshDraftActions();
                 RefreshSkills();
-            }, $"Remove style kit {selectedKit.Name}"));
+            }, $"Remove style kit {selectedKit.Name}")));
         if (model.ChosenSkill is { } chosen)
-            SkillTag.Children.Add(ActionButton($"{chosen.Name} ✕", null, () =>
+            SkillTag.Children.Add(MarginChip(ActionButton($"{chosen.Name} ✕", null, () =>
             {
                 model.RemoveSkill();
                 RefreshDraftActions();
                 RefreshSkills();
                 FocusComposer();
-            }, $"Remove skill {chosen.Name}"));
+            }, $"Remove skill {chosen.Name}")));
 
         if (!model.SkillPickerOpen) return;
         var matches = model.SkillMatches;
@@ -276,6 +280,7 @@ public sealed partial class AgentChatView
                     Composer.Text = model.Draft;
                     FocusComposer();
                 });
+                if (entry.Name == highlighted) PaintAim(button);
                 SkillOptions.Children.Add(button);
                 SkillOptions.Children.Add(new TextBlock { Text = entry.Reason ?? entry.Description, TextWrapping = TextWrapping.Wrap, FontSize = 12 });
                 if (entry.Name == highlighted) selected = button;
@@ -301,6 +306,7 @@ public sealed partial class AgentChatView
                 var name = model.StyleKitAccessibilityName(kit);
                 var button = ActionButton($"{(kit.Id == highlighted ? "✓ " : "")}{(kit.Id == current ? "● " : "")}@{kit.MentionName()} · {kit.Summary()}",
                     null, () => SelectStyleKit(kit), name);
+                if (kit.Id == highlighted) PaintAim(button);
                 MentionOptions.Children.Add(button);
                 if (kit.Id == highlighted) selected = button;
             }
@@ -393,5 +399,22 @@ public sealed partial class AgentChatView
     {
         line.Text = text ?? "";
         line.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private Button MarginChip(Button button)
+    {
+        button.Background = Ui.ThemeBrush(this, "VcMarginCardBrush");
+        button.Foreground = Ui.ThemeBrush(this, "VcMarginInkBrush");
+        button.BorderBrush = Ui.ThemeBrush(this, "VcMarginEdgeBrush");
+        button.BorderThickness = new(1);
+        return button;
+    }
+
+    private void PaintAim(Button button)
+    {
+        button.Background = Ui.ThemeBrush(this, "VcMarginAimSurfaceBrush");
+        button.Foreground = Ui.ThemeBrush(this, "VcMarginAimBrush");
+        button.BorderBrush = Ui.ThemeBrush(this, "VcMarginEdgeBrush");
+        button.BorderThickness = new(1);
     }
 }

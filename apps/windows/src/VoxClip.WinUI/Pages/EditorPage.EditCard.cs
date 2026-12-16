@@ -109,6 +109,7 @@ public sealed partial class EditorPage
             return;
         }
         var card = changeCardView ??= new ChangeCardView();
+        ChangeCardHost.Style = (Style)Application.Current.Resources["VcMarginCardStyle"];
         if (!ReferenceEquals(ChangeCardHost.Child, card.Root)) ChangeCardHost.Child = card.Root;
         ChangeCardHost.Visibility = Visibility.Visible;
 
@@ -161,8 +162,10 @@ public sealed partial class EditorPage
         var pendingEnabled = new List<(Button Control, bool Enabled)>();
 
         card.Heading.Text = title;
-        var secondaryBrush = Ui.ThemeBrush(this, "VcTextSecondaryBrush");
-        var elevatedBrush = Ui.ThemeBrush(this, "VcBgElevatedBrush");
+        var secondaryBrush = Ui.ThemeBrush(this, "VcMarginMetaBrush");
+        var aimBrush = Ui.ThemeBrush(this, "VcMarginAimBrush");
+        var aimSurfaceBrush = Ui.ThemeBrush(this, "VcMarginAimSurfaceBrush");
+        var edgeBrush = Ui.ThemeBrush(this, "VcMarginEdgeBrush");
 
         var sectionKeys = ChangeCardPresentation.SectionKeys(hasAlternates, check is not null,
             disabled.Length > 0, confirmation is not null, offer is not null);
@@ -199,15 +202,19 @@ public sealed partial class EditorPage
                             label.Text = chat.VersionRowText(row, alt);
                             if (selected)
                             {
-                                letter.ClearValue(TextBlock.ForegroundProperty);
-                                label.ClearValue(TextBlock.ForegroundProperty);
-                                versionRow.Background = elevatedBrush;
+                                letter.Foreground = aimBrush;
+                                label.Foreground = aimBrush;
+                                versionRow.Background = aimSurfaceBrush;
+                                versionRow.BorderBrush = edgeBrush;
+                                versionRow.BorderThickness = new(1);
                             }
                             else
                             {
                                 letter.Foreground = secondaryBrush;
                                 label.Foreground = secondaryBrush;
                                 versionRow.ClearValue(Control.BackgroundProperty);
+                                versionRow.ClearValue(Control.BorderBrushProperty);
+                                versionRow.BorderThickness = new(0);
                             }
                             RegisterButton(card, versionRow, automationId, spoken, null, spoken,
                                 () => chat.SelectChangeAlternate(row, alt.Id), enabledById, pendingEnabled);
@@ -256,7 +263,7 @@ public sealed partial class EditorPage
                     break;
                 case "check":
                     card.CheckText.Text = $"Review: {check}";
-                    card.CheckText.Foreground = Ui.ThemeBrush(this, "VcStatusWarningBrush");
+                    card.CheckText.Foreground = Ui.ThemeBrush(this, "VcMarginDecisionBrush");
                     break;
                 case "controls":
                     card.ControlsPanel.TrailingStart = ChangeCardPresentation.ControlTrailingStart(hasAlternates);
@@ -304,6 +311,11 @@ public sealed partial class EditorPage
                                     UpdateCardButton(card, button, ChangeCardPresentation.ControlAutomationId("Keep"),
                                         chat.KeepCardTitle(row), keepSpoken, keepReason, keepReason ?? keepSpoken,
                                         () => chat.KeepChangeCard(row), enabledById, pendingEnabled);
+                                    var keepEnabled = keepReason is null;
+                                    button.Background = Ui.ThemeBrush(this, keepEnabled ? "VcMarginActionBrush" : "VcMarginCardBrush");
+                                    button.Foreground = Ui.ThemeBrush(this, keepEnabled ? "VcMarginOnActionBrush" : "VcMarginMetaBrush");
+                                    button.BorderBrush = edgeBrush;
+                                    button.BorderThickness = new(keepEnabled ? 0 : 1);
                                     break;
                             }
                         });
@@ -446,7 +458,11 @@ public sealed partial class EditorPage
         foreach (var segment in segments)
         {
             var run = new Run { Text = $" {segment.Text}" };
-            if (segment.Mark == AgentChangeContext.Mark.Removed) run.Foreground = Ui.ThemeBrush(this, "VcStatusDangerForegroundBrush");
+            if (segment.Mark == AgentChangeContext.Mark.Removed)
+            {
+                run.Foreground = Ui.ThemeBrush(this, "VcMarginRemovalBrush");
+                run.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
+            }
             line.Inlines.Add(run);
         }
         AutomationProperties.SetName(line, $"{label}: " + string.Join(" ", segments.Select(segment => segment.Mark switch

@@ -89,7 +89,8 @@
                 <StackPanel Spacing="3">
                     <StackPanel Orientation="Horizontal">
                         <Button x:Name="AimTag" HorizontalAlignment="Left" Visibility="Collapsed" Padding="6,2"
-                                Background="{ThemeResource VcTintWashBrush}" Foreground="{ThemeResource VcTintTextBrush}"
+                                Background="{ThemeResource VcMarginAimSurfaceBrush}" Foreground="{ThemeResource VcMarginAimBrush}"
+                                BorderBrush="{ThemeResource VcMarginEdgeBrush}" BorderThickness="1"
                                 AutomationProperties.AutomationId="Chat.Aim" Margin="0,0,4,0" />
                         <StackPanel x:Name="SkillTag" Orientation="Horizontal" />
                         <Button x:Name="UndoMark" Content="Undo mark" Visibility="Collapsed" Padding="6,2" />
