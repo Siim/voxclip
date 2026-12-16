@@ -227,11 +227,7 @@ extension WorkspaceShell {
         VStack(alignment: .leading, spacing: 6) {
             if let url {
                 Button("Locate…") {
-                    let picker = NSOpenPanel()
-                    picker.allowedContentTypes = [.voxclipProject]
-                    picker.canChooseDirectories = false
-                    picker.allowsMultipleSelection = false
-                    guard picker.runModal() == .OK, let selected = picker.url else { return }
+                    guard let selected = chooseFileURL(projectsOnly: true) else { return }
                     Task { await shell.recover(row, source: source, candidate: selected); action = "locate" }
                 }.disabled(!row.reference.hasProjectID).focused($action, equals: "locate").accessibilityIdentifier(key + ".locate")
                 if !row.reference.hasProjectID { Text("The original project ID is unknown.") }
