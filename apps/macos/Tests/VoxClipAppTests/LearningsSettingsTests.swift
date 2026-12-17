@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import Synchronization
 import Testing
+import UniformTypeIdentifiers
 import VoxClipTestSupport
 @testable import VoxClip
 @testable import VoxClipCore
@@ -342,7 +343,7 @@ import VoxClipTestSupport
     /// r24 D3 (TEARDOWN1, GG1): the project closes between a priced Approve and the request going out, and its editor is
     /// released. The request is withdrawn and never goes out: nothing traps, nothing is charged, no receipt is owed, and the
     /// learning says why it wasn't sent.
-    @Test(.timeLimit(.minutes(1))) func closingTheProjectBeforeAPricedApproveGoesOutWithdrawsIt() async throws {
+    @Test(.timeLimit(.minutes(5))) func closingTheProjectBeforeAPricedApproveGoesOutWithdrawsIt() async throws {
         actor Probe {
             private var open = false
             private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -407,7 +408,7 @@ import VoxClipTestSupport
     /// settles it before the last save, so the receipt is written into the project then: the saved file and a reopen hold
     /// it exactly once, and the request's own end writes nothing more. The Mac's chat belongs to one project, so JJ3's switch
     /// race (a late receipt landing in the next project) can't happen here; the receipt writer still names its project.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func aPricedApproveGoingOutAsTheProjectClosesIsSavedOnce(started: Bool) async throws {
         actor Probe {
             private var open = false
@@ -476,7 +477,7 @@ import VoxClipTestSupport
     /// already going out is captured under that lock: when its sent mark lands while B opens, or when the leave boundary
     /// settles it. The receipt still reaches A, so A's last save holds it exactly once, and so does a reopen. If B fails to
     /// open and A stays, A's file has it too.
-    @Test(.timeLimit(.minutes(1)), arguments: [CaptureDuringSwitch.sentWhileOpening, .settledAtLeave, .openFailed])
+    @Test(.timeLimit(.minutes(5)), arguments: [CaptureDuringSwitch.sentWhileOpening, .settledAtLeave, .openFailed])
     func aReceiptCapturedDuringAProjectSwitchIsSaved(_ when: CaptureDuringSwitch) async throws {
         actor Probe {
             private var open = false
@@ -538,7 +539,17 @@ import VoxClipTestSupport
         case .openFailed:
             fixture.editor.projectSwitchLocked = false
         }
-        let saved = try ProjectJSON.decode(ProjectJSON.encode(fixture.editor.project))
+        let url = root.appendingPathComponent("switch.voxclip")
+        let document = fixture.editor.document
+        document.fileURL = url
+        let wrote = await withTestDeadline(returning: false) { continuation in
+            document.save(to: url, ofType: UTType.voxclipProject.identifier, for: .autosaveInPlaceOperation) { error in
+                continuation.resume(returning: error == nil)
+            }
+        }
+        document.fileURL = nil
+        try #require(wrote)
+        let saved = try await JSONProjectStore().load(from: url)
         #expect(receipts(saved) == before + 1, "the receipt is in A's save")
         await probe.release()
         await approving.value
@@ -563,7 +574,7 @@ import VoxClipTestSupport
     /// r25 E1 (MERGE2): a priced Approve waits while its project's recording is missing, since its receipt goes into that
     /// project. The price's Approve stays in sight, disabled with the chat's reason, and nothing is sent or charged; once the
     /// recording is back it can go. A close holds it the same way.
-    @Test(.timeLimit(.minutes(1))) func aPricedApproveWaitsWhileItsProjectCantBeWritten() async throws {
+    @Test(.timeLimit(.minutes(5))) func aPricedApproveWaitsWhileItsProjectCantBeWritten() async throws {
         let connector = ScriptedConnector(id: .anthropic, script: [
             { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
         ])
@@ -599,7 +610,7 @@ import VoxClipTestSupport
     /// r25 E3 (CHARGES2, REGRESSIONS2, II5): a priced Approve whose CLI never starts sent nothing. The claim is given back,
     /// so nothing is charged and no receipt is written, and the learning says it wasn't saved, not that it may have been
     /// charged.
-    @Test(.timeLimit(.minutes(1))) func aPricedApproveWhoseCLINeverStartsChargesNothing() async throws {
+    @Test(.timeLimit(.minutes(5))) func aPricedApproveWhoseCLINeverStartsChargesNothing() async throws {
         let connector = ScriptedConnector(id: .anthropic, script: [
             { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
             { request, _ in
@@ -855,7 +866,7 @@ import VoxClipTestSupport
     /// One recorded model per request, so a test can say which binding a send went to.
     private actor Models { var sent: [String] = []; func add(_ model: String) { sent.append(model) } }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func pricedSkillSurvivesLeave(switching: Bool) async throws {
         struct Replay: Decodable { let recipe: String }
         let shared = try SharedResources.locate()

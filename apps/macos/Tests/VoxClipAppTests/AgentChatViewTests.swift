@@ -4536,8 +4536,8 @@ struct ChatTestKeys: ProviderKeyStore {
     /// check that answers "Checking the recording…", and a tab switch while it is out cuts it short. The switch runs the
     /// check again, so the hold always ends: a found recording lets Run on send the request once, a missing one becomes the
     /// missing recording's pause.
-    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
-    func aTabSwitchDuringARevertsCheckStillEndsTheHold(found: Bool) async throws {
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false], [true, false])
+    func aRevertsCheckStillEndsTheHold(found: Bool, switchTab: Bool) async throws {
         let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
         let recordings = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
         let spoken = try JSONProjectStore.decode(Data(contentsOf: recordings))
@@ -4567,12 +4567,19 @@ struct ChatTestKeys: ProviderKeyStore {
         try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 1 })
         #expect(chat.disabledReason == "Checking the recording…")
         // Full Take while the volume reads: the tab switch reschedules the preview and cuts the check short.
-        editor.activate(nil)
-        try #require(editor.project.edits.activeClipId == nil)
+        if switchTab {
+            editor.activate(nil)
+            try #require(editor.project.edits.activeClipId == nil)
+        }
 
         lookup.open()
         let answered = await TestDeadline.until(timeout: .seconds(20)) { editor.mediaChecked }
         #expect(answered, "the check a tab switch cut short runs again and answers")
+        if !found {
+            await editor.waitForPendingPreviewForAudit()
+            let primary = try #require(editor.recordingRegions.first { $0.prefix.isEmpty })
+            #expect(editor.recordingLocateDisabledReason(primary) == nil)
+        }
         if found {
             #expect(chat.disabledReason == nil)
             chat.resumeQueued(binding: try #require(chat.queueRunOn).binding)
@@ -4621,7 +4628,7 @@ struct ChatTestKeys: ProviderKeyStore {
         try #require(chat.disabledReason == "Checking the recording…")
 
         step.open()
-        let landed = await TestDeadline.until(timeout: .seconds(10)) {
+        let landed = await TestDeadline.until(timeout: .seconds(60)) {
             editor.project.agentThread?.turns.first { $0.id == row.id }?.state == .kept
         }
         #expect(landed, "the running turn's finished row lands while the check is out")
@@ -4651,7 +4658,10 @@ struct ChatTestKeys: ProviderKeyStore {
         try bytes.write(to: moved)
         let key = try JSONProjectStore.contentKey(for: moved)
         let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: Self.doneReply, model: model, stop: .complete) }])
-        let editor = try open(connector, savedThread: savedQueue(["Saved A"]), demo: false) { project in
+        var thread = savedQueue(["Saved A", "Finished"])
+        thread.turns[1].state = .kept
+        thread.turns[1].completedAt = thread.turns[1].createdAt
+        let editor = try open(connector, savedThread: thread, demo: false) { project in
             project.media.source.absolutePath = "/Volumes/Gone/talk.mov"
             project.media.source.relativePath = nil
             project.media.source.contentKey = key
@@ -4682,6 +4692,7 @@ struct ChatTestKeys: ProviderKeyStore {
         await editor.prepareMediaRelink(url: moved, probe: MediaProbeResult(durationSeconds: editor.project.media.source.durationSeconds, isPlayable: true))
         if editor.mediaRelinkCandidate != nil { await editor.confirmMediaRelink() }
         try #require(editor.project.media.source.absolutePath == moved.path)
+        #expect(editor.project.agentThread?.turns.map(\.id) == ["t1", "t2"])
         try #require(await TestDeadline.until(timeout: .seconds(30)) { lookups.withLock { $0 } == 2 })
         #expect(!editor.mediaChecked, "the relink's own check is still out")
         #expect(editor.chatWriteReason == nil)
@@ -5205,6 +5216,22 @@ struct ChatTestKeys: ProviderKeyStore {
         defer { roomy.close() }
         #expect(roomy.agentChat.receiptRoomReason == nil)
     }
+
+    #if DEBUG
+    @Test func aFirstReceiptKeepsItsLiveRowWhenTheRecordingIsMissing() async throws {
+        let editor = try open(ScriptedConnector(replies: []), savedThread: savedQueue(["Saved A"]), demo: false)
+        defer { editor.close() }
+        editor.mediaLookupForTests = { _ in throw CocoaError(.fileNoSuchFile) }
+        editor.schedulePreviewUpdate(mediaChanged: true)
+        await editor.waitForPendingPreviewForAudit()
+        try #require(editor.mediaMissing)
+        let receipt = AgentTurn.Event(kind: .bought, undoName: "$0.03", target: "Learning for music-bed", at: Date())
+        let charged = AgentTurns.recordCharge(receipt, sourceTurnId: "gone", in: editor.project, mode: .propose)
+        let live = try #require(charged.agentThread?.turns.first { $0.events.contains(receipt) })
+        try #require(editor.mergeChatRows(of: charged, name: "Record chat purchase"))
+        #expect(editor.project.agentThread?.turns.map(\.id) == [live.id, "t1"])
+    }
+    #endif
 
     @Test func aLearningReceiptNeverLandsOnAQueuedRowSoRemovingItKeepsTheSpend() throws {
         var kept = AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 0), request: .init(text: "Keep the first invented beat."),

@@ -1234,7 +1234,7 @@ struct EditorRenderSnapshot {
             guard let self else { return }
             guard sourceURL.path != "/" else { mediaChecked = true; return }
             do {
-                _ = try await resolveMediaIdentity()
+                try await recheckPreviewSource()
                 await updatePreview(load: true)
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
@@ -1648,7 +1648,7 @@ struct EditorRenderSnapshot {
                     // Unchecked first: a usable recording being checked again never reads as missing, even for a moment,
                     // so the chat doesn't pause for it (r25 E1, REGRESSIONS4).
                     mediaChecked = false; mediaResolved = false
-                    _ = try await resolveMediaIdentity()
+                    try await recheckPreviewSource()
                 }
                 if !document.demo, recordingMedia?.inputs != recordingMediaInputs { await refreshRecordingMedia() }
                 if debounce > .zero { try await Task.sleep(for: debounce) }
@@ -1656,6 +1656,17 @@ struct EditorRenderSnapshot {
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
     }
+    private func recheckPreviewSource() async throws {
+        do {
+            _ = try await resolveMediaIdentity()
+        } catch {
+            try Task.checkCancellation()
+            if !document.demo, recordingMedia?.inputs != recordingMediaInputs { await refreshRecordingMedia() }
+            try Task.checkCancellation()
+            throw error
+        }
+    }
+
     func cancelPendingPreviewUpdate() {
         updateTask?.cancel(); previewRevision &+= 1; seekIntent &+= 1
         // A check cut short doesn't answer: the one that replaces it does (r25 E1).
@@ -1726,7 +1737,10 @@ struct EditorRenderSnapshot {
         let have = Self.receipts(in: merged)
         var owed = Self.receipts(in: candidate)
         for event in have { if let index = owed.firstIndex(of: event) { owed.remove(at: index) } }
-        for event in owed { merged = AgentTurns.recordCharge(event, sourceTurnId: nil, in: merged) }
+        for event in owed {
+            let live = candidate.agentThread?.turns.first { $0.kind == .run && $0.state == .kept && $0.events.contains(event) }
+            merged = AgentTurns.recordCharge(event, sourceTurnId: nil, in: merged, receiptRowID: live?.id)
+        }
         let kept = Self.receipts(in: merged)
         var lost = Self.receipts(in: project)
         for event in kept { if let index = lost.firstIndex(of: event) { lost.remove(at: index) } }

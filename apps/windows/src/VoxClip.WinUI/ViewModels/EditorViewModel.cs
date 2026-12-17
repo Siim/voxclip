@@ -160,9 +160,7 @@ public sealed partial class EditorViewModel : ObservableObject
                 }
                 await store.SaveAsync(relinked, projectPath, ct);
                 if (relinked.Media.Source.ContentKey != project.Media.Source.ContentKey) importPreview = null;
-                // The chat's writes made while the relink waited stay (r24 D1, r26 F4): its waiting rows, receipts and stop
-                // rows go onto the relinked project, as the chat's own merge takes them, and the page saves the difference.
-                project = ChatRowsOnto(relinked, project) ?? relinked with { AgentThread = project.AgentThread };
+                project = relinked with { AgentThread = project.AgentThread };
                 MarkSaved(relinked);
                 if (requiresOriginal) await RefreshRecordingMediaAsync(store, projectPath, relinked.Media.Source.AbsolutePath, ct);
                 SetMediaUnavailable(false);

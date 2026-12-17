@@ -132,10 +132,10 @@ public enum AgentTurns {
     /// that turn is in the history, else on the latest history row, never on a queued request that × can remove (#112).
     /// With no history row, a kept receipt row holds it, so a reopened editor still counts the charge against the cap.
     public static func recordCharge(_ receipt: AgentTurn.Event, sourceTurnId: String?, in project: Project,
-                                    mode: AgentThread.Mode = .propose) -> Project {
+                                    mode: AgentThread.Mode = .propose, receiptRowID: String? = nil) -> Project {
         var next = project
         var thread = project.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
-        file([receipt], sourceTurnId: sourceTurnId, in: &thread)
+        file([receipt], sourceTurnId: sourceTurnId, in: &thread, receiptRowID: receiptRowID)
         next.agentThread = thread
         return next
     }
@@ -159,7 +159,7 @@ public enum AgentTurns {
         (project.agentThread?.turns ?? []).flatMap(\.events).compactMap(receiptAmount).reduce(0, +)
     }
 
-    private static func file(_ receipts: [AgentTurn.Event], sourceTurnId: String?, in thread: inout AgentThread) {
+    private static func file(_ receipts: [AgentTurn.Event], sourceTurnId: String?, in thread: inout AgentThread, receiptRowID: String? = nil) {
         guard let first = receipts.first else { return }
         let source: Int? = sourceTurnId.flatMap { id in thread.turns.lastIndex { $0.id == id && $0.state != .queued } }
         let history: Int? = source ?? thread.turns.lastIndex { $0.state != .queued }
@@ -168,7 +168,8 @@ public enum AgentTurns {
             thread.turns[index].events += receipts
             return
         }
-        var row = AgentTurn(id: "run-\(UUID().uuidString)", kind: .run, createdAt: first.at, request: .init(text: first.target),
+        let availableID = thread.turns.contains { $0.id == receiptRowID } ? nil : receiptRowID
+        var row = AgentTurn(id: availableID ?? "run-\(UUID().uuidString)", kind: .run, createdAt: first.at, request: .init(text: first.target),
                             connector: "", model: "", state: .kept)
         row.completedAt = first.at
         row.events = receipts

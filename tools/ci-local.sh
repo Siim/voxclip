@@ -9,8 +9,6 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root"
-# Swift tests start at most four at a time, as the hosted core and app steps do.
-export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-4}
 lanes=(python-setup swift-debug-build swift-release-build dotnet-build hygiene recorder hevc-fixture
        release-checks swift-app swift-media swift-caption swift-core macos-e2e caption-parity
        dotnet-core dotnet-media dotnet-ui harness plan-parity release-boundary release-bundle)
@@ -51,6 +49,7 @@ windows="$root/apps/windows"
 net_cli="$windows/src/VoxClip.Cli/bin/Release/net10.0/voxclip-cli"
 ui='tests/VoxClip.Core.Tests/Tracks/win-ui'
 jobs=4
+swift_jobs=${VOXCLIP_SWIFT_JOBS:-$jobs}
 max_lanes=4
 
 while IFS= read -r name; do
@@ -75,7 +74,7 @@ swift_build() (
   cd "$mac"
   sdk=$(xcrun --sdk macosx --show-sdk-version)
   [[ ${sdk%%.*} -ge 26 ]] || die "macOS SDK $sdk is older than 26"
-  build_args=(build -c "$config" --jobs "$jobs" --build-tests)
+  build_args=(build -c "$config" --jobs "$swift_jobs" --build-tests)
   if [[ $config == release ]]; then build_args+=(-Xswiftc -enable-testing); fi
   TMPDIR="$temp_root" swift "${build_args[@]}"
   TMPDIR="$temp_root" swift build -c "$config" --show-bin-path > "$scratch/$config.bin"
@@ -85,6 +84,9 @@ swift_build() (
 
 swift_tests() (
   config=$1 target=$2 include=$3 exclude=${4:-}
+  if [[ $target == VoxClipCoreTests || $target == VoxClipAppTests ]]; then
+    export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-4}
+  fi
   cd "$mac"
   bin=$(cat "$scratch/$config.bin")
   bundle="$bin/$target.xctest"

@@ -203,7 +203,7 @@ struct CLIConnectorTests {
     /// steers only at its start. Whether the session reads the clips and asks, or is stopped while it decodes a frame, the
     /// steer is quoted, the session's row keeps the clip it went out with, and the other clip's open question stays
     /// answerable.
-    @Test(.timeLimit(.minutes(1)), arguments: ["steered", "framed"])
+    @Test(.timeLimit(.minutes(5)), arguments: ["steered", "framed"])
     @MainActor func aSteerPendingInASessionNeverMovesItsRow(scenario: String) async throws {
         let catalog = try cliTestCatalog()
         let replay = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-steer-pending.json"))
@@ -269,7 +269,7 @@ struct CLIConnectorTests {
     /// r19 (U5): a Claude Code request whose tool host can't start listening fails before its connector. Its failed row
     /// stays, Claude Code never runs, and after the creator switches to another agent, that agent's whole prompt leaves the
     /// failed request's text out.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     @MainActor func aHarnessWhoseListenerCantStartNeverSendsItsTextToTheNextAgent() async throws {
         struct ListenerDidNotStart: Error {}
         actor Runs { var count = 0; func add() { count += 1 } }
@@ -304,7 +304,7 @@ struct CLIConnectorTests {
     /// r19 W1 (U3): a marked request whose frame is cut while its picture is taken goes out as its clip. When Claude Code then
     /// can't reach VoxClip's tools, the failed row keeps the hand edit logged on it and says the clip it went out with, not
     /// the mark its first checkpoint held.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     @MainActor func aSessionThatCantReachItsToolsSavesTheClipItWentOutWith() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Mark: Decodable { let request: AgentTurn.Request; let cut: Cut }

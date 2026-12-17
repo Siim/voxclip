@@ -305,15 +305,15 @@ public static class AgentTurns
     /// turn while that turn is in the history, else on the latest history row, never on a queued request that × can remove
     /// (#112). With no history row, a kept receipt row holds it, so a reopened editor still counts the charge against the
     /// cap.</summary>
-    public static Project RecordCharge(Project project, AgentEvent receipt, string? sourceTurnId, AgentMode mode = AgentMode.Propose)
+    public static Project RecordCharge(Project project, AgentEvent receipt, string? sourceTurnId, AgentMode mode = AgentMode.Propose, string? receiptRowId = null)
     {
         var thread = project.AgentThread ?? new AgentThread($"agent-{project.Id}", mode, []);
         var turns = thread.Turns.ToList();
-        FileReceipts(turns, [receipt], sourceTurnId);
+        FileReceipts(turns, [receipt], sourceTurnId, receiptRowId);
         return project with { AgentThread = thread with { Turns = turns } };
     }
 
-    private static void FileReceipts(List<AgentTurn> turns, IReadOnlyList<AgentEvent> receipts, string? sourceTurnId)
+    private static void FileReceipts(List<AgentTurn> turns, IReadOnlyList<AgentEvent> receipts, string? sourceTurnId, string? receiptRowId = null)
     {
         if (receipts.Count == 0) return;
         var index = sourceTurnId is null ? -1 : turns.FindLastIndex(turn => turn.Id == sourceTurnId && turn.State != AgentTurnState.Queued);
@@ -327,7 +327,8 @@ public static class AgentTurns
         var first = receipts[0];
         var label = first.UndoName.StartsWith("Bought: ", StringComparison.Ordinal) ? first.UndoName["Bought: ".Length..] : first.UndoName;
         if (label.LastIndexOf(" · $", StringComparison.Ordinal) is var price and >= 0) label = label[..price];
-        var row = new AgentTurn($"run-{Guid.NewGuid():N}", AgentTurnKind.Run, first.At, new(label, []), "", "", "", [],
+        var availableId = turns.Any(turn => turn.Id == receiptRowId) ? null : receiptRowId;
+        var row = new AgentTurn(availableId ?? $"run-{Guid.NewGuid():N}", AgentTurnKind.Run, first.At, new(label, []), "", "", "", [],
             AgentTurnState.Kept, [], [], [.. receipts]) { CompletedAt = first.At };
         var queued = turns.FindIndex(turn => turn.State == AgentTurnState.Queued);
         turns.Insert(queued < 0 ? turns.Count : queued, row);

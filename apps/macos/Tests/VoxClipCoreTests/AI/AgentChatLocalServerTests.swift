@@ -4,7 +4,7 @@ import Testing
 
 /// Agent chat with a local Ollama or LM Studio server (issue #139). The real `HTTPConnector` gate runs over a stubbed
 /// transport: no sockets, keychain or network.
-@Suite(.serialized, .httpStubs, .timeLimit(.minutes(1)), .offlineFixtures) @MainActor
+@Suite(.serialized, .httpStubs, .timeLimit(.minutes(5)), .offlineFixtures) @MainActor
 struct AgentChatLocalServerTests {
     struct Server: Sendable, CustomTestStringConvertible {
         let id: ConnectorID

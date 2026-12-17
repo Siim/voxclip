@@ -551,6 +551,12 @@ private actor SettingsDebounceClock {
         project.media.source.sizeBytes = 4
         project.media.source.contentKey = try JSONProjectStore.contentKey(for: source)
         let store = JSONProjectStore(appVersion: "9.8.7"), projectURL = directory.appendingPathComponent("test.voxclip")
+        let snapshot = project
+        let interrupted = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await store.resolveSource(for: snapshot, projectURL: projectURL)
+        }
+        await #expect(throws: CancellationError.self) { try await interrupted.value }
         #expect(try await store.resolveSource(for: project, projectURL: projectURL) == source)
         try await store.save(project, to: projectURL)
         #expect(try await store.load(from: projectURL).media.source.absolutePath == source.path)

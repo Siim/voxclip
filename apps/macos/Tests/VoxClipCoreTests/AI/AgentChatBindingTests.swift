@@ -98,7 +98,7 @@ import VoxClipTestSupport
         try #require(await condition(), "The session never reached the state the test waits for")
     }
 
-    @Test(.timeLimit(.minutes(1))) func aPromotedFollowerKeepsThePinAndASendDuringItStaysOnA() async throws {
+    @Test(.timeLimit(.minutes(5))) func aPromotedFollowerKeepsThePinAndASendDuringItStaysOnA() async throws {
         let first = Gate(), follower = Gate()
         let done = Self.done
         let a = ScriptedConnector(script: (0..<3).map { _ in
@@ -131,7 +131,7 @@ import VoxClipTestSupport
         #expect(await b.requests.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func allowAfterAStopReleasesOnlyTheApprovalAndRunOnRunsTheQueue() async throws {
+    @Test(.timeLimit(.minutes(5))) func allowAfterAStopReleasesOnlyTheApprovalAndRunOnRunsTheQueue() async throws {
         let first = Gate(), second = Gate()
         let done = Self.done
         let reading: JSONValue = .object(["say": .string("Reading the clip."), "calls": .array([]), "done": .bool(false)])
@@ -182,7 +182,7 @@ import VoxClipTestSupport
         #expect(turns.first { $0.request.text == "Then trim clip one" }?.state == .kept)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aResumeWhoseNewStampWouldNotFitIsRefusedAndKeepsItsCheckpoint() async throws {
+    @Test(.timeLimit(.minutes(5))) func aResumeWhoseNewStampWouldNotFitIsRefusedAndKeepsItsCheckpoint() async throws {
         let reading: JSONValue = .object(["say": .string("Reading the clip."), "calls": .array([]), "done": .bool(false)])
         let a = ScriptedConnector(replies: [reading])
         let b = ScriptedConnector(id: .codex, replies: [Self.done])

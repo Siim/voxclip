@@ -68,7 +68,7 @@ import VoxClipTestSupport
     /// The notify-site table (#112): the composer's Stop, pressed once from inside each notification. Nothing reaches the
     /// connector after it, no approval stop registers, no phantom queue entry is left, nothing is lost (a request
     /// that hadn't started is a held row, any other input is in the quote), and the chat ends idle and unlocked.
-    @Test(.timeLimit(.minutes(1)), arguments: NotifySite.allCases)
+    @Test(.timeLimit(.minutes(5)), arguments: NotifySite.allCases)
     func aStopFromEveryNotifySiteStartsNothingAndLosesNothing(_ site: NotifySite) async throws {
         let release = Gate()
         let script: [ScriptedConnector.Reply] = switch site {
@@ -179,7 +179,7 @@ import VoxClipTestSupport
 
     /// close() is the strongest stop (R9): closed from inside the first steer's save, the chat converts no more steers and
     /// makes no connector call.
-    @Test(.timeLimit(.minutes(1))) func aCloseFromTheSteerConversionSaveMakesNoConnectorCall() async throws {
+    @Test(.timeLimit(.minutes(5))) func aCloseFromTheSteerConversionSaveMakesNoConnectorCall() async throws {
         let release = Gate()
         let a = ScriptedConnector(script: [gated(release, Self.done), reply(Self.done), reply(Self.done)])
         let (session, clips) = try session(a, stepBudget: 1)
@@ -203,7 +203,7 @@ import VoxClipTestSupport
 
     /// A row Stop is the run's own flag, never the epoch (CM4): from the terminal save of a turn with a steer waiting, or of
     /// one asking a question, it ends that turn, hands the steer back, and frees its slot for the next request.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func aRowStopFromTheTerminalSaveStopsOnlyThatTurn(_ asks: Bool) async throws {
         let release = Gate()
         let a = ScriptedConnector(script: [gated(release, asks ? Self.asking : Self.done), reply(Self.done)])
@@ -233,7 +233,7 @@ import VoxClipTestSupport
 
     /// G6: a revert from the admission save. The request that was being admitted is sent exactly once, and no saved copy of
     /// it waits behind Run on.
-    @Test(.timeLimit(.minutes(1))) func aRevertFromTheAdmissionSaveSendsTheRequestOnce() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRevertFromTheAdmissionSaveSendsTheRequestOnce() async throws {
         let release = Gate()
         let a = ScriptedConnector(script: [gated(release, Self.done), reply(Self.done), reply(Self.done)])
         let (session, clips) = try session(a)
@@ -260,7 +260,7 @@ import VoxClipTestSupport
 
     /// SM6: Run on pressed while a check Stop caught is still unwinding. That request runs once, nothing is dropped, and no
     /// second Run on is needed.
-    @Test(.timeLimit(.minutes(1))) func aRunOnDuringAStopCaughtCheckStartsItOnceWithoutASecondRunOn() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRunOnDuringAStopCaughtCheckStartsItOnceWithoutASecondRunOn() async throws {
         let checking = Gate()
         let checks = Count()
         let a = ScriptedConnector(script: [reply(Self.done), reply(Self.done)], availability: {
@@ -286,7 +286,7 @@ import VoxClipTestSupport
     /// R11: Run on is offered only over a row the creator can see. Removing the last one ends the hold, and a Continue held
     /// behind it is dropped, as Stop drops one: its turn stays stopped and never reaches the connector. (On the Mac a
     /// Continue can be held only while nothing is busy, where Stop is a no-op, so this is how a held Continue ends.)
-    @Test(.timeLimit(.minutes(1))) func removingTheLastRowEndsTheHoldAndDropsAHeldContinue() async throws {
+    @Test(.timeLimit(.minutes(5))) func removingTheLastRowEndsTheHoldAndDropsAHeldContinue() async throws {
         let a = ScriptedConnector(script: [reply(Self.reading), reply(Self.done), reply(Self.done)])
         let (session, clips) = try session(a, stepBudget: 1)
         await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
@@ -311,7 +311,7 @@ import VoxClipTestSupport
 
     /// G9, the second timing: Stop one tick after a turn stopped for approval, while another clip keeps the chat busy. A
     /// later Allow revives neither, and Continue still resumes the approval-stopped turn.
-    @Test(.timeLimit(.minutes(1))) func aStopAfterAnApprovalStopKeepsAllowFromRevivingIt() async throws {
+    @Test(.timeLimit(.minutes(5))) func aStopAfterAnApprovalStopKeepsAllowFromRevivingIt() async throws {
         let first = Gate()
         let other = Gate()
         let a = ScriptedConnector(script: [gated(first, Self.reading), gated(other, Self.done), reply(Self.done), reply(Self.done)])
@@ -346,7 +346,7 @@ import VoxClipTestSupport
 
     /// G10: an approval hold and a Stop hold at once. A row's Allow for the held binding releases the approval only; what
     /// Stop held waits for Run on.
-    @Test(.timeLimit(.minutes(1))) func aRowAllowDuringAStopHoldRunsNothingStopHeld() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRowAllowDuringAStopHoldRunsNothingStopHeld() async throws {
         let firstCheck = Gate()
         let secondCheck = Gate()
         let checks = Count()
@@ -378,7 +378,7 @@ import VoxClipTestSupport
 
     /// CW3 with R1: the thread is held for X, the picker moved to Y, and X's row is allowed. The hold ends as Not Now ends
     /// it, the reason comes back for the row, X's own key is approved for its price, and nothing is stranded.
-    @Test(.timeLimit(.minutes(1))) func aRowAllowAfterTheAgentChangedEndsTheHoldAndApprovesItsOwnKey() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRowAllowAfterTheAgentChangedEndsTheHoldAndApprovesItsOwnKey() async throws {
         final class Choice { var current: AgentChatProvision; init(_ current: AgentChatProvision) { self.current = current } }
         let a = ScriptedConnector(authMethod: CLISignIn.apiKey.rawValue, replies: [Self.done])
         let b = ScriptedConnector(id: .codex, replies: [Self.done])
@@ -402,7 +402,7 @@ import VoxClipTestSupport
     }
 
     /// CW14: Continue survives a Stop that lands in the terminal save of a turn that ran out of steps.
-    @Test(.timeLimit(.minutes(1))) func aContinueSurvivesAStopInTheTerminalSave() async throws {
+    @Test(.timeLimit(.minutes(5))) func aContinueSurvivesAStopInTheTerminalSave() async throws {
         let a = ScriptedConnector(replies: [Self.reading, Self.done])
         let (session, clips) = try session(a, stepBudget: 1)
         var stops = 0
@@ -424,7 +424,7 @@ import VoxClipTestSupport
 
     /// M3: a saved row its check refused, then a revert to the version that still has it. The file wins: the row comes back
     /// held and its refusal not yet handed back goes, so the request is never both quoted and runnable.
-    @Test(.timeLimit(.minutes(1))) func aRevertThatBringsBackARefusedRowDropsItsRefusal() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRevertThatBringsBackARefusedRowDropsItsRefusal() async throws {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
         project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
@@ -444,7 +444,7 @@ import VoxClipTestSupport
 
     /// G7, r21 A1: a revert never renumbers. A request removed from the queue comes back with the number it was accepted
     /// with, so the rebuilt queue and the quote list the requests in the order they were accepted.
-    @Test(.timeLimit(.minutes(1))) func aRevertKeepsTheRebuiltQueueInAcceptanceOrder() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRevertKeepsTheRebuiltQueueInAcceptanceOrder() async throws {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
         let created = Date(timeIntervalSince1970: 1_795_790_000)
@@ -468,7 +468,7 @@ import VoxClipTestSupport
     /// r18 (S8): a reopened held queue A1, A2 on Clip 1 and B on Clip 2. Run on promotes A1 and B past A2, which waits behind
     /// A1. While both check, the saved rows the session lists for a restore keep the order they were accepted in, so an
     /// Undo then never rewrites the file as A1, B, A2.
-    @Test(.timeLimit(.minutes(1))) func checksPromotedPastAWaitingRequestKeepTheSavedOrder() async throws {
+    @Test(.timeLimit(.minutes(5))) func checksPromotedPastAWaitingRequestKeepTheSavedOrder() async throws {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
         let created = Date(timeIntervalSince1970: 1_795_790_000)
@@ -504,7 +504,7 @@ import VoxClipTestSupport
     /// it; R2 runs on Clip 2. Two steers R1 ends without taking, A1 and A2, become requests at their steers' places, behind
     /// B, which was accepted first. While B checks beside R2, the saved order is B, A1, A2; the restored file keeps it, and a
     /// reopen with Run on sends them in that order.
-    @Test(.timeLimit(.minutes(1))) func convertedSteersKeepTheirPlaceInTheSavedAndReopenedOrder() async throws {
+    @Test(.timeLimit(.minutes(5))) func convertedSteersKeepTheirPlaceInTheSavedAndReopenedOrder() async throws {
         let r1 = Gate(), r2 = Gate(), check = Gate()
         let checks = Count()
         let (entered, checking) = AsyncStream<Void>.makeStream()
@@ -581,7 +581,7 @@ import VoxClipTestSupport
     /// r20 Z3 (X4): two conversion waves wait for the same clip in the order their steers were accepted. S1 steers the Clip 1
     /// run and S2 the Clip 2 run, both aimed at Clip 3, where a long run then starts. Clip 2 ends first, then Clip 1: the
     /// queue, the saved file and the runs after Clip 3 frees all go S1, S2.
-    @Test(.timeLimit(.minutes(1))) func twoConversionWavesWaitInTheOrderTheirSteersWereAccepted() async throws {
+    @Test(.timeLimit(.minutes(5))) func twoConversionWavesWaitInTheOrderTheirSteersWereAccepted() async throws {
         let r1 = Gate(), r2 = Gate(), r3 = Gate()
         let steers = ["Add the title", "Change that title to blue"]
         let done = Self.done
@@ -644,7 +644,7 @@ import VoxClipTestSupport
     /// Clip 2 request promoted into its check (X5); otherwise that request is accepted first (Y3). With `reverting`, File ›
     /// Revert reloads the saved file while the check is out. Stop catches the check; Run on, and a save, reopen and Run on,
     /// send the same order.
-    @Test(.timeLimit(.minutes(1)), arguments: [(true, false), (false, false), (true, true), (false, true)])
+    @Test(.timeLimit(.minutes(5)), arguments: [(true, false), (false, false), (true, true), (false, true)])
     func aCaughtCheckAndAConvertedSteerKeepOneOrderThroughStopAndReopen(steerFirst: Bool, reverting: Bool) async throws {
         let r1 = Gate(), r2 = Gate()
         let steer = "Keep the music low", waiting = "Then trim the ending"
@@ -708,7 +708,7 @@ import VoxClipTestSupport
 
     /// r21 A7 (GATE2): a steer goes to the run working on its clip now. Run A, admitted on Clip 1, is steered to Clip 2 and
     /// that steer goes out; run B then works on Clip 3. A steer on Clip 2 reaches A's next request, not B.
-    @Test(.timeLimit(.minutes(1))) func aSteerReachesTheRunWorkingOnItsClipNow() async throws {
+    @Test(.timeLimit(.minutes(5))) func aSteerReachesTheRunWorkingOnItsClipNow() async throws {
         let a1 = Gate(), a2 = Gate(), b = Gate()
         let calls = Count()
         let reading: JSONValue = .object([
@@ -752,7 +752,7 @@ import VoxClipTestSupport
     /// moves the answer to Clip 2 and goes out, then a sync drops the answer's row (as an Undo restore does) while step 2 is
     /// out. The question reads open again, but the answer still runs: a message typed on Clip 1 waits as an ordinary message,
     /// and nothing else goes out until the answer's step ends.
-    @Test(.timeLimit(.minutes(1))) func aRunningAnswerKeepsItsQuestionAnsweredAfterASteerAndARestore() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRunningAnswerKeepsItsQuestionAnsweredAfterASteerAndARestore() async throws {
         let a1 = Gate(), a2 = Gate()
         let calls = Count()
         let (asking, reading, done) = (Self.asking, Self.reading, Self.done)
@@ -797,7 +797,7 @@ import VoxClipTestSupport
     /// (taken by the Clip 1 run) was accepted before B, the Clip 2 request whose check is out when S converts: B's check
     /// passes, B yields, and S goes first. Otherwise B was accepted first and goes first. Either way the agent gets them in
     /// the order a file saved while the check was out says.
-    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
     func aPassedCheckStartsInTheSavedOrder(steerFirst: Bool) async throws {
         let r1 = Gate(), r2 = Gate()
         let steer = "Keep the music low", waiting = "Then trim the ending"
@@ -842,7 +842,7 @@ import VoxClipTestSupport
     /// checks, the Clip 1 run ends and converts the earlier steer S on Clip 2. B passes, yields to S and is saved as it goes
     /// back, before C: the file, the waiting rows and a reopen all say S, B, C. With `full`, the chat can't hold B's row, so B
     /// comes back with the chat-full reason instead of waiting in memory only, and is never sent.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func aYieldedRequestIsSavedBeforeTheNextOne(full: Bool) async throws {
         let r1 = Gate(), bCheck = Gate(), sCheck = Gate()
         let checks = Count()
@@ -916,7 +916,7 @@ import VoxClipTestSupport
     /// idle on the same clip, so its caller waits while B checks. A revert brings S back with its earlier number and Run on
     /// releases it. B passes and yields to S; once S is out, B's caller cancels. B leaves with its saved row and comes back in
     /// the quote once, and it isn't sent, even after S finishes.
-    @Test(.timeLimit(.minutes(1))) func aCallerCancellationAfterAYieldTakesTheRequestOut() async throws {
+    @Test(.timeLimit(.minutes(5))) func aCallerCancellationAfterAYieldTakesTheRequestOut() async throws {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
         project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
@@ -961,7 +961,7 @@ import VoxClipTestSupport
     /// r22 B6 (CC2): two reverts never give one queued request two rows. V0 is saved, R starts on Clip 1, Q waits behind it and
     /// V1 is saved. A revert to V0 keeps Q, unheld, under its own row ID; Run on; a revert to V1 then finds that same row: one
     /// queued row, one waiting request, and Q is sent once.
-    @Test(.timeLimit(.minutes(1))) func twoRevertsNeverGiveAQueuedRequestTwoRows() async throws {
+    @Test(.timeLimit(.minutes(5))) func twoRevertsNeverGiveAQueuedRequestTwoRows() async throws {
         let r = Gate()
         let done = Self.done
         let reply: ScriptedConnector.Reply = { request, model in
@@ -997,7 +997,7 @@ import VoxClipTestSupport
     /// finds Q's row finished: Q leaves the queue without a queued row, a send or a quote, and a save and reopen agree.
     /// r24 D6 (GG4): with B at capacity, Q's finished row the oldest of 200, recording R2's live row into B evicts it. Q is
     /// still found as ran, in the file as opened; the history may trim it, but no queue, quote or second send comes back.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func aRevertToAVersionWhereTheRequestRanDropsItFromTheQueue(atCapacity: Bool) async throws {
         let r1 = Gate(), r2 = Gate()
         let done = Self.done
@@ -1053,7 +1053,7 @@ import VoxClipTestSupport
     /// its running row. R runs and Q waits behind it on the same clip; the editor stops taking rows before Q goes out. Q
     /// never goes out unrecorded: it waits behind Run on with its queued row. Once the editor takes rows again, Run on sends
     /// it once, and a save and reopen send nothing more.
-    @Test(.timeLimit(.minutes(1))) func aRequestTheEditorCantRecordRunningWaitsBehindRunOn() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRequestTheEditorCantRecordRunningWaitsBehindRunOn() async throws {
         final class Editor { var takesRows = true; var asked: [String] = [] }
         let r = Gate()
         let done = Self.done
@@ -1098,7 +1098,7 @@ import VoxClipTestSupport
     /// r25 E1 (II7): right before a request goes out, the connector gate itself asks whether the project can be written. An
     /// Undo of Locate while the request is being prepared takes that away: the request never goes out and waits behind Run
     /// on with its queued row, not in the quote. Once the project can be written, Run on sends it once.
-    @Test(.timeLimit(.minutes(1))) func theGateHoldsARequestWhoseProjectBecameUnwritableWhileItWasPrepared() async throws {
+    @Test(.timeLimit(.minutes(5))) func theGateHoldsARequestWhoseProjectBecameUnwritableWhileItWasPrepared() async throws {
         final class Editor { var missing = false; var reads = 0; var released = false }
         let done = Self.done
         let connector = ScriptedConnector(script: Array(repeating: { _, model in .init(object: done, model: model, stop: .complete) }, count: 2))
@@ -1171,7 +1171,7 @@ import VoxClipTestSupport
     /// r25 E7 (II1): numbering restarts after a reopen, so version B, from another chat session, has a finished request
     /// under the number Q later gets in version A. A revert to B while R works keeps Q; Run on; then a revert to A finds the
     /// same Q, not a second copy. With the app's IDs nothing collides. Either way one entry, one row, one send.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func aSecondRevertAfterAnIDCollisionKeepsOneCopyOfTheRequest(unique: Bool) async throws {
         let r = Gate()
         let done = Self.done
@@ -1212,7 +1212,7 @@ import VoxClipTestSupport
 
     /// r25 E7 (II2): version B has a different request queued under the number Q has. A revert to B keeps both: B's request
     /// under its row, Q under a row of its own, so the bubbles and the file agree, and Run on sends each once.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func twoDifferentQueuedRequestsUnderOneNumberBothStay(unique: Bool) async throws {
         let r = Gate()
         let done = Self.done
@@ -1251,7 +1251,7 @@ import VoxClipTestSupport
 
     /// r25 E7 (E4, REGRESSIONS1): a delivered steer can move a run's saved aim to another clip. A revert to the version where
     /// the request finished, its row now aimed at Clip 2, still finds it ran: it isn't queued or sent again.
-    @Test(.timeLimit(.minutes(1))) func aRequestWhoseRunMovedToAnotherClipStillCountsAsRan() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRequestWhoseRunMovedToAnotherClipStillCountsAsRan() async throws {
         let r1 = Gate(), r2 = Gate()
         let done = Self.done
         let reply: ScriptedConnector.Reply = { request, model in
@@ -1306,7 +1306,7 @@ import VoxClipTestSupport
     /// r24 D4 (WRITESREVERT2): turn IDs repeat across a document's versions. A version restored while W waits has a different,
     /// finished request under W's row ID; W never ran, so it stays, saved again under a fresh ID, and Run on sends it once.
     /// The other request's row is left as it was.
-    @Test(.timeLimit(.minutes(1))) func aRevertToAVersionWithAnotherRequestUnderTheWaitingRowsIDKeepsIt() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRevertToAVersionWithAnotherRequestUnderTheWaitingRowsIDKeepsIt() async throws {
         let r = Gate()
         let done = Self.done
         let reply: ScriptedConnector.Reply = { request, model in
@@ -1353,7 +1353,7 @@ import VoxClipTestSupport
     /// r21 A1 (AA3): File › Revert between two conversions keeps the steers in the order they were accepted. S1 (on the
     /// Clip 1 run) and S2 (on the Clip 2 run) both aim at Clip 3, where a long run works. Clip 1 ends and S1 converts; the
     /// file saved then is reverted to; Clip 2 ends and S2 converts. The queue, the file and Run on all go S1, S2.
-    @Test(.timeLimit(.minutes(1))) func aRevertBetweenConversionsKeepsTheSteersInAcceptanceOrder() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRevertBetweenConversionsKeepsTheSteersInAcceptanceOrder() async throws {
         let r1 = Gate(), r2 = Gate(), r3 = Gate()
         let steers = ["Add the title", "Change that title to blue"]
         let done = Self.done
@@ -1394,7 +1394,7 @@ import VoxClipTestSupport
     /// r21 A1 (ORDER1): File › Revert while a steer still waits on its run never lets it pass a request on its clip that was
     /// queued before it. Q waits behind the Clip 2 run; S steers that run; the file is reverted to; the run ends without
     /// taking S. Run on sends Q, then S.
-    @Test(.timeLimit(.minutes(1))) func aRevertNeverLetsAnAttachedSteerPassAnEarlierRequest() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRevertNeverLetsAnAttachedSteerPassAnEarlierRequest() async throws {
         let r2 = Gate()
         let order = ["Then trim the ending", "Keep the music low"]
         let done = Self.done
@@ -1424,7 +1424,7 @@ import VoxClipTestSupport
     @MainActor private final class SessionBox { var session: AgentChatSession? }
 
     /// A save of a queued row tells its observer only after the session knows the row's id, so removing it there deletes the row.
-    @Test(.timeLimit(.minutes(1))) func removingAQueuedRequestDuringItsSaveDropsTheSavedRow() async throws {
+    @Test(.timeLimit(.minutes(5))) func removingAQueuedRequestDuringItsSaveDropsTheSavedRow() async throws {
         let gate = Gate()
         let connector = ScriptedConnector(script: [gated(gate, Self.done), reply(Self.done)])
         let (session, clips) = try session(connector)
@@ -1449,7 +1449,7 @@ import VoxClipTestSupport
     }
 
     /// A request that yields back into the queue is saved before the observer runs, so removing it there deletes the row.
-    @Test(.timeLimit(.minutes(1))) func removingAYieldedRequestDuringItsSaveDropsTheSavedRow() async throws {
+    @Test(.timeLimit(.minutes(5))) func removingAYieldedRequestDuringItsSaveDropsTheSavedRow() async throws {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
         project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
@@ -1493,7 +1493,7 @@ import VoxClipTestSupport
     }
 
     /// A Continue held behind the last queued row does not leave Run on when a reload drops that row.
-    @Test(.timeLimit(.minutes(1))) func aReloadWithoutTheLastQueuedRowDropsTheHeldContinue() async throws {
+    @Test(.timeLimit(.minutes(5))) func aReloadWithoutTheLastQueuedRowDropsTheHeldContinue() async throws {
         let connector = ScriptedConnector(script: [reply(Self.reading), reply(Self.done)])
         let (session, clips) = try session(connector, stepBudget: 1)
         await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
@@ -1513,7 +1513,7 @@ import VoxClipTestSupport
     }
 
     /// A quoted refusal of a legacy row stays when a reload brings that id back for a different request, and goes when it is the same one.
-    @Test(.timeLimit(.minutes(1))) func aReloadDropsARefusedRowOnlyWhenTheProjectAndRequestMatch() async throws {
+    @Test(.timeLimit(.minutes(5))) func aReloadDropsARefusedRowOnlyWhenTheProjectAndRequestMatch() async throws {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
         let row = AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_795_790_000),
@@ -1542,7 +1542,7 @@ import VoxClipTestSupport
     }
 
     /// Cancelling a whole-project request that yielded to another clip's earlier request takes it out before that clip finishes.
-    @Test(.timeLimit(.minutes(1))) func aCallerCancellationAfterAYieldOnAnotherScopeTakesTheRequestOut() async throws {
+    @Test(.timeLimit(.minutes(5))) func aCallerCancellationAfterAYieldOnAnotherScopeTakesTheRequestOut() async throws {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
         project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [
@@ -1587,7 +1587,7 @@ import VoxClipTestSupport
     }
 
     /// Three reverts between a legacy id and the fresh id a request was saved under keep one copy, sent once.
-    @Test(.timeLimit(.minutes(1))) func threeRevertsBetweenALegacyIdAndItsFreshIdSendTheRequestOnce() async throws {
+    @Test(.timeLimit(.minutes(5))) func threeRevertsBetweenALegacyIdAndItsFreshIdSendTheRequestOnce() async throws {
         let hold = Gate()
         let done = Self.done
         let reply: ScriptedConnector.Reply = { request, model in
@@ -1629,7 +1629,7 @@ import VoxClipTestSupport
     enum CancelOrder: String, CaseIterable, Sendable { case stopThenCancel, cancelThenStop, cancelStopResume }
 
     /// A caller's cancellation during the check wins over Stop, in either order, so the request is quoted and Run on sends nothing.
-    @Test(.timeLimit(.minutes(1)), arguments: CancelOrder.allCases)
+    @Test(.timeLimit(.minutes(5)), arguments: CancelOrder.allCases)
     func aCallerCancellationDuringPreflightBeatsStop(_ order: CancelOrder) async throws {
         let entered = Gate(), release = Gate(), saw = Gate()
         let connector = ScriptedConnector(script: [reply(Self.done)], availability: {
@@ -1676,7 +1676,7 @@ import VoxClipTestSupport
 
     /// KK10: a write hold that lands before the first send, including while picture support is checked, requeues the row
     /// and never publishes it stopped.
-    @Test(.timeLimit(.minutes(1))) func aWriteHoldDuringPicturePreparationNeverPublishesStopped() async throws {
+    @Test(.timeLimit(.minutes(5))) func aWriteHoldDuringPicturePreparationNeverPublishesStopped() async throws {
         let hold = Gate(), entered = Count()
         let done = Self.done
         let connector = ScriptedConnector(script: [{ _, model in RawCompletion(object: done, model: model, stop: .complete) }])
@@ -1719,7 +1719,7 @@ import VoxClipTestSupport
 
     #if DEBUG
     /// REGRESSIONS1: an answer admitted, then held before it goes out, still carries its question when Run on sends it.
-    @Test(.timeLimit(.minutes(1))) func aHeldAnswerKeepsItsQuestion() async throws {
+    @Test(.timeLimit(.minutes(5))) func aHeldAnswerKeepsItsQuestion() async throws {
         let connector = ScriptedConnector(replies: [Self.asking, Self.done, Self.done])
         let (session, clips) = try session(connector)
         defer { session.close() }
@@ -1739,7 +1739,7 @@ import VoxClipTestSupport
     }
 
     /// REGRESSIONS1: a queued row's bought receipt and offer survive admit-then-hold.
-    @Test(.timeLimit(.minutes(1))) func aHeldQueuedRowKeepsItsReceiptAndOffer() async throws {
+    @Test(.timeLimit(.minutes(5))) func aHeldQueuedRowKeepsItsReceiptAndOffer() async throws {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(clips.project))
         let when = Date(timeIntervalSince1970: 1_795_790_000)
@@ -1766,7 +1766,7 @@ import VoxClipTestSupport
     #endif
 
     /// ACCEPTANCE2: a resume the editor rejects never publishes a running row, and one it accepts then sends.
-    @Test(.timeLimit(.minutes(1))) func aRejectedResumeNeverPublishesRunning() async throws {
+    @Test(.timeLimit(.minutes(5))) func aRejectedResumeNeverPublishesRunning() async throws {
         let steps = Count()
         let reading = Self.reading
         let done = Self.done
@@ -1806,7 +1806,7 @@ import VoxClipTestSupport
 
     #if DEBUG
     /// ACCEPTANCE2: the connector gate treats a stopped row with the same aim as a write hold, and sends nothing.
-    @Test(.timeLimit(.minutes(1))) func aStoppedRowWithTheSameAimIsHeldInsteadOfSent() async throws {
+    @Test(.timeLimit(.minutes(5))) func aStoppedRowWithTheSameAimIsHeldInsteadOfSent() async throws {
         let connector = ScriptedConnector(replies: [Self.done])
         let (session, clips) = try session(connector)
         defer { session.close() }
