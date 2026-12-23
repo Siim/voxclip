@@ -507,12 +507,11 @@ public enum BillingRecency {
     private var entryWaiters: [EntryWaiter] = []
     /// A running turn waiting to move onto a steer's scope before it builds that step (#145).
     private final class ScopeWaiter {
-        let requestID: String
-        let targetScope: AgentChatScope
+        var requestID: String { target.id }
+        let target: AgentChatScheduler.Entry
         private var continuation: CheckedContinuation<Bool, Never>?
-        init(requestID: String, targetScope: AgentChatScope, continuation: CheckedContinuation<Bool, Never>) {
-            self.requestID = requestID
-            self.targetScope = targetScope
+        init(target: AgentChatScheduler.Entry, continuation: CheckedContinuation<Bool, Never>) {
+            self.target = target
             self.continuation = continuation
         }
         func resume(_ claimed: Bool) {
@@ -788,7 +787,7 @@ public enum BillingRecency {
             rowAcceptance[turn.id] = request.acceptance
             pendingRequests[turn.id] = .init(request: request, turnID: turn.id)
             entryEpochs[turn.id] = stopEpoch
-            scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope), order: request.acceptance)
+            scheduler.enqueueWithoutScheduling(.init(id: turn.id, request: request, scope: scope), order: request.acceptance)
         }
         awaitingResume = true
     }
@@ -1169,7 +1168,7 @@ public enum BillingRecency {
             }
             entryEpochs[requestID] = stopEpoch
             let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
-            scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope), order: pending.request.acceptance)
+            scheduler.enqueueWithoutScheduling(.init(id: requestID, request: pending.request, scope: scope), order: pending.request.acceptance)
             if pending.turnID == nil || missing.contains(requestID), !persistQueuedRequest(requestID) {
                 _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
                 removePendingRequest(forKey: requestID)
@@ -1234,7 +1233,7 @@ public enum BillingRecency {
         let requestID = allocateRequestID()
         pendingRequests[requestID] = .init(request: stamped, turnID: nil, answers: answers)
         entryEpochs[requestID] = stopEpoch
-        let entry = AgentChatScheduler.Entry(id: requestID, scope: scope)
+        let entry = AgentChatScheduler.Entry(id: requestID, request: stamped, scope: scope)
         let started: [AgentChatScheduler.Entry]
         if approvalNeeded != nil || awaitingResume {
             // Nothing new starts while the thread needs spending approval or the saved queue waits for Run on.
@@ -1540,7 +1539,8 @@ public enum BillingRecency {
         for live in resumes.reversed() {
             resumingRuns[live.run.requestID] = live
             entryEpochs[live.run.requestID] = stopEpoch
-            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
+            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, request: live.run.turn.request, scope: live.run.scope,
+                                                           isResume: true, turnID: live.run.turn.id))
         }
     }
 
@@ -1577,7 +1577,8 @@ public enum BillingRecency {
         for live in valid.reversed() {
             resumingRuns[live.run.requestID] = live
             entryEpochs[live.run.requestID] = stopEpoch
-            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
+            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, request: live.run.turn.request, scope: live.run.scope,
+                                                           isResume: true, turnID: live.run.turn.id))
         }
         let started = scheduleReleased()
         launch(started)
@@ -1686,11 +1687,11 @@ public enum BillingRecency {
         var index = 0
         while index < scopeWaiters.count {
             let waiter = scopeWaiters[index]
-            guard scheduler.moveRunning(id: waiter.requestID, to: waiter.targetScope) else {
+            guard scheduler.moveRunning(to: waiter.target) else {
                 index += 1
                 continue
             }
-            if let live = activeRuns[waiter.requestID] { live.run.scope = waiter.targetScope }
+            if let live = activeRuns[waiter.requestID] { live.run.scope = waiter.target.scope }
             scopeWaiters.remove(at: index)
             claimed.append(waiter)
         }
@@ -1703,18 +1704,18 @@ public enum BillingRecency {
         for waiter in matching { waiter.resume(false) }
     }
 
-    /// True when some running entry that blocks `target` is itself waiting, directly or through another turn, on a scope
-    /// that overlaps `current`.
-    private func scopeMoveCycles(moverID: String, from current: AgentChatScope, to target: AgentChatScope) -> Bool {
-        var seen: Set<String> = [moverID]
-        var pending = scheduler.running.filter { $0.id != moverID && $0.scope.overlaps(target) }.map(\.id)
+    /// True when some running entry that blocks `target` is itself waiting, directly or through another turn, on a place that
+    /// overlaps `current`, where the mover is now.
+    private func scopeMoveCycles(from current: AgentChatScheduler.Entry, to target: AgentChatScheduler.Entry) -> Bool {
+        var seen: Set<String> = [current.id]
+        var pending = scheduler.running.filter { $0.id != current.id && $0.overlaps(target) }.map(\.id)
         var index = 0
         while index < pending.count {
             let id = pending[index]
             index += 1
             guard seen.insert(id).inserted, let waiting = scopeWaiters.first(where: { $0.requestID == id }) else { continue }
-            if waiting.targetScope.overlaps(current) { return true }
-            pending.append(contentsOf: scheduler.running.filter { $0.id != id && $0.scope.overlaps(waiting.targetScope) }.map(\.id))
+            if waiting.target.overlaps(current) { return true }
+            pending.append(contentsOf: scheduler.running.filter { $0.id != id && $0.overlaps(waiting.target) }.map(\.id))
         }
         return false
     }
@@ -1725,21 +1726,24 @@ public enum BillingRecency {
     /// After a step takes its steers: move the running entry onto the new scope, wait when another turn holds it, or stay
     /// put when waiting would deadlock (#145). A steer that stays put is deferred, and no later one moves the turn past it.
     private func adoptSteeredScope(_ live: LiveRun, continuedForSteering: Bool) async -> SteeredStep {
-        let before = live.run.scope
-        let newScope = AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: openClipID)
-        guard newScope != before else { return .build(applySteers: true) }
-        if !live.deferred.isEmpty || scopeMoveCycles(moverID: live.run.requestID, from: before, to: newScope) {
+        let before = scheduler.running.first { $0.id == live.run.requestID } ?? .init(id: live.run.requestID, scope: live.run.scope)
+        // A steer onto another turn's change moves the turn even on its own clip: it waits for the turn that made the change.
+        var target = before
+        target.scope = AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: openClipID)
+        target.sourceTurnID = AgentChatScheduler.Entry.source(of: live.run.turn.request)
+        guard target != before else { return .build(applySteers: true) }
+        if !live.deferred.isEmpty || scopeMoveCycles(from: before, to: target) {
             live.committed.restore(&live.run)
             live.deferred += live.undispatched
             live.undispatched.removeAll()
             return continuedForSteering ? .finishTurn : .build(applySteers: false)
         }
-        if scheduler.moveRunning(id: live.run.requestID, to: newScope) {
-            live.run.scope = newScope
+        if scheduler.moveRunning(to: target) {
+            live.run.scope = target.scope
             launch(scheduleReleased())
             return .build(applySteers: true)
         }
-        let claim = await waitForSteeredScope(live, target: newScope)
+        let claim = await waitForSteeredScope(live, target: target)
         guard claim != .cancelled, !live.stopping, !Task.isCancelled else {
             live.committed.restore(&live.run)
             return .stopped
@@ -1748,10 +1752,10 @@ public enum BillingRecency {
         return .build(applySteers: true)
     }
 
-    private func waitForSteeredScope(_ live: LiveRun, target: AgentChatScope) async -> ScopeClaim {
+    private func waitForSteeredScope(_ live: LiveRun, target: AgentChatScheduler.Entry) async -> ScopeClaim {
         if live.stopping || Task.isCancelled { return .cancelled }
-        if scheduler.moveRunning(id: live.run.requestID, to: target) {
-            live.run.scope = target
+        if scheduler.moveRunning(to: target) {
+            live.run.scope = target.scope
             return .immediate
         }
         var claimedImmediately = false
@@ -1760,13 +1764,13 @@ public enum BillingRecency {
                 continuation.resume(returning: false)
                 return
             }
-            if scheduler.moveRunning(id: live.run.requestID, to: target) {
-                live.run.scope = target
+            if scheduler.moveRunning(to: target) {
+                live.run.scope = target.scope
                 claimedImmediately = true
                 continuation.resume(returning: true)
                 return
             }
-            scopeWaiters.append(ScopeWaiter(requestID: live.run.requestID, targetScope: target, continuation: continuation))
+            scopeWaiters.append(ScopeWaiter(target: target, continuation: continuation))
         }
         guard claimed, !live.stopping, !Task.isCancelled else { return .cancelled }
         return claimedImmediately ? .immediate : .woken
@@ -1914,7 +1918,7 @@ public enum BillingRecency {
             project.agentThread = thread
         }
         let scope = AgentChatScope.resolve(request: request, in: project, defaultClipID: openClipID)
-        scheduler.enqueueWithoutScheduling(.init(id: id, scope: scope), order: request.acceptance)
+        scheduler.enqueueWithoutScheduling(.init(id: id, request: request, scope: scope), order: request.acceptance)
         awaitingResume = true
         guard !persistQueuedRequest(id, createdAt: preservedCreatedAt, events: preservedEvents, offers: preservedOffers) else { return }
         // A full chat must not drop a receipt that lived on the admitted row.
@@ -1926,12 +1930,11 @@ public enum BillingRecency {
         endHoldIfNoVisibleRows()
     }
 
-    /// Whether a request that passed its check must wait for an earlier-accepted request now waiting on an overlapping scope
-    /// (r21 A1).
+    /// Whether a request that passed its check must wait for an earlier-accepted request now waiting that overlaps it (r21 A1).
     private func yieldsToEarlier(_ entry: AgentChatScheduler.Entry) -> Bool {
         guard let mine = pendingRequests[entry.id]?.request.acceptance else { return false }
         return scheduler.queued.contains { other in
-            !other.isResume && other.scope.overlaps(entry.scope)
+            !other.isResume && other.overlaps(entry)
                 && (pendingRequests[other.id]?.request.acceptance).map { $0 < mine } == true
         }
     }
@@ -2188,6 +2191,7 @@ public enum BillingRecency {
         // A run carries its entry's epoch; an entry with none never passes the gate.
         live.epoch = entryEpochs.removeValue(forKey: entry.id) ?? .max
         activeRuns[entry.id] = live
+        scheduler.setTurn(id: entry.id, turnID: live.run.turn.id)
         // Notify last (#112): the admission is announced only now that the run owns it, so a Stop from this notification
         // marks it stopping and the send gate keeps it from the connector.
         onChange?()
@@ -2326,7 +2330,7 @@ public enum BillingRecency {
                         pendingRequests[reqID] = .init(request: stamped, turnID: nil, steer: steer)
                         // A steer turned into a request inherits its run's epoch.
                         entryEpochs[reqID] = live.epoch
-                        scheduler.enqueueWithoutScheduling(.init(id: reqID, scope: scope), order: stamped.acceptance)
+                        scheduler.enqueueWithoutScheduling(.init(id: reqID, request: stamped, scope: scope), order: stamped.acceptance)
                         if !persistQueuedRequest(reqID) {
                             _ = scheduler.removeQueuedWithoutScheduling(id: reqID)
                             removePendingRequest(forKey: reqID)

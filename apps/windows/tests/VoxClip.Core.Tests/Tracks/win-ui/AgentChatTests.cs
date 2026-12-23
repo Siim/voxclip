@@ -9300,6 +9300,83 @@ public sealed class AgentChatTests
         finally { releaseSecond.TrySetResult(); releaseSteered.TrySetResult(); }
     });
 
+    /// <summary>Revise on a turn that ran out of steps, then Continue before the draft is sent: the draft waits behind the turn, and
+    /// still waits once a steer moves the turn to Clip 2. The turn saves its Clip 2 edit, then the revision goes out and saves too.</summary>
+    [Theory, InlineData(true), InlineData(false)]
+    public Task ARevisedChangeWaitsForItsContinuedTurn(bool reviseReplyFirst) => OnUiThread(async () =>
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var limit = TimeSpan.FromSeconds(60);
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource resumedIn = Gate(), releaseResumed = Gate(), steeredIn = Gate(), releaseSteered = Gate(), releaseRevise = Gate();
+        int calls = 0, revises = 0;
+        static RawCompletion Step(string model, bool done, string? clip = null, double rate = 1) => new(null, new JsonObject
+        {
+            ["say"] = "Working.", ["done"] = done,
+            ["calls"] = clip is null ? new JsonArray() : new JsonArray(new JsonObject
+            {
+                ["tool"] = "propose_timeline",
+                ["args"] = new JsonObject { ["clipId"] = clip, ["reason"] = "Speed", ["speed"] = new JsonObject { ["rate"] = rate } },
+            }),
+        }, model, new StopKind.Complete(), null, null);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            if (CurrentPromptMessage(request.Instruction).Contains("A little slower", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref revises);
+                await releaseRevise.Task.WaitAsync(limit, token);
+                return Step(model, true, clip1, 1.1);
+            }
+            switch (Interlocked.Increment(ref calls))
+            {
+                case 1: return Step(model, false, clip1, 1.2);
+                case 2: return Step(model, false);
+                case 3:
+                    resumedIn.TrySetResult();
+                    await releaseResumed.Task.WaitAsync(limit, token);
+                    return Step(model, false);
+                default:
+                    steeredIn.TrySetResult();
+                    await releaseSteered.Task.WaitAsync(limit, token);
+                    return Step(model, true, clip2, 1.15);
+            }
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 2));
+        AgentTurn Turn(string text) => editor.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == text);
+        chat.SetAim(AgentAim.Clip(clip1));
+        await chat.SendAsync("Speed it up", ct).WaitAsync(limit, ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(limit, ct);
+        chat.ReviseChangeCard(Assert.Single(chat.ReviewRows));
+        Assert.Equal(AgentAimKind.Change, chat.CurrentAim.Kind);
+        var resuming = chat.ContinueAsync(ct);
+        await resumedIn.Task.WaitAsync(limit, ct);
+        await chat.SendAsync("A little slower", ct).WaitAsync(limit, ct);
+        chat.SetAim(AgentAim.Clip(clip2));
+        await chat.SendAsync(new AgentRequest("Now Clip 2", [], AgentAim.Clip(clip2)), steer: true, ct: ct).WaitAsync(limit, ct);
+        releaseResumed.SetResult();
+        await steeredIn.Task.WaitAsync(limit, ct);
+        if (reviseReplyFirst)
+        {
+            releaseRevise.SetResult();
+            await Task.Delay(300, ct);
+        }
+        Assert.Equal((0, AgentTurnState.Running), (revises, Turn("Speed it up").State));
+        releaseSteered.SetResult();
+        await WaitUntilAsync(() => Turn("Speed it up").State != AgentTurnState.Running, ct);
+        releaseRevise.TrySetResult();
+        await resuming.WaitAsync(limit, ct);
+        await WaitUntilAsync(() => !chat.IsRunning && revises == 1, ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(limit, ct);
+        Assert.Equal((AgentTurnState.Pending, 2), (Turn("Speed it up").State, Turn("Speed it up").Changes.Count));
+        Assert.Equal(1.1, editor.Project.ClipControls.Single(entry => entry.ClipId == clip1).Speed);
+        Assert.Equal(1.15, editor.Project.ClipControls.Single(entry => entry.ClipId == clip2).Speed);
+        Assert.Null(chat.Notice?.Action);
+    });
+
     /// <summary>r18 V5 (WINFIXES2): one project-changing update brings back a failed queued message and lets the question it
     /// held answer. Everything is said in the Mac's order, the quote first and the question last, even though the refresh
     /// nested in the project update already finds that card answerable.</summary>

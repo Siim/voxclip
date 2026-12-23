@@ -105,7 +105,9 @@ extension AgentChatSession {
         return "Another request is working on another clip. Ask again after it finishes."
     }
 
-    private func requireClipIsolation(run: Run, arguments: JSONValue, revision: String?, in project: Project) throws {
+    /// Holds a proposal to the clip its run owns while other requests run. A revision of the one change the run is aimed at
+    /// (`aim`) is held to that change's clip, not to the clip its turn moved to since.
+    private func requireClipIsolation(run: Run, arguments: JSONValue, revision: String?, aim: AgentAim?, in project: Project) throws {
         guard !run.requestID.isEmpty, scheduler.hasOtherActive(excluding: run.requestID) else { return }
         guard case .clip(let ownedClipID) = run.scope else {
             throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: project))
@@ -121,7 +123,12 @@ extension AgentChatSession {
             }
         }
         if let revision, let revisedTurn = project.agentThread?.turns.first(where: { $0.id == revision }) {
-            let revisedScope = AgentChatScope.resolve(request: revisedTurn.request, in: project)
+            // A revision never lands on a turn that still runs, which would lose its row (checked again on the live project).
+            if let owner = scheduler.running.first(where: { $0.turnID == revision && $0.id != run.requestID }) {
+                throw HarnessError.invalid(isolationRefusal(targetClipID: owner.scope.clipID, excluding: run.requestID, in: project))
+            }
+            let aimed = aim.map { $0.kind == .change && $0.turnId == revision } == true
+            let revisedScope = AgentChatScope.resolve(request: aimed ? .init(text: "", aim: aim) : revisedTurn.request, in: project)
             if revisedScope != .clip(ownedClipID) {
                 throw HarnessError.invalid(isolationRefusal(targetClipID: revisedScope.clipID, excluding: run.requestID, in: project))
             }
@@ -251,13 +258,13 @@ extension AgentChatSession {
                 throw HarnessError.invalid("stale: the words changed")
             }
             if let timeline {
-                try requireClipIsolation(run: run, arguments: timeline.0, revision: timeline.1, in: snapshot)
+                try requireClipIsolation(run: run, arguments: timeline.0, revision: timeline.1, aim: bounded.turn.request.aim, in: snapshot)
                 try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: snapshot, arguments: timeline.0,
                                            revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
                 for list in timeline.4 {
                     for alt in list {
                         // A version is held to the run's clip as the main timeline is (#112 isolation, #114 versions).
-                        try requireClipIsolation(run: run, arguments: alt.timeline, revision: timeline.1, in: snapshot)
+                        try requireClipIsolation(run: run, arguments: alt.timeline, revision: timeline.1, aim: bounded.turn.request.aim, in: snapshot)
                         try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: snapshot, arguments: alt.timeline,
                                                    revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
                     }
@@ -323,12 +330,12 @@ extension AgentChatSession {
             }
             try Self.requireAimedChange(bounded.aimedChange, aim: aim, in: live)
             if let timeline {
-                try requireClipIsolation(run: run, arguments: timeline.0, revision: revision, in: live)
+                try requireClipIsolation(run: run, arguments: timeline.0, revision: revision, aim: aim, in: live)
                 try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: live, arguments: timeline.0,
                                            revision: revision, appliesStyleKit: turn.request.styleKit != nil)
                 for list in timeline.4 {
                     for alt in list {
-                        try requireClipIsolation(run: run, arguments: alt.timeline, revision: revision, in: live)
+                        try requireClipIsolation(run: run, arguments: alt.timeline, revision: revision, aim: aim, in: live)
                         try AgentAimBounds.require(bounded.turn.request.aim, range: bounded.range, project: live, arguments: alt.timeline,
                                                    revision: revision, appliesStyleKit: turn.request.styleKit != nil)
                     }

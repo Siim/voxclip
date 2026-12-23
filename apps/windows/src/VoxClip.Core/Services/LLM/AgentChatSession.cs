@@ -745,10 +745,10 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly Dictionary<string, SavedAim> savedAims = new(StringComparer.Ordinal);
     private sealed record SavedAim(AgentAim? Aim);
     private readonly List<EntryWaiter> entryWaiters = [];
-    private sealed class ScopeWaiter(string requestId, AgentChatScope target, TaskCompletionSource<bool> done)
+    private sealed class ScopeWaiter(AgentChatScheduler.Entry target, TaskCompletionSource<bool> done)
     {
-        internal string RequestId { get; } = requestId;
-        internal AgentChatScope Target { get; } = target;
+        internal string RequestId => Target.Id;
+        internal AgentChatScheduler.Entry Target { get; } = target;
         internal TaskCompletionSource<bool> Done { get; } = done;
     }
     private readonly List<ScopeWaiter> scopeWaiters = [];
@@ -910,7 +910,7 @@ public sealed partial class AgentChatSession : IDisposable
             var request = turn.Request with { Acceptance = NextSequence() };
             pendingRequests[turn.Id] = new(request, turn.Id);
             entryEpochs[turn.Id] = stopEpoch;
-            scheduler.EnqueueWithoutScheduling(new(turn.Id, scope), request.Acceptance);
+            scheduler.EnqueueWithoutScheduling(AgentChatScheduler.Entry.For(turn.Id, request, scope), request.Acceptance);
         }
         awaitingResume = true;
     }
@@ -988,7 +988,7 @@ public sealed partial class AgentChatSession : IDisposable
                 ownScope = scope;
                 pendingRequests[requestId] = new(stamped, null, answers);
                 entryEpochs[requestId] = stopEpoch;
-                var entry = new AgentChatScheduler.Entry(requestId, scope);
+                var entry = AgentChatScheduler.Entry.For(requestId, stamped, scope);
                 if (approvalNeeded is not null || awaitingResume)
                 {
                     // Nothing new starts while the thread needs spending approval or the saved queue waits for Run on.
@@ -1407,7 +1407,7 @@ public sealed partial class AgentChatSession : IDisposable
             var live = resumes[index];
             resumingRuns[live.Run.RequestId] = live;
             entryEpochs[live.Run.RequestId] = stopEpoch;
-            scheduler.EnqueueFrontWithoutScheduling(new(live.Run.RequestId, live.Run.Scope, IsResume: true));
+            scheduler.EnqueueFrontWithoutScheduling(AgentChatScheduler.Entry.For(live.Run.RequestId, live.Run.Turn.Request, live.Run.Scope, isResume: true, live.Run.Turn.Id));
         }
     }
 
@@ -1456,7 +1456,7 @@ public sealed partial class AgentChatSession : IDisposable
                     var live = valid[index];
                     resumingRuns[live.Run.RequestId] = live;
                     entryEpochs[live.Run.RequestId] = stopEpoch;
-                    scheduler.EnqueueFrontWithoutScheduling(new(live.Run.RequestId, live.Run.Scope, IsResume: true));
+                    scheduler.EnqueueFrontWithoutScheduling(AgentChatScheduler.Entry.For(live.Run.RequestId, live.Run.Turn.Request, live.Run.Scope, isResume: true, live.Run.Turn.Id));
                 }
                 started = ScheduleReleasedLocked();
                 RegisterLaunchLocked(started);
@@ -1847,7 +1847,7 @@ public sealed partial class AgentChatSession : IDisposable
         }
         // Its run leaves the scheduler first, so the request goes back as itself (r25 E7).
         scheduler.StopWithoutScheduling(id);
-        scheduler.EnqueueWithoutScheduling(new AgentChatScheduler.Entry(id, AgentChatScope.Resolve(request, project, OpenClipIdLocked)), request.Acceptance);
+        scheduler.EnqueueWithoutScheduling(AgentChatScheduler.Entry.For(id, request, AgentChatScope.Resolve(request, project, OpenClipIdLocked)), request.Acceptance);
         awaitingResume = true;
         if (PersistQueuedLocked(id, preservedCreatedAt, preservedEvents, preservedOffers)) return;
         // A full chat must not drop a receipt that lived on the admitted row.
@@ -1910,11 +1910,11 @@ public sealed partial class AgentChatSession : IDisposable
         return busy;
     }
 
-    /// <summary>Whether a request that passed its check must wait for an earlier-accepted request now waiting on an
-    /// overlapping scope (r21 A1).</summary>
+    /// <summary>Whether a request that passed its check must wait for an earlier-accepted request now waiting that overlaps
+    /// it (r21 A1).</summary>
     private bool YieldsToEarlierLocked(AgentChatScheduler.Entry entry) =>
         pendingRequests.TryGetValue(entry.Id, out var mine) && mine.Request.Acceptance is { } number &&
-        scheduler.Queued.Any(other => !other.IsResume && other.Scope.Overlaps(entry.Scope) &&
+        scheduler.Queued.Any(other => !other.IsResume && other.Overlaps(entry) &&
             pendingRequests.TryGetValue(other.Id, out var waiting) && waiting.Request.Acceptance < number);
 
     private async Task RunEntryAsync(AgentChatScheduler.Entry entry, CancellationTokenSource cts)
@@ -2264,6 +2264,7 @@ public sealed partial class AgentChatSession : IDisposable
                     live.Epoch = EpochOfLocked(entry.Id);
                     entryEpochs.Remove(entry.Id);
                     activeRuns[entry.Id] = live;
+                    scheduler.SetTurn(entry.Id, live.Run.Turn.Id);
                 }
                 RegisterLaunchLocked(fallbackNext);
             }
@@ -2751,7 +2752,7 @@ public sealed partial class AgentChatSession : IDisposable
                             pendingRequests[reqId] = new(stamped, null, Steer: item);
                             // A steer turned into a request inherits its run's epoch.
                             entryEpochs[reqId] = live.Epoch;
-                            scheduler.EnqueueWithoutScheduling(new(reqId, scope), stamped.Acceptance);
+                            scheduler.EnqueueWithoutScheduling(AgentChatScheduler.Entry.For(reqId, stamped, scope), stamped.Acceptance);
                             if (PersistQueuedLocked(reqId)) steeringSaved = true;
                             else
                             {
@@ -3574,12 +3575,12 @@ public sealed partial class AgentChatSession : IDisposable
         while (index < scopeWaiters.Count)
         {
             var waiter = scopeWaiters[index];
-            if (!scheduler.MoveRunning(waiter.RequestId, waiter.Target))
+            if (!scheduler.MoveRunning(waiter.Target))
             {
                 index++;
                 continue;
             }
-            if (activeRuns.TryGetValue(waiter.RequestId, out var live)) live.Run.Scope = waiter.Target;
+            if (activeRuns.TryGetValue(waiter.RequestId, out var live)) live.Run.Scope = waiter.Target.Scope;
             scopeWaiters.RemoveAt(index);
             waiter.Done.TrySetResult(true);
         }
@@ -3593,11 +3594,11 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// <summary>True when some running entry that blocks <paramref name="target"/> is itself waiting, directly or through
-    /// another turn, on a scope that overlaps <paramref name="current"/>.</summary>
-    private bool ScopeMoveCyclesLocked(string moverId, AgentChatScope current, AgentChatScope target)
+    /// another turn, on a place that overlaps <paramref name="current"/>, where the mover is now.</summary>
+    private bool ScopeMoveCyclesLocked(AgentChatScheduler.Entry current, AgentChatScheduler.Entry target)
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal) { moverId };
-        var pending = scheduler.Running.Where(entry => entry.Id != moverId && entry.Scope.Overlaps(target)).Select(entry => entry.Id).ToList();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { current.Id };
+        var pending = scheduler.Running.Where(entry => entry.Id != current.Id && entry.Overlaps(target)).Select(entry => entry.Id).ToList();
         for (var index = 0; index < pending.Count; index++)
         {
             var id = pending[index];
@@ -3605,7 +3606,7 @@ public sealed partial class AgentChatSession : IDisposable
             var waiting = scopeWaiters.FirstOrDefault(waiter => waiter.RequestId == id);
             if (waiting is null) continue;
             if (waiting.Target.Overlaps(current)) return true;
-            pending.AddRange(scheduler.Running.Where(entry => entry.Id != id && entry.Scope.Overlaps(waiting.Target)).Select(entry => entry.Id));
+            pending.AddRange(scheduler.Running.Where(entry => entry.Id != id && entry.Overlaps(waiting.Target)).Select(entry => entry.Id));
         }
         return false;
     }
@@ -3618,13 +3619,17 @@ public sealed partial class AgentChatSession : IDisposable
     /// deferred, and no later one moves the turn past it.</summary>
     private async Task<SteeredStep> AdoptSteeredScopeAsync(LiveRun live, bool continuedForSteering, CancellationToken ct)
     {
-        AgentChatScope before;
-        AgentChatScope target;
-        lock (gate) before = live.Run.Scope;
-        target = AgentChatScope.Resolve(live.Run.Turn.Request, project, OpenClipIdLocked);
-        if (target.Equals(before)) return SteeredStep.BuildApply;
+        AgentChatScheduler.Entry before;
+        lock (gate) before = scheduler.Running.FirstOrDefault(entry => entry.Id == live.Run.RequestId) ?? new(live.Run.RequestId, live.Run.Scope);
+        // A steer onto another turn's change moves the turn even on its own clip: it waits for the turn that made the change.
+        var target = before with
+        {
+            Scope = AgentChatScope.Resolve(live.Run.Turn.Request, project, OpenClipIdLocked),
+            SourceTurnId = AgentChatScheduler.Entry.SourceOf(live.Run.Turn.Request),
+        };
+        if (target == before) return SteeredStep.BuildApply;
         bool cycle;
-        lock (gate) cycle = live.Deferred.Count > 0 || ScopeMoveCyclesLocked(live.Run.RequestId, before, target);
+        lock (gate) cycle = live.Deferred.Count > 0 || ScopeMoveCyclesLocked(before, target);
         if (cycle)
         {
             lock (gate)
@@ -3637,13 +3642,13 @@ public sealed partial class AgentChatSession : IDisposable
             return continuedForSteering ? SteeredStep.FinishTurn : SteeredStep.BuildPlain;
         }
         bool moved;
-        lock (gate) moved = scheduler.MoveRunning(live.Run.RequestId, target);
+        lock (gate) moved = scheduler.MoveRunning(target);
         if (moved)
         {
             IReadOnlyList<AgentChatScheduler.Entry> started;
             lock (gate)
             {
-                live.Run.Scope = target;
+                live.Run.Scope = target.Scope;
                 started = ScheduleReleasedLocked();
             }
             Launch(started);
@@ -3668,19 +3673,19 @@ public sealed partial class AgentChatSession : IDisposable
         return SteeredStep.BuildApply;
     }
 
-    private async Task<ScopeClaim> WaitForSteeredScopeAsync(LiveRun live, AgentChatScope target, CancellationToken ct)
+    private async Task<ScopeClaim> WaitForSteeredScopeAsync(LiveRun live, AgentChatScheduler.Entry target, CancellationToken ct)
     {
         TaskCompletionSource<bool>? pending = null;
         lock (gate)
         {
             if (live.Stopping || ct.IsCancellationRequested) return ScopeClaim.Cancelled;
-            if (scheduler.MoveRunning(live.Run.RequestId, target))
+            if (scheduler.MoveRunning(target))
             {
-                live.Run.Scope = target;
+                live.Run.Scope = target.Scope;
                 return ScopeClaim.Immediate;
             }
             pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            scopeWaiters.Add(new(live.Run.RequestId, target, pending));
+            scopeWaiters.Add(new(target, pending));
         }
         bool claimed;
         try { claimed = await pending.Task.WaitAsync(ct); }

@@ -172,7 +172,9 @@ public sealed partial class AgentChatSession
         lock (gate) return scheduler.ActiveClips(requestId);
     }
 
-    private void RequireClipIsolation(Run run, JsonElement arguments, string? revision, ClipProject project)
+    /// <summary>Holds a proposal to the clip its run owns while other requests run. A revision of the one change the run is
+    /// aimed at (<c>aim</c>) is held to that change's clip, not to the clip its turn moved to since.</summary>
+    private void RequireClipIsolation(Run run, JsonElement arguments, string? revision, AgentAim? aim, ClipProject project)
     {
         if (!HasOtherActive(run.RequestId)) return;
         if (run.Scope is not AgentChatScope.Clip(var ownedClipId))
@@ -192,7 +194,12 @@ public sealed partial class AgentChatSession
         }
         if (revision is not null && project.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision) is { } revisedTurn)
         {
-            var revisedScope = AgentChatScope.Resolve(revisedTurn.Request, project);
+            // A revision never lands on a turn that still runs, which would lose its row (checked again on the live project).
+            AgentChatScheduler.Entry? owner;
+            lock (gate) owner = scheduler.Running.FirstOrDefault(entry => entry.TurnId == revision && entry.Id != run.RequestId);
+            if (owner is not null) throw new HarnessException(IsolationRefusal(owner.Scope.TargetClipId, run.RequestId, project));
+            var revisedScope = AgentChatScope.Resolve(aim is { Kind: AgentAimKind.Change } && aim.TurnId == revision
+                ? new AgentRequest("", [], aim) : revisedTurn.Request, project);
             if (revisedScope != new AgentChatScope.Clip(ownedClipId))
                 throw new HarnessException(IsolationRefusal(revisedScope.TargetClipId, run.RequestId, project));
         }
@@ -371,13 +378,13 @@ public sealed partial class AgentChatSession
                 throw new HarnessException("stale: the words changed");
             if (tool == HarnessTool.ProposeTimeline)
             {
-                RequireClipIsolation(run, timeline.Arguments, timeline.Revises, snapshot);
+                RequireClipIsolation(run, timeline.Arguments, timeline.Revises, bounds.Aim, snapshot);
                 AgentAimBounds.Require(bounds.Aim, bounds.Range, snapshot, timeline.Arguments, timeline.Revises, turn.Request.StyleKit is not null);
                 foreach (var list in timeline.Alternates)
                     foreach (var alt in list)
                     {
                         // A version is held to the run's clip as the main timeline is (#112 isolation, #114 versions).
-                        RequireClipIsolation(run, alt.Timeline, timeline.Revises, snapshot);
+                        RequireClipIsolation(run, alt.Timeline, timeline.Revises, bounds.Aim, snapshot);
                         AgentAimBounds.Require(bounds.Aim, bounds.Range, snapshot, alt.Timeline, timeline.Revises, turn.Request.StyleKit is not null);
                     }
                 var hasAlternates = timeline.Alternates.Any(list => list.Count > 0);
@@ -454,12 +461,12 @@ public sealed partial class AgentChatSession
                 {
                     var currentAim = bounds.Aim?.Kind == AgentAimKind.Change ? bounds.Aim : null;
                     if (currentAim != aim) throw new HarnessException("The aimed change moved. Try the proposal again.");
-                    RequireClipIsolation(run, timeline.Arguments, revision, live);
+                    RequireClipIsolation(run, timeline.Arguments, revision, aim, live);
                     AgentAimBounds.Require(bounds.Aim, bounds.Range, live, timeline.Arguments, revision, turn.Request.StyleKit is not null);
                     foreach (var list in timeline.Alternates)
                         foreach (var alt in list)
                         {
-                            RequireClipIsolation(run, alt.Timeline, revision, live);
+                            RequireClipIsolation(run, alt.Timeline, revision, aim, live);
                             AgentAimBounds.Require(bounds.Aim, bounds.Range, live, alt.Timeline, revision, turn.Request.StyleKit is not null);
                         }
                 }
@@ -475,9 +482,11 @@ public sealed partial class AgentChatSession
                     var priorChangesCount = turn.Changes.Count;
                     (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run,
                         aim?.ChangeId, RevisionIds(candidate, basis));
+                    // A revision of one aimed change is judged by that change, not by its turn's other ones on other clips.
                     var appliedChanges = (revision is null
                         ? turn.Changes.Skip(priorChangesCount)
-                        : (candidate.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [])).ToList();
+                        : (candidate.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [])
+                            .Where(change => aim?.ChangeId is not { } aimed || change.Id == aimed)).ToList();
                     if (revision is not null && AgentTurns.Change(live, candidate, "isolation", "isolation", "isolation") is { } delta)
                         appliedChanges.Add(delta);
                     RequireClipIsolation(run, appliedChanges, live, candidate);

@@ -41,5 +41,18 @@
     },
     "expectedState": "pending",
     "expectedChanges": 2
+  },
+  "queuedRevise": {
+    "revise": "Make it a little slower.",
+    "reviseProposal": {
+      "tool": "propose_timeline",
+      "args": { "clipId": "fq-clip-1", "reason": "Slow Clip 1 a little.", "speed": { "rate": 1.1 } }
+    },
+    "wholeSteer": "Then check the whole project.",
+    "otherRequest": "Tidy the opening of Clip 1.",
+    "unrelatedClip": "fq-clip-3",
+    "unrelatedRequest": "Check the ending of Clip 3.",
+    "expectedRefusal": "Another request is working on Clip 2. Ask again after it finishes.",
+    "expectedSpeed": 1.1
   }
 }
