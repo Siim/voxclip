@@ -866,7 +866,8 @@
     "expectedCutWordIds": [
       "w8"
     ],
-    "expectedRefusal": "Outside what the creator pointed at (this change). Change only inside it, or ask."
+    "expectedRefusal": "Outside what the creator pointed at (this change). Change only inside it, or ask.",
+    "offRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version."
   },
   "paidVoiceLifecycle": {
     "request": "Try two spoken versions of the opening line.",

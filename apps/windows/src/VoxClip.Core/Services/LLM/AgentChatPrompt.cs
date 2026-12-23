@@ -97,7 +97,7 @@ internal sealed class AgentChatPrompt
     private void AppendReviewGuidance(List<string> blocks, AgentReviewLevel reviewLevel, bool claude)
     {
         var level = claude ? AgentReviewLevel.Less : reviewLevel;
-        if (String(headings["reviewRule"]) is { } reviewRule) blocks.Add(reviewRule);
+        if (String(headings[AgentPaidVersions.GenerationEnabled ? "paidReviewRule" : "reviewRule"]) is { } reviewRule) blocks.Add(reviewRule);
         if (String(headings[$"review{level}"]) is { } guidance) blocks.Add(guidance);
         if (claude && String(headings["reviewClaude"]) is { } claudeRule) blocks.Add(claudeRule);
     }

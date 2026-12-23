@@ -8952,7 +8952,7 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(after.events.contains { $0.kind == .bought })
     }
 
-    @Test func paidReceiptAloneDoesNotUnlockCardShortcuts() async throws {
+    @Test(.paidVersionsOn) func paidReceiptAloneDoesNotUnlockCardShortcuts() async throws {
         let editor = try await PaidVersionServiceTests.editorForReplay(music: false)
         defer { editor.close(); try? FileManager.default.removeItem(at: editor.app.locations.root) }
         let chat = editor.agentChat

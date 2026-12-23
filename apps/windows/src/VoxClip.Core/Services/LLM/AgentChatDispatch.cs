@@ -948,7 +948,7 @@ public sealed partial class AgentChatSession
                 offerFields["quote"] = HarnessProposal.MusicPrice(versionProject, sharedRoot, target);
                 return AgentOfferCatalog.Make(offerId, offerFields, versionProject, musicShape: music.Cue.Picked.TimelineShape);
             default:
-                throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+                throw new HarnessException(AgentAlternates.TasteOnly);
         }
     }
 

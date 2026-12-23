@@ -11,7 +11,7 @@ import VoxClipTestSupport
 /// Paid work is never lost or charged twice (0.1.0 review A1–A5 and B5): a purchase from the change card keeps its receipt
 /// and its audio across a leave, Undo, Redo and Revert, and a version that was paid for is never priced again. The provider
 /// is a stand-in: nothing is sent, paid, played or read from the keychain, and no window is shown.
-@Suite("Paid work durability", .serialized, .offlineFixtures)
+@Suite("Paid work durability", .serialized, .offlineFixtures, .paidVersionsOn)
 @MainActor struct PaidWorkDurabilityTests {
     enum Leave: CaseIterable { case switchProject, closeWindow, quit }
     enum Ending: CaseIterable { case failure, chatStop, noticeStop }
@@ -72,7 +72,7 @@ import VoxClipTestSupport
         return app
     }
 
-    private static func wav(in root: URL) throws -> Data {
+    static func wav(in root: URL) throws -> Data {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let url = root.appendingPathComponent("sample.wav")
         let file = try PCMFile(url: url, rate: 48_000, channels: 2, float: false)

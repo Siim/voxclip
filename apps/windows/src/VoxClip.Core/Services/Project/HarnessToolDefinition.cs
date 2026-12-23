@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using System.Globalization;
 using VoxClip.Core.Domain.Autopilot;
+using VoxClip.Core.Services.LLM;
 
 namespace VoxClip.Core.Services.Project;
 
@@ -20,10 +21,11 @@ public static class HarnessToolDefinition
     {
         var definitions = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "schemas", "agent-tools.schema.json")))!["$defs"]!;
         var alternateShape = AlternateShape(sharedRoot);
+        var paid = AgentPaidVersions.GenerationEnabled ? AlternateText("paidAlternates", sharedRoot) : null;
         return new([.. AgentTools.Select(tool =>
         {
             if (definitions[tool.Key] is not JsonObject schema) return Create(tool.Key, tool.Value, sharedRoot);
-            var definition = new JsonObject { ["name"] = tool.Key, ["inputSchema"] = WithoutRepeatedAlternates(schema.DeepClone(), alternateShape) };
+            var definition = new JsonObject { ["name"] = tool.Key, ["inputSchema"] = WithoutRepeatedAlternates(schema.DeepClone(), alternateShape, paid) };
             if (tool.Value == HarnessTool.ProposeTimeline)
             {
                 var fonts = ClipAutopilotFonts.Load(sharedRoot).Keys
@@ -36,25 +38,31 @@ public static class HarnessToolDefinition
 
     /// <summary>The wording that stands in for an alternate's schema in what the model reads. It names every key a version
     /// can't carry, and lives with the prompt text both platforms share (#114 D1).</summary>
-    internal static string AlternateShape(string sharedRoot) =>
-        JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")))!["request"]!["alternateShape"]!.GetValue<string>();
+    internal static string AlternateShape(string sharedRoot) => AlternateText("alternateShape", sharedRoot);
+
+    private static string AlternateText(string key, string sharedRoot) =>
+        JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")))!["request"]![key]!.GetValue<string>();
 
     /// <summary>
     /// An alternate is a whole timeline, so the schema file repeats the timeline inside every <c>alternates</c> list and
     /// doubles the tool list in every chat prompt; a 32K local model then has no room left. What the model reads names
-    /// that shape once. Dispatch still checks every alternate in full.
+    /// that shape once. Dispatch still checks every alternate in full. <paramref name="paid"/> replaces the free-only wording
+    /// of the list while paid versions can be offered.
     /// </summary>
-    private static JsonNode WithoutRepeatedAlternates(JsonNode node, string shape)
+    private static JsonNode WithoutRepeatedAlternates(JsonNode node, string shape, string? paid)
     {
         switch (node)
         {
             case JsonObject value:
-                foreach (var child in value.Select(pair => pair.Value).OfType<JsonNode>().ToArray()) WithoutRepeatedAlternates(child, shape);
+                foreach (var child in value.Select(pair => pair.Value).OfType<JsonNode>().ToArray()) WithoutRepeatedAlternates(child, shape, paid);
                 if (value["properties"]?["alternates"] is JsonObject alternates && alternates.ContainsKey("items"))
+                {
                     alternates["items"] = new JsonObject { ["type"] = "object", ["description"] = shape };
+                    if (paid is not null) alternates["description"] = paid;
+                }
                 break;
             case JsonArray items:
-                foreach (var child in items.OfType<JsonNode>().ToArray()) WithoutRepeatedAlternates(child, shape);
+                foreach (var child in items.OfType<JsonNode>().ToArray()) WithoutRepeatedAlternates(child, shape, paid);
                 break;
         }
         return node;

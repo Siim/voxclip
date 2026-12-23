@@ -51,6 +51,13 @@ import VoxClipMedia
         (offer.kind == .revoice ? "about $" : "$") + offer.quoteUSD
     }
 
+    /// Why an unbought version can't be generated, heard or kept in this release. One already bought can still be placed.
+    func laterReason(_ alternate: AgentChange.Alternate) -> String? {
+        guard !AgentPaidVersions.generationEnabled, !alternate.hasBoundPatch,
+              let id = alternate.offerId, offer(id)?.state != .bought else { return nil }
+        return AgentPaidVersions.laterReason
+    }
+
     func action(for id: String) -> Action? {
         guard let row = chat.reviewRows.first(where: { $0.change.alternates?.contains { $0.offerId == id && !$0.hasBoundPatch } == true }),
               let item = offer(id), item.kind == .revoice || item.kind == .generateMusic else { return nil }
@@ -65,6 +72,7 @@ import VoxClipMedia
                           reason: reason ?? (isStored(item) ? nil : "Already paid. The saved audio isn't available to place."))
         }
         let title = "Generate to hear · " + price(item)
+        if item.state == .offered, !AgentPaidVersions.generationEnabled { return Action(title: title, reason: AgentPaidVersions.laterReason) }
         if item.state != .offered { reason = AgentTurns.withdrawnTake }
         if item.kind == .generateMusic && music == nil { reason = MusicBedServiceError.pricingUnavailable.errorDescription }
         if let reason = reason ?? chat.receiptRoomReason ?? prerequisites(item) { return Action(title: title, reason: reason) }

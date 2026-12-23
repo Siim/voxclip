@@ -184,6 +184,11 @@ internal sealed class PaidVersionService(AgentChatViewModel chat)
 
     internal async Task RaiseCapAndGenerateAsync(string offerId, decimal topUp, CancellationToken ct)
     {
+        if (!AgentPaidVersions.GenerationEnabled)
+        {
+            chat.SetNotice(AgentPaidVersions.LaterReason);
+            return;
+        }
         if (!chat.TryRaiseCap(topUp))
         {
             chat.SetNotice("Finish the current paid step before approving more.");

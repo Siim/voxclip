@@ -159,7 +159,9 @@ extension AgentChatViewModel {
     }
 
     func keepCardReason(_ row: ReviewRow) -> String? {
-        if activeAlternate(for: row)?.hasBoundPatch == false { return "Generate this version before keeping it." }
+        if let version = activeAlternate(for: row), !version.hasBoundPatch {
+            return paidVersions.laterReason(version) ?? "Generate this version before keeping it."
+        }
         if let reason = publishReason(to: "change this proposal", over: ProposalCursor(turnID: row.turnID, changeID: row.change.id)) {
             return reason
         }

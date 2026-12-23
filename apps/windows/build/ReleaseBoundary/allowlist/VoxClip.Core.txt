@@ -21211,6 +21211,7 @@ member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public set_Pause
 member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public set_WordIds(System.Collections.Generic.HashSet`1<string>)
 member VoxClip.Core.Services.LLM.AgentAimContext :: method internal Build(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentAimContext :: method internal Timeline(VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Services.LLM.AgentAlternates :: field internal FreeOnly
 member VoxClip.Core.Services.LLM.AgentAlternates :: field internal Letters
 member VoxClip.Core.Services.LLM.AgentAlternates :: field private MusicOps
 member VoxClip.Core.Services.LLM.AgentAlternates :: field private TrackOps
@@ -21218,6 +21219,7 @@ member VoxClip.Core.Services.LLM.AgentAlternates :: method internal DefaultCardL
 member VoxClip.Core.Services.LLM.AgentAlternates :: method internal PickForClaudeMode(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentAlternates+ClaudeCandidate>,VoxClip.Core.Domain.Shared.Project,string,string,string)
 member VoxClip.Core.Services.LLM.AgentAlternates :: method internal Validate(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentAlternates+VersionInput>,VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Services.LLM.AgentAlternates :: method internal VersionLabel(VoxClip.Core.Services.LLM.AgentAlternates+VersionInput,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentAlternates+VersionInput>,VoxClip.Core.Services.LLM.AgentAlternates+Slot,VoxClip.Core.Domain.Shared.Project,string,bool)
+member VoxClip.Core.Services.LLM.AgentAlternates :: method internal get_TasteOnly()
 member VoxClip.Core.Services.LLM.AgentAlternates :: method private .cctor()
 member VoxClip.Core.Services.LLM.AgentAlternates :: method private ActiveTasteFields(VoxClip.Core.Services.LLM.AgentAlternates+VersionInput)
 member VoxClip.Core.Services.LLM.AgentAlternates :: method private CheckTargets(VoxClip.Core.Domain.Shared.Project,string,string,string)
@@ -22804,6 +22806,10 @@ member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public
 member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public ToString()
 member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public op_Equality(VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable,VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable)
 member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable,VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable)
+member VoxClip.Core.Services.LLM.AgentPaidVersions :: field internal Override
+member VoxClip.Core.Services.LLM.AgentPaidVersions :: field public LaterReason
+member VoxClip.Core.Services.LLM.AgentPaidVersions :: method private .cctor()
+member VoxClip.Core.Services.LLM.AgentPaidVersions :: method public get_GenerationEnabled()
 member VoxClip.Core.Services.LLM.AgentSkillDraft :: field public KeyApprovalReason
 member VoxClip.Core.Services.LLM.AgentSkillDraft :: method private PrepareAsync(System.Text.Json.Nodes.JsonObject,string,string,string,string,string,string,VoxClip.Core.Services.LLM.ILlmConnector,VoxClip.Core.Services.LLM.AgentChatBinding,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentSkillDraft :: method public CanDraft(VoxClip.Core.Domain.Editing.AgentTurn)
@@ -25182,9 +25188,10 @@ member VoxClip.Core.Services.Project.HarnessToolDefinition :: method internal Al
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method internal McpDefinitions(string)
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method internal get_AgentTools()
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private .cctor()
+member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private AlternateText(string,string)
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private ObjectSchema(System.Text.Json.Nodes.JsonObject,string[])
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private TimelineSchema(string)
-member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private WithoutRepeatedAlternates(System.Text.Json.Nodes.JsonNode,string)
+member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private WithoutRepeatedAlternates(System.Text.Json.Nodes.JsonNode,string,string)
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method public Create(string,VoxClip.Core.Services.Project.HarnessTool,string)
 member VoxClip.Core.Services.Project.HarnessTools :: field private Empty
 member VoxClip.Core.Services.Project.HarnessTools :: field private Wire
@@ -28260,6 +28267,7 @@ type VoxClip.Core.Services.LLM.AgentOffers+Result+OpenedRewrite
 type VoxClip.Core.Services.LLM.AgentOffers+Result+OverCap
 type VoxClip.Core.Services.LLM.AgentOffers+Result+PriceChanged
 type VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable
+type VoxClip.Core.Services.LLM.AgentPaidVersions
 type VoxClip.Core.Services.LLM.AgentSkillDraft
 type VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch
 type VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared

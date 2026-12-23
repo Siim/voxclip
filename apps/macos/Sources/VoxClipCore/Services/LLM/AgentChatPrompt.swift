@@ -83,7 +83,8 @@ struct AgentChatPrompt {
 
     private func reviewGuidance(_ reviewLevel: AgentReviewLevel, claude: Bool) -> [String] {
         let level = claude ? AgentReviewLevel.less : reviewLevel
-        let keys = ["reviewRule", "review\(level.rawValue.capitalized)"] + (claude ? ["reviewClaude"] : [])
+        let rule = AgentPaidVersions.generationEnabled ? "paidReviewRule" : "reviewRule"
+        let keys = [rule, "review\(level.rawValue.capitalized)"] + (claude ? ["reviewClaude"] : [])
         return keys.compactMap { headings[$0]?.aiString }
     }
 

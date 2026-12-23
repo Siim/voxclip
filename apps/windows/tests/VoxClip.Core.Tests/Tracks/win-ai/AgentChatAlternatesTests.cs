@@ -49,8 +49,50 @@ public sealed class AgentChatAlternatesTests
     }
 
     [Fact]
-    public async Task AlternatesValidationVectors()
+    public void PaidVersionsAreOff() => Assert.False(AgentPaidVersions.GenerationEnabled);
+
+    /// <summary>The whole request the model gets says versions are for free changes only while paid versions are off.</summary>
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task TheModelIsToldAboutPaidVersionsOnlyWhileTheyAreOn(bool paidVersions)
     {
+        using var scope = new PaidVersionsScope(paidVersions);
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/alternates-cases.json"))!;
+        var connector = new ScriptedConnector([Done("Nothing to change.")]);
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString()), FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new AgentRequest("Give me two ways to open this clip.", []), TestContext.Current.CancellationToken);
+        var request = connector.Requests[0];
+        var text = request.System + "\n" + request.Instruction;
+        Assert.Equal(!paidVersions, text.Contains("only for changes that need no purchase", StringComparison.Ordinal));
+        Assert.Equal(!paidVersions, text.Contains("Only for changes that need no purchase: never a voice rewrite or a music bed that must be made.", StringComparison.Ordinal));
+        Assert.Equal(paidVersions, text.Contains("Voice rewrites and generated music beds may be offered as versions", StringComparison.Ordinal));
+        Assert.Equal(paidVersions, text.Contains("May include voice rewrites or generated music beds", StringComparison.Ordinal));
+    }
+
+    /// <summary>A paid version Claude sends anyway: Claude is told why, the turn goes on, and the creator sees no error (as
+    /// before #129).</summary>
+    [Fact]
+    public async Task APaidVersionInAReplyIsRefusedToTheModelOnly()
+    {
+        var root = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var section = root["paidVoiceABSameSlot"]!;
+        var paid = new JsonObject { ["say"] = "Two voice options.", ["calls"] = section["replies"]![0]!["calls"]!.DeepClone(), ["done"] = false };
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(root["project"]!.ToJsonString()), FixtureLoader.SharedRoot,
+            new ScriptedConnector([paid, Done("I left the opening as it is.")]), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turn = session.Project.AgentThread!.Turns[^1];
+        Assert.Empty(turn.Offers);
+        Assert.Empty(turn.Changes);
+        Assert.NotEqual(AgentTurnState.Failed, turn.State);
+        Assert.Contains(turn.Steps, step => !step.Ok && step.Digest.Contains(AgentAlternates.FreeOnly, StringComparison.Ordinal));
+        Assert.Equal("I left the opening as it is.", turn.Summary);
+    }
+
+    /// <summary>With paid versions off (0.1.0), a reply that holds one is refused as before #129, in the same words on both
+    /// platforms.</summary>
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task AlternatesValidationVectors(bool paidVersions)
+    {
+        using var scope = new PaidVersionsScope(paidVersions);
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/alternates-cases.json"))!;
         var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
         foreach (var entry in fixture["cases"]!.AsArray())
@@ -58,7 +100,8 @@ public sealed class AgentChatAlternatesTests
             var name = entry!["name"]!.GetValue<string>();
             var valid = entry["valid"]!.GetValue<bool>();
             var args = JsonElement.Parse(entry["args"]!.ToJsonString());
-            if (valid)
+            var refused = paidVersions ? null : entry["offRefusal"]?.GetValue<string>();
+            if (valid && refused is null)
             {
                 var result = await HarnessTools.Call(HarnessTool.ProposeTimeline, args, project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken);
                 Assert.False(result.Fields.ContainsKey("refusals"), $"Expected valid case '{name}' to succeed");
@@ -114,7 +157,7 @@ public sealed class AgentChatAlternatesTests
                 try { _ = await HarnessTools.Call(HarnessTool.ProposeTimeline, args, project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken); }
                 catch (HarnessException exception) { refusal = exception.Message; }
                 Assert.True(refusal is not null, $"Expected invalid case '{name}' to be refused");
-                if (entry["refusal"]?.GetValue<string>() is { } expected) Assert.Equal(expected, refusal);
+                if ((refused ?? entry["refusal"]?.GetValue<string>()) is { } expected) Assert.Equal(expected, refusal);
             }
         }
     }
@@ -234,9 +277,10 @@ public sealed class AgentChatAlternatesTests
     }
 
     /// <summary>Paid versions are #129: a revision made only of offers is refused, and the applied cut row stays as it was.</summary>
-    [Fact]
-    public async Task ARevisionMadeOnlyOfOffersIsRefused()
+    [Theory, InlineData(false), InlineData(true)]
+    public async Task ARevisionMadeOnlyOfOffersIsRefused(bool paidVersions)
     {
+        using var scope = new PaidVersionsScope(paidVersions);
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
         var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
         var section = replay["reviseIntoPaidVersions"]!;
@@ -255,7 +299,7 @@ public sealed class AgentChatAlternatesTests
         Assert.Empty(after.Offers);
         Assert.Equal(expectedCuts, session.Project.Edits.CutWordIds);
         Assert.Empty(session.Project.VoiceLab.Segments);
-        var refusal = section["expectedRefusal"]!.GetValue<string>();
+        var refusal = section[paidVersions ? "expectedRefusal" : "offRefusal"]!.GetValue<string>();
         Assert.Contains(session.Project.AgentThread!.Turns[^1].Steps, step => !step.Ok && step.Digest.Contains(refusal, StringComparison.Ordinal));
     }
 
@@ -1670,6 +1714,7 @@ public sealed class AgentChatAlternatesTests
     [Fact]
     public async Task ARefusedRevisionThatAsksSaysWhy()
     {
+        using var paidVersions = new PaidVersionsScope(true);
         var section = Section("reviseIntoPaidVersions");
         var cancellation = TestContext.Current.CancellationToken;
         var revise = section["reviseReplies"]![0]!.DeepClone().AsObject();
@@ -2484,6 +2529,7 @@ public sealed class AgentChatAlternatesTests
     [Fact]
     public async Task PaidVoiceLifecycle()
     {
+        using var paidVersions = new PaidVersionsScope(true);
         var section = Section("paidVoiceLifecycle");
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
         await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
@@ -2562,6 +2608,7 @@ public sealed class AgentChatAlternatesTests
     [Fact]
     public async Task PaidVoiceABSameSlot()
     {
+        using var paidVersions = new PaidVersionsScope(true);
         var section = Section("paidVoiceABSameSlot");
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
         await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
@@ -2617,6 +2664,7 @@ public sealed class AgentChatAlternatesTests
     [Fact]
     public async Task PaidVoiceCrossClipEditDuringGen()
     {
+        using var paidVersions = new PaidVersionsScope(true);
         var section = Section("paidVoiceCrossClipEditDuringGen");
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
         await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
@@ -2656,6 +2704,7 @@ public sealed class AgentChatAlternatesTests
     [Fact]
     public async Task PaidMusicLifecycle()
     {
+        using var paidVersions = new PaidVersionsScope(true);
         var section = Section("paidMusicLifecycle");
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
         await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
@@ -2709,6 +2758,7 @@ public sealed class AgentChatAlternatesTests
     [Fact]
     public async Task PaidMusicABSameSlot()
     {
+        using var paidVersions = new PaidVersionsScope(true);
         var section = Section("paidMusicABSameSlot");
         var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
         await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
@@ -2748,6 +2798,7 @@ public sealed class AgentChatAlternatesTests
     [Fact]
     public async Task RevisePaidItemRule()
     {
+        using var paidVersions = new PaidVersionsScope(true);
         var section = Section("revisePaidItemRule");
         var expectedRefusal = section["expectedRefusal"]!.GetValue<string>();
         var ct = TestContext.Current.CancellationToken;
@@ -2822,6 +2873,7 @@ public sealed class AgentChatAlternatesTests
     [Fact]
     public async Task ReviseReusingLettersAndLateBind()
     {
+        using var paidVersions = new PaidVersionsScope(true);
         var section = Section("reviseReusingLettersAndLateBind");
         var ct = TestContext.Current.CancellationToken;
         var replies = section["initialReplies"]!.AsArray().Concat(section["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
@@ -2873,6 +2925,7 @@ public sealed class AgentChatAlternatesTests
     [Fact]
     public async Task ClaudeModePaidVersions()
     {
+        using var paidVersions = new PaidVersionsScope(true);
         var section = Section("claudeModePaidVersions");
         var ct = TestContext.Current.CancellationToken;
 

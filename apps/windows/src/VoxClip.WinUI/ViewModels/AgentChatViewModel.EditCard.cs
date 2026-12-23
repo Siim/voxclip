@@ -3,6 +3,7 @@ using VoxClip.App.Controls;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
 
 namespace VoxClip.App.ViewModels;
 
@@ -270,10 +271,10 @@ internal sealed partial class AgentChatViewModel
     }
 
     internal string? UnboundPreviewReason(ReviewRow row) =>
-        ActiveAlternate(row) is { OfferId: not null, HasBoundPatch: false } ? ChangeCardPresentation.GenerateFirstReason : null;
+        ActiveAlternate(row) is { OfferId: { } offerId, HasBoundPatch: false } ? LaterReason(offerId) ?? ChangeCardPresentation.GenerateFirstReason : null;
 
     internal string? UnboundKeepReason(ReviewRow row) =>
-        ActiveAlternate(row) is { OfferId: not null, HasBoundPatch: false } ? ChangeCardPresentation.KeepFirstReason : null;
+        ActiveAlternate(row) is { OfferId: { } offerId, HasBoundPatch: false } ? LaterReason(offerId) ?? ChangeCardPresentation.KeepFirstReason : null;
 
     internal string? ChangeCycleReason(ReviewRow row)
     {
@@ -351,8 +352,16 @@ internal sealed partial class AgentChatViewModel
         return alt.Label + " · " + ChangeCardPresentation.VersionPriceSuffix(offer.Kind == AgentOfferKind.Revoice, usd);
     }
 
+    /// <summary>Why an unbought version of a change can't be generated, heard, kept or bought in this release. One already
+    /// bought can still be placed. Null for any other offer.</summary>
+    private string? LaterReason(string offerId) =>
+        !AgentPaidVersions.GenerationEnabled && FindOffer(offerId) is { State: not AgentOfferState.Bought } &&
+        project().AgentThread!.Turns.Any(turn => turn.Changes.Any(change => change.Alternates?.Any(alternate => alternate.OfferId == offerId) == true))
+            ? AgentPaidVersions.LaterReason : null;
+
     internal string? OfferBlockedReason(string turnId, string changeId, AgentOffer offer)
     {
+        if (LaterReason(offer.Id) is { } later) return later;
         if (WorkspaceEditor is { IsReadOnly: true }) return "This video is read-only.";
         if (CardEditReason(turnId, changeId) is { } busy) return busy;
         if (ReceiptRoomReason is { } full) return full;

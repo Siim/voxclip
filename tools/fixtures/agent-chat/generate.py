@@ -845,7 +845,11 @@ def placed_music_track(track_id, title, clip_id, duck_db=-12):
     ))
 
 
-# Paid versions (#129): voice rewrites and generated music beds are valid taste-call versions, quoted locally.
+# Paid versions (#129): voice rewrites and generated music beds are valid taste-call versions, quoted locally, while the
+# apps' paid-version switch is on. `offRefusal` is what each such case gets while it is off, as in the released apps.
+taste_with_voice = "Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite."
+taste_only = "Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice."
+free_only = "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version."
 voice_a = dict(clipId="clip-main", label="Hook voice", reason="Punchier spoken hook.",
                rewrites=[dict(startWord=0, endWord=2, text="Two clients weekly", reason="Shorter phrasing.")])
 voice_b = dict(clipId="clip-main", reason="Direct spoken hook.",
@@ -883,33 +887,35 @@ write(ROOT / "agent-chat/alternates-cases.json", dict(
              labels=["Dissolve 0.4 s", "J-cut −0.2 s"],
              args=dict(join_a, alternates=[join_b])),
         # Paid versions (#129 §5.1): voice rewrites and generated music beds.
-        dict(name="paid voice versions", valid=True, count=2,
+        dict(name="paid voice versions", valid=True, count=2, offRefusal=free_only,
              labels=["Two clients weekly", "One call changed everything"],
              offerKinds=["revoice", "revoice"], emptyPatches=[True, True],
              args=dict(voice_a, alternates=[voice_b])),
-        dict(name="a generated bed version", valid=True, count=2,
+        dict(name="a generated bed version", valid=True, count=2, offRefusal=free_only,
              labels=["Loud synth", "Soft piano bed"],
              offerKinds=[None, "generateMusic"], emptyPatches=[False, True],
              musicQuoteUSD="0.02", musicShapeDuckDb=-12,
              args=dict(clipId="clip-main", label="Music", reason="Loud synth bed.", music=dict(trackId="track-loud", duckDb=-12),
                        alternates=[bed_b])),
-        dict(name="two generated music beds", valid=True, count=2,
+        dict(name="two generated music beds", valid=True, count=2, offRefusal=free_only,
              labels=["Soft piano bed", "Warm string pad"],
              offerKinds=["generateMusic", "generateMusic"], emptyPatches=[True, True],
              args=dict(bed_a, alternates=[bed_strings])),
-        dict(name="duplicate paid voice versions", valid=False, refusal="Alternate versions must be different.",
+        dict(name="duplicate paid voice versions", valid=False, refusal="Alternate versions must be different.", offRefusal=free_only,
              args=dict(voice_a, alternates=[dict(clipId="clip-main", reason="Same voice rewrite.",
                        rewrites=[dict(startWord=0, endWord=2, text="Two clients weekly", reason="Same phrasing.")])])),
-        dict(name="duplicate generated music beds", valid=False, refusal="Alternate versions must be different.",
+        dict(name="duplicate generated music beds", valid=False, refusal="Alternate versions must be different.", offRefusal=free_only,
              args=dict(bed_a, alternates=[dict(clipId="clip-main", reason="Same generated bed.",
                        music=dict(brief="Soft piano bed", duckDb=-12))])),
         dict(name="mixed voice rewrite spans", valid=False, refusal="All alternate versions must replace the same slot of the same kind.",
+             offRefusal=free_only,
              args=dict(voice_a, alternates=[dict(clipId="clip-main", reason="Different span.",
                        rewrites=[dict(startWord=6, endWord=8, text="Every single call", reason="Different span.")])])),
         dict(name="mixed voice rewrite and hook cut", valid=False, refusal="All alternate versions must replace the same slot of the same kind.",
+             offRefusal=free_only,
              args=dict(voice_a, alternates=[dict(clipId="clip-main", reason="Cut the opening words.",
                        cuts=[dict(startWord=0, endWord=1, kind="falseStart", reason="Drop first two words.")])])),
-        dict(name="paid illustration as version", valid=False,
+        dict(name="paid illustration as version", valid=False, refusal=taste_with_voice, offRefusal=free_only,
              args=dict(illustration_a, alternates=[illustration_b])),
         dict(name="empty alternates", valid=False,
              args=dict(hook_a, alternates=[])),
@@ -952,6 +958,9 @@ write(ROOT / "agent-chat/alternates-cases.json", dict(
                                                dict(op="fade", item="effect:title-loud", edge="in", seconds=0.5)])])),
         dict(name="mixed targets", valid=False,
              args=dict(music_a, alternates=[dict(clipId="clip-other", reason="Music on other clip.", music=dict(trackId="track-pulse", duckDb=-12))])),
+        dict(name="mechanical fix post text", valid=False, refusal=taste_with_voice, offRefusal=taste_only,
+             args=dict(clipId="clip-main", label="Post text", reason="Shorter post text.", postText="Two new clients a week.",
+                       alternates=[dict(clipId="clip-main", reason="Direct post text.", postText="How we got two clients a week.")])),
         dict(name="mechanical fix caption style", valid=False,
              args=dict(clipId="clip-main", label="Captions", reason="Bold captions.", captionStyle="vox-bold",
                        alternates=[dict(clipId="clip-main", reason="Clean captions.", captionStyle="vox-clean")])),
@@ -1032,6 +1041,7 @@ write(replays / "alternates.json", dict(
                             call("propose_timeline", **dict(voice_a, alternates=[voice_b])), done=True)],
         expectedCutWordIds=["w8"],
         expectedRefusal=outside_aim,
+        offRefusal=free_only,
     ),
     # #129 §5.3 shared replay vectors.
     paidVoiceLifecycle=dict(
