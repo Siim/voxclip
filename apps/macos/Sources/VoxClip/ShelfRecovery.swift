@@ -113,8 +113,9 @@ extension WorkspaceShell {
 
     /// A click on a listed project. `revealing` shows the Projects panel for a repair when the click came from a menu.
     func invokeShelf(_ row: ShelfRowModel, id: String, revealing: Bool = false) {
+        cancelOpening(except: row.url)
         if id.hasPrefix("explorer.row.activity."), row.line.kind == .review {
-            Task { await jumpToWaitingReview(row) }
+            if let url = row.url, !row.isOpen { openListed(url) { await self.jumpToWaitingReview(row) } } else { Task { await jumpToWaitingReview(row) } }
             return
         }
         if row.isOpen {
@@ -126,19 +127,11 @@ extension WorkspaceShell {
             showRepair(id, for: row.url, revealing: revealing)
             return
         }
-        if let url = row.url { openListed(row, at: url, id: id, revealing: revealing) }
-    }
-
-    /// The click reads the project file itself, so it works while the row is still loading. A second click on a file that is still
-    /// opening does nothing, and a later click on another file, or another project opening, wins over a read that hasn't ended.
-    private func openListed(_ row: ShelfRowModel, at url: URL, id: String, revealing: Bool) {
-        guard openingListed?.url != url else { return }
-        let click = UUID(), shown = document
-        openingListed = (url, click)
-        Task {
-            defer { if openingListed?.click == click { openingListed = nil } }
+        guard let url = row.url else { return }
+        openListed(url) { [self] in
+            // The click reads the project file itself, so it works while the row is still loading.
             let found = await app.recentProjects.readProject(url)
-            guard openingListed?.click == click, document === shown else { return }
+            guard !Task.isCancelled else { return }
             let expected = row.expectedProjectID ?? row.item?.importedProject?.reference.id
             switch ShelfRecovery.opening(found.read, foundID: found.id, expectedID: expected, member: row.expectedProjectID != nil) {
             case "open": await openRecent(url)
@@ -148,6 +141,20 @@ extension WorkspaceShell {
                 showRepair(id, for: url, revealing: revealing)
             }
         }
+    }
+
+    /// Runs the open a click asked for. A second click on a file that is still opening does nothing.
+    private func openListed(_ url: URL, _ open: @escaping @MainActor () async -> Void) {
+        if let opening = openingListed, opening.url == url, !opening.click.isCancelled { return }
+        openingListed = (url, Task {
+            await open()
+            if !Task.isCancelled { openingListed = nil }
+        })
+    }
+
+    /// The last click wins: a click on another row, or another way of opening a file, cancels a listed file that is still opening.
+    func cancelOpening(except url: URL? = nil) {
+        if let opening = openingListed, opening.url != url?.standardizedFileURL { opening.click.cancel() }
     }
 
     private func showRepair(_ id: String, for url: URL?, revealing: Bool) {

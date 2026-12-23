@@ -23,10 +23,11 @@ private final class ShelfFileWatch: @unchecked Sendable {
 /// `limit`: projects that need the same path (copies with one video, missing files in one folder) share its watch, and the open
 /// project and Recent always have room. A project left without a watch is read again when Home or the Projects panel appears or
 /// the app becomes active.
-@MainActor private final class ShelfWatches {
+@MainActor final class ShelfWatches {
     static let limit = 96
-    /// The open project and 20 Recent files, with two paths each.
-    private static let reserved = 42
+    /// The open project and 20 Recent files, with two paths each, and the four projects being read, whose old watches stay until
+    /// the new ones are open.
+    private static let reserved = 42 + 8
     private var watches: [URL: (watch: ShelfFileWatch, projects: Set<URL>)] = [:]
     private var opening = 0
     var changed: (URL) -> Void = { _ in }
@@ -50,8 +51,9 @@ private final class ShelfFileWatch: @unchecked Sendable {
             Set(files.map { FileManager.default.fileExists(atPath: $0.path) ? $0 : $0.deletingLastPathComponent() }.filter { $0.path != "/" })
         }.value
         guard isCurrent() else { return }
-        let ordinary = watches.values.count { $0.projects.isDisjoint(with: priority) }
-        guard priority.contains(project) || ordinary + opening + paths.count { watches[$0] == nil } <= Self.limit - Self.reserved else {
+        // A path that any other project needs counts, so none is added when a priority project gives a shared one up.
+        let others = Set(watches.filter { !$0.value.projects.isSubset(of: priority) }.keys)
+        guard priority.contains(project) || others.union(paths).count + opening <= Self.limit - Self.reserved else {
             release(project)
             return
         }
@@ -171,14 +173,14 @@ struct RecentProject: Equatable, Sendable {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do { continuation.resume(returning: ("read", try JSONProjectStore.decode(Data(contentsOf: url)).id)) }
-                catch { continuation.resume(returning: (RecentProjects.outcome(of: error), nil)) }
+                catch { continuation.resume(returning: (RecentProjects.outcome(of: error, parent: RecentProjects.parent(url)), nil)) }
             }
         }
     }
 
-    nonisolated private static func outcome(of error: any Error) -> String {
+    nonisolated private static func outcome(of error: any Error, parent: String?) -> String {
         switch (error as? CocoaError)?.code {
-        case .fileReadNoSuchFile?, .fileNoSuchFile?: "notFound"
+        case .fileReadNoSuchFile?, .fileNoSuchFile?: ShelfRecovery.notFound(parent: parent)
         case .fileReadNoPermission?: "permissionDenied"
         default: error is DecodingError ? "read" : "readError"
         }
@@ -336,8 +338,7 @@ struct RecentProject: Equatable, Sendable {
             await watch(url)
             guard !Task.isCancelled else { return }
             guard case .failure(let error) = result else { return }
-            fail(url, read: Self.outcome(of: error))
-            app.shell.repairMembers()
+            fail(url, read: Self.outcome(of: error, parent: parents[url]))
             return
         }
         failed[url] = nil
@@ -354,7 +355,6 @@ struct RecentProject: Equatable, Sendable {
         items[url] = item
         diagnoses[url] = ShelfDiagnosis(read: "read", decode: "valid", media: media == nil ? "notFound" : "ready")
         knownIDs[url] = project.id
-        app.shell.repairMembers()
         frames[url] = nil
         unreadable.remove(url)
         await drawCard(item, wordsVisible: wordsVisible)

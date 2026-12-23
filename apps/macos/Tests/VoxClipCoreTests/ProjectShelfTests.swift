@@ -64,6 +64,8 @@ import Testing
         for row in root["parents"] as! [Object] {
             let result = ShelfRecovery.parent(row["path"] as? String, root: row["root"] as? String, reachable: (row["reachable"] as! [String]).contains)
             #expect(result.path == row["expect"] as? String && result.reason == row["reason"] as? String, "\(row)")
+            // What a read that found no file means there.
+            if let read = row["read"] as? String { #expect(ShelfRecovery.notFound(parent: result.path) == read, "\(row)") }
         }
         let refs = (root["refs"] as! [String: [Any]]).mapValues { ShelfReference(id: $0[0] as! String, path: $0[1] as? String) }
         let stores = (root["stores"] as! [String: [String: [String]]]).mapValues { store in store.mapValues { keys in keys.map { refs[$0]! } } }

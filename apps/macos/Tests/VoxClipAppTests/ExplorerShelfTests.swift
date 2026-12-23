@@ -140,9 +140,8 @@ import Testing
         app.set(ProjectGroups.importsKey, ProjectGroups.encodeImports([record]))
         app.recentProjects.refresh(app.recent)
         try await waitUntil { app.recentProjects.fileState(old) == .projectMissing && app.recentProjects.items[copy] != nil }
-        // Both groups follow the verified copy in Recent; Recent and the import record still name the missing file.
-        groups = app.projectGroups
-        #expect(groups.entries.flatMap(\.projects).map(\.path) == [copy.path, copy.path])
+        // Both groups show the verified copy in Recent, and still name the missing file.
+        #expect(app.projectGroups == groups && shell.shelfRow(reference).url == copy)
         let row = shell.shelfRow(url: old)
         _ = shell.invokeShelf(.recent(old))
         #expect(shell.repairID == shell.recentIdentifier(old))

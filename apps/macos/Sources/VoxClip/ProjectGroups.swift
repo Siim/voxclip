@@ -178,17 +178,6 @@ struct ProjectGroups: Equatable {
         return true
     }
 
-    mutating func updatePath(for projectID: String, to path: String) -> Bool {
-        var changed = false
-        for index in entries.indices {
-            if let row = entries[index].projects.firstIndex(where: { $0.id == projectID }), entries[index].projects[row].path != path {
-                entries[index].projects[row] = ProjectGroupReference(id: projectID, path: path)
-                changed = true
-            }
-        }
-        return changed
-    }
-
     static func matches(_ first: ProjectGroupReference, _ second: ProjectGroupReference) -> Bool {
         if first.hasProjectID && second.hasProjectID { return first.id == second.id }
         return first.path != nil && first.path == second.path
@@ -198,12 +187,12 @@ struct ProjectGroups: Equatable {
         resolvedPath.map(GroupProjectFile.available) ?? (project.path == nil ? .unsaved : .missing)
     }
 
-    /// Saves the verified path of each member that needs one; every other member, healthy copies included, stays as it is.
-    mutating func repairMembers(_ verified: (ProjectGroupReference) -> String?) -> Bool {
+    /// Gives each member the path `moved` has for it; the others stay as they are.
+    mutating func repairMembers(_ moved: (ProjectGroupReference) -> String?) -> Bool {
         var changed = false
         for index in entries.indices {
             for (row, member) in entries[index].projects.enumerated() {
-                guard let path = verified(member) else { continue }
+                guard let path = moved(member) else { continue }
                 entries[index].projects[row] = ProjectGroupReference(id: member.id, path: path)
                 changed = true
             }
@@ -486,7 +475,8 @@ extension AppModel {
         groupFeedback = nil
     }
 
-    /// The path a group or import member should have (`ShelfRecovery.verifiedPath`), judged by the finished read of its own file.
+    /// The verified copy that stands for a group or import member (`ShelfRecovery.verifiedPath`), judged by the latest read of its
+    /// own file. Worked out each time and never saved, so the row goes back to its own file when that is there again.
     func verifiedPath(_ member: ProjectGroupReference) -> String? {
         guard member.hasProjectID else { return nil }
         let cache = app.recentProjects
@@ -497,11 +487,21 @@ extension AppModel {
         return ShelfRecovery.verifiedPath(member, read: read, foundID: found, verified: shelfKnownLocations)
     }
 
-    /// Runs after every finished read of a listed file, so a moved or replaced member is saved at its verified copy. A Locate or
-    /// removal that is saving reads every file again when it ends.
-    func repairMembers() {
-        guard !recoverySaving else { return }
-        repairGroupPaths { $0.repairMembers(verifiedPath) }
+    /// The one way a group takes a moved project's path (design.md §3.4), run when the user has opened that project and its editor is
+    /// here: each member that names it at another path is read there again, and takes this path when its file is gone or holds
+    /// another project. A member that has changed since is left alone.
+    func followOpenProject() {
+        guard let document, !document.isVersion, let opened = currentGroupedProject?.reference, let file = opened.path else { return }
+        for member in Set(app.projectGroups.entries.flatMap(\.projects)) where member.id == opened.id && member.path != file {
+            Task {
+                let found = if let path = member.path { await app.recentProjects.readProject(URL(fileURLWithPath: path, isDirectory: false)) } else { ProjectRead("notFound", nil) }
+                guard ShelfRecovery.verifiedPath(member, read: found.read, foundID: found.id, verified: [opened]) != nil else { return }
+                // A Locate or removal that is saving writes the groups it started from.
+                while recoverySaving { try? await Task.sleep(for: .milliseconds(20)) }
+                guard currentGroupedProject?.reference == opened else { return }
+                repairGroupPaths { $0.repairMembers { $0 == member ? file : nil } }
+            }
+        }
     }
 
     func repairGroupPaths(_ repair: (inout ProjectGroups) -> Bool) {

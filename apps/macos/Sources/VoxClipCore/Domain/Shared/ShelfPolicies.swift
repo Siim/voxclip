@@ -146,8 +146,12 @@ public enum ShelfRecovery {
         return nil
     }
 
-    /// The path a group member should have, judged by the finished read of its own file: when nothing is there, or another project
-    /// is, the first verified copy (open now, then Recent). Nil when the member stays as it is.
+    /// The outcome of a read that found no file, from that file's `parent`: "notFound", or "readError" while its drive or share can't
+    /// be reached, because the file may still be there.
+    public static func notFound(parent: String?) -> String { parent == nil ? "readError" : "notFound" }
+
+    /// The verified copy (open now, then Recent) that stands for a group member while nothing, or another project, is at its own path.
+    /// Nil when the member's own path holds. Only an opened project saves the result (design.md §3.4).
     public static func verifiedPath(_ member: ShelfReference, read: String, foundID: String?, verified: @autoclosure () -> [ShelfReference]) -> String? {
         guard !member.id.isEmpty else { return nil }
         guard member.path == nil || read == "notFound" || (read == "read" && foundID != nil && foundID != member.id) else { return nil }

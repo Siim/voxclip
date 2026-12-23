@@ -190,7 +190,8 @@ import VoxClipCore
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in calendarRefresh = .now }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in calendarRefresh = .now }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in calendarRefresh = .now }
-        // A Recent row that failed to load is read again when the app becomes active or the panel appears.
+        // A row that failed to load is read again when its drive is connected, the app becomes active or the panel appears.
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in shell.app.recentProjects.recheckFailed() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in shell.app.recentProjects.recheckFailed() }
         .onAppear { shell.app.recentProjects.recheckFailed() }
         .scrollContentBackground(.hidden)

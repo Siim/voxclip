@@ -84,7 +84,7 @@ import VoxClipCore
         }
         .background(DesignValues.color("bg.surface"))
         .task { shell.cardImport.removableCards() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in shell.cardImport.removableCards() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in shell.cardImport.removableCards(); app.recentProjects.recheckFailed() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in shell.cardImport.removableCards() }
         .task(id: app.recent) { app.recentProjects.refresh(app.recent) }
         // Projects without a file watch are read again here, also while the Projects panel is hidden.

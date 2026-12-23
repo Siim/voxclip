@@ -129,7 +129,7 @@ import Testing
         let added = groups.add(take, to: first)
         let repeatAdd = groups.add(take, to: first)
         let addedDraft = groups.add(draft, to: first)
-        let resolvedDraft = groups.updatePath(for: "second", to: "/takes/second.voxclip")
+        let resolvedDraft = groups.repairMembers { $0.id == "second" ? "/takes/second.voxclip" : nil }
         let addedToOther = groups.add(take, to: second)
         #expect(added && !repeatAdd && addedDraft && resolvedDraft && addedToOther)
         let app = AppModel(settingsStore: InMemoryTestSettings())
