@@ -322,6 +322,9 @@ struct MusicPanelServices: Sendable {
         return !url.isFileURL || FileManager.default.isReadableFile(atPath: url.path) ? url : nil
     }
 
+    /// A track being stored, paid for or not, is in its project before a quit reviews it.
+    func finishUsing() async { if isUsing { await work?.value } }
+
     /// Use: stores the track in the project's music folder and sets it under the open clip (or the full video). A
     /// generated candidate is made first; its priced button is the approval and a failure is never retried.
     func use(_ candidate: MusicCandidate, model: EditorModel, timelineShape: ClipPlanMusicShape? = nil) {

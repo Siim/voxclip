@@ -560,7 +560,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     /// Close Project (⌘W): the same boundary, leaving the shell on Home.
     @discardableResult func closeProject() async -> Bool {
         guard document != nil else { return true }
-        guard editor?.projectSwitchLocked != true else { notice = Self.busyCopy; return false }
+        guard editor?.projectSwitchLocked != true else { notice = busyNotice; return false }
         guard await leave(waiting: PaidWorkWaiting(document: nil, refused: {}) { [weak self] in _ = await self?.closeProject() }) else { return false }
         selection = .home
         return true
@@ -592,6 +592,16 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     }
 
     static let busyCopy = "Finish the current task first."
+    /// Shown while a leave waits for a paid version's receipt and audio; its action stops the request.
+    static let finishingPaidVersion = "Finishing the paid version before this project closes."
+    private var waitsForPaidVersion: Bool {
+        guard let chat = editor?.existingAgentChat else { return false }
+        return chat.purchasesHeld && chat.generatingOfferID != nil
+    }
+    private var busyNotice: String { waitsForPaidVersion ? Self.finishingPaidVersion : Self.busyCopy }
+    /// Shows why a leave of the open project waits; `endedPaidVersionWait` takes the line away.
+    func showPaidVersionWait() { if waitsForPaidVersion { notice = Self.finishingPaidVersion } }
+    func endedPaidVersionWait() { if notice == Self.finishingPaidVersion { notice = nil } }
 
     private enum ProjectLeaveBlocker {
         case chat, approval, makeIt, music, voice, voiceSave, matchingVoice, rewrite, export
@@ -628,12 +638,13 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     }
 
     private func canBeginProjectSwitch() -> Bool {
-        if openingProject || leaving || editor?.projectSwitchLocked == true { notice = Self.busyCopy; return false }
+        if openingProject || leaving || editor?.projectSwitchLocked == true { notice = busyNotice; return false }
         if let blocker = projectLeaveBlocker { notice = blocker.message; return false }
         return true
     }
 
     var leaveNoticeAction: String? {
+        if waitsForPaidVersion, notice == Self.finishingPaidVersion { return "Stop Generating" }
         guard let blocker = projectLeaveBlocker, notice == blocker.message else { return nil }
         switch blocker {
         case .chat: return "Stop Chat"
@@ -645,6 +656,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     }
 
     func stopWorkFromLeaveNotice() {
+        if waitsForPaidVersion, notice == Self.finishingPaidVersion { editor?.agentChat.paidVersions.stop(); return }
         guard let editor, let blocker = projectLeaveBlocker, notice == blocker.message else { return }
         switch blocker {
         case .chat: editor.agentChat.stop()
@@ -837,7 +849,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         // would replace it when it finishes (checklist step 3.1).
         if isImporting, !fromImport { notice = Self.busyCopy; return false }
         guard let document, let editor else { return true }
-        if openingProject || leaving || editor.finding || editor.progress != nil { notice = Self.busyCopy; return false }
+        if openingProject || leaving || editor.finding || editor.progress != nil { notice = busyNotice; return false }
         if let blocker = projectLeaveBlocker { notice = blocker.message; return false }
         if let session = editor.openRewrite, session.asksBeforeClosing {
             // One leave waits on the question: an earlier one's project is refused, unless it is this same one again.
@@ -861,10 +873,16 @@ enum WorkspaceCanvasTab: String, CaseIterable {
             leaving = false
             if !retryingRecovery, pendingRecovery != nil { Task { await self.resumePendingRecovery() } }
         }
-        await editor.agentChat.settleChargesAsync()
+        // Nothing new is bought and nothing is edited while the charges settle, as during a switch; receipts still land.
+        let chat = editor.agentChat, switching = editor.projectSwitchLocked
+        chat.holdPurchases()
+        editor.projectSwitchLocked = true
+        showPaidVersionWait()
+        await chat.settleForLeave()
+        endedPaidVersionWait()
         editor.isLeaving = true
+        editor.projectSwitchLocked = switching
         editor.preview.pause(); editor.isPlaying = false
-        await editor.agentChat.paidSkillDraft?.value
         await document.pendingTitleWrite?.value
         var closes = await canClose(document)
         #if DEBUG
@@ -872,6 +890,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         #endif
         guard closes, document === self.document else {
             editor.isLeaving = false
+            chat.resumePurchases()
             // A named project that cannot close failed to save. Cancelling the untitled
             // keep/delete prompt is silent.
             if document.fileURL != nil { notice = "Couldn't save “\(projectTitle)”, so it stays open. Your video and edits are still here." }

@@ -353,14 +353,7 @@ extension WorkspaceShell {
     }
     private var workspaceNotices: some View {
         VStack(spacing: 0) {
-            if let notice = shell.notice {
-                HStack {
-                    InlineNotice(text: notice)
-                    if let action = shell.leaveNoticeAction {
-                        Button(action, action: shell.stopWorkFromLeaveNotice).padding(.trailing, 12)
-                    }
-                }
-            }
+            ShellNotice(shell: shell)
             if let notice = model.projectSaveNotice { InlineNotice(text: notice) }
             if let notice = model.chatHistoryNotice { InlineNotice(text: notice) }
             if let notice = shell.stageChatNotice(for: model) { InlineNotice(text: notice) }

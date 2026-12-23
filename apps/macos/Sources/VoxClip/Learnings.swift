@@ -16,6 +16,8 @@ import VoxClipCore
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private(set) var store: LearningsStore?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// A priced request on its way, until its reply is saved; a quit waits for it.
+    @ObservationIgnored private(set) var paidRequest: Task<Void, Never>?
     /// Replies already paid for that learnings.json couldn't take; Approve again saves them without a new request.
     @ObservationIgnored private var held: [String: (request: String, reply: JSONValue)] = [:]
 
@@ -327,6 +329,7 @@ import VoxClipCore
                 hold.release()
                 self?.busy = nil
                 self?.task = nil
+                self?.paidRequest = nil
             }
             guard let self else { return }
             // A chat that already closed holds nothing: the request is withdrawn before it is sent.
@@ -346,6 +349,7 @@ import VoxClipCore
             }
         }
         self.task = task
+        paidRequest = task
         return task
     }
 

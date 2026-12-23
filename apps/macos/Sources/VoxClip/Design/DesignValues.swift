@@ -263,6 +263,21 @@ extension View {
     }
 }
 
+/// The shell's one passing notice, with its action when stopping work lets a waiting leave go on.
+@MainActor struct ShellNotice: View {
+    let shell: WorkspaceShell
+    var body: some View {
+        if let notice = shell.notice {
+            HStack {
+                InlineNotice(text: notice)
+                if let action = shell.leaveNoticeAction {
+                    Button(action, action: shell.stopWorkFromLeaveNotice).padding(.trailing, 12)
+                }
+            }
+        }
+    }
+}
+
 extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self { min(range.upperBound, max(range.lowerBound, self)) }
 }
