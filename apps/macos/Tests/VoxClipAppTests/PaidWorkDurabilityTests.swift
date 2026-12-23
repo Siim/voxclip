@@ -73,15 +73,6 @@ import VoxClipTestSupport
         return app
     }
 
-    static func wav(in root: URL) throws -> Data {
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let url = root.appendingPathComponent("sample.wav")
-        let file = try PCMFile(url: url, rate: 48_000, channels: 2, float: false)
-        try file.append(Data(repeating: 1, count: 384_000))
-        try file.finish()
-        return try Data(contentsOf: url)
-    }
-
     /// A saved project open in the app's shell with two quoted versions on its change card, its first one selected.
     private func fixture(music: Bool = true, adjusting adjust: (inout Project) -> Void = { _ in }) async throws -> Fixture {
         _ = NSApplication.shared
@@ -112,7 +103,7 @@ import VoxClipTestSupport
     private func prepare(_ editor: EditorModel, provider: Provider, root: URL) throws {
         let service = editor.agentChat.paidVersions
         service.prerequisites = { _ in nil }
-        let bytes = try Self.wav(in: root)
+        let bytes = try PaidVersionServiceTests.wav(in: root)
         try #require(service.music != nil)
         service.music?.compose = { _, accepted in
             await provider.send()
@@ -557,7 +548,7 @@ import VoxClipTestSupport
         let editor = fixture.editor, id = try fixture.paidID
         let offer = try #require(fixture.chat.turns.flatMap(\.offers).first { $0.id == id })
         let brief = try #require(offer.brief)
-        let stored = try MusicAssetStore.store(try Self.wav(in: fixture.root), title: MusicBedService.trackTitle(for: brief), fileExtension: "wav",
+        let stored = try MusicAssetStore.store(try PaidVersionServiceTests.wav(in: fixture.root), title: MusicBedService.trackTitle(for: brief), fileExtension: "wav",
                                                projectId: editor.project.id, dataRoot: fixture.root)
         // A folder where the details file goes, so its write fails.
         try FileManager.default.createDirectory(at: stored.url.appendingPathExtension("generated.json"), withIntermediateDirectories: true)

@@ -12,6 +12,15 @@ import VoxClipTestSupport
         return try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))
     }
 
+    static func wav(in root: URL) throws -> Data {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("sample.wav")
+        let file = try PCMFile(url: url, rate: 48_000, channels: 2, float: false)
+        try file.append(Data(repeating: 1, count: 384_000))
+        try file.finish()
+        return try Data(contentsOf: url)
+    }
+
     static func editorForReplay(music: Bool) async throws -> EditorModel {
         let fixture = try replay()
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
@@ -183,7 +192,7 @@ import VoxClipTestSupport
             throw CancellationError()
         }, hasRecoverableAsset: { _, _ in true }, recover: { _, basis in try Self.take("A", on: basis) })
         if music {
-            let wave = try PaidWorkDurabilityTests.wav(in: editor.app.locations.root)
+            let wave = try Self.wav(in: editor.app.locations.root)
             // Stopped after the charge: the track is stored and paid for, and not placed yet.
             service.music?.compose = { _, accepted in
                 await accepted()
