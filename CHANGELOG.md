@@ -11,19 +11,20 @@ The first public test build of VoxClip, for Macs with Apple silicon and macOS 26
 - Drop in a long talking-head recording and let your AI make the clips: it picks the moments, cuts on words, adds captions, frames your face and writes the post text. You can undo every choice.
 - Edit video by editing words, on a timeline that cuts at quiet points.
 - Chat about the edit. Queue requests while the AI works, compare versions and review changes one at a time. If undoing one would also take back a later edit, VoxClip asks first.
-- Rewrite a sentence in your own cloned voice, with lip sync. You see the price of voice takes and lip sync before you buy them.
+- Rewrite a sentence in your own cloned voice, with lip sync. You see the estimated price of voice takes and lip sync before you buy them.
 - Find your projects in the new Library and Activity views, and pick up where you left off from Home.
 
 **You need**
 
-- Your own AI: a Claude Code or Codex sign-in, an API key, or a local model. Chat works with Claude Code, Codex, an Anthropic or OpenAI key, Ollama or LM Studio. Without an AI you can still transcribe, edit, caption and export.
-- For your cloned voice: a project in English, the voice check model (download it in Settings → Voice Lab), and an ElevenLabs key on a Starter plan or higher with a free voice slot. Lip sync also needs a fal.ai key.
+- Your own AI: a Claude Code or Codex sign-in, an API key, or a local model. Chat works with Claude Code or Codex installed and signed in, an Anthropic or OpenAI key, or Ollama or LM Studio running on this Mac. Without an AI you can still transcribe, edit, caption and export.
+- For your cloned voice: a project in English, the voice check model (download it in Settings → Voice Lab), and an ElevenLabs key on a Starter plan or higher with a free voice slot. Your account needs access to the Eleven v4 model. Lip sync also needs a fal.ai key.
 
 **What can cost money**
 
-- The video's spending cap covers what your AI buys while it makes clips, what you buy from its offers in Chat, and paid skill drafts and learnings.
-- It doesn't cover voice, lip sync and music you buy yourself in Rewrite or the Music panel, cloud transcription, or chat replies on an API key (#132). Settings → Voice Lab can warn you above a monthly amount for voice and lip sync.
-- Chat on an API key asks once per thread. Only Claude Sonnet 5.5 shows an estimated cost per reply.
+- The video's spending cap covers automatic voice and music purchases, priced images sent to your AI, purchases from Chat offers, and paid skill drafts and learnings.
+- Even with a $0 cap, your API provider can charge you for the text used to find clips and plan edits. When you reopen a project, only past purchases recorded in Chat count toward the cap.
+- The cap doesn't cover voice, lip sync and music you buy yourself in Rewrite or the Music panel, cloud transcription, or chat replies on an API key (#132). Settings → Voice Lab can warn you above a monthly amount for voice and lip sync.
+- Chat asks before using an API key for a thread. Changing the agent, model or settings can prompt you again. Only Claude Sonnet 5.5 shows an estimated cost per reply.
 - In Rewrite, automatic fixes can spend up to the extra amount shown with the price. Fitting the wording with an API key is billed to that key, and VoxClip can't always show its price.
 
 **Known limits**
