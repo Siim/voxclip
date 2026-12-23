@@ -83,13 +83,38 @@ public enum MusicAssetStore {
         return result.isEmpty ? "track" : result
     }
 
+    /// The ID of a stored track, from its content hash.
+    public static func identifier(_ stored: MusicAsset.Stored) -> String { "music-" + stored.sha256.prefix(12) }
+
+    /// The stored bytes of track `id` when its details file was never written, by the hash both names carry.
+    public static func undescribedFile(id: String, projectId: String, dataRoot: URL) -> URL? {
+        guard id.hasPrefix("music-"), id.count == 18, UUID(uuidString: projectId) != nil else { return nil }
+        let folder = MusicRenderInput.root(dataRoot: dataRoot).appendingPathComponent(projectId, isDirectory: true)
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []
+        return files.first { file in
+            guard MusicAsset.extensions.contains(file.pathExtension),
+                  file.deletingPathExtension().lastPathComponent.hasSuffix("-" + id.dropFirst(6).prefix(8)),
+                  let values = try? file.resourceValues(forKeys: keys) else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink == false
+        }
+    }
+
+    /// Describes a generated track that has no details file again, from its own bytes, and writes that file.
+    public static func describing(id: String, title: String, prompt: String, projectId: String, dataRoot: URL) async throws -> ProjectMusic? {
+        guard let url = undescribedFile(id: id, projectId: projectId, dataRoot: dataRoot) else { return nil }
+        let data = try Data(contentsOf: url)
+        let candidate = MusicCandidate(id: id, source: .generated, title: title, license: .generated, fileExtension: url.pathExtension, prompt: prompt)
+        let track = try await importing(data, candidate: candidate, projectId: projectId, clipId: nil, dataRoot: dataRoot)
+        return track.id == id ? track : nil
+    }
+
     /// The project entry for a stored candidate, with the default level, ducking and fades.
     public static func entry(for candidate: MusicCandidate, stored: MusicAsset.Stored, durationSeconds: Double, clipId: String?) throws -> ProjectMusic {
         guard durationSeconds.isFinite, durationSeconds > 0, durationSeconds <= ProjectMusic.maximumDuration else {
             throw VoxClipError.decodeFailed("The music file is longer than 30 minutes or has no length")
         }
-        let identifier = "music-" + stored.sha256.prefix(12)
-        return ProjectMusic(id: identifier, clipId: clipId, asset: MusicAsset(file: stored.file, sha256: stored.sha256, durationSeconds: durationSeconds),
+        return ProjectMusic(id: identifier(stored), clipId: clipId, asset: MusicAsset(file: stored.file, sha256: stored.sha256, durationSeconds: durationSeconds),
                             source: candidate.source, title: candidate.title, creator: candidate.creator, license: candidate.license,
                             attribution: candidate.attribution, sourceUrl: candidate.sourceUrl,
                             prompt: candidate.source == .generated ? candidate.prompt : nil)

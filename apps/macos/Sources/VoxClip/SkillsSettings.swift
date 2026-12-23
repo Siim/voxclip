@@ -18,6 +18,8 @@ import VoxClipCore
     private(set) var revision = 0
     private(set) var drafts: [Draft] = []
     private var paidDraft: UUID?
+    /// Paid drafts whose file couldn't be written: their text is only here, until it is stored, saved or discarded (R6).
+    private var unstored: Set<UUID> = []
     private var edits: [String: String] = [:]
     var markdown = ""
     var search = ""
@@ -42,13 +44,38 @@ import VoxClipCore
         markdown = text
         versions = []
         error = nil
-        if paid, let store {
-            perform {
-                let id = UUID()
-                try store.keepPaidDraft(id, markdown: text)
-                paidDraft = id
-            }
+        if paid {
+            let id = UUID()
+            paidDraft = id
+            unstored.insert(id)
+            storePaidDraft(id)
         }
+    }
+
+    /// Writes a paid draft that isn't on disk yet, as it reads now.
+    private func storePaidDraft(_ id: UUID) {
+        guard let store, unstored.contains(id), let text = paidDraft == id ? markdown : drafts.first(where: { $0.id == id })?.markdown else { return }
+        perform {
+            try store.keepPaidDraft(id, markdown: text)
+            unstored.remove(id)
+            if paidDraft == id { error = nil }
+        }
+    }
+
+    /// A paid draft that still can't be written after one more try. Each is given once, by its ID in `shown`.
+    func unstoredPaidDraft(shown: inout Set<String>) -> UUID? {
+        for id in unstored { storePaidDraft(id) }
+        return unstored.first { shown.insert($0.uuidString).inserted }
+    }
+
+    /// Opens a paid draft in the editor with why it isn't stored.
+    func show(_ id: UUID) {
+        if paidDraft != id { reopenDraft(id) }
+        storePaidDraft(id)
+    }
+
+    private func forgetPaidDraft(_ id: UUID) throws {
+        if unstored.contains(id) { unstored.remove(id) } else { try store?.removePaidDraft(id) }
     }
 
     func open(_ name: String) {
@@ -77,7 +104,7 @@ import VoxClipCore
     func discardDraft(_ id: Draft.ID) {
         guard let index = drafts.firstIndex(where: { $0.id == id }) else { return }
         perform {
-            if drafts[index].paid { try store?.removePaidDraft(id) }
+            if drafts[index].paid { try forgetPaidDraft(id) }
             drafts.remove(at: index)
         }
     }
@@ -90,7 +117,7 @@ import VoxClipCore
     func discardCurrentDraft() {
         perform {
             let name = selected
-            if let paidDraft { try store?.removePaidDraft(paidDraft) }
+            if let paidDraft { try forgetPaidDraft(paidDraft) }
             clearEditor()
             if let name { open(name) }
         }
@@ -116,7 +143,7 @@ import VoxClipCore
         guard let store else { return }
         perform {
             let name = try store.save(markdown, editing: selected, creating: selected == nil)
-            if let paidDraft { try store.removePaidDraft(paidDraft) }
+            if let paidDraft { try forgetPaidDraft(paidDraft) }
             clearEditor()
             refresh(store)
             if !matches.contains(where: { $0.name == name }) { search = "" }

@@ -159,6 +159,114 @@ public enum AgentTurns {
         (project.agentThread?.turns ?? []).flatMap(\.events).compactMap(receiptAmount).reduce(0, +)
     }
 
+    /// The receipts `live` holds that `other` doesn't, each as often as it was filed. A receipt is never edited, so an older
+    /// state's receipts are always among the live ones.
+    public static func owedReceipts(from live: Project, to other: Project) -> [AgentTurn.Event] {
+        func receipts(_ project: Project) -> [AgentTurn.Event] {
+            (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }
+        }
+        return unfiled(receipts(live), in: receipts(other))
+    }
+
+    /// The events `filed` doesn't hold, each as often as it is missing: a repeat that happened is never taken for a copy.
+    public static func unfiled(_ events: [AgentTurn.Event], in filed: [AgentTurn.Event]) -> [AgentTurn.Event] {
+        var missing = events
+        for event in filed { if let index = missing.firstIndex(of: event) { missing.remove(at: index) } }
+        return missing
+    }
+
+    /// An older state of a project put back in place of `live` (Undo, Redo, File › Revert) keeps what was paid for since: every
+    /// receipt, and every bought offer's state and stored audio, found by the offer's stable ID. So no charge leaves the
+    /// video's spend, and a version that was paid for is never priced again. With `placed`, a version placed since stays
+    /// placed while its change is as it was; any other is there to place for free.
+    public static func keepingPurchases(of live: Project, in restored: Project, placed: Bool, pinned: Set<String> = []) -> Project {
+        guard live.id == restored.id else { return restored }
+        var next = restored
+        let owed = owedReceipts(from: live, to: restored)
+        if !owed.isEmpty, next.agentThread == nil, let thread = live.agentThread {
+            next.agentThread = AgentThread(id: thread.id, mode: thread.mode)
+        }
+        for receipt in owed {
+            let source = live.agentThread?.turns.first { $0.events.contains(receipt) }?.id
+            next = recordCharge(receipt, sourceTurnId: source, in: next)
+        }
+        return keepingBoughtOffers(of: live, in: next, placed: placed, pinned: pinned)
+    }
+
+    /// The offers half of `keepingPurchases`: what `live` bought is bought in `restored` too, with its stored audio.
+    public static func keepingBoughtOffers(of live: Project, in restored: Project, placed: Bool, pinned: Set<String> = []) -> Project {
+        guard live.id == restored.id, let liveThread = live.agentThread, var thread = restored.agentThread else { return restored }
+        let bought = Dictionary(liveThread.turns.flatMap(\.offers).filter { $0.state == .bought }.map { ($0.id, $0) },
+                                uniquingKeysWith: { first, _ in first })
+        guard !bought.isEmpty else { return restored }
+        for turn in thread.turns.indices {
+            for offer in thread.turns[turn].offers.indices {
+                guard let paid = bought[thread.turns[turn].offers[offer].id] else { continue }
+                thread.turns[turn].offers[offer].state = .bought
+                if let assetID = paid.assetId { thread.turns[turn].offers[offer].assetId = assetID }
+            }
+        }
+        var next = restored
+        next.agentThread = thread
+        guard placed else { return next }
+        for turn in liveThread.turns {
+            for change in turn.changes {
+                for alternate in change.alternates ?? [] where alternate.hasBoundPatch {
+                    guard let id = alternate.offerId, bought[id] != nil else { continue }
+                    // One that no longer fits what was restored stays bought and unplaced.
+                    next = (try? keepingPlaced(alternate, offerId: id, of: change, in: turn, from: live, to: next, pinned: pinned)) ?? next
+                }
+            }
+        }
+        return next
+    }
+
+    private static func keepingPlaced(_ alternate: AgentChange.Alternate, offerId: String, of change: AgentChange, in turn: AgentTurn,
+                                      from live: Project, to restored: Project, pinned: Set<String>) throws -> Project {
+        guard let olderTurn = restored.agentThread?.turns.first(where: { $0.id == turn.id }),
+              let older = olderTurn.changes.first(where: { $0.id == change.id }),
+              older.alternates?.first(where: { $0.offerId == offerId })?.hasBoundPatch == false,
+              withoutPlacedVersions(older) == withoutPlacedVersions(change),
+              olderTurn.reviewState(for: older) == turn.reviewState(for: change) else { return restored }
+        let basis = try alternateBasis(restored, offerId: offerId).basis
+        var wire = try document(basis)
+        for item in alternate.patch { try AgentPatchPath.apply(item, to: &wire, reverse: false) }
+        var pools = live
+        let used = alternate.patch.reduce(into: Set<String>()) { collectStrings($1.after, into: &$0) }
+        pools.voiceLab.assets = live.voiceLab.assets?.filter { used.contains($0.id) }
+        pools.voiceLab.voices = live.voiceLab.voices?.filter { used.contains($0.id) }
+        pools.voiceLab.videoAssets = live.voiceLab.videoAssets?.filter { used.contains($0.id) }
+        let placed = try project(from: wire, basedOn: mergeVoiceLabPools(from: pools, into: basis))
+        return try bindAlternateByOffer(restored, basis: basis, placed: placed, offerId: offerId, pinned: pinned)
+    }
+
+    /// A change as it is apart from the paid versions placed on it.
+    private static func withoutPlacedVersions(_ change: AgentChange) -> AgentChange {
+        var change = change
+        if change.alternates?.first(where: { $0.id == change.chosenAlternate })?.offerId != nil { change.patch = [] }
+        change.alternates = change.alternates?.map { alternate in
+            var alternate = alternate
+            if alternate.offerId != nil { alternate.patch = [] }
+            return alternate
+        }
+        return change
+    }
+
+    private static func collectStrings(_ value: JSONValue, into strings: inout Set<String>) {
+        switch value {
+        case .string(let text): strings.insert(text)
+        case .array(let items): for item in items { collectStrings(item, into: &strings) }
+        case .object(let fields): for item in fields.values { collectStrings(item, into: &strings) }
+        case .number, .bool, .null: break
+        }
+    }
+
+    /// When the charge number `index` of a purchase started at `start` is filed. One purchase's receipts are a millisecond
+    /// apart, so each stays its own receipt and the chat still shows them as one purchase (`purchaseReceipts`).
+    public static func receiptTime(_ start: Date, charge index: Int) -> Date {
+        Date(timeIntervalSince1970: ((start.timeIntervalSince1970 * 1_000).rounded() + Double(index)) / 1_000)
+    }
+
     private static func file(_ receipts: [AgentTurn.Event], sourceTurnId: String?, in thread: inout AgentThread, receiptRowID: String? = nil) {
         guard let first = receipts.first else { return }
         let source: Int? = sourceTurnId.flatMap { id in thread.turns.lastIndex { $0.id == id && $0.state != .queued } }
@@ -529,7 +637,7 @@ public enum AgentTurns {
         thread.turns += rows.filter { $0.state == .queued && !present.contains($0.id) }
         // A legacy queued row can hold a receipt. Dropping the row on Undo must not drop the spend (MERGE4).
         let filed = thread.turns.filter { $0.state != .queued }.flatMap(\.events).filter { $0.kind == .bought }
-        file(dropped.filter { receipt in !filed.contains(receipt) }, sourceTurnId: nil, in: &thread)
+        file(unfiled(dropped, in: filed), sourceTurnId: nil, in: &thread)
         var next = project
         next.agentThread = thread
         return next

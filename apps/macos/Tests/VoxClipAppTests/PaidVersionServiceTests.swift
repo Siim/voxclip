@@ -6,10 +6,19 @@ import Testing
 import VoxClipTestSupport
 @testable import VoxClip
 
-@MainActor final class PaidVersionServiceTests {
+@Suite(.paidVersionsOn) @MainActor final class PaidVersionServiceTests {
     static func replay() throws -> JSONValue {
         let file = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/alternates.json")
         return try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))
+    }
+
+    static func wav(in root: URL) throws -> Data {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("sample.wav")
+        let file = try PCMFile(url: url, rate: 48_000, channels: 2, float: false)
+        try file.append(Data(repeating: 1, count: 384_000))
+        try file.finish()
+        return try Data(contentsOf: url)
     }
 
     static func editorForReplay(music: Bool) async throws -> EditorModel {
@@ -28,14 +37,20 @@ import VoxClipTestSupport
         return editor
     }
 
-    private func take(_ letter: String, on basis: Project) throws -> VoiceTakeInlineResult {
-        let node = try Self.replay()[ai: "paidVoiceABSameSlot"][ai: "placedTake" + letter]
+    static func take(_ letter: String, on basis: Project) throws -> VoiceTakeInlineResult {
+        let node = try replay()[ai: "paidVoiceABSameSlot"][ai: "placedTake" + letter]
         let asset = try ProjectJSON.decoder().decode(VoiceLabAsset.self, from: JSONEncoder().encode(node[ai: "asset"]))
         let segment = try ProjectJSON.decoder().decode(VoiceLabSegment.self, from: JSONEncoder().encode(node[ai: "segment"]))
         var placed = basis
         placed.voiceLab.assets = (basis.voiceLab.assets ?? []) + [asset]
         placed.voiceLab.segments.append(segment)
         return .init(placed: placed, assetID: asset.id, spentUSD: 0.05, segments: [segment], assets: [asset], voice: nil, videoAssets: [])
+    }
+
+    /// The turn's purchases as the chat shows them: each one's whole amount.
+    private static func purchases(_ turn: AgentTurn) -> [Decimal?] {
+        turn.events.indices.filter { turn.purchaseReceipts(at: $0).first == $0 }
+            .map { turn.purchaseReceipts(at: $0).compactMap { AgentTurns.receiptAmount(turn.events[$0]) }.reduce(0, +) }
     }
 
     @Test(arguments: [false, true]) func checkoutCompareKeepUndo(music: Bool) async throws {
@@ -54,13 +69,14 @@ import VoxClipTestSupport
         var calls = 0
         service.voice = VoiceTakeService(generate: { basis, _, _, _, _, _, charge, persist in
             #expect(basis.voiceLab.segments.isEmpty)
-            let result = try self.take(calls == 0 ? "A" : "B", on: basis)
+            let result = try Self.take(calls == 0 ? "A" : "B", on: basis)
             calls += 1
             charge(0.03)
             #expect(chat.turns.first?.offers.filter { $0.state == .bought }.count == calls)
             charge(0.02)
-            #expect(chat.turns.first?.events.filter { $0.kind == .bought }.count == calls)
-            #expect(chat.turns.first?.events.last?.undoName == "$0.05")
+            // Each accepted charge is a receipt of its own; the chat shows them as one purchase (0.1.0 review A4).
+            #expect(chat.turns.first.map(Self.purchases) == Array(repeating: Decimal(string: "0.05"), count: calls))
+            #expect(chat.turns.first?.events.suffix(2).map(\.undoName) == ["$0.03", "$0.02"])
             persist(result.assetID)
             #expect(chat.turns.first?.offers.contains { $0.assetId == result.assetID } == true)
             return result
@@ -103,7 +119,7 @@ import VoxClipTestSupport
             } else { #expect(preview.voiceLab.segments.map(\.id) == ["vl-alt-" + letter.lowercased()]) }
         }
         #expect(chat.turns.first?.offers.compactMap(\.assetId).count == 2)
-        #expect(chat.turns.first?.events.filter { $0.kind == .bought }.count == 2)
+        #expect(chat.turns.first.map(Self.purchases)?.count == 2)
         #expect(Set(chat.turns.first?.offers.compactMap(\.assetId) ?? []).count == 2)
         let ready = try #require(chat.openChange)
         chat.selectChangeAlternate(ready, id: "A")
@@ -125,6 +141,82 @@ import VoxClipTestSupport
         undo.endUndoGrouping()
         #expect(editor.project.voiceLab.segments.isEmpty && editor.project.music == originalMusic)
         #expect(chat.turns.first?.offers.compactMap(\.assetId).count == 2)
+    }
+
+    /// Paid versions are off in 0.1.0: a saved project that holds unbought ones opens, saves and keeps every field, and the
+    /// card says why they can't be generated.
+    @Test(arguments: [false, true]) func withPaidVersionsOffAnUnboughtVersionStaysButIsNotGenerated(music: Bool) async throws {
+        let editor = try await Self.editorForReplay(music: music)
+        defer { editor.close(); try? FileManager.default.removeItem(at: editor.app.locations.root) }
+        let saved = try ProjectJSON.encode(editor.project)
+        try await AgentPaidVersions.$override.withValue(false) {
+            #expect(try ProjectJSON.encode(ProjectJSON.decode(saved)) == saved)
+            let chat = editor.agentChat, service = chat.paidVersions
+            service.prerequisites = { _ in nil }
+            var attempts = 0
+            service.voice = VoiceTakeService(generate: { _, _, _, _, _, _, _, _ in attempts += 1; throw CancellationError() })
+            service.music?.compose = { _, _ in await MainActor.run { attempts += 1 }; throw CancellationError() }
+            let row = try #require(chat.waitingReviewRows.first)
+            chat.openReviewRow(row)
+            for letter in ["A", "B"] {
+                chat.selectChangeAlternate(try #require(chat.openChange), id: letter)
+                let current = try #require(chat.openChange)
+                let id = try #require(chat.activeAlternate(for: current)?.offerId)
+                let action = try #require(service.action(for: id))
+                #expect(action.title.hasPrefix("Generate to hear · "))
+                #expect(action.reason == "Paid versions come later. Use Rewrite or Music for now.")
+                #expect(action.topUp == nil)
+                #expect(chat.keepCardReason(current) == action.reason)
+                #expect(editor.changePreviewReason(for: row.cursor) == action.reason)
+                await service.generateVersion(offerID: id)
+                await service.generateVersion(offerID: id, topUp: 1)
+            }
+            #expect(attempts == 0)
+            #expect(try ProjectJSON.encode(editor.project) == saved)
+        }
+    }
+
+    /// One bought while they were on is still placed for free, and nothing about it is hidden.
+    @Test(arguments: [false, true]) func withPaidVersionsOffABoughtVersionIsStillPlacedForFree(music: Bool) async throws {
+        let editor = try await Self.editorForReplay(music: music)
+        defer { editor.close(); try? FileManager.default.removeItem(at: editor.app.locations.root) }
+        let chat = editor.agentChat, service = chat.paidVersions
+        service.prerequisites = { _ in nil }
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+        let id = try #require(chat.activeAlternate(for: row)?.offerId)
+        service.voice = VoiceTakeService(generate: { basis, _, _, _, _, _, charge, persist in
+            let result = try Self.take("A", on: basis)
+            charge(result.spentUSD)
+            persist(result.assetID)
+            throw CancellationError()
+        }, hasRecoverableAsset: { _, _ in true }, recover: { _, basis in try Self.take("A", on: basis) })
+        if music {
+            let wave = try Self.wav(in: editor.app.locations.root)
+            // Stopped after the charge: the track is stored and paid for, and not placed yet.
+            service.music?.compose = { _, accepted in
+                await accepted()
+                await MainActor.run { service.stop() }
+                return (wave, "wav")
+            }
+        }
+        await service.generateVersion(offerID: id)
+        try #require(chat.turns.first?.offers.first { $0.id == id }?.assetId != nil)
+        let events = chat.turns.first?.events
+        try await AgentPaidVersions.$override.withValue(false) {
+            let current = try #require(chat.openChange)
+            let version = try #require(chat.activeAlternate(for: current))
+            #expect(!version.hasBoundPatch)
+            #expect(service.suffix(for: version) == "Paid")
+            let action = try #require(service.action(for: id))
+            #expect(action.title == (music ? "Place paid track" : "Place paid take"))
+            #expect(action.reason == nil && action.topUp == nil)
+            await service.generateVersion(offerID: id)
+            let placed = try #require(chat.openChange)
+            #expect(chat.activeAlternate(for: placed)?.hasBoundPatch == true)
+            #expect(chat.keepCardReason(placed) == nil)
+            #expect(chat.turns.first?.events == events)
+        }
     }
 
     @Test func repricingRequiresAnotherClickAndExplicitTopUp() async throws {
@@ -166,7 +258,7 @@ import VoxClipTestSupport
         let id = try #require(chat.activeAlternate(for: row)?.offerId)
         var charges = 0
         service.voice = VoiceTakeService(generate: { basis, _, _, _, _, _, charge, persist in
-            let result = try self.take("B", on: basis)
+            let result = try Self.take("B", on: basis)
             #expect(service.generatingOfferID == id)
             await service.generateVersion(offerID: id)
             if withdrawn {
@@ -189,7 +281,7 @@ import VoxClipTestSupport
             persist(result.assetID)
             if !withdrawn { throw CancellationError() }
             return result
-        }, hasRecoverableAsset: { _, _ in true }, recover: { _, basis in try self.take("B", on: basis) })
+        }, hasRecoverableAsset: { _, _ in true }, recover: { _, basis in try Self.take("B", on: basis) })
         await service.generateVersion(offerID: id)
         let current = try #require(chat.openChange)
         #expect(chat.keepCardReason(current) != nil)

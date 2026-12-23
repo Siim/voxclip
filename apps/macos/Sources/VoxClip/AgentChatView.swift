@@ -168,9 +168,9 @@ import VoxClipCore
             }
             if !turn.changes.isEmpty || !turn.offers.isEmpty || turn.check != nil { proposal }
             if turn.kind == .agent { skillDraftActions }
-            ForEach(Array(turn.events.enumerated()), id: \.offset) { index, event in
+            ForEach(Array(turn.events.enumerated()).filter { showsEvent($0.offset) }, id: \.offset) { index, event in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(eventCopy(event)).font(.caption).foregroundStyle(.secondary)
+                    Text(eventCopy(event, at: index)).font(.caption).foregroundStyle(.secondary)
                     if event.kind == .hand {
                         ChatAction(title: "Undo", reason: chat.handEditUndoReason(turn.id, at: index, event: event)) {
                             chat.undoHandEdit(turn.id, at: index, event: event)
@@ -369,15 +369,26 @@ import VoxClipCore
         }.foregroundStyle(.secondary)
     }
 
-    private func eventCopy(_ event: AgentTurn.Event) -> String {
+    /// A purchase charged in parts shows once, at its first receipt, with its whole amount.
+    private func showsEvent(_ index: Int) -> Bool {
+        turn.events[index].kind != .bought || turn.purchaseReceipts(at: index).first == index
+    }
+
+    private func eventCopy(_ event: AgentTurn.Event, at index: Int) -> String {
         switch event.kind {
         case .hand where event.undoName == "Trim part": "You trimmed \(event.target) · \(event.undoName)"
         case .hand: "You edited \(event.target) · \(event.undoName)"
         case .keep: "You kept \(event.target)"
         case .undo: "You undid \(event.target)"
         case .redo: "You redid \(event.target)"
-        case .bought: "Bought: \(event.target) · \(AgentChatViewModel.purchaseAmount(event).map(EditorModel.makeItDollars) ?? event.undoName)"
+        case .bought: "Bought: \(event.target) · \(purchaseAmount(event, at: index))"
         }
+    }
+
+    private func purchaseAmount(_ event: AgentTurn.Event, at index: Int) -> String {
+        guard AgentTurns.receiptAmount(event) != nil else { return event.undoName }
+        let amounts: [Decimal] = turn.purchaseReceipts(at: index).compactMap { AgentTurns.receiptAmount(turn.events[$0]) }
+        return EditorModel.makeItDollars(amounts.reduce(Decimal(0), +))
     }
 }
 

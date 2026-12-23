@@ -5449,6 +5449,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private EndChangePrev
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private FindOffer(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private HoldCharge(VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch,System.Action,System.Action,bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Key(VoxClip.App.ViewModels.AgentProposalChange)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private LaterReason(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LiveClipCard(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadShapeIdeas()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadSkills()

@@ -47,6 +47,23 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         state == .pending || ((state == .partial || state == .stopped) && wasKept != true && changes.contains { $0.state == .applied })
     }
 
+    /// The receipts of the purchase that `events[index]` belongs to, in order: a voice take is charged for its speech and
+    /// its word checks one by one, and reads as one purchase. Empty when that event isn't a receipt.
+    public func purchaseReceipts(at index: Int) -> [Int] {
+        guard events[index].kind == .bought else { return [] }
+        let same = events.indices.filter { events[$0].kind == .bought && events[$0].target == events[index].target }
+            .sorted { (events[$0].at, $0) < (events[$1].at, $1) }
+        var purchase: [Int] = []
+        for item in same {
+            if let last = purchase.last, events[item].at.timeIntervalSince(events[last].at) > 0.0025 {
+                if purchase.contains(index) { break }
+                purchase = []
+            }
+            purchase.append(item)
+        }
+        return purchase.sorted()
+    }
+
     public func reviewState(for change: AgentChange) -> AgentChange.Review {
         if change.state == .undone || state == .undone { return .undone }
         if state == .kept || wasKept == true || isIndividuallyKept(change) { return .kept }
@@ -156,6 +173,12 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public var patch: [AgentPatch]?
         public init(kind: Kind, undoName: String, target: String, at: Date, patch: [AgentPatch]? = nil) {
             self.kind = kind; self.undoName = undoName; self.target = target; self.at = at; self.patch = patch
+        }
+        /// The file keeps whole milliseconds, so an event is the same one as its saved copy (release review R2).
+        public static func == (left: Event, right: Event) -> Bool {
+            func written(_ date: Date) -> Int64? { UTCTimestamp.milliseconds(from: date) }
+            return left.kind == right.kind && left.undoName == right.undoName && left.target == right.target && left.patch == right.patch
+                && (left.at == right.at || (written(left.at) != nil && written(left.at) == written(right.at)))
         }
     }
 }

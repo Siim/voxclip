@@ -260,6 +260,9 @@ import VoxClipMedia
     private var closed = false
     private var allowedTopUps: [String: Decimal] = [:]
     @ObservationIgnored lazy var paidVersions = PaidVersionService(chat: self)
+    /// The offer whose paid version is being generated or placed from the change card: the one "purchase in flight" state.
+    /// Undo, Redo, Revert, Stop and every leave (Close Project, a switch, the window's close, Quit) read it.
+    var generatingOfferID: String?
 
     func authorizeVersion(_ id: String, extra: Decimal?) {
         allowedTopUps[id] = extra
@@ -543,17 +546,19 @@ import VoxClipMedia
         return sending > 0 && !status.isApprovalRequired
     }
     /// The composer's Stop is there whenever the chat is busy (#112). A question ends its turn, so it keeps nothing busy.
-    var stopAvailable: Bool { isRunning || busy }
+    var stopAvailable: Bool { isRunning || busy || generatingOfferID != nil }
     /// A turn can still publish: it is running or being checked before it starts. Every decision on the project (Keep,
     /// Undo, choosing a version, Redo, effects, offers, settings, export) waits for it. A question ends its turn, so it
-    /// blocks nothing (#114 round 8).
-    var turnCanPublish: Bool { isRunning }
+    /// blocks nothing (#114 round 8). A paid version still generating publishes too: it needs its change to land on.
+    var turnCanPublish: Bool { isRunning || generatingOfferID != nil }
+    static let paidVersionReason = "Wait for the paid version to finish."
 
     /// The one decision guard (#114, #112): why a decision waits for a turn that can still publish, “Stop the running turn
     /// to …”. With `over`, only a running or checked request that could publish over that change's clips holds it, so a card
-    /// acts on its own change while other clips' turns run (#110 under #112). Nil when nothing holds it.
+    /// acts on its own change while other clips' turns run (#110 under #112). A paid version never holds a card: its receipt
+    /// finds its offer by ID, withdrawn or not. Nil when nothing holds it.
     func publishReason(to action: String, over change: ProposalCursor? = nil) -> String? {
-        guard turnCanPublish else { return nil }
+        guard isRunning else { return change == nil && turnCanPublish ? Self.paidVersionReason : nil }
         if let change, let session, !session.mayPublishOver(turnID: change.turnID, changeID: change.changeID) { return nil }
         return "Stop the running turn to \(action)."
     }
@@ -944,7 +949,7 @@ import VoxClipMedia
         app.skillsSettings.openDraft(markdown, paid: approved)
         app.settingsPane = "skills"
         skillDraftTurn = nil
-        if !closed && !editor.isLeaving { showSkillSettings() }
+        if !closed && !editor.isLeaving && !purchasesHeld { showSkillSettings() }
     }
 
     private func showSkillDraftError(_ error: Error) {
@@ -1672,10 +1677,13 @@ import VoxClipMedia
         activity = .idle()
     }
 
-    func stop() { session?.stop() }
+    func stop() {
+        session?.stop()
+        if generatingOfferID != nil { paidVersions.stop() }
+    }
 
-    /// Requests the composer's Stop cancels: running turns and those still checking their connector.
-    var stopAllCount: Int { max(activity.stoppableRequestCount, workingRows.count) }
+    /// Requests the composer's Stop cancels: running turns, those still checking their connector, and a paid version.
+    var stopAllCount: Int { max(activity.stoppableRequestCount, workingRows.count) + (generatingOfferID == nil ? 0 : 1) }
 
     /// The composer's stop command. One running row owns Stop, so the composer doesn't repeat it. One run with waiting
     /// work is Stop and hold. A check with no running row keeps Stop. Several stoppable requests are Stop all.
@@ -1711,7 +1719,8 @@ import VoxClipMedia
     func composerShortcut(escape: Bool, draftEmpty: Bool) -> ComposerShortcut {
         guard escape, draftEmpty else { return .none }
         if composerStop == .hold { return .stopAndHold }
-        return stopAvailable ? .stop : .none
+        // Escape never ends a paid request; its Stop is a click.
+        return isRunning || busy ? .stop : .none
     }
 
     func stopFromComposer() {
@@ -2458,7 +2467,7 @@ import VoxClipMedia
     }
 
     /// Why an already-opened priced offer cannot be approved or reserve spend while a turn can publish (#138).
-    var openOfferReason: String? { publishReason(to: "approve this offer") }
+    var openOfferReason: String? { purchasesHeld ? EditorModel.chatLeavingReason : publishReason(to: "approve this offer") }
 
     func musicQuoteReason(_ candidate: MusicCandidate) -> String? {
         guard let offer = matchingMusicOffer, candidate.source == .generated else { return nil }
@@ -2477,8 +2486,9 @@ import VoxClipMedia
     }
 
     func reservePurchase(_ offerID: String, amount: Decimal) -> MakeItBudget.Purchase? {
-        // Final commit check (#138): an already-opened offer never reserves spend while a turn can publish.
-        guard !turnCanPublish else { return nil }
+        // Final commit check (#138): an already-opened offer never reserves spend while a turn can publish. A paid version
+        // reserves its own.
+        guard !isRunning, generatingOfferID == nil || generatingOfferID == offerID, !purchasesHeld else { return nil }
         return editor.videoSpendBudget.reservePurchase(amount, extra: allowedTopUps[offerID] ?? 0)
     }
 
@@ -2496,13 +2506,26 @@ import VoxClipMedia
         let withdrawn: @MainActor () -> Void
         var skillDraft = false
     }
-    @ObservationIgnored private var settlingCharges = false
     @ObservationIgnored private var pendingCharges: [UUID: PendingCharge] = [:]
+    private var purchaseHolds = 0
+    /// The project's leave, or a quit, is being decided: nothing new is bought until `resumePurchases`.
+    var purchasesHeld: Bool { purchaseHolds > 0 }
+    func holdPurchases() { purchaseHolds += 1 }
+    func resumePurchases() { purchaseHolds = max(0, purchaseHolds - 1) }
+
+    /// The boundary every leave goes through while the project can still be written: Close Project, a switch, the window's
+    /// close and Quit. It ends once every charge has its receipt, a paid version's audio is stored and a paid skill draft is
+    /// saved. Each of them ends by itself: its reply, its failure, its timeout or Stop. Hold purchases first.
+    func settleForLeave() async {
+        await settleChargesAsync()
+        if generatingOfferID != nil { await paidVersions.settleForLeave() }
+        await paidSkillDraft?.value
+    }
 
     /// Holds `charge` until it settles; the close settles it if the chat closes first. Nil once the chat closed: nothing may
     /// be sent for it.
     func holdCharge(_ charge: PendingCharge) -> UUID? {
-        guard !closed, !editor.isLeaving, !settlingCharges else { return nil }
+        guard !closed, !editor.isLeaving, !purchasesHeld else { return nil }
         let id = UUID()
         pendingCharges[id] = charge
         return id
@@ -2511,8 +2534,8 @@ import VoxClipMedia
     func releaseCharge(_ id: UUID) { pendingCharges[id] = nil }
 
     func settleChargesAsync() async {
-        settlingCharges = true
-        defer { settlingCharges = false }
+        holdPurchases()
+        defer { resumePurchases() }
         let charges = pendingCharges.values
         pendingCharges.removeAll()
         for charge in charges {
@@ -2536,16 +2559,20 @@ import VoxClipMedia
         }
     }
 
-    func recordPurchase(offerID: String, assetID: String?, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false) {
+    func recordPurchase(offerID: String, assetID: String?, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false,
+                        at time: Date = Date()) {
         // A closed chat's editor may be gone; its receipts were settled when it closed (r24 D3).
         guard !closed else { return }
-        // Matched by the offer's stable ID, also after its version was withdrawn (#114 S8).
-        guard let project = AgentOffers.recordPurchase(editor.project, offerID: offerID, assetID: assetID, title: title, usd: usd,
-                                                       at: Date(), continuing: continuing) else { return }
+        // Matched by the offer's stable ID, also after its version was withdrawn (#114 S8). An offer that is gone can't take the
+        // receipt, so the history does: money spent always counts.
+        let project = AgentOffers.recordPurchase(editor.project, offerID: offerID, assetID: assetID, title: title, usd: usd,
+                                                 at: time, continuing: continuing)
+            ?? AgentTurns.recordCharge(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: time),
+                                       sourceTurnId: turns.first { $0.offers.contains { $0.id == offerID } }?.id, in: editor.project, mode: mode)
         let extra = allowedTopUps[offerID] ?? 0
         allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
         // A receipt needs no recording (r25 E1): when the whole change can't be written, the receipt still is.
-        if paidVersions.generatingOfferID == offerID {
+        if generatingOfferID == offerID {
             if !saveVersion(project, name: "Record chat purchase") { editor.mergeChatRows(of: project, name: "Record chat purchase") }
         } else if update(project, name: "Record chat purchase") == nil { editor.mergeChatRows(of: project, name: "Record chat purchase") }
     }
@@ -2553,7 +2580,11 @@ import VoxClipMedia
     /// A paid learning request, recorded when it is sent as a purchase on the turn that offered the rule, else on the latest
     /// history row, never on a queued request (#112), so a reopened editor still counts it against this video's cap.
     /// Why a priced action can't run: the chat has nowhere durable for its receipt (#112). Nil when it has.
-    var receiptRoomReason: String? { AgentTurns.hasReceiptRoom(editor.project) ? nil : AgentChatSession.chatFullReason }
+    /// A project that is leaving has nowhere either.
+    var receiptRoomReason: String? {
+        if purchasesHeld { return EditorModel.chatLeavingReason }
+        return AgentTurns.hasReceiptRoom(editor.project) ? nil : AgentChatSession.chatFullReason
+    }
 
     /// Writes a learning's receipt into `project`, this chat's own (r25 E2). Once the project is leaving or closed, or for
     /// any other project, nothing is written: the leave boundary already settled every charge this chat held.
@@ -2572,8 +2603,10 @@ import VoxClipMedia
 
     func attachPurchase(offerID: String, assetID: String) {
         guard !closed, let project = AgentOffers.attachPurchase(editor.project, offerID: offerID, assetID: assetID) else { return }
-        if paidVersions.generatingOfferID == offerID { saveVersion(project, name: "Attach chat purchase") }
-        else { update(project, name: "Attach chat purchase") }
+        // Kept like its receipt: when the whole change can't be written, the bought offer and its audio still are.
+        if generatingOfferID == offerID {
+            if !saveVersion(project, name: "Attach chat purchase") { editor.mergeChatRows(of: project, name: "Attach chat purchase") }
+        } else if update(project, name: "Attach chat purchase") == nil { editor.mergeChatRows(of: project, name: "Attach chat purchase") }
     }
 }
 

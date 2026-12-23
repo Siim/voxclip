@@ -752,6 +752,7 @@
       "name": "paid voice versions",
       "valid": true,
       "count": 2,
+      "offRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
       "labels": [
         "Two clients weekly",
         "One call changed everything"
@@ -796,6 +797,7 @@
       "name": "a generated bed version",
       "valid": true,
       "count": 2,
+      "offRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
       "labels": [
         "Loud synth",
         "Soft piano bed"
@@ -834,6 +836,7 @@
       "name": "two generated music beds",
       "valid": true,
       "count": 2,
+      "offRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
       "labels": [
         "Soft piano bed",
         "Warm string pad"
@@ -870,6 +873,7 @@
       "name": "duplicate paid voice versions",
       "valid": false,
       "refusal": "Alternate versions must be different.",
+      "offRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
       "args": {
         "clipId": "clip-main",
         "label": "Hook voice",
@@ -902,6 +906,7 @@
       "name": "duplicate generated music beds",
       "valid": false,
       "refusal": "Alternate versions must be different.",
+      "offRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
       "args": {
         "clipId": "clip-main",
         "label": "Music",
@@ -926,6 +931,7 @@
       "name": "mixed voice rewrite spans",
       "valid": false,
       "refusal": "All alternate versions must replace the same slot of the same kind.",
+      "offRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
       "args": {
         "clipId": "clip-main",
         "label": "Hook voice",
@@ -958,6 +964,7 @@
       "name": "mixed voice rewrite and hook cut",
       "valid": false,
       "refusal": "All alternate versions must replace the same slot of the same kind.",
+      "offRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
       "args": {
         "clipId": "clip-main",
         "label": "Hook voice",
@@ -989,6 +996,8 @@
     {
       "name": "paid illustration as version",
       "valid": false,
+      "refusal": "Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.",
+      "offRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
       "args": {
         "clipId": "clip-main",
         "label": "Illustration",
@@ -1492,6 +1501,25 @@
               "trackId": "track-pulse",
               "duckDb": -12
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "mechanical fix post text",
+      "valid": false,
+      "refusal": "Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.",
+      "offRefusal": "Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice.",
+      "args": {
+        "clipId": "clip-main",
+        "label": "Post text",
+        "reason": "Shorter post text.",
+        "postText": "Two new clients a week.",
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "Direct post text.",
+            "postText": "How we got two clients a week."
           }
         ]
       }

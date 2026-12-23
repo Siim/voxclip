@@ -859,7 +859,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             : effectCards.Length > 1 ? EffectUndoReason(activeEffects) : null;
         var retargetedEffects = effectCards.Where(HasRetargetedEffect).Select(card => card.Path).ToArray();
         var trackingProgress = adjustingPath is not null ? WorkspaceEditor?.EffectTrackingProgress : null;
-        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards, effectCards, effectUndoReasons, undoAllEffectsReason, CanRedoEffectUndoFor(turn.Id), retargetedEffects, adjustingPath, adjustingFaces, trackingProgress)
+        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Where(offer => LaterReason(offer.Id) is null).Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards, effectCards, effectUndoReasons, undoAllEffectsReason, CanRedoEffectUndoFor(turn.Id), retargetedEffects, adjustingPath, adjustingFaces, trackingProgress)
         { SkillDraft = SkillDraftRow(turn), Learning = Learnings?.Line(project().Id, turn) };
     }
 
@@ -869,7 +869,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             return new(offer, offer.Label, "The price couldn't be read. Ask Chat for a new offer.");
         var budget = cap();
         var label = $"{offer.Label} · {Dollars(quote)}" + (budget is { } funds ? $" · {Dollars(funds.Remaining)} left" : "");
-        var reason = offer.State != AgentOfferState.Offered ? offer.State.ToString() :
+        var reason = offer.State != AgentOfferState.Offered ? offer.State.ToString() : LaterReason(offer.Id) ??
             EditReason ?? (buying || purchasing ? "Finish the current offer first." : null) ??
             (offer.Target is not { } target || !project().Edits.Clips.Any(clip => clip.Id == target) ? "The clip for this offer isn't here anymore." : null) ??
             (openOffer is null ? "This purchase isn't available here." : offerReason(offer));

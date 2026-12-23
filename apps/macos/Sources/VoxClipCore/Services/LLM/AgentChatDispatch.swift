@@ -754,7 +754,7 @@ extension AgentChatSession {
             }
             return try AgentOfferCatalog.make(id: offerId, fields: offerFields, project: versionProject, musicShape: cue.picked.timelineShape)
         default:
-            throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.")
+            throw HarnessError.invalid(AgentAlternates.tasteOnly)
         }
     }
 

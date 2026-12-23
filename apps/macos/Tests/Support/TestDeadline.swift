@@ -2,6 +2,7 @@ import Dispatch
 import Foundation
 import Synchronization
 import Testing
+import VoxClipCore
 
 /// Test-owned waits must finish even when the operation under test never acknowledges cancellation.
 /// The three test targets link this source, so their synchronization rules stay identical.
@@ -146,4 +147,16 @@ struct OfflineFixtureSuite: SuiteTrait, TestScoping {
 }
 extension Trait where Self == OfflineFixtureSuite {
     static var offlineFixtures: Self { Self() }
+}
+
+/// Runs a test or suite as if paid versions on the change card were released (`AgentPaidVersions.generationEnabled`).
+struct PaidVersionsOn: TestTrait, SuiteTrait, TestScoping {
+    var isRecursive: Bool { false }
+    func provideScope(for test: Test, testCase: Test.Case?,
+                      performing operation: @Sendable () async throws -> Void) async throws {
+        try await AgentPaidVersions.$override.withValue(true) { try await operation() }
+    }
+}
+extension Trait where Self == PaidVersionsOn {
+    static var paidVersionsOn: Self { Self() }
 }

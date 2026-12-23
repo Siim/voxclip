@@ -56,6 +56,16 @@ import VoxClipTestSupport
     private func cases() throws -> Cases { try FixtureLoader.decode(Cases.self, at: "fixtures/learnings/cases.json") }
     private func project(_ path: String) throws -> Project { try ProjectJSON.decode(FixtureLoader.data(path)) }
 
+    /// What Settings shows of an edit that couldn't be saved: the new text, and passages taken out with nothing in their place.
+    @Test func anEditsPreviewShowsWhatItAddsAndRemoves() {
+        func edit(_ pairs: [(String, String)], append: String? = nil) -> JSONValue {
+            .object(["replace": .array(pairs.map { .object(["old": .string($0.0), "new": .string($0.1)]) }), "append": append.map(JSONValue.string) ?? .null])
+        }
+        #expect(SkillPassages.preview(edit([("Loud beds.", "Quiet beds.")], append: "No drums.")) == .init(added: "Quiet beds.\nNo drums.", removed: ""))
+        #expect(SkillPassages.preview(edit([("Loud beds.", ""), ("Fast cuts.", " \n")])) == .init(added: "", removed: "Loud beds.\nFast cuts."))
+        #expect(SkillPassages.preview(edit([("Loud beds.", ""), ("Fast cuts.", "Slow cuts.")])) == .init(added: "Slow cuts.", removed: "Loud beds."))
+    }
+
     @Test func validatesLearnOffersFromTheSharedVectors() throws {
         let vectors = try cases()
         #expect(AgentLearning.maxRuleCharacters == vectors.maxRuleCharacters)

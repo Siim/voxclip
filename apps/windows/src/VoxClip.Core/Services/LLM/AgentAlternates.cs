@@ -42,10 +42,21 @@ internal static class AgentAlternates
         _ => "Change",
     };
 
+    /// <summary>Why a version set is refused when a version needs a purchase (a voice rewrite or a bed that must be
+    /// made) while <see cref="AgentPaidVersions.GenerationEnabled"/> is off.</summary>
+    internal const string FreeOnly = "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.";
+
+    internal static string TasteOnly => AgentPaidVersions.GenerationEnabled
+        ? "Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite."
+        : "Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice.";
+
     internal static Slot Validate(IReadOnlyList<VersionInput> versions, ClipProject basis, string clipId)
     {
         if (versions.Count is < 2 or > 3)
             throw new HarnessException("Offer 2 or 3 versions (1 or 2 alternates) for one change.");
+        if (!AgentPaidVersions.GenerationEnabled &&
+            versions.Any(version => version.Pending.Count > 0 || version.Timeline.Proposal.Rewrites is not null))
+            throw new HarnessException(FreeOnly);
 
         var firstTarget = versions[0].Timeline.Proposal.Target;
         foreach (var version in versions.Skip(1))
@@ -62,7 +73,7 @@ internal static class AgentAlternates
             if (version.Pending.Count > 1)
                 throw new HarnessException("Each alternate must change only one slot of the same kind.");
             if (version.Pending.Any(op => op.Action is not (ClipAutopilotAction.Rewrite or ClipAutopilotAction.Music)))
-                throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+                throw new HarnessException(TasteOnly);
             if (ProposalInputsMatch(basis, version.Project) && version.Pending.Count == 0)
                 throw new HarnessException("Every alternate version must change the project.");
         }
@@ -172,7 +183,7 @@ internal static class AgentAlternates
             proposal.TextCase is not null || proposal.WordsPerCaption is not null || proposal.Look is not null ||
             proposal.Speed is not null || proposal.Title is not null || proposal.PostText is not null ||
             proposal.CoverTitle is not null || proposal.Effects is not null || version.Timeline.RecordingKey is not null)
-            throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+            throw new HarnessException(TasteOnly);
 
         var fields = new HashSet<Field>();
         if (proposal.Parts is not null) fields.Add(Field.Parts);
@@ -203,7 +214,7 @@ internal static class AgentAlternates
                 var edge = edit.Wire.TryGetProperty("edge", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : "";
                 return new(Kind.Pause, $"{edit.Op}:{item}:{edge}");
             }
-            throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+            throw new HarnessException(TasteOnly);
         }
         if (fields.Count == 1 && fields.Contains(Field.Rewrites) && proposal.Rewrites is [var rewrite])
             return new(Kind.Rewrite, $"rewrite:{rewrite.StartWord}-{rewrite.EndWord}");
@@ -227,7 +238,7 @@ internal static class AgentAlternates
                 if (first == clipFirst && last < clipLast) return new(Kind.Hook, "cut-start");
                 if (last == clipLast && first > clipFirst) return new(Kind.Ending, "cut-end");
             }
-            throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+            throw new HarnessException(TasteOnly);
         }
         throw new HarnessException("Each alternate must change only one slot of the same kind.");
     }
@@ -268,7 +279,7 @@ internal static class AgentAlternates
                     track = clipTracks.FirstOrDefault(entry => entry.Id == name || entry.Segments?.Any(segment => segment.Id == name) == true);
                 }
                 if (track is null)
-                    throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+                    throw new HarnessException(TasteOnly);
                 tracks.Add(track.Id);
             }
         }

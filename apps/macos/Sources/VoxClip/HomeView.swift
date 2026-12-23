@@ -102,7 +102,7 @@ import VoxClipCore
             }
             .padding(.bottom, 12)
         }
-        if let notice = shell.notice { InlineNotice(text: notice) }
+        ShellNotice(shell: shell)
         if let error = app.startupError { InlineNotice(text: UserMessages.message(error)) }
         if let notice = app.notice { InlineNotice(text: notice) }
     }

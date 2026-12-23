@@ -20,7 +20,75 @@ public sealed class PaidVersionServiceTests : IDisposable
 {
     private readonly string data = Directory.CreateTempSubdirectory("voxclip-paid-version-").FullName;
 
-    public void Dispose() => Directory.Delete(data, true);
+    private readonly PaidVersionsScope paidVersions = new(true);
+
+    public void Dispose()
+    {
+        paidVersions.Dispose();
+        Directory.Delete(data, true);
+    }
+
+    /// <summary>Paid versions are off in 0.1.0: a saved project that holds unbought ones opens, saves and keeps every field.
+    /// The card says why they can't be generated, and the turn doesn't offer them a second time (#183).</summary>
+    [Theory, InlineData("paidVoiceABSameSlot"), InlineData("paidMusicABSameSlot")]
+    public async Task WithPaidVersionsOffAnUnboughtVersionStaysButIsNotGenerated(string name)
+    {
+        var card = await Open(Section(name));
+        var saved = ProjectSerialization.Serialize(card.Editor.Project);
+        Assert.Equal(2, card.Chat.Turns.Single(row => row.Turn.Changes.Count > 0).Offers.Count);
+        using var off = new PaidVersionsScope(false);
+        Assert.Equal(saved, ProjectSerialization.Serialize(ProjectSerialization.Deserialize(saved)));
+        var attempts = 0;
+        card.Chat.PaidVersions.Takes.Produce = (_, _, _, _, _, _) => { attempts++; throw new OperationCanceledException(); };
+        card.Editor.Music.Services = card.Editor.Music.Services! with { Compose = (_, _, _) => { attempts++; throw new OperationCanceledException(); } };
+        card.Chat.Refresh();
+        Assert.Empty(card.Chat.Turns.Single(row => row.Turn.Changes.Count > 0).Offers);
+        card.Chat.OpenChangeCard(Row(card.Chat).Entry, AgentChatViewModel.ChangeCardSource.Changes);
+        foreach (var letter in new[] { "A", "B" })
+        {
+            card.Chat.SelectChangeAlternate(Row(card.Chat), letter);
+            var row = Row(card.Chat);
+            var offer = Offer(row, letter);
+            var action = card.Chat.CardOffer(row)!;
+            Assert.StartsWith("Generate to hear · ", action.Title, StringComparison.Ordinal);
+            Assert.Equal("Paid versions come later. Use Rewrite or Music for now.", action.Reason);
+            Assert.Null(action.TopUpTitle);
+            Assert.Equal(action.Reason, card.Chat.KeepCardReason(row));
+            Assert.Equal(action.Reason, card.Chat.ChangeCompareReason(row));
+            await card.Chat.PaidVersions.GenerateVersionAsync(offer.Id, TestContext.Current.CancellationToken);
+            await card.Chat.PaidVersions.RaiseCapAndGenerateAsync(offer.Id, 1m, TestContext.Current.CancellationToken);
+            await card.Chat.BuyAsync(offer, TestContext.Current.CancellationToken);
+        }
+        Assert.Equal(0, attempts);
+        Assert.Equal(saved, ProjectSerialization.Serialize(card.Editor.Project));
+    }
+
+    /// <summary>One bought while they were on is still placed for free, and nothing about it is hidden.</summary>
+    [Fact]
+    public async Task WithPaidVersionsOffABoughtVersionIsStillPlacedForFree()
+    {
+        var section = Section("paidVoiceLifecycle");
+        var card = await Open(section);
+        var payload = Payload(section["placedTakeB"]!);
+        card.Chat.PaidVersions.Takes.Produce = (_, _, _, _, _, _) => Task.FromException<VoiceTakePayload>(new VoiceTakeInterrupted(payload));
+        var offerId = Offer(Row(card.Chat), "B").Id;
+        card.Chat.OpenChangeCard(Row(card.Chat).Entry, AgentChatViewModel.ChangeCardSource.Changes);
+        card.Chat.SelectChangeAlternate(Row(card.Chat), "B");
+        await card.Chat.PaidVersions.GenerateVersionAsync(offerId, TestContext.Current.CancellationToken);
+        var spent = AgentOffers.Spent(card.Editor.Project);
+
+        using var off = new PaidVersionsScope(false);
+        card.Chat.Refresh();
+        Assert.Equal([offerId], card.Chat.Turns.Single(row => row.Turn.Changes.Count > 0).Offers.Select(offer => offer.Offer.Id));
+        var action = card.Chat.CardOffer(Row(card.Chat))!;
+        Assert.Equal(ChangeCardPresentation.PlaceTakeTitle, action.Title);
+        Assert.Null(action.Reason);
+        await card.Chat.PaidVersions.PlacePaidAsync(offerId, TestContext.Current.CancellationToken);
+        Assert.True(Row(card.Chat).Change.Alternates!.Single(item => item.Id == "B").HasBoundPatch);
+        Assert.Null(card.Chat.KeepCardReason(Row(card.Chat)));
+        Assert.Equal(spent, AgentOffers.Spent(card.Editor.Project));
+        Assert.Equal(1, Bought(card.Editor.Project));
+    }
 
     [Fact]
     public void OfferActionsSitBetweenVersionsAndTheLinesAndWrapAt220()

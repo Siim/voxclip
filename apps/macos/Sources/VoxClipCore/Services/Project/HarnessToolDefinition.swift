@@ -4,11 +4,12 @@ extension HarnessTool {
     package static func agentDefinitions(shared: SharedResources) throws -> [JSONValue] {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("schemas/agent-tools.schema.json"))
         let definitions = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "$defs"]
-        let shape = try alternateShape(shared: shared)
+        let shape = try alternateText("alternateShape", shared: shared)
+        let paid = AgentPaidVersions.generationEnabled ? try alternateText("paidAlternates", shared: shared) : nil
         return try allCases.map { tool in
             let name = tool.rawValue
             guard let schema = definitions[ai: name].aiObject else { return try tool.definition(shared: shared) }
-            var definition: [String: JSONValue] = ["name": .string(name), "inputSchema": withoutRepeatedAlternates(.object(schema), shape: shape)]
+            var definition: [String: JSONValue] = ["name": .string(name), "inputSchema": withoutRepeatedAlternates(.object(schema), shape: shape, paid: paid)]
             if tool == .proposeTimeline {
                 let fonts = try ClipAutopilotFonts.load(shared: shared).keys.map { "\($0.family) (\($0.weight))" }.sorted()
                 definition["description"] = .string(
@@ -22,29 +23,35 @@ extension HarnessTool {
     /// The wording that stands in for an alternate's schema in what the model reads. It names every key a version can't
     /// carry, and lives with the prompt text both platforms share (#114 D1).
     package static func alternateShape(shared: SharedResources) throws -> String {
+        try alternateText("alternateShape", shared: shared)
+    }
+
+    private static func alternateText(_ key: String, shared: SharedResources) throws -> String {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
-        guard let shape = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "request"][ai: "alternateShape"].aiString else {
+        guard let text = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "request"][ai: key].aiString else {
             throw HarnessError.invalid("The agent chat prompt has no alternate shape.")
         }
-        return shape
+        return text
     }
 
     /// An alternate is a whole timeline, so the schema file repeats the timeline inside every `alternates` list and doubles
     /// the tool list in every chat prompt; a 32K local model then has no room left. What the model reads names that shape
-    /// once. Dispatch still checks every alternate in full.
-    private static func withoutRepeatedAlternates(_ value: JSONValue, shape: String) -> JSONValue {
+    /// once. Dispatch still checks every alternate in full. `paid` replaces the free-only wording of the list while paid
+    /// versions can be offered.
+    private static func withoutRepeatedAlternates(_ value: JSONValue, shape: String, paid: String?) -> JSONValue {
         switch value {
         case .object(var object):
-            for (key, child) in object { object[key] = withoutRepeatedAlternates(child, shape: shape) }
+            for (key, child) in object { object[key] = withoutRepeatedAlternates(child, shape: shape, paid: paid) }
             if case .object(var properties)? = object["properties"], case .object(var alternates)? = properties["alternates"],
                alternates["items"] != nil {
                 alternates["items"] = .object(["type": .string("object"), "description": .string(shape)])
+                if let paid { alternates["description"] = .string(paid) }
                 properties["alternates"] = .object(alternates)
                 object["properties"] = .object(properties)
             }
             return .object(object)
         case .array(let items):
-            return .array(items.map { withoutRepeatedAlternates($0, shape: shape) })
+            return .array(items.map { withoutRepeatedAlternates($0, shape: shape, paid: paid) })
         default:
             return value
         }

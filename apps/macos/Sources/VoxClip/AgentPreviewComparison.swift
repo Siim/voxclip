@@ -104,8 +104,8 @@ extension EditorModel {
 
     func changePreviewReason(for cursor: ProposalCursor) -> String? {
         if let row = agentChat.openChange, row.cursor == cursor,
-           agentChat.activeAlternate(for: row)?.hasBoundPatch == false {
-            return "Generate to hear this version first."
+           let version = agentChat.activeAlternate(for: row), !version.hasBoundPatch {
+            return agentChat.paidVersions.laterReason(version) ?? "Generate to hear this version first."
         }
         if let reason = agentPreviewDisabledReason { return reason }
         guard let plan = try? AgentTurns.planUndo(project, turnId: cursor.turnID, changeId: cursor.changeID),

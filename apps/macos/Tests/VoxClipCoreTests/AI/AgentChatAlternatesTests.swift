@@ -15,6 +15,7 @@ import VoxClipTestSupport
             let musicQuoteUSD: String?
             let musicShapeDuckDb: Double?
             let refusal: String?
+            let offRefusal: String?
             let args: JSONValue
         }
         let project: JSONValue
@@ -119,12 +120,55 @@ import VoxClipTestSupport
         #expect(named == excluded, "\(named.sorted()) vs \(excluded.sorted())")
     }
 
-    @Test func alternatesValidationVectors() async throws {
+    /// With paid versions off (0.1.0), a reply that holds one is refused as before #129, in the same words on both platforms.
+    @Test(arguments: [false, true]) func alternatesValidationVectors(paidVersions: Bool) async throws {
+        try await AgentPaidVersions.$override.withValue(paidVersions) { try await checkValidationVectors(paidVersions: paidVersions) }
+    }
+
+    @Test func paidVersionsAreOff() { #expect(!AgentPaidVersions.generationEnabled) }
+
+    /// The whole request the model gets says versions are for free changes only while paid versions are off.
+    @Test(arguments: [false, true]) func theModelIsToldAboutPaidVersionsOnlyWhileTheyAreOn(paidVersions: Bool) async throws {
+        try await AgentPaidVersions.$override.withValue(paidVersions) {
+            let fixture = try FixtureLoader.decode(ValidationCases.self, at: "fixtures/agent-chat/alternates-cases.json")
+            let connector = ScriptedConnector(replies: [done("Nothing to change.")])
+            let session = try AgentChatSession(project: ProjectJSON.decode(JSONEncoder().encode(fixture.project)),
+                                               shared: SharedResources.locate(), connector: connector, model: "fixture")
+            await session.send(.init(text: "Give me two ways to open this clip."))
+            let request = try #require(await connector.requests.first)
+            let text = request.system + "\n" + request.instruction
+            #expect(text.contains("only for changes that need no purchase") == !paidVersions)
+            #expect(text.contains("Only for changes that need no purchase: never a voice rewrite or a music bed that must be made.") == !paidVersions)
+            #expect(text.contains("Voice rewrites and generated music beds may be offered as versions") == paidVersions)
+            #expect(text.contains("May include voice rewrites or generated music beds") == paidVersions)
+        }
+    }
+
+    /// A paid version Claude sends anyway: Claude is told why, the turn goes on, and the creator sees no error (as before #129).
+    @Test func aPaidVersionInAReplyIsRefusedToTheModelOnly() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.paidVoiceABSameSlot
+        let paid = JSONValue.object(["say": .string("Two voice options."), "done": .bool(false),
+                                     "calls": try #require(section[ai: "replies"].aiArray.first)[ai: "calls"]])
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: [paid, done("I left the opening as it is.")]), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.offers.isEmpty)
+        #expect(turn.changes.isEmpty)
+        #expect(turn.state != .failed)
+        #expect(turn.steps.contains { !$0.ok && $0.digest.contains(AgentAlternates.freeOnly) })
+        #expect(turn.summary == "I left the opening as it is.")
+    }
+
+    private func checkValidationVectors(paidVersions: Bool) async throws {
         let fixture = try FixtureLoader.decode(ValidationCases.self, at: "fixtures/agent-chat/alternates-cases.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture.project))
         let shared = try SharedResources.locate()
         for entry in fixture.cases {
-            if entry.valid {
+            let refused = paidVersions ? nil : entry.offRefusal
+            if entry.valid, refused == nil {
                 let result = try await HarnessTools.call(.proposeTimeline, arguments: entry.args, project: project, shared: shared)
                 #expect(result.fields["refusals"] == nil, "Expected valid case '\(entry.name)' to succeed")
                 let reply = JSONValue.object([
@@ -170,7 +214,7 @@ import VoxClipTestSupport
                     refusal = message
                 }
                 #expect(refusal != nil, "Expected invalid case '\(entry.name)' to be refused")
-                if let expected = entry.refusal { #expect(refusal == expected, "Refusal for '\(entry.name)'") }
+                if let expected = refused ?? entry.refusal { #expect(refusal == expected, "Refusal for '\(entry.name)'") }
             }
         }
     }
@@ -289,7 +333,11 @@ import VoxClipTestSupport
     }
 
     /// Paid versions are #129: a revision made only of offers is refused, and the applied cut row stays as it was.
-    @Test func aRevisionMadeOnlyOfOffersIsRefused() async throws {
+    @Test(arguments: [false, true]) func aRevisionMadeOnlyOfOffersIsRefused(paidVersions: Bool) async throws {
+        try await AgentPaidVersions.$override.withValue(paidVersions) { try await checkRevisionOfOffers(paidVersions: paidVersions) }
+    }
+
+    private func checkRevisionOfOffers(paidVersions: Bool) async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.reviseIntoPaidVersions
@@ -308,7 +356,7 @@ import VoxClipTestSupport
         #expect(after.offers.isEmpty)
         #expect(session.project.edits.cutWordIds == expectedCuts)
         #expect(session.project.voiceLab.segments.isEmpty)
-        let refusal = try #require(section[ai: "expectedRefusal"].aiString)
+        let refusal = try #require(section[ai: paidVersions ? "expectedRefusal" : "offRefusal"].aiString)
         let steps = session.project.agentThread?.turns.last?.steps ?? []
         #expect(steps.contains { !$0.ok && $0.digest.contains(refusal) })
     }
@@ -1632,7 +1680,7 @@ import VoxClipTestSupport
     }
 
     /// #114 V10: a refused revision that then asks a question says why on its turn, as a finished turn does.
-    @Test func aRefusedRevisionThatAsksSaysWhy() async throws {
+    @Test(.paidVersionsOn) func aRefusedRevisionThatAsksSaysWhy() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let section = replay.reviseIntoPaidVersions
         guard case .object(var revise) = try #require(section[ai: "reviseReplies"].aiArray.first) else { Issue.record("Expected a reply"); return }
@@ -2027,7 +2075,7 @@ import VoxClipTestSupport
 
     /// #129 §5.3 paidVoiceLifecycle: quote two paid voice versions, refuse preview/choose/keep before bind (even after receipt),
     /// bind B via alternateBasis + bindAlternateByOffer, preview B, choose B (declines A), round-trip v10, and undo cleanly.
-    @Test func paidVoiceLifecycle() async throws {
+    @Test(.paidVersionsOn) func paidVoiceLifecycle() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.paidVoiceLifecycle
@@ -2117,7 +2165,7 @@ import VoxClipTestSupport
 
     /// #129 §5.3 paidVoiceABSameSlot: buy and bind A (goes live), then buy and bind B on clean basis without A's segment;
     /// pool merge keeps both assets, B.patch never mentions A, Preview/Choose switch cleanly without declining A's bought offer.
-    @Test func paidVoiceABSameSlot() async throws {
+    @Test(.paidVersionsOn) func paidVoiceABSameSlot() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.paidVoiceABSameSlot
@@ -2177,7 +2225,7 @@ import VoxClipTestSupport
 
     /// #129 §5.3 paidVoiceCrossClipEditDuringGen: a concurrent non-overlapping edit on another clip while B generates
     /// never leaks into B's patch and survives both Choose B and Undo.
-    @Test func paidVoiceCrossClipEditDuringGen() async throws {
+    @Test(.paidVersionsOn) func paidVoiceCrossClipEditDuringGen() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.paidVoiceCrossClipEditDuringGen
@@ -2221,7 +2269,7 @@ import VoxClipTestSupport
 
     /// #129 §5.3 paidMusicLifecycle: library A + generated bed B (with quote & musicShape), bind B on clean basis without A,
     /// preview B, choose B, and reject cross-clip patches.
-    @Test func paidMusicLifecycle() async throws {
+    @Test(.paidVersionsOn) func paidMusicLifecycle() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.paidMusicLifecycle
@@ -2284,7 +2332,7 @@ import VoxClipTestSupport
     }
 
     /// #129 §5.3 paidMusicABSameSlot: two generated music beds on one clip; buy & bind A, then buy & bind B on clean basis.
-    @Test func paidMusicABSameSlot() async throws {
+    @Test(.paidVersionsOn) func paidMusicABSameSlot() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.paidMusicABSameSlot
@@ -2329,7 +2377,7 @@ import VoxClipTestSupport
     }
 
     /// #129 §5.3 revisePaidItemRule: Invariant 1 refuses off-target paid revisions with outsideAim and accepts on-target ones.
-    @Test func revisePaidItemRule() async throws {
+    @Test(.paidVersionsOn) func revisePaidItemRule() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.revisePaidItemRule
@@ -2406,7 +2454,7 @@ import VoxClipTestSupport
 
     /// #129 §5.3 reviseReusingLettersAndLateBind: revising paid A/B reuses letters A/B with unique offer IDs, declines old
     /// offers, refuses late bind on old offer ID with withdrawnTake (while keeping its receipt/spend), and binds new B cleanly.
-    @Test func reviseReusingLettersAndLateBind() async throws {
+    @Test(.paidVersionsOn) func reviseReusingLettersAndLateBind() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.reviseReusingLettersAndLateBind
@@ -2464,7 +2512,7 @@ import VoxClipTestSupport
 
     /// #129 §5.3 claudeModePaidVersions: in Claude mode, free ALWAYS beats paid regardless of position, and all-paid
     /// stays needsYou + pending (never auto-bought, never kept).
-    @Test func claudeModePaidVersions() async throws {
+    @Test(.paidVersionsOn) func claudeModePaidVersions() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let section = replay.claudeModePaidVersions

@@ -176,6 +176,8 @@ import VoxClipCore
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminating else { return .terminateLater }
+        // Running work first, as Close Project does; stopping it frees the quit.
+        if model.shell.holdsQuit(shown: &shownAtQuit) { return .terminateCancel }
         // An open Rewrite's unused or running paid work asks first, inline in that Rewrite ("Quit VoxClip and discard 3 paid
         // takes (≈ $0.12)?", Keep Working the default), never in an alert; its Discard and Quit discards it and quits again.
         if let session = rewriteHoldingPaidWork {
@@ -185,21 +187,63 @@ import VoxClipCore
         terminating = true
         // A clip title still being typed is kept before the documents are reviewed.
         model.shell.endRename()
+        // The same settlement as Close Project: every charge gets its receipt, and a paid version or skill draft in flight is
+        // stored, before any document is reviewed. Nothing new is bought until the quit is decided.
+        let chats = openEditors.compactMap(\.existingAgentChat)
+        for chat in chats { chat.holdPurchases() }
+        heldForQuit = chats
+        model.shell.showPaidVersionWait()
         Task { @MainActor in
+            for chat in chats { await chat.settleForLeave() }
+            for editor in openEditors { await editor.musicPanel.finishUsing() }
+            await model.learnings.paidRequest?.value
+            model.shell.endedPaidVersionWait()
+            // Work that started while the charges settled, and a paid reply that couldn't be stored, hold the quit too.
+            if model.shell.holdsQuit(shown: &shownAtQuit) || showsUnstoredReply() { documentsReviewed(false); return }
             let documents = NSDocumentController.shared.documents.compactMap { $0 as? VoxClipDocument }
             for document in documents { await document.pendingTitleWrite?.value }
-            NSDocumentController.shared.reviewUnsavedDocuments(withAlertTitle: "Quit VoxClip?", cancellable: true, delegate: self, didReviewAllSelector: #selector(reviewedDocuments(_:didReviewAll:contextInfo:)), contextInfo: nil)
+            reviewDocuments(self)
         }
         return .terminateLater
     }
+    /// AppKit's review of unsaved documents before a quit, answered by `documentsReviewed`; tests replace it.
+    var reviewDocuments: @MainActor (AppDelegate) -> Void = { delegate in
+        NSDocumentController.shared.reviewUnsavedDocuments(withAlertTitle: "Quit VoxClip?", cancellable: true, delegate: delegate,
+            didReviewAllSelector: #selector(AppDelegate.reviewedDocuments(_:didReviewAll:contextInfo:)), contextInfo: nil)
+    }
+    /// Answers AppKit's wait for the quit; tests replace it, so a test process is never told to quit.
+    var replyToTermination: @MainActor (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
     /// Quits again after Discard and Quit (`NSApp.terminate`); tests replace it.
     var requestTermination: @MainActor () -> Void = { NSApp.terminate(nil) }
     /// The first open Rewrite, in the main window or any open project, holding unused or running paid work it can ask about.
     var rewriteHoldingPaidWork: RewriteSession? {
-        let documents = NSDocumentController.shared.documents.compactMap { ($0 as? VoxClipDocument)?.editorModel }
-        let editors = [model.shell.editor].compactMap { $0 } + documents
-        return editors.lazy.compactMap(\.openRewrite).first(where: \.asksBeforeClosing)
+        openEditors.lazy.compactMap(\.openRewrite).first(where: \.asksBeforeClosing)
     }
+    /// The editors of the main window and of every open project, each once.
+    private var openEditors: [EditorModel] {
+        let documents = NSDocumentController.shared.documents.compactMap { ($0 as? VoxClipDocument)?.editorModel }
+        let main = model.shell.editor
+        return [main].compactMap { $0 } + documents.filter { $0 !== main }
+    }
+    /// Paid work that couldn't be saved holds a quit once. Quitting again after it was shown goes ahead, so there is always
+    /// a way out.
+    private var shownAtQuit: Set<String> = []
+    /// A paid skill draft or learning reply that is only in memory, because its file couldn't be written: tried once more,
+    /// then shown with its text and the reason, to copy or to save again without another request (release review R6).
+    private func showsUnstoredReply() -> Bool {
+        if let id = model.skillsSettings.unstoredPaidDraft(shown: &shownAtQuit) {
+            model.skillsSettings.show(id)
+            model.settingsPane = "skills"
+        } else if let id = model.learnings.unstoredReply(shown: &shownAtQuit) {
+            model.learnings.review(id)
+        } else { return false }
+        showSettings()
+        return true
+    }
+    /// Opens Settings at the pane just chosen; tests replace it.
+    var showSettings: @MainActor () -> Void = { openVoxClipSettings() }
+    /// The chats whose purchases wait for this quit; they buy again when it is cancelled.
+    private var heldForQuit: [AgentChatViewModel] = []
     /// Shows the quit question in `session`, in front: its window, then its project rather than Home, its tab and its job
     /// (`confirmDiscardPaidWork`). Discard and Quit discards that Rewrite at once, so the quit it starts again asks only
     /// about another project's paid work, if any, and never skips it.
@@ -212,9 +256,18 @@ import VoxClipCore
             requestTermination()
         }
     }
-    @objc private func reviewedDocuments(_ controller: NSDocumentController, didReviewAll: Bool, contextInfo: UnsafeMutableRawPointer?) {
-        guard didReviewAll else { terminating = false; NSApp.reply(toApplicationShouldTerminate: false); return }
-        Task { await model.flushSettings(); NSApp.reply(toApplicationShouldTerminate: true) }
+    @objc fileprivate func reviewedDocuments(_ controller: NSDocumentController, didReviewAll: Bool, contextInfo: UnsafeMutableRawPointer?) {
+        documentsReviewed(didReviewAll)
+    }
+    func documentsReviewed(_ all: Bool) {
+        guard all else {
+            terminating = false
+            for chat in heldForQuit { chat.resumePurchases() }
+            heldForQuit = []
+            replyToTermination(false)
+            return
+        }
+        Task { await model.flushSettings(); replyToTermination(true) }
     }
     func applicationWillTerminate(_ notification: Notification) { model.stopVoiceRecovery(); model.modelLibrary.task?.cancel(); model.speakerModelLibrary.task?.cancel() }
 

@@ -105,14 +105,19 @@ public sealed class AgentChatProtocolTests
         var output = prompt.GetProperty("output");
         Assert.Equal("agent_step", output.GetProperty("name").GetString());
         Assert.Equal(6, output.GetProperty("schema").GetProperty("properties").GetProperty("calls").GetProperty("maxItems").GetInt32());
-        // Paid voice rewrites and generated music beds are valid versions (#129); unsupported paid kinds stay forbidden.
+        // Versions are for free changes only; the paid wording (#129) is kept apart and sent only while paid versions are on.
         var reviewRule = prompt.GetProperty("request").GetProperty("reviewRule").GetString()!;
-        Assert.Contains("Voice rewrites and generated music beds may be offered as versions; they are quoted locally and never generated without a creator click.", reviewRule);
-        Assert.Contains("Never offer illustrations, lip sync, or Make it postable as versions.", reviewRule);
-        Assert.DoesNotContain("only for changes that need no purchase", reviewRule);
+        Assert.Contains("only for changes that need no purchase", reviewRule);
+        Assert.Contains("Never offer a voice rewrite or a music bed that must be made as a version.", reviewRule);
+        var paidRule = prompt.GetProperty("request").GetProperty("paidReviewRule").GetString()!;
+        Assert.Contains("Voice rewrites and generated music beds may be offered as versions; they are quoted locally and never generated without a creator click.", paidRule);
+        Assert.Contains("Never offer illustrations, lip sync, or Make it postable as versions.", paidRule);
+        Assert.DoesNotContain("only for changes that need no purchase", paidRule);
+        Assert.Contains("May include voice rewrites or generated music beds, which are quoted locally and never generated without a creator click",
+            prompt.GetProperty("request").GetProperty("paidAlternates").GetString());
         var tools = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "schemas", "agent-tools.schema.json"));
-        Assert.Contains("May include voice rewrites or generated music beds, which are quoted locally and never generated without a creator click", tools);
-        Assert.DoesNotContain("Only for changes that need no purchase", tools);
+        Assert.Contains("Only for changes that need no purchase: never a voice rewrite or a music bed that must be made.", tools);
+        Assert.DoesNotContain("May include voice rewrites", tools);
         var learn = output.GetProperty("schema").GetProperty("properties").GetProperty("learn").GetProperty("properties");
         Assert.Equal(200, learn.GetProperty("rule").GetProperty("maxLength").GetInt32());
         Assert.Equal(5, learn.GetProperty("evidence").GetProperty("maxItems").GetInt32());

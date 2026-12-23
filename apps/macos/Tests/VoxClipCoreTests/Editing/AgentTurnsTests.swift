@@ -239,6 +239,78 @@ import Testing
         #expect(project.agentThread?.turns.first { $0.id == "filler-1" }?.steps.isEmpty == true)
     }
 
+    /// 0.1.0 review A2, A4, B5: an older state put back keeps every receipt, as often as it was filed, and what was bought.
+    @Test func anOlderStateKeepsReceiptsAndBoughtOffers() throws {
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        var older = project
+        var turn = AgentTurn(id: "t1", createdAt: now, request: .init(text: "Add music"), connector: "claude-code", model: "default", state: .pending)
+        turn.offers = [.init(id: "t1-o1", kind: .generateMusic, label: "Generate a track", quoteUSD: "0.20"),
+                       .init(id: "t1-o2", kind: .generateMusic, label: "Generate a track", quoteUSD: "0.30")]
+        older.agentThread = AgentThread(id: "agent-1", turns: [turn])
+        var live = older
+        // Two charges of the same amount in the same instant are two charges.
+        let receipt = AgentTurn.Event(kind: .bought, undoName: "$0.05", target: "Generate a track", at: now)
+        live.agentThread?.turns[0].events = [receipt, receipt]
+        live.agentThread?.turns[0].offers[0].state = .bought
+        live.agentThread?.turns[0].offers[0].assetId = "music-0123456789ab"
+
+        let kept = AgentTurns.keepingPurchases(of: live, in: older, placed: false)
+        #expect(AgentTurns.spentUSD(in: kept) == Decimal(string: "0.10"))
+        #expect(kept.agentThread?.turns[0].offers == live.agentThread?.turns[0].offers)
+        #expect(AgentTurns.keepingPurchases(of: live, in: kept, placed: true) == kept, "nothing is kept twice")
+        #expect(AgentTurns.owedReceipts(from: kept, to: live).isEmpty)
+
+        // A state from before the chat keeps the charges on a receipt row, in the chat's own thread.
+        let bare = AgentTurns.keepingPurchases(of: live, in: project, placed: true)
+        #expect(bare.agentThread?.id == "agent-1" && AgentTurns.spentUSD(in: bare) == Decimal(string: "0.10"))
+        var other = older
+        other.id = UUID().uuidString.lowercased()
+        #expect(AgentTurns.keepingPurchases(of: live, in: other, placed: true) == other, "never another project's purchases")
+    }
+
+    /// 0.1.0 review R2: a receipt is the same one as its saved copy, whose time is in whole milliseconds. A repeat that
+    /// happened still counts, and so does a charge a millisecond later.
+    @Test(arguments: [1_798_000_000.123, 1_798_000_000.123_456_7, 1_798_000_000.999_9]) func aSavedReceiptIsTheSameReceipt(seconds: Double) throws {
+        var live = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let now = Date(timeIntervalSince1970: seconds)
+        var turn = AgentTurn(id: "t1", createdAt: now, request: .init(text: "Save this"), connector: "claude-code", model: "default", state: .kept)
+        turn.completedAt = now
+        let receipt = AgentTurn.Event(kind: .bought, undoName: "$0.05", target: "Save as skill", at: now)
+        turn.events = [receipt, receipt]
+        live.agentThread = AgentThread(id: "agent-1", turns: [turn])
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(live))
+        for (one, other) in [(live, saved), (saved, live)] {
+            #expect(AgentTurns.owedReceipts(from: one, to: other).isEmpty)
+            #expect(AgentTurns.keepingPurchases(of: one, in: other, placed: false) == other)
+        }
+        var once = saved
+        once.agentThread?.turns[0].events.removeLast()
+        #expect(AgentTurns.owedReceipts(from: live, to: once).count == 1)
+        #expect(AgentTurns.spentUSD(in: AgentTurns.keepingPurchases(of: live, in: once, placed: false)) == Decimal(string: "0.10"))
+        var later = receipt
+        later.at = now.addingTimeInterval(0.001)
+        #expect(later != receipt)
+    }
+
+    /// One voice take's charges read as one purchase, also after a save; two purchases with the same label stay two.
+    @Test func aPurchaseChargedInPartsReadsAsOne() throws {
+        let start = Date(timeIntervalSince1970: 1_790_000_000.123456)
+        var turn = AgentTurn(id: "t1", createdAt: start, request: .init(text: "Two hooks"), connector: "claude-code", model: "default", state: .pending)
+        func bought(_ usd: String, _ start: Date, _ index: Int) -> AgentTurn.Event {
+            .init(kind: .bought, undoName: "$" + usd, target: "Revoice in Rewrite", at: AgentTurns.receiptTime(start, charge: index))
+        }
+        turn.events = [bought("0.03", start, 0), .init(kind: .hand, undoName: "Correct spelling", target: "Clip 1", at: start),
+                       bought("0.02", start, 1), bought("0.02", start, 2),
+                       bought("0.04", start.addingTimeInterval(5), 0), bought("0.01", start.addingTimeInterval(5), 1)]
+        let saved = try ProjectJSON.decoder().decode(AgentTurn.self, from: ProjectJSON.encoder().encode(turn))
+        for item in [turn, saved] {
+            #expect(item.purchaseReceipts(at: 0) == [0, 2, 3] && item.purchaseReceipts(at: 3) == [0, 2, 3])
+            #expect(item.purchaseReceipts(at: 4) == [4, 5] && item.purchaseReceipts(at: 5) == [4, 5])
+            #expect(item.purchaseReceipts(at: 1).isEmpty)
+        }
+    }
+
     /// Replays the shared receipt-eviction vector (#112): count eviction never evicts a row that holds a purchase.
     @Test func countEvictionNeverEvictsARowThatHoldsAPurchase() throws {
         struct Row: Decodable { let id: String; let bought: Bool? }

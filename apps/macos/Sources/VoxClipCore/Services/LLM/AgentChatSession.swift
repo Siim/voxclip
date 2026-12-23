@@ -1935,8 +1935,8 @@ public enum BillingRecency {
         let existing = project.agentThread?.turns.first(where: { $0.id == turnID })
         let preservedCreatedAt = existing?.createdAt ?? live.run.turn.createdAt
         let preservedOffers = existing?.offers.isEmpty == false ? existing!.offers : live.run.turn.offers
-        var preservedEvents = existing?.events ?? []
-        for event in live.run.turn.events where !preservedEvents.contains(event) { preservedEvents.append(event) }
+        let savedEvents = existing?.events ?? []
+        let preservedEvents = savedEvents + AgentTurns.unfiled(live.run.turn.events, in: savedEvents)
         pendingRequests[id] = .init(request: request, turnID: turnID, answers: live.unsentAnswers, steer: live.unsentSteer)
         let beforeRemove = project
         let beforeRevision = projectRevision

@@ -1527,14 +1527,8 @@ struct EditorRenderSnapshot {
                 let rows = queued.compactMap { id in current.first { $0.id == id } }
                 newProject = AgentTurns.replacingQueuedRows(newProject, with: rows, thread: project.agentThread)
             }
-            // Receipts for charges that were already made are never discarded (#138).
-            let haveReceipts = Self.receipts(in: newProject)
-            var owedReceipts = Self.receipts(in: project)
-            for event in haveReceipts { if let index = owedReceipts.firstIndex(of: event) { owedReceipts.remove(at: index) } }
-            for event in owedReceipts {
-                let sourceTurnID = project.agentThread?.turns.first { $0.events.contains(event) }?.id
-                newProject = AgentTurns.recordCharge(event, sourceTurnId: sourceTurnID, in: newProject, mode: agentChat.mode)
-            }
+            // What was paid for since is never discarded (#138): the receipts, and each bought version with its audio.
+            newProject = AgentTurns.keepingPurchases(of: project, in: newProject, placed: true, pinned: agentChat.pinnedTurnIDs)
             // The snapshot's rows with the chat's queued rows can pass 200 turns or 2 MiB, so they go through the save's
             // retention pass. A thread that can't fit isn't restored: the chat and its queue stay as they are, and the line
             // says why, so the document always saves (r17 R4).
@@ -1706,8 +1700,7 @@ struct EditorRenderSnapshot {
                 if [.running, .queued].contains(mine.state), [.stopped, .failed, .queued].contains(other.state), other.changes.count <= mine.changes.count {
                     thread.turns[index] = other
                 } else {
-                    let added = other.events.filter { event in event.kind == .bought && !mine.events.contains(event) }
-                    thread.turns[index].events += added
+                    thread.turns[index].events += AgentTurns.unfiled(other.events.filter { $0.kind == .bought }, in: mine.events)
                 }
             }
             base.agentThread = thread
@@ -1734,17 +1727,13 @@ struct EditorRenderSnapshot {
         let rows = candidate.agentThread?.turns.filter { $0.state == .queued } ?? []
         var merged = AgentTurns.replacingQueuedRows(base, with: rows, thread: candidate.agentThread)
         // A receipt the chat filed on a row the editor doesn't have, or on a receipt row of its own, is filed again here.
-        let have = Self.receipts(in: merged)
-        var owed = Self.receipts(in: candidate)
-        for event in have { if let index = owed.firstIndex(of: event) { owed.remove(at: index) } }
-        for event in owed {
+        for event in AgentTurns.owedReceipts(from: candidate, to: merged) {
             let live = candidate.agentThread?.turns.first { $0.kind == .run && $0.state == .kept && $0.events.contains(event) }
             merged = AgentTurns.recordCharge(event, sourceTurnId: nil, in: merged, receiptRowID: live?.id)
         }
-        let kept = Self.receipts(in: merged)
-        var lost = Self.receipts(in: project)
-        for event in kept { if let index = lost.firstIndex(of: event) { lost.remove(at: index) } }
-        guard lost.isEmpty else { return false }
+        // A receipt and what it bought land together: the offer is bought, with its audio, wherever its receipt is.
+        merged = AgentTurns.keepingBoughtOffers(of: candidate, in: merged, placed: false)
+        guard AgentTurns.owedReceipts(from: project, to: merged).isEmpty else { return false }
         // A new waiting row can take the thread past 200 turns or 2 MiB: the save's retention pass makes room, as the chat's
         // own save did.
         if let thread = merged.agentThread, thread != project.agentThread {
@@ -1752,11 +1741,8 @@ struct EditorRenderSnapshot {
             merged.agentThread = retained
         }
         guard merged != project else { return true }
-        return replace(merged, name: name, joinsEarlierUndo: name == "Chat proposal", fromAgentChat: true, queueOnly: true) != nil
-    }
-
-    private static func receipts(in project: Project) -> [AgentTurn.Event] {
-        (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }
+        return replace(merged, name: name, joinsEarlierUndo: name == "Chat proposal" || agentChat.generatingOfferID != nil,
+                       fromAgentChat: true, queueOnly: true) != nil
     }
 
     private func onlyCaptionPositionChanged(_ candidate: Project) -> Bool {
