@@ -2593,6 +2593,79 @@ public sealed class AgentChatParallelReplayTests
         await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
     }
 
+    /// <summary>Three turns wait in a row: the first for Clip 2, the second for Clip 3. When Clip 3 frees, the second moves
+    /// there, and the first takes the clip it left at once, not only when another turn ends (release review B).</summary>
+    [Fact]
+    public async Task AMoveWakesTheTurnWaitingForTheClipItLeft()
+    {
+        var ct = Cancellation;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        const string clip3 = "fq-clip-3";
+        const string first = "Speed up Clip 1.";
+        const string second = "Warm up Clip 2.";
+        const string third = "Title Clip 3.";
+        const string toTwo = "Follow onto clip two.";
+        const string toThree = "Go on with clip three.";
+        TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (firstIn, secondIn, thirdIn, firstMoved, secondMoved) = (Gate(), Gate(), Gate(), Gate(), Gate());
+        var (releaseFirst, releaseSecond, releaseThird, releaseMoved) = (Gate(), Gate(), Gate(), Gate());
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentMessage(request.Instruction);
+            var body = Reply("Done.");
+            if (message.Contains(third, StringComparison.Ordinal))
+            {
+                thirdIn.TrySetResult();
+                await releaseThird.Task.WaitAsync(token);
+            }
+            else if (message.Contains(first, StringComparison.Ordinal) && request.Instruction.Contains(toTwo, StringComparison.Ordinal))
+            {
+                firstMoved.TrySetResult();
+            }
+            else if (message.Contains(second, StringComparison.Ordinal) && request.Instruction.Contains(toThree, StringComparison.Ordinal))
+            {
+                secondMoved.TrySetResult();
+                await releaseMoved.Task.WaitAsync(token);
+            }
+            else
+            {
+                var isFirst = message.Contains(first, StringComparison.Ordinal);
+                (isFirst ? firstIn : secondIn).TrySetResult();
+                await (isFirst ? releaseFirst : releaseSecond).Task.WaitAsync(token);
+                body = Reply("Reading.", false);
+            }
+            return new RawCompletion(null, body.DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 4);
+        var one = session.SendAsync(new(first, [], AgentAim.Clip(clip1)), ct);
+        await firstIn.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Null(await session.SteerAsync(new(toTwo, [], AgentAim.Clip(clip2)), ct));
+        var two = session.SendAsync(new(second, [], AgentAim.Clip(clip2)), ct);
+        await secondIn.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Null(await session.SteerAsync(new(toThree, [], AgentAim.Clip(clip3)), ct));
+        var three = session.SendAsync(new(third, [], AgentAim.Clip(clip3)), ct);
+        await thirdIn.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        releaseFirst.TrySetResult();
+        await Task.Delay(200, ct);
+        releaseSecond.TrySetResult();
+        await Task.Delay(200, ct);
+        Assert.Equal(3, connector.Requests.Count);
+        releaseThird.TrySetResult();
+        await secondMoved.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        // The second turn's reply is still out, so only its move can have freed Clip 2.
+        await firstMoved.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        releaseMoved.TrySetResult();
+        await one.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await two.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await three.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Empty(session.TakeRefusedRequests());
+        Assert.Equal(5, connector.Requests.Count);
+    }
+
     [Fact]
     public async Task SteeredRunsDoNotWaitOnEachOther()
     {

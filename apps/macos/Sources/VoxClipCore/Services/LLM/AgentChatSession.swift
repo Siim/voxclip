@@ -1705,8 +1705,9 @@ public enum BillingRecency {
         return scheduleReleased()
     }
 
-    /// Moves every waiter whose target is free. Continuations resume after the queue is promoted, so a woken turn does
-    /// not promote again.
+    /// Moves every waiter whose target is free. A move frees the place the turn leaves, so the scan starts over after each one:
+    /// a turn passed earlier may be waiting for that place. Continuations resume after the queue is promoted, so a woken turn
+    /// does not promote again.
     private func claimScopeWaiters() -> [ScopeWaiter] {
         var claimed: [ScopeWaiter] = []
         var index = 0
@@ -1719,6 +1720,7 @@ public enum BillingRecency {
             if let live = activeRuns[waiter.requestID] { live.run.scope = waiter.target.scope }
             scopeWaiters.remove(at: index)
             claimed.append(waiter)
+            index = 0
         }
         return claimed
     }

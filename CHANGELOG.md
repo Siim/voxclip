@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Agent chat no longer leaves a request waiting for a clip that is already free when three requests move between clips.
 - A chat steer that can't join a turn still working on another clip now goes out as its own request when that turn ends, instead of disappearing when the turn takes several steps; Stop quotes it as unsent.
 - On Windows, **Continue** in Chat shows whenever a stopped turn can go on, resumes only the turns it is offered for, and never sends an earlier request again that failed, that you moved past or that **Try Again** already finished, even after a missing recording held a turn.
 - In Chat, Keep, Undo and Revise on a change wait while the turn that made it is still working, even after you steer it to another clip, so the rest of that turn is always saved.

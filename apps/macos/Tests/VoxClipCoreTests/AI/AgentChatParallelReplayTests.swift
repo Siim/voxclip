@@ -2063,6 +2063,65 @@ import VoxClipTestSupport
         await session.waitUntilIdle()
     }
 
+    /// Three turns wait in a row: the first for Clip 2, the second for Clip 3. When Clip 3 frees, the second moves there, and the
+    /// first takes the clip it left at once, not only when another turn ends (release review B).
+    @Test(.timeLimit(.minutes(2))) func aMoveWakesTheTurnWaitingForTheClipItLeft() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let first = "Speed up Clip 1.", second = "Warm up Clip 2.", third = "Title Clip 3."
+        let toTwo = "Follow onto clip two.", toThree = "Go on with clip three."
+        let reading = reply("Reading.", done: false), done = reply("Done.")
+        let firstIn = AsyncGate(), secondIn = AsyncGate(), thirdIn = AsyncGate()
+        let firstMoved = AsyncGate(), secondMoved = AsyncGate()
+        let releaseFirst = AsyncGate(), releaseSecond = AsyncGate(), releaseThird = AsyncGate(), releaseMoved = AsyncGate()
+        let connector = ScriptedConnector(script: (0..<5).map { _ in
+            { request, model in
+                let message = Self.currentMessage(in: request.instruction)
+                if message.contains(third) {
+                    thirdIn.open()
+                    await releaseThird.wait()
+                } else if message.contains(first), request.instruction.contains(toTwo) {
+                    firstMoved.open()
+                } else if message.contains(second), request.instruction.contains(toThree) {
+                    secondMoved.open()
+                    await releaseMoved.wait()
+                } else {
+                    let isFirst = message.contains(first)
+                    (isFirst ? firstIn : secondIn).open()
+                    await (isFirst ? releaseFirst : releaseSecond).wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture", stepBudget: 4)
+        defer { for gate in [releaseFirst, releaseSecond, releaseThird, releaseMoved] { gate.open() }; session.close() }
+        let one = Task { await session.send(.init(text: first, aim: .clip(fixture.clip1))) }
+        #expect(await firstIn.wait(upTo: .seconds(15)))
+        #expect(await session.steer(.init(text: toTwo, aim: .clip(fixture.clip2))) == nil)
+        let two = Task { await session.send(.init(text: second, aim: .clip(fixture.clip2))) }
+        #expect(await secondIn.wait(upTo: .seconds(15)))
+        #expect(await session.steer(.init(text: toThree, aim: .clip("fq-clip-3"))) == nil)
+        let three = Task { await session.send(.init(text: third, aim: .clip("fq-clip-3"))) }
+        #expect(await thirdIn.wait(upTo: .seconds(15)))
+        releaseFirst.open()
+        try await Task.sleep(for: .milliseconds(200))
+        releaseSecond.open()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await connector.requests.count == 3)
+        releaseThird.open()
+        #expect(await secondMoved.wait(upTo: .seconds(15)))
+        // The second turn's reply is still out, so only its move can have freed Clip 2.
+        #expect(await firstMoved.wait(upTo: .seconds(5)))
+        releaseMoved.open()
+        await one.value
+        await two.value
+        await three.value
+        await session.waitUntilIdle()
+        #expect(session.takeRefusedRequests().isEmpty)
+        #expect(await connector.requests.count == 5)
+    }
+
     /// Two steers that would wait on each other do not deadlock: the later one stays put and becomes its own request (#145).
     @Test(.timeLimit(.minutes(2))) func steeredRunsDoNotWaitOnEachOther() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")

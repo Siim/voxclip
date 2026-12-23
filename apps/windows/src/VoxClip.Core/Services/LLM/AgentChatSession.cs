@@ -3581,6 +3581,8 @@ public sealed partial class AgentChatSession : IDisposable
 
     private IReadOnlyList<AgentChatScheduler.Entry> FinishReleasedLocked(string id) => StopReleasedLocked(id);
 
+    /// <summary>Moves every waiter whose target is free. A move frees the place the turn leaves, so the scan starts over after
+    /// each one: a turn passed earlier may be waiting for that place.</summary>
     private void ClaimScopeWaitersLocked()
     {
         var index = 0;
@@ -3595,6 +3597,7 @@ public sealed partial class AgentChatSession : IDisposable
             if (activeRuns.TryGetValue(waiter.RequestId, out var live)) live.Run.Scope = waiter.Target.Scope;
             scopeWaiters.RemoveAt(index);
             waiter.Done.TrySetResult(true);
+            index = 0;
         }
     }
 
