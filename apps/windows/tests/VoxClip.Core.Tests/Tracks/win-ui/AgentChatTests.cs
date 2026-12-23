@@ -3058,6 +3058,45 @@ public sealed class AgentChatTests
         Assert.Contains("Polish Clip 1", CurrentPromptMessage(connector.Requests[^1].Instruction), StringComparison.Ordinal);
     }
 
+    /// <summary>A request that failed and then worked through Try Again is done: when an unrelated request later runs out of
+    /// steps, its Continue resumes that request alone and never sends the first one again.</summary>
+    [Fact]
+    public async Task ContinueNeverResendsARequestTryAgainAlreadyFinished()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        int clip1Calls = 0, clip2Calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            if (CurrentPromptMessage(request.Instruction).Contains("Polish Clip 1", StringComparison.Ordinal))
+                return Interlocked.Increment(ref clip1Calls) == 1
+                    ? Task.FromException<RawCompletion>(new InvalidOperationException("The agent dropped the connection."))
+                    : Task.FromResult(Completion(model));
+            var working = new JsonObject { ["say"] = "Working.", ["done"] = false, ["calls"] = new JsonArray() };
+            return Task.FromResult(Interlocked.Increment(ref clip2Calls) <= 8
+                ? new RawCompletion(null, working, model, new StopKind.Complete(), null, null) : Completion(model));
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        async Task IdleAsync(Task work)
+        {
+            await work.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        }
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        await IdleAsync(chat.SendAsync("Polish Clip 1", ct));
+        Assert.Equal("Try Again", chat.Notice?.Action);
+        await IdleAsync(chat.RetryAsync(ct));
+        Assert.Equal(2, clip1Calls);
+        chat.SetAim(AgentAim.Clip("fq-clip-2"));
+        await IdleAsync(chat.SendAsync("Polish Clip 2", ct));
+        Assert.Equal("Continue", chat.Notice?.Action);
+        await IdleAsync(chat.ContinueAsync(ct));
+        Assert.Equal((2, 9), (clip1Calls, clip2Calls));
+        Assert.Null(chat.Notice?.Action);
+    }
+
     /// <summary>M8 (#112): Try Again is a new send, so it takes a fresh place in the quote. Refused by its check, it is quoted
     /// after a steer quoted since the original attempt, never before it.</summary>
     [Fact]

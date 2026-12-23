@@ -647,6 +647,81 @@ public sealed class AgentChatStopOwnershipTests
         Assert.Equal(offer, Assert.Single(row.Offers));
     }
 
+    /// <summary>Clip one's request fails or runs out of steps, clip two's always runs out of steps and then finishes.</summary>
+    private static (AgentChatSession Session, Func<string, int> Sent, string Clip1, string Clip2) StepLimited(bool firstFails, Func<string, Task>? hold = null)
+    {
+        var sent = new Dictionary<string, int>(StringComparer.Ordinal);
+        int Sent(string text) { lock (sent) return sent.GetValueOrDefault(text); }
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, _) =>
+        {
+            var text = request.Instruction.Split("CURRENT USER MESSAGE AND CONTEXT (data)\n")[1].Split('\n')[0]
+                .Contains("Tighten clip one", StringComparison.Ordinal) ? "Tighten clip one" : "Trim clip two";
+            int call;
+            lock (sent) sent[text] = call = sent.GetValueOrDefault(text) + 1;
+            if (call == 1 && hold is not null) await hold(text);
+            if (call == 1 && firstFails && text == "Tighten clip one") throw new InvalidOperationException("The agent dropped the connection.");
+            return Completion(call == 1 ? Reading() : Done(), model);
+        });
+        var (project, clip1, clip2) = Clips();
+        return (new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1), Sent, clip1, clip2);
+    }
+
+    /// <summary>Continue resumes only the work it is offered for: a turn the creator left behind, failed or out of steps, never
+    /// goes out again with a later turn's Continue.</summary>
+    [Theory, InlineData(true), InlineData(false)]
+    public async Task ContinueLeavesAnEarlierTurnTheCreatorMovedPast(bool firstFails)
+    {
+        var (session, sent, clip1, clip2) = StepLimited(firstFails);
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        await session.SendAsync(Ask("Trim clip two", clip2), Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
+        await session.ResumeAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal((1, 2), (sent("Tighten clip one"), sent("Trim clip two")));
+    }
+
+    /// <summary>A failed turn leaves Continue the moment its Try Again is accepted, so nothing is left to send it a third time.</summary>
+    [Fact]
+    public async Task AnAcceptedTryAgainTakesTheFailedTurnOffContinue()
+    {
+        var (session, sent, clip1, _) = StepLimited(firstFails: true);
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.True(Resumable(session));
+        var failed = Assert.IsType<AgentRequest>(session.FailedRequest);
+        var left = false;
+        Assert.Null(await session.SubmitAsync(failed with { Acceptance = null }, Cancellation, onAccepted: () => left = !Resumable(session), retries: failed)
+            .WaitAsync(Bound, Cancellation));
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.True(left);
+        await session.ResumeAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal(2, sent("Tighten clip one"));
+    }
+
+    /// <summary>Two turns side by side: both out of steps continue together, and one that failed stays with Try Again.</summary>
+    [Theory, InlineData(true), InlineData(false)]
+    public async Task ContinueResumesEveryTurnThatRanOutTogether(bool firstFails)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (session, sent, clip1, clip2) = StepLimited(firstFails, text => (text == "Trim clip two" ? releaseSecond : release).Task.WaitAsync(Bound));
+        var first = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        var second = session.SendAsync(Ask("Trim clip two", clip2), Cancellation);
+        await UntilAsync("both requests", () => sent("Tighten clip one") == 1 && sent("Trim clip two") == 1);
+        release.SetResult();
+        await UntilAsync("the first turn's end", () => Row(session, "Tighten clip one")?.State is AgentTurnState.Failed or AgentTurnState.Stopped
+            && session.RunningTurns.Count == 1);
+        releaseSecond.SetResult();
+        await Task.WhenAll(first, second).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        await session.ResumeAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.Equal((firstFails ? 1 : 2, 2), (sent("Tighten clip one"), sent("Trim clip two")));
+    }
+
     /// <summary>ACCEPTANCE2: a resume the editor rejects never publishes a running row, and one it accepts then sends.</summary>
     [Fact]
     public async Task ARejectedResumeNeverPublishesRunning()

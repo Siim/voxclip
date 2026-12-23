@@ -1319,7 +1319,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         ClearNotice();
         ClearRestoreWarning();
         var request = failed with { Acceptance = null };
-        return DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct)));
+        return DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct, retries: failed)));
     }
     internal Task ContinueAsync(CancellationToken ct)
     {

@@ -494,6 +494,8 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly Dictionary<string, LiveRun> resumingRuns = new(StringComparer.Ordinal);
     /// <summary>Every Continue a write hold or a stopped check kept, in the order they were held (WRITABILITY3).</summary>
     private readonly List<LiveRun> resumableRuns = [];
+    /// <summary>The busy period now, or the next one while idle: <see cref="FinishIdleIfNeeded"/> moves it on as one ends.</summary>
+    private long busyPeriod;
     /// <summary>Turns a check stopped at a step boundary because the thread needed spending approval, in the order they
     /// stopped. Allow resumes them before the queue runs (#112).</summary>
     private readonly List<LiveRun> approvalStoppedRuns = [];
@@ -807,6 +809,9 @@ public sealed partial class AgentChatSession : IDisposable
         /// <summary>Stopped because the chat couldn't write its project (r25 E1): an unsent request waits again behind Run on,
         /// and a Continue keeps its checkpoint.</summary>
         internal bool HeldForWrite;
+        /// <summary>The busy period whose end offers Continue for this stopped turn. Null for a turn that failed: Try Again
+        /// offers that one.</summary>
+        internal long? OfferedIn;
         /// <summary>Started by Continue or an approval's resume.</summary>
         internal bool Resumed;
         /// <summary>Something went out since this admission (r25 E1): only the first send of an admission asks whether the
@@ -949,7 +954,7 @@ public sealed partial class AgentChatSession : IDisposable
     /// its scope overlaps exactly one open question and nothing waits on that question's scope. A skill, a style kit or a new
     /// turn (<paramref name="startsNewTurn"/>, an edit sent from Notes) never answers: it is its own request.</remarks>
     public async Task<string?> SendAsync(AgentRequest request, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null,
-        TurnKey? answering = null)
+        TurnKey? answering = null, AgentRequest? retries = null)
     {
         if (ct.IsCancellationRequested) return null;
         bool shouldWait;
@@ -1008,6 +1013,8 @@ public sealed partial class AgentChatSession : IDisposable
                         refusal = ChatFullReason;
                     }
                 }
+                // Try Again took the failed request over as it was accepted, so Continue never sends that one again.
+                if (refusal is null && retries is not null) resumableRuns.RemoveAll(live => ReferenceEquals(live.Run.Turn.Request, retries));
             }
         }
 
@@ -1855,9 +1862,15 @@ public sealed partial class AgentChatSession : IDisposable
     /// step, send or charge, and waiting work goes behind Run on. A request admitted but not yet sent waits again at its
     /// place behind Run on, with its row, rather than in the quote, and a Continue keeps its checkpoint. True when it
     /// stopped anything.</summary>
-    /// <summary>Replaces the held resume for this turn, or appends it, so two pauses keep both (WRITABILITY3).</summary>
-    private void RecordResumableLocked(LiveRun live)
+    /// <summary>Replaces the held resume for this turn, or appends it, so two pauses keep both (WRITABILITY3). Continue
+    /// resumes only the work it is offered for: every write-held turn and the turns this busy period stopped. A failed turn
+    /// belongs to Try Again, and the creator moved past one an earlier busy period stopped, so both leave the list.</summary>
+    private void RecordResumableLocked(LiveRun live, bool failed = false)
     {
+        // A failure is never a hold, even when the project stopped being writable as it was saved.
+        if (failed) live.HeldForWrite = false;
+        live.OfferedIn = failed ? null : busyPeriod;
+        resumableRuns.RemoveAll(item => item != live && !item.HeldForWrite && item.OfferedIn != busyPeriod);
         var index = resumableRuns.FindIndex(item => item.Run.Turn.Id == live.Run.Turn.Id);
         if (index >= 0) resumableRuns[index] = live;
         else resumableRuns.Add(live);
@@ -2667,7 +2680,7 @@ public sealed partial class AgentChatSession : IDisposable
                             if (KeyApprovedLocked) selfResume = true;
                             else if (approvalNeeded is not null) approvalStoppedRuns.Add(live);
                         }
-                        RecordResumableLocked(live);
+                        RecordResumableLocked(live, failed: outcome is SessionStatus.Failed or SessionStatus.ModelUnavailable);
                     }
                     live.WaitsForApproval = false;
                     var undelivered = TakeUndeliveredLocked(live);
@@ -3273,10 +3286,11 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>A refusal returned before the chat accepted the request (#112).</summary>
     public sealed record Refusal(string Reason);
 
-    /// <summary><see cref="SendAsync"/> with the whole refusal (#112).</summary>
+    /// <summary><see cref="SendAsync"/> with the whole refusal (#112). Try Again passes the <see cref="FailedRequest"/> it
+    /// sends again as <paramref name="retries"/>.</summary>
     public async Task<Refusal?> SubmitAsync(AgentRequest request, CancellationToken ct = default, bool startsNewTurn = false,
-        Action? onAccepted = null, TurnKey? answering = null) =>
-        await SendAsync(request, ct, startsNewTurn, onAccepted, answering) is { } reason ? new(reason) : null;
+        Action? onAccepted = null, TurnKey? answering = null, AgentRequest? retries = null) =>
+        await SendAsync(request, ct, startsNewTurn, onAccepted, answering, retries) is { } reason ? new(reason) : null;
 
     /// <summary><see cref="SteerAsync"/> with the whole refusal (#112); a steer with no running turn to steer is sent, possibly
     /// as an answer.</summary>
@@ -3692,7 +3706,11 @@ public sealed partial class AgentChatSession : IDisposable
         {
             // The one place a busy period ends (#112): the drain settled with nothing left, so the next edge reads the
             // provider again.
-            if (binding is not null && !IsBusyLocked) binding = null;
+            if (binding is not null && !IsBusyLocked)
+            {
+                binding = null;
+                busyPeriod++;
+            }
             if (entryWaiters.Count > 0)
             {
                 for (var idx = entryWaiters.Count - 1; idx >= 0; idx--)
