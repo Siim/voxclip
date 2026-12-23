@@ -92,7 +92,7 @@ extension EditorModel {
             try Task.checkCancellation()
             guard source.durationSeconds.isFinite, source.durationSeconds > 0, FileManager.default.fileExists(atPath: source.absolutePath) else { continue }
             let times = [0.15, 0.5, 0.85].map { $0 * source.durationSeconds }
-            guard let found = try? await analyzer.observations(source: URL(fileURLWithPath: source.absolutePath), contentKey: source.contentKey,
+            guard let found = try? await analyzer.observations(source: URL(fileURLWithPath: source.absolutePath, isDirectory: false), contentKey: source.contentKey,
                                                                times: times, tolerance: FrameAnalyzer.sentenceTolerance), !found.frames.isEmpty else { continue }
             descriptions[source.footageKey] = found.frames.map { frame in
                 let time = String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), frame.time)

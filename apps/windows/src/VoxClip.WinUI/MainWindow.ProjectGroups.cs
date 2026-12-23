@@ -33,8 +33,21 @@ public sealed partial class MainWindow
     private readonly ShelfFilterSession<ShelfPosition> filterSession = new();
     private sealed record ShelfPosition(string? Selection, double Offset, string? Focus);
     private sealed record RecoveryEdit(Dictionary<string, List<ShelfReference>> Before, Dictionary<string, List<ShelfReference>> After,
-        List<ImportedProject> Imports, string Notice);
+        List<ImportedProject> Imports, RecentOpenHistory Opened, string Notice);
     private RecoveryEdit? recoveryEdit;
+
+    /// <summary>Every list that can hold a project reference, as the settings have it now.</summary>
+    private Dictionary<string, List<ShelfReference>> ShelfStores(AppSettings settings)
+    {
+        static ShelfReference Ref(ProjectGroupReference item) => new(item.Id, item.Path);
+        var paths = settings.Values.TryGetValue("general.recentProjects", out var recent) ? recent.Deserialize<string[]>() ?? [] : Array.Empty<string>();
+        var stores = ProjectGroups.Read(settings).Entries.ToDictionary(group => "group." + group.Id, group => group.Projects.Select(Ref).ToList());
+        stores["imports"] = ProjectGroups.ReadImports(settings).Select(item => Ref(item.Reference)).ToList();
+        stores["recent"] = paths.Select(path => home.Snapshot(path) is { } row ? Ref(TrustedReference(row)) : new ShelfReference(path, path)).ToList();
+        return stores;
+    }
+
+    private static string[] RecentPaths(Dictionary<string, List<ShelfReference>> stores) => stores["recent"].Select(item => item.Path!).ToArray();
 
     private void ClearShelfUndo()
     {
@@ -62,37 +75,14 @@ public sealed partial class MainWindow
                 {
                     var groups = ProjectGroups.Read(settings);
                     var imports = ProjectGroups.ReadImports(settings);
-                    var paths = settings.Values.TryGetValue("general.recentProjects", out var recent) ? recent.Deserialize<string[]>() ?? [] : Array.Empty<string>();
                     static ShelfReference Ref(ProjectGroupReference item) => new(item.Id, item.Path);
-                    var stores = groups.Entries.ToDictionary(group => "group." + group.Id, group => group.Projects.Select(Ref).ToList());
-                    stores["imports"] = imports.Select(item => Ref(item.Reference)).ToList();
-                    stores["recent"] = paths.Select(path => home.Snapshot(path) is { } row ? Ref(TrustedReference(row)) : new ShelfReference(path, path)).ToList();
+                    var stores = ShelfStores(settings);
                     var before = stores.ToDictionary(pair => pair.Key, pair => pair.Value.ToList());
                     string message;
                     if (undo is not null)
                     {
                         if (undo != recoveryEdit) return settings;
-                        foreach (var (key, original) in undo.Before)
-                        {
-                            var expected = undo.After[key];
-                            if (original.SequenceEqual(expected)) continue;
-                            if (!stores.TryGetValue(key, out var current)) return settings;
-                            for (var index = 0; index < original.Count; index++)
-                            {
-                                var old = original[index];
-                                if (expected.Contains(old)) continue;
-                                if (original.Count > expected.Count)
-                                {
-                                    if (!current.Contains(old)) current.Insert(Math.Min(index, current.Count), old);
-                                }
-                                else
-                                {
-                                    var slot = current.IndexOf(expected[index]);
-                                    if (slot < 0) return settings;
-                                    current[slot] = old;
-                                }
-                            }
-                        }
+                        if (!ShelfRecovery.Undo(stores, undo.Before, undo.After)) return settings;
                         message = "";
                     }
                     else if (remove)
@@ -115,7 +105,13 @@ public sealed partial class MainWindow
                     }
                     var records = stores["imports"].Select(item => imports.Concat(undo?.Imports ?? []).First(record => record.Reference.Id == item.Id)
                         with { Reference = new(item.Id, item.Path) }).ToArray();
-                    applied = new(before, stores, imports, message);
+                    // A Recent file keeps its "last opened" date through Locate, and Undo brings a removed one back.
+                    JsonElement? dates = settings.Values.TryGetValue(RecentOpenHistory.SettingsKey, out var stored) ? stored : null;
+                    var opened = RecentOpenHistory.Parse(dates);
+                    if (undo is null) opened.Follow(RecentPaths(before), RecentPaths(stores));
+                    else opened.Restore(undo.Opened, RecentPaths(undo.Before).Union(RecentPaths(undo.After)).Except(RecentPaths(undo.Before).Intersect(RecentPaths(undo.After))));
+                    applied = new(before, stores, imports, RecentOpenHistory.Parse(dates), message);
+                    if (dates is not null || opened.Entries.Count > 0) settings = settings.With(RecentOpenHistory.SettingsKey, opened.Serialize());
                     return settings.With(ProjectGroups.Key, groups.Encode()).With(ProjectGroups.ImportsKey, ProjectGroups.EncodeImports(records))
                         .With("general.recentProjects", JsonSerializer.SerializeToElement(stores["recent"].Select(item => item.Path)));
                 }, lifetime.Token);
@@ -216,45 +212,78 @@ public sealed partial class MainWindow
         return ids.Length == 1 ? new(ids[0], row.Path) : row.GroupReference;
     }
 
+    private const string NeedsYouKey = "ui.explorer.activity.needsYou";
+    private readonly ShelfOpener shelfOpens = new();
+
     internal async Task InvokeRecentAsync(string path, ShellPath via)
     {
         if (home.Snapshot(path) is not { } row) return;
-        if (row.ShowsFileGlyph && via != ShellPath.RecentRow)
+        await InvokeShelfAsync(TrustedReference(row), "recent", null, row, via);
+    }
+
+    /// <summary>Opens a listed project, or its repair (design.md §3.4). The click reads the project file itself, so it works while the
+    /// row is still loading. A null <paramref name="key"/> is the project's Recent row.</summary>
+    private async Task InvokeShelfAsync(ProjectGroupReference project, string source, string? key, RecentProject? model, ShellPath via)
+    {
+        if (home.ViewModel.IsImporting) return;
+        var member = source != "recent";
+        if (project.Path is not { } path || model is null || model.ShowsFileGlyph || model.IsLoaded && project.Verified && model.GroupReference.Id != project.Id)
+        {
+            shelfOpens.Cancel(except: project.Path);
+            ShowRepair(project, key, model, via);
+            return;
+        }
+        // A Recent row is its file, whatever project is in it; only a member, or a row that has loaded, expects one project.
+        var expected = member && project.Verified || model.IsLoaded ? project.Id : null;
+        await shelfOpens.RunAsync(path, () => ReadProjectAsync(path), async (read, id, click) =>
+        {
+            if (lifetime.IsCancellationRequested) return;
+            var step = home.Snapshot(path) == model ? ShelfRecovery.Opening(read, id, expected, member) : "recheck";
+            if (step == "recheck") home.RecheckFailedRecents();
+            else if (step == "repair")
+            {
+                if (id is null) model.Fail(missingFile: read == "notFound");
+                SyncProjectGroups();
+                ShowRepair(project, key, model, via);
+            }
+            else if (model.Missing || model.Unreadable) await LocateProjectAsync(path, click);
+            else await OpenPathAsync(path, via, click: click);
+        });
+    }
+
+    /// <summary>Expands repair on the project's row, showing that row first when the click came from outside the panel.</summary>
+    private void ShowRepair(ProjectGroupReference project, string? key, RecentProject? model, ShellPath via)
+    {
+        if (key is null && model is not null && via != ShellPath.RecentRow)
         {
             Nav.IsPaneOpen = true;
             ShelfFilter.Text = "";
-            if (!Shell.RecentExpanded) SetShelfExpanded(ShelfExpansion.RecentKey, true);
+            if (Shell.ActivityVisible) { if (!ShelfExpansion.Read(App.Services.Settings, NeedsYouKey, true)) SetShelfExpanded(NeedsYouKey, true); }
+            else if (!Shell.RecentExpanded) SetShelfExpanded(ShelfExpansion.RecentKey, true);
             RefreshProjectsChrome();
-            if (Shell.ProjectRows.FirstOrDefault(item => item.Recent == row) is { } destination) Nav.ScrollIntoView(destination);
-            else { ShelfFilter.Text = Path.GetFileName(path); }
+            if (Shell.ProjectRows.FirstOrDefault(item => item.Recent == model) is { } destination) Nav.ScrollIntoView(destination);
+            else { ShelfFilter.Text = Path.GetFileName(model.Path); }
         }
-        var reference = TrustedReference(row);
-        var key = filterSession.Query.Length == 0 ? row.ShelfAutomationId : new ShelfCandidate(reference.Verified ? reference.Id : null, path, row.Title).FilterId;
-        await InvokeShelfAsync(reference, "recent", key, row, via);
+        // An Activity row's key names its lane, which a failed read changes to Needs you.
+        if (Shell.ActivityVisible && model is not null) key = Shell.ProjectRows.FirstOrDefault(item => item.Recent == model)?.ShelfId ?? key;
+        repairKey = key ?? (filterSession.Query.Length == 0 ? model!.ShelfAutomationId
+            : new ShelfCandidate(project.Verified ? project.Id : null, project.Path, model!.Title).FilterId);
+        Nav.CloseRepair = CloseShelfRepair;
+        RefreshRepairs();
     }
 
-    private async Task InvokeShelfAsync(ProjectGroupReference project, string source, string key, RecentProject? model, ShellPath via)
+    /// <summary>One read of a project file, in the words of the shared rules.</summary>
+    private async Task<(string Read, string? Id)> ReadProjectAsync(string path)
     {
-        if (home.ViewModel.IsImporting) return;
-        if (model is { IsLoaded: false, ShowsFileGlyph: false }) return;
-        if (project.Path is not { } path || model is null || model.ShowsFileGlyph || project.Verified && model.GroupReference.Id != project.Id)
+        try { return ("read", await Task.Run(async () => ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, lifetime.Token)).Id, lifetime.Token)); }
+        catch (Exception exception)
         {
-            repairKey = key;
-            Nav.CloseRepair = CloseShelfRepair;
-            RefreshRepairs();
-            return;
+            return (exception is FileNotFoundException or DirectoryNotFoundException
+                ? ShelfRecovery.NotFound(await Task.Run(() => Pages.HomePage.ReachableParent(path))) : "readError", null);
         }
-        var id = await DecodedIdAsync(path);
-        if (lifetime.IsCancellationRequested || home.Snapshot(path) != model || id is null || id != project.Id) { home.RecheckFailedRecents(); return; }
-        if (model.Missing || model.Unreadable) await LocateProjectAsync(path);
-        else await OpenPathAsync(path, via);
     }
 
-    private async Task<string?> DecodedIdAsync(string path)
-    {
-        try { return await Task.Run(async () => ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, lifetime.Token)).Id, lifetime.Token); }
-        catch (Exception) { return null; }
-    }
+    private async Task<string?> DecodedIdAsync(string path) => (await ReadProjectAsync(path)).Id;
 
     private void RecentRepairLoaded(object sender, RoutedEventArgs args)
     {
@@ -474,6 +503,14 @@ public sealed partial class MainWindow
 
     private void RepairProjectGroups(Func<ProjectGroups, bool> repair) => _ = EditGroups(groups => (repair(groups), null, false), repair);
 
+    /// <summary>The user opened a project and its editor is here: its groups follow it to this file (design.md §3.4).</summary>
+    private void FollowOpenProject()
+    {
+        if (CurrentGroupedProject?.Reference is not { } opened) return;
+        _ = ProjectGroups.FollowAsync(ProjectGroups.Read(App.Services.Settings), opened, ReadProjectAsync,
+            move => RepairProjectGroups(groups => CurrentGroupedProject?.Reference == opened && move(groups)));
+    }
+
     /// <summary>Writes one group edit under the write lock. A change clears the line under GROUPS; the edit may return a new line,
     /// with Undo (restoring the groups as they were) when <c>Undo</c> is true.</summary>
     private async Task EditGroups(Func<ProjectGroups, (bool Changed, string? Line, bool Undo)> change, Func<ProjectGroups, bool>? repair = null)
@@ -620,7 +657,7 @@ public sealed partial class MainWindow
     {
         var reference = TrustedReference(row);
         var review = row.NeedsReview && row.ShelfFile == ShelfFileState.Available;
-        if (editor?.ViewModel.Project.Id == reference.Id && !row.ShowsFileGlyph) ShowScope(null, via: ShellPath.EditorShortcut);
+        if (editor?.ViewModel.Project.Id == reference.Id && !row.ShowsFileGlyph) { shelfOpens.Cancel(); ShowScope(null, via: ShellPath.EditorShortcut); }
         else await InvokeShelfAsync(reference, ActivitySource(row), key, row, ShellPath.RecentRow);
         if (review && App.Windows.FirstOrDefault(window => string.Equals(window.ProjectPath, row.Path, StringComparison.OrdinalIgnoreCase)) is { ShowingHome: false } target
             && target.editor?.ViewModel.Project.Id == reference.Id) target.editor.ReviewWaiting();
@@ -649,12 +686,14 @@ public sealed partial class MainWindow
         home.SyncFiles(groups.Entries.SelectMany(group => group.Projects).Concat(imports.Select(item => item.Reference)));
         RecoveryHeading.Visibility = home.ViewModel.NeedsRecovery && string.IsNullOrWhiteSpace(ShelfFilter.Text) ? Visibility.Visible : Visibility.Collapsed;
         SyncProjectGroupOffer(groups);
+        // Another window may have added the removed project again, or deleted its group.
+        if (recoveryEdit is { } edit && !ShelfRecovery.Undo(ShelfStores(App.Services.Settings), edit.Before, edit.After)) ClearShelfUndo();
         var settings = App.Services.Settings;
         foreach (var (key, expanded) in pendingDisclosures) settings = settings.With(key, JsonSerializer.SerializeToElement(expanded));
         var reviewing = editor?.ViewModel.Chat?.NeedsYouCount > 0;
         var exporting = editor?.ViewModel.ShelfExport;
         var models = recent.Concat(groups.Entries.SelectMany(group => group.Projects).Concat(imports.Select(item => item.Reference))
-            .Select(file => home.Snapshot(file.Path)).OfType<RecentProject>()).Distinct().ToList();
+            .Select(member => home.Snapshot(ProjectGroups.VerifiedPath(member, home.Snapshot(member.Path), known) ?? member.Path) is { } file ? shelfMembers.ForMember(member, file) : null).OfType<RecentProject>()).Distinct().ToList();
         var live = editor is { IsDemo: false } page ? new ProjectActivityLive(Summary(page.ViewModel),
             ProjectPath is { } path && TranscriptionActivity.Status(path) is not null, exporting is not null, page.ViewModel.Chat?.IsRunning == true) : null;
         if (ProjectPath is { } currentPath) models = models.OrderByDescending(row => row.Path.Equals(currentPath, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -726,6 +765,8 @@ public sealed partial class MainWindow
             var project = new ProjectGroupReference(reference.Id, reference.Path);
             var file = home.Snapshot(project.Path);
             var path = file is { IsLoaded: true } && project.Verified && file.GroupReference.Id != project.Id ? null : project.Path;
+            // A missing or replaced member shows its verified copy until its own file is back (design.md §3.4).
+            if (ProjectGroups.VerifiedPath(project, file, known) is { } verified) (path, file) = (verified, home.Snapshot(verified));
             RecentProject? model = null;
             if (path is not null)
             {
@@ -1111,9 +1152,10 @@ public sealed partial class MainWindow
             && App.Services.Get("llm.connector", "") == suggestion.ConnectorId && updated.AcceptSuggestion(suggestion.Name, active));
     }
 
+    /// <summary>The verified copies: every open project, this window's first, then each Recent file whose read found its project.</summary>
     private ProjectGroupReference[] GroupProjectLocations() =>
-        new[] { CurrentGroupedProject?.Reference }.OfType<ProjectGroupReference>()
-            .Concat(home.ViewModel.RecentProjects.Select(item => item.GroupReference)).ToArray();
+        App.Windows.OrderByDescending(window => window == this).Select(window => window.CurrentGroupedProject?.Reference).OfType<ProjectGroupReference>()
+            .Concat(home.ViewModel.RecentProjects.Where(item => item.IsLoaded).Select(item => item.GroupReference)).ToArray();
 
     private void GroupRecentChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -1301,7 +1343,7 @@ public sealed partial class MainWindow
     {
         var (project, groupId, path, model, _, automationId) = member;
         var source = groupId is not null ? "group." + groupId : section == "recent" || !ProjectGroups.ReadImports(App.Services.Settings).Any(item => item.Reference == project) ? "recent" : "imports";
-        var row = GroupButton("", async () => await InvokeShelfAsync(project, source, automationId, model, ShellPath.RecentRow));
+        var row = GroupButton("", async () => await InvokeShelfAsync(path is null ? project : project with { Path = path }, source, automationId, model, ShellPath.RecentRow));
         if (memberships.Length > 0) AutomationProperties.SetHelpText(row, "Groups: " + memberships);
         if (Application.Current.Resources.TryGetValue("SubtleButtonStyle", out var subtle)) row.Style = subtle as Style;
         row.HorizontalAlignment = HorizontalAlignment.Stretch;

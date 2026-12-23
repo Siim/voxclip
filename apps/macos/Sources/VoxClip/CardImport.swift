@@ -12,7 +12,7 @@ private extension URL {
             let parent = file.deletingLastPathComponent().resolvingSymlinksInPath()
             let key = parent.appendingPathComponent(file.lastPathComponent, isDirectory: false).standardizedFileURL
             if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: key.path) {
-                file = URL(fileURLWithPath: target, relativeTo: parent)
+                file = URL(fileURLWithPath: target, isDirectory: false, relativeTo: parent)
                 continue
             }
             let volume = try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
@@ -179,17 +179,33 @@ private extension URL {
         self.previewTranscriber = previewTranscriber
     }
 
+    @ObservationIgnored private var cardSearch: UUID?
+
     func removableCards() {
         guard !running, stage == .offer, folder == nil || mountedSelection else { return }
-        let keys: [URLResourceKey] = [.volumeIsRemovableKey, .volumeIsEjectableKey]
-        let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: .skipHiddenVolumes) ?? []
-        let card = volumes.first { url in
-            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsRemovable == true || values.volumeIsEjectable == true else { return false }
-            var directory: ObjCBool = false
-            return FileManager.default.fileExists(atPath: url.appendingPathComponent("DCIM").path, isDirectory: &directory) && directory.boolValue
+        let search = UUID()
+        cardSearch = search
+        Task { [weak self] in
+            let card = await Self.insertedCard()
+            guard let self, cardSearch == search, !running, stage == .offer, folder == nil || mountedSelection else { return }
+            if let card, card != folder { offer(card, mounted: true) }
+            else if card == nil && mountedSelection { dismiss(); mountedSelection = false }
         }
-        if let card, card != folder { offer(card, mounted: true) }
-        else if card == nil && mountedSelection { dismiss(); mountedSelection = false }
+    }
+
+    /// Asks every mounted volume, so it runs on a dispatch thread: a share that stopped answering would hold the main one.
+    nonisolated private static func insertedCard() async -> URL? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let keys: [URLResourceKey] = [.volumeIsRemovableKey, .volumeIsEjectableKey]
+                let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: .skipHiddenVolumes) ?? []
+                continuation.resume(returning: volumes.first { url in
+                    guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsRemovable == true || values.volumeIsEjectable == true else { return false }
+                    var directory: ObjCBool = false
+                    return FileManager.default.fileExists(atPath: url.appendingPathComponent("DCIM", isDirectory: true).path, isDirectory: &directory) && directory.boolValue
+                })
+            }
+        }
     }
 
     func offer(_ url: URL, mounted: Bool = false) {
@@ -542,8 +558,8 @@ private extension URL {
         if primary.transcript != nil {
             for other in others {
                 guard let transcript = other.transcript else { continue }
-                let gain = try? await RecordingLoudness.match(primary: URL(fileURLWithPath: primary.media.source.absolutePath),
-                    project: primary, recording: URL(fileURLWithPath: other.media.source.absolutePath), transcript: transcript)
+                let gain = try? await RecordingLoudness.match(primary: URL(fileURLWithPath: primary.media.source.absolutePath, isDirectory: false),
+                    project: primary, recording: URL(fileURLWithPath: other.media.source.absolutePath, isDirectory: false), transcript: transcript)
                 try Task.checkCancellation()
                 combined = try RecordingEdits.apply(.addSpokenSource(key: other.media.source.contentKey, transcript: transcript, gainDb: gain),
                                                     project: combined).get().project

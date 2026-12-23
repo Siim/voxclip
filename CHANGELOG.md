@@ -4,6 +4,14 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- On Mac, Home and Projects stay responsive when a project is on a network drive that stops answering.
+- When a grouped project's file is missing or another project has taken its name, its group shows the copy you have open or in Recent, and remembers a moved file once you open it. A disconnected drive changes nothing.
+- Clicking a recent project opens it right away, even while its preview is still loading, and the last project you click is the one that opens.
+- On Windows, two windows can no longer open the same project twice while it is still loading.
+- On Windows, Undo after removing a project from a group no longer brings back a stale entry when you have added that project again in another window.
+- On Windows, Activity shows a grouped project as missing when a different project has taken its file name, instead of opening the wrong one.
+- On Mac, large libraries no longer use up the files VoxClip can have open, and Activity lists every missing project.
+- Locating or removing a recent project keeps its “Last opened” date with it, also through Undo.
 - After reverting a project with several recordings, you can locate a missing original right away (#145).
 - On the change card, generate a paid voice or music version in place: the price sits on the version, Generate to hear charges once inside the video's cap, and Preview and Keep stay off until that version is placed (#129).
 - Review cards and the preview comparison use opaque ink, teal, amber and coral, including in high contrast (#135).

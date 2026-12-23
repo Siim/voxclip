@@ -847,7 +847,7 @@ import ApplicationServices
         try DebugColumnBounds.assertBounds(window: window, name: name, directory: directory)
         for attempt in 0..<3 {
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture", isDirectory: false)
             process.arguments = ["-x", "-l", String(window.windowNumber), directory.appendingPathComponent(name).appendingPathExtension("png").path]
             try process.run(); process.waitUntilExit()
             if process.terminationStatus == 0 { return }
@@ -1157,7 +1157,7 @@ import ApplicationServices
         let file = directory.appendingPathComponent("\(name)-window-server.png")
         defer { try? FileManager.default.removeItem(at: file) }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture", isDirectory: false)
         process.arguments = ["-x", "-o", "-l", String(window.windowNumber), file.path]
         let errors = Pipe()
         process.standardError = errors

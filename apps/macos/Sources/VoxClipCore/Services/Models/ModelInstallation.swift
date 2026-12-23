@@ -10,7 +10,7 @@ extension ModelStore {
         let url = modelDirectory(model).appendingPathComponent("installed.json")
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .utcTimestamp
         guard let data = try? Data(contentsOf: url), let marker = try? decoder.decode(Marker.self, from: data),
-              marker.files.map({ Partial(url: URL(fileURLWithPath: $0.name), bytes: $0.bytes, sha256: $0.sha256) }) == model.files.map({ Partial(url: URL(fileURLWithPath: $0.name), bytes: $0.bytes, sha256: $0.sha256) }) else { return false }
+              marker.files.map({ Partial(url: URL(fileURLWithPath: $0.name, isDirectory: false), bytes: $0.bytes, sha256: $0.sha256) }) == model.files.map({ Partial(url: URL(fileURLWithPath: $0.name, isDirectory: false), bytes: $0.bytes, sha256: $0.sha256) }) else { return false }
         return model.files.allSatisfy { size(fileURL(model, $0)) == $0.bytes }
     }
     func size(_ url: URL) -> Int64 { (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0 }

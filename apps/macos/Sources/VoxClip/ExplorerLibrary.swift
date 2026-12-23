@@ -106,7 +106,10 @@ import VoxClipCore
         }
         .foregroundStyle(DesignValues.color("text.primary"))
         .frame(height: ExplorerMetrics.libraryRowHeight).contentShape(Rectangle())
-        .task(id: row.record) { hasFile = row.outputURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+        .task(id: row.record) {
+            let url = row.outputURL
+            hasFile = await Task.detached(priority: .utility) { url.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }.value
+        }
         .help(row.accessibilityLabel).onTapGesture(count: 2, perform: open)
         .contextMenu { actions }
         .accessibilityElement(children: .combine).accessibilityLabel(row.accessibilityLabel)

@@ -546,7 +546,7 @@ public actor ClipAutopilotService {
         let taste = bindings.map { $0.1.skill }.filter { seen.insert($0.name).inserted }.map { "\n\n" + $0.tasteBlock() }.joined()
         let block = rendered.cachedBlock + (takes ? "\n\n" + (input.recordings?.block(unit: "words", scope: rendered.scope) { $0 } ?? "") : "") + input.notesBlock(in: rendered.scope) + taste
         let inventory: JSONValue = .array(offered.map { source in
-            var label = URL(fileURLWithPath: source.absolutePath).deletingPathExtension().lastPathComponent
+            var label = URL(fileURLWithPath: source.absolutePath, isDirectory: false).deletingPathExtension().lastPathComponent
             if let hash = source.recordingHash, label.hasSuffix("--" + hash) { label = String(label.dropLast(hash.count + 2)) }
             return .object(["sourceKey": .string(source.footageKey), "label": .string(String(label.prefix(150))), "seconds": .number(source.durationSeconds),
                             "description": .string(String((input.footageDescriptions[source.footageKey] ?? "").prefix(500)))])

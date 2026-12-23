@@ -342,7 +342,7 @@ public sealed partial class EditorPage
                 () => ViewModel.Picture.Comparing || ViewModel.Picture.CompareReason is null, TogglePictureCompare, ViewModel.Picture.CompareReason),
             Command("tab.pin", "Keep preview tab open", "", () => Tabs.Model.ActiveClipId is not null && Tabs.Model.Items.Any(tab => !tab.Pinned), Tabs.PinActive),
             Command("project.saveAs", "Save project as…", "", () => !demo && !ViewModel.IsLeaving && !ViewModel.Busy, () => SaveAsClicked(this, new())),
-            Command("project.reveal", "Show project file", "", () => owner.ProjectPath is not null, () => ShowProjectClicked(this, new())),
+            Command("project.reveal", "Show project file", "", () => ProjectPath is not null, () => ShowProjectClicked(this, new())),
             Command("project.locate", "Locate original video…", "", () => ViewModel.IsReadOnly && !demo && !ViewModel.Busy, () => _ = LocateAsync())
         ];
     }

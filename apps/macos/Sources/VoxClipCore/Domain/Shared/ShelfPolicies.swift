@@ -146,6 +146,51 @@ public enum ShelfRecovery {
         return nil
     }
 
+    /// The outcome of a read that found no file, from that file's `parent`: "notFound", or "readError" while its drive or share can't
+    /// be reached, because the file may still be there.
+    public static func notFound(parent: String?) -> String { parent == nil ? "readError" : "notFound" }
+
+    /// The verified copy (open now, then Recent) that stands for a group member while nothing, or another project, is at its own path.
+    /// Nil when the member's own path holds. Only an opened project saves the result (design.md §3.4).
+    public static func verifiedPath(_ member: ShelfReference, read: String, foundID: String?, verified: @autoclosure () -> [ShelfReference]) -> String? {
+        guard !member.id.isEmpty else { return nil }
+        guard member.path == nil || read == "notFound" || (read == "read" && foundID != nil && foundID != member.id) else { return nil }
+        let copies = verified().filter { $0.id == member.id && $0.path != nil }
+        return copies.contains { $0.path == member.path } ? nil : copies.first?.path
+    }
+
+    /// What a click does once its own read of the project file ends: "open", "repair", or "recheck" for a Recent file that changed
+    /// since its row loaded. A member never opens another project.
+    public static func opening(_ read: String, foundID: String?, expectedID: String?, member: Bool) -> String {
+        guard read == "read", let foundID else { return "repair" }
+        if expectedID == nil || expectedID == foundID { return "open" }
+        return member ? "repair" : "recheck"
+    }
+
+    /// Takes back one Locate or removal and leaves later edits alone. Returns false, changing nothing, when the edit is out of date:
+    /// its list is gone, the located file moved on, or the list has that project again (Recent, which lists files: that file).
+    public static func undo(_ stores: inout Stores, before: Stores, after: Stores) -> Bool {
+        var restored = stores
+        for (key, original) in before where original != after[key] {
+            guard let expected = after[key], var current = stores[key] else { return false }
+            // A Recent file's project ID may still be loading, so Recent is matched by file.
+            let recent = key == "recent"
+            func same(_ first: ShelfReference, _ second: ShelfReference) -> Bool { recent ? first.path == second.path : first == second }
+            for (index, old) in original.enumerated() where !expected.contains(where: { same($0, old) }) {
+                if original.count > expected.count {
+                    guard !current.contains(where: { recent ? $0.path == old.path : $0.id == old.id }) else { return false }
+                    current.insert(old, at: min(index, current.count))
+                } else {
+                    guard let slot = current.firstIndex(where: { same($0, expected[index]) }) else { return false }
+                    current[slot] = old
+                }
+            }
+            restored[key] = current
+        }
+        stores = restored
+        return true
+    }
+
     public struct Removal: Sendable {
         public let source: String
         public let index: Int

@@ -76,6 +76,8 @@ public sealed class ProjectShelfTests
             var result = ShelfRecovery.Parent(row.GetProperty("path").GetString(), row.GetProperty("root").GetString(), path => reachable.Contains(path));
             Assert.Equal(row.GetProperty("expect").GetString(), result.Path);
             Assert.Equal(row.GetProperty("reason").GetString(), result.Reason);
+            // What a read that found no file means there.
+            if (row.TryGetProperty("read", out var read)) Assert.Equal(read.GetString(), ShelfRecovery.NotFound(result.Path));
         }
         var refs = root.GetProperty("refs").EnumerateObject().ToDictionary(pair => pair.Name, pair => new ShelfReference(pair.Value[0].GetString()!, pair.Value[1].GetString()));
         List<ShelfReference> Resolve(JsonElement list) => list.EnumerateArray().Select(key => refs[key.GetString()!]).ToList();
@@ -98,6 +100,39 @@ public sealed class ProjectShelfTests
             Compare(JsonSerializer.SerializeToElement(row.GetProperty("remaining").EnumerateArray().Select(Resolve)), new[] { "recent", "imports", "g1", "g2" }.Select(key => current[key]), row);
             undo.Restore(current);
             Compare(JsonSerializer.SerializeToElement(Store(row.GetProperty("undo").GetString()!)), current, row);
+        }
+    }
+
+    [Fact]
+    public void MemberClickUndoAndDateVectors()
+    {
+        var root = Vectors("recovery", "members", "clicks", "undos", "dates");
+        var refs = root.GetProperty("refs").EnumerateObject().ToDictionary(pair => pair.Name, pair => new ShelfReference(pair.Value[0].GetString()!, pair.Value[1].GetString()));
+        List<ShelfReference> Resolve(JsonElement list) => list.EnumerateArray().Select(key => refs[key.GetString()!]).ToList();
+        Dictionary<string, List<ShelfReference>> Stores(JsonElement item) => item.EnumerateObject().ToDictionary(pair => pair.Name, pair => Resolve(pair.Value));
+        foreach (var row in root.GetProperty("members").EnumerateArray())
+            Assert.True(row.GetProperty("expect").GetString() == ShelfRecovery.VerifiedPath(refs[row.GetProperty("member").GetString()!],
+                row.GetProperty("read")[0].GetString()!, row.GetProperty("read")[1].GetString(), Resolve(row.GetProperty("verified"))), row.ToString());
+        foreach (var row in root.GetProperty("clicks").EnumerateArray())
+            Assert.True(row.GetProperty("expect").GetString() == ShelfRecovery.Opening(row.GetProperty("read")[0].GetString()!, row.GetProperty("read")[1].GetString(),
+                row.GetProperty("expected").GetString(), row.GetProperty("member").GetBoolean()), row.ToString());
+        foreach (var row in root.GetProperty("undos").EnumerateArray())
+        {
+            var current = Stores(row.GetProperty("current"));
+            var expected = row.GetProperty("expect");
+            var undone = ShelfRecovery.Undo(current, Stores(row.GetProperty("before")), Stores(row.GetProperty("after")));
+            Assert.True(undone == (expected.ValueKind != JsonValueKind.Null), row.ToString());
+            Compare(JsonSerializer.SerializeToElement(Stores(undone ? expected : row.GetProperty("current"))), current, row);
+        }
+        foreach (var row in root.GetProperty("dates").EnumerateArray())
+        {
+            var opened = RecentOpenHistory.Parse(row.GetProperty("opened"));
+            var dates = RecentOpenHistory.Parse(row.GetProperty("opened"));
+            string[] before = row.GetProperty("before").Deserialize<string[]>()!, after = row.GetProperty("after").Deserialize<string[]>()!;
+            dates.Follow(before, after);
+            Assert.True(RecentOpenHistory.Parse(row.GetProperty("expect")).Entries.OrderBy(pair => pair.Key).SequenceEqual(dates.Entries.OrderBy(pair => pair.Key)), row.ToString());
+            dates.Restore(opened, before.Concat(after));
+            Assert.True(opened.Entries.OrderBy(pair => pair.Key).SequenceEqual(dates.Entries.OrderBy(pair => pair.Key)), row.ToString());
         }
     }
 

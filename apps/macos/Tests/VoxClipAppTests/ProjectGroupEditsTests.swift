@@ -103,7 +103,7 @@ import VoxClipCore
         let app = makeApp()
         app.projectGroups = ProjectGroups(try vector().groups)
         app.shell.deleteGroup("g2")
-        app.shell.repairGroupPaths { $0.updatePath(for: "a", to: "/new/a.voxclip") }
+        app.shell.repairGroupPaths { $0.repairMembers { $0.id == "a" ? "/new/a.voxclip" : nil } }
         #expect(app.shell.groupNotice?.canUndo == true)
         app.shell.undoGroupEdit()
         #expect(app.projectGroups.entries.map(\.id) == ["g1", "g2", "g3"])

@@ -20,7 +20,7 @@ import VoxClipCore
                   let arguments = try? JSONDecoder().decode([String].self, from: data) else {
                 throw ContextDemoPreparationError.invalidCommand
             }
-            return try ContextDemoProjectCommand(executable: URL(fileURLWithPath: executablePath),
+            return try ContextDemoProjectCommand(executable: URL(fileURLWithPath: executablePath, isDirectory: false),
                 arguments: arguments, timeoutSeconds: timeoutSeconds)
         }
     }
