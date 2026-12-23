@@ -18,8 +18,18 @@ import VoxClipCore
     @ObservationIgnored private var task: Task<Void, Never>?
     /// A priced request on its way, until its reply is saved; a quit waits for it.
     @ObservationIgnored private(set) var paidRequest: Task<Void, Never>?
-    /// Replies already paid for that learnings.json couldn't take; Approve again saves them without a new request.
-    @ObservationIgnored private var held: [String: (request: String, reply: JSONValue)] = [:]
+    /// A reply already paid for that learnings.json couldn't take, so it is only here. It carries what Settings shows of it,
+    /// because its row may not load either. Approve again saves it without a new request.
+    struct HeldReply: Identifiable {
+        let id: String
+        let request: String
+        let rule: String
+        let skill: String
+        let edit: JSONValue
+        var preview: SkillPassages.Preview { SkillPassages.preview(edit) }
+    }
+    private var held: [String: HeldReply] = [:]
+    var heldReplies: [HeldReply] { held.values.sorted { $0.id < $1.id } }
 
     func attach(_ app: AppModel) {
         self.app = app
@@ -222,7 +232,7 @@ import VoxClipCore
         let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
         if let paid = learning.request, learning.reply == nil, let reply = held[learning.id], reply.request == paid {
             // Claude answered and learnings.json couldn't take the reply: store it now and save, with no second request.
-            complete(learning.id, request: paid, edit: reply.reply, store: store, skills: skills)
+            complete(reply, store: store, skills: skills)
             return Task {}
         }
         let recipe = skills.library().entries.first { $0.name == learning.skill }.map { SkillPassages.hash($0.markdown) }
@@ -264,7 +274,7 @@ import VoxClipCore
                 do {
                     let edit = try await prepared.sendEdit(approved: false, approvedIn: nil, dispatch: dispatch)
                     try Task.checkCancellation()
-                    complete(learning.id, request: request, edit: edit, store: store, skills: skills)
+                    complete(.init(id: learning.id, request: request, rule: learning.rule, skill: learning.skill, edit: edit), store: store, skills: skills)
                 } catch { fail(learning.id, request: request, error, sent: dispatch.wasSent) }
             } catch is CancellationError {
             } catch {
@@ -342,7 +352,7 @@ import VoxClipCore
                 // The Core sends only when the thread approved this request's own binding (#112).
                 let edit = try await chat.sendEdit(prepared, dispatch: dispatch)
                 try Task.checkCancellation()
-                complete(learning.id, request: request, edit: edit, store: store, skills: skills)
+                complete(.init(id: learning.id, request: request, rule: quote.rule, skill: quote.skill, edit: edit), store: store, skills: skills)
             } catch {
                 if dispatch.wasWithdrawn { withdrawn(learning.id, request: request, store: store) }
                 else { fail(learning.id, request: request, error, sent: dispatch.wasSent) }
@@ -376,10 +386,11 @@ import VoxClipCore
     static let replyHeld = "VoxClip couldn’t save your learnings. Approve again to save the rule; it won’t be charged again."
 
     /// Stores Claude's reply on the offer before the skill is saved. If learnings.json can't take it, the reply is
-    /// held here and the row says so.
-    private func complete(_ id: String, request: String, edit: JSONValue, store: LearningsStore, skills: SkillEditorStore) {
+    /// held here and Settings says so.
+    private func complete(_ reply: HeldReply, store: LearningsStore, skills: SkillEditorStore) {
+        let id = reply.id
         do {
-            _ = try store.record(id, request: request, reply: edit)
+            _ = try store.record(id, request: reply.request, reply: reply.edit)
             held[id] = nil
             rowErrors[id] = nil
         } catch is LearningsStore.Superseded {
@@ -387,27 +398,25 @@ import VoxClipCore
             reload()
             return
         } catch {
-            held[id] = (request, edit)
-            rowErrors[id] = Self.replyHeld
+            held[id] = reply
+            rowErrors[id] = nil
             reload()
             return
         }
-        finish(id, request: request, store: store, skills: skills)
+        finish(id, request: reply.request, store: store, skills: skills)
     }
 
-    /// The rule whose paid reply learnings.json still can't take after one more try, so it is only in memory. Each reply is
-    /// given once, by its request in `shown`.
+    /// Stores a held reply and saves its rule, with no second request.
+    func saveHeld(_ id: String) {
+        guard let reply = held[id], let store, let skills else { return }
+        complete(reply, store: store, skills: skills)
+    }
+
+    /// The rule whose paid reply learnings.json still can't take after one more try. Each is given once, by its request in
+    /// `shown`; Settings shows every reply in `heldReplies`, whether or not its row loads.
     func unstoredReply(shown: inout Set<String>) -> String? {
-        if let store, let shared = app?.shared, let app {
-            let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
-            for (id, reply) in held { complete(id, request: reply.request, edit: reply.reply, store: store, skills: skills) }
-        }
-        return held.first { shown.insert($0.value.request).inserted }?.key
-    }
-
-    /// The text of a reply that is only in memory, to copy.
-    func heldText(_ id: String) -> String? {
-        held[id].map { SkillPassages.newText($0.reply) }
+        for reply in heldReplies { saveHeld(reply.id) }
+        return heldReplies.first { shown.insert($0.request).inserted }?.id
     }
 
     private func finish(_ id: String, request: String, store: LearningsStore, skills: SkillEditorStore) {
@@ -486,8 +495,9 @@ import VoxClipCore
         let model = app.learnings
         ScrollViewReader { proxy in
             Form {
+                ForEach(model.heldReplies) { reply in HeldReplySection(model: model, reply: reply).id(Self.heldRow(reply.id)) }
                 if let error = model.loadError { Text(error).foregroundStyle(.secondary) }
-                if model.learnings.isEmpty && model.loadError == nil {
+                if model.learnings.isEmpty && model.loadError == nil && model.heldReplies.isEmpty {
                     Text("No learnings yet. When you state a preference, or keep undoing the same kind of change, Claude may offer a rule for one of your skills here.")
                         .foregroundStyle(.secondary)
                 }
@@ -496,8 +506,39 @@ import VoxClipCore
                 }
             }
             .formStyle(.grouped)
-            .onAppear { model.reload(); if let id = model.focused { proxy.scrollTo(id, anchor: .top) } }
-            .onChange(of: model.focused) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .top) } } }
+            .onAppear { model.reload(); if let id = model.focused { proxy.scrollTo(row(id), anchor: .top) } }
+            .onChange(of: model.focused) { _, id in if let id { withAnimation { proxy.scrollTo(row(id), anchor: .top) } } }
+        }
+    }
+
+    private static func heldRow(_ id: String) -> String { "held-" + id }
+    private func row(_ id: String) -> String { app.learnings.heldReplies.contains { $0.id == id } ? Self.heldRow(id) : id }
+}
+
+/// A paid reply that is only in memory: the save error, and what Claude's edit adds and removes, to copy.
+@MainActor private struct HeldReplySection: View {
+    let model: LearningsModel
+    let reply: LearningsModel.HeldReply
+
+    var body: some View {
+        let preview = reply.preview
+        Section {
+            Text(reply.rule)
+            Text(LearningsModel.replyHeld).font(.caption).foregroundStyle(.secondary)
+            if !preview.added.isEmpty { passage("Adds to \(reply.skill)", preview.added) }
+            if !preview.removed.isEmpty { passage("Removes from \(reply.skill)", preview.removed) }
+            // The rule's own row has Approve, when it loaded.
+            if !model.learnings.contains(where: { $0.id == reply.id }) { Button("Approve") { model.saveHeld(reply.id) } }
+        } header: {
+            Text("Not saved yet")
+        }
+        .accessibilityIdentifier("voxclip.learnings.held.\(reply.id)")
+    }
+
+    private func passage(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(text).font(.callout.monospaced()).textSelection(.enabled)
         }
     }
 }
@@ -525,9 +566,6 @@ import VoxClipCore
             .disabled(!editable)
             ForEach(Array(learning.evidence.enumerated()), id: \.offset) { _, evidence in evidenceRow(evidence) }
             if let error = model.rowErrors[learning.id] { Text(error).font(.caption).foregroundStyle(.secondary) }
-            if let text = model.heldText(learning.id) {
-                Text(text).font(.caption.monospaced()).textSelection(.enabled).accessibilityLabel("Claude's text for \(learning.skill): \(text)")
-            }
             status
             actions
         } header: {

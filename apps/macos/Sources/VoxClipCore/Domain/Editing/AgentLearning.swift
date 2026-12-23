@@ -284,10 +284,19 @@ public enum SkillPassages {
 
     public static func apply(_ edit: JSONValue, to text: String) throws(Failure) -> String { try applied(edit, to: text).text }
 
-    /// All the new text an edit holds, a line each, to read or copy when the edit itself can't be saved.
-    public static func newText(_ edit: JSONValue) -> String {
-        (edit[ai: "replace"].aiArray.map { $0[ai: "new"].aiString } + [edit[ai: "append"].aiString])
-            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    /// What an edit does to a recipe, to read or copy when the edit itself can't be saved: the text it puts in, and the
+    /// passages it takes out with nothing in their place.
+    public struct Preview: Equatable, Sendable {
+        public let added: String
+        public let removed: String
+    }
+
+    public static func preview(_ edit: JSONValue) -> Preview {
+        func blank(_ text: String?) -> Bool { text?.allSatisfy(\.isWhitespace) != false }
+        func lines(_ texts: [String?]) -> String { texts.filter { !blank($0) }.compactMap { $0 }.joined(separator: "\n") }
+        let replaced = edit[ai: "replace"].aiArray
+        return Preview(added: lines(replaced.map { $0[ai: "new"].aiString } + [edit[ai: "append"].aiString]),
+                       removed: lines(replaced.filter { blank($0[ai: "new"].aiString) }.map { $0[ai: "old"].aiString }))
     }
 
     /// The passage an edit adds is its appended line, or else its last replacement's new text, trimmed.

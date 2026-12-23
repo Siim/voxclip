@@ -641,26 +641,52 @@ import VoxClipTestSupport
         #expect(receipts.isEmpty)
     }
 
-    /// 0.1.0 review R6: learnings.json can't take a paid reply. The quit is cancelled once and Settings shows the rule with
-    /// Claude's text and why. Quitting again saves it if that works by now, and goes ahead either way. One request.
-    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func aPaidReplyThatCantBeSavedStopsTheQuitOnce(writable: Bool) async throws {
-        _ = NSApplication.shared
+    /// How the learnings store fails while a paid reply is on its way.
+    enum Blocked: CaseIterable, Sendable {
+        case unwritable, unreadable, inaccessible
+        func apply(_ root: URL) throws {
+            if self == .unreadable {
+                try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.appending(path: "learnings.json").path)
+            }
+            try FileManager.default.setAttributes([.posixPermissions: self == .inaccessible ? 0 : 0o555], ofItemAtPath: root.path)
+        }
+        static func lift(_ root: URL) throws {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: root.appending(path: "learnings.json").path)
+        }
+    }
+
+    /// 0.1.0 review R6: learnings.json can't take a paid reply, and perhaps its row can't be loaded either. The quit is
+    /// cancelled once, and Settings shows the rule, why, and Claude's text. Quitting again saves it if that works by now,
+    /// and goes ahead either way. One request.
+    @Test(.timeLimit(.minutes(5)), arguments: Blocked.allCases, [false, true])
+    func aPaidReplyThatCantBeSavedStopsTheQuitOnce(blocked: Blocked, lifted: Bool) async throws {
         let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
             .appending(path: "fixtures/agent-chat/replays/learnings.json")))
+        try await checkBlockedQuit(edit: replay[ai: "approve"][ai: "edit"], blocked: blocked, lifted: lifted,
+                                   shows: .init(added: "Keep music at least 12 dB under my voice", removed: ""))
+    }
+
+    /// An edit that only takes a passage out shows that passage, so there is something to read and copy.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func aHeldDeletionShowsWhatItRemoves(lifted: Bool) async throws {
+        let passage = "Keep music well\nunder the voice"
+        let edit = JSONValue.object(["replace": .array([.object(["old": .string(passage), "new": .string("")])]), "append": .null])
+        try await checkBlockedQuit(edit: edit, blocked: .unreadable, lifted: lifted, shows: .init(added: "", removed: passage))
+    }
+
+    private func checkBlockedQuit(edit: JSONValue, blocked: Blocked, lifted: Bool, shows preview: SkillPassages.Preview) async throws {
+        _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        func setWritable(_ on: Bool) throws {
-            try FileManager.default.setAttributes([.posixPermissions: on ? 0o755 : 0o555], ofItemAtPath: root.path)
-        }
         let connector = ScriptedConnector(id: .anthropic, script: [
             { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
             { request, model in
                 request.skillDraftDispatch?.markSent()
-                try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
-                return RawCompletion(object: replay[ai: "approve"][ai: "edit"], model: model, stop: .complete)
+                try blocked.apply(root)
+                return RawCompletion(object: edit, model: model, stop: .complete)
             },
         ])
         let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5", root: root)
-        defer { fixture.editor.close(); try? setWritable(true); try? FileManager.default.removeItem(at: root) }
+        defer { fixture.editor.close(); try? Blocked.lift(root); try? FileManager.default.removeItem(at: root) }
         fixture.editor.mediaResolved = true
         fixture.editor.refresh()
         fixture.app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
@@ -682,15 +708,24 @@ import VoxClipTestSupport
         try #require(await TestDeadline.until { !replies.isEmpty || reviews > 0 })
         #expect(replies == [false] && reviews == 0 && shown == 1)
         #expect(fixture.app.settingsPane == "learnings" && model.focused == fixture.learning.id)
-        #expect(model.rowErrors[fixture.learning.id] == LearningsModel.replyHeld)
-        #expect(model.heldText(fixture.learning.id) == "Keep music at least 12 dB under my voice")
+        #expect(model.learnings.isEmpty == (blocked != .unwritable), "the row can't be loaded")
+        // What Settings shows, from the reply itself.
+        let held = try #require(model.heldReplies.first)
+        #expect(model.heldReplies.count == 1 && held.id == fixture.learning.id)
+        #expect(held.rule == fixture.learning.rule && held.skill == "music-bed" && held.preview == preview)
+        model.reload()
+        #expect(model.heldReplies.map(\.request) == [held.request], "opening Settings keeps it")
         render(fixture.app)
 
-        if writable { try setWritable(true) }
+        if lifted {
+            try Blocked.lift(root)
+            // Without its row, the reply has its own Approve. With it, quitting again tries the save.
+            if blocked != .unwritable { model.saveHeld(held.id) }
+        }
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
         try #require(await TestDeadline.until { reviews == 1 || replies.count == 2 })
         #expect(reviews == 1 && replies == [false] && shown == 1)
-        #expect((model.learnings.first?.state == .approved) == writable)
+        #expect((model.learnings.first?.state == .approved) == lifted && model.heldReplies.isEmpty == lifted)
         #expect(await connector.requests.count == 2, "one paid request")
     }
 
@@ -809,7 +844,7 @@ import VoxClipTestSupport
         let model = fixture.app.learnings
         let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: root)
         await model.approve(fixture.learning)?.value
-        #expect(model.rowErrors[fixture.learning.id] == LearningsModel.replyHeld)
+        #expect(model.heldReplies.map(\.id) == [fixture.learning.id])
         #expect(model.learnings.first?.state == .approving)
         #expect(try skills.history("music-bed").isEmpty)
 
@@ -843,7 +878,7 @@ import VoxClipTestSupport
         let model = fixture.app.learnings
         let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: root)
         await model.approve(fixture.learning)?.value
-        #expect(model.rowErrors[fixture.learning.id] == LearningsModel.replyHeld)
+        #expect(model.heldReplies.map(\.id) == [fixture.learning.id])
 
         await model.approve(fixture.learning.id, draft: "Use Roboto. Never use Arial.")?.value
         #expect(model.rowErrors[fixture.learning.id] == "Write the rule as one sentence on one line, in at most 200 characters.")
