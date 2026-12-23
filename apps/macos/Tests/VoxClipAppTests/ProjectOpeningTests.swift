@@ -168,14 +168,15 @@ import Testing
         let folder = try folder(), store = InMemoryTestSettings(values: ["update.autoCheck": .bool(false),
             "export.folder": .string(folder.appendingPathComponent("Exports", isDirectory: true).path)])
         defer { try? FileManager.default.removeItem(at: folder) }
-        func launch() async -> AppModel {
+        func launch(opening file: URL? = nil) async throws -> AppModel {
             let app = AppModel(settingsStore: store, locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": folder.path]))
             app.voiceRecoveryForTests = {}
             app.cacheEviction = CacheEvictionScheduler(store: CacheStore(locations: app.locations), log: app.log, limitBytes: { .max }, sleep: { _ in throw CancellationError() })
+            if let file { _ = try await open(app, file, id: "a") }
             await app.start()
             return app
         }
-        let app = await launch()
+        let app = try await launch()
         let moved = folder.appendingPathComponent("moved.voxclip", isDirectory: false), reused = folder.appendingPathComponent("reused.voxclip", isDirectory: false)
         let healthy = folder.appendingPathComponent("healthy.voxclip", isDirectory: false)
         for file in [moved, healthy] { try bytes(id: "a").write(to: file) }
@@ -193,7 +194,14 @@ import Testing
         let expected = [moved.path, moved.path, healthy.path, absent, moved.path]
         #expect(paths(app) == expected)
         await app.flushSettings()
-        #expect(paths(await launch()) == expected)
+        #expect(paths(try await launch()) == expected)
+        // The project moves again, and a double-click in Finder launches the app: it opens before the settings have loaded.
+        let again = folder.appendingPathComponent("again.voxclip", isDirectory: false)
+        try FileManager.default.moveItem(at: moved, to: again)
+        let relaunched = try await launch(opening: again)
+        defer { relaunched.shell.editor?.close() }
+        try await waitUntil { paths(relaunched)[4] == again.path }
+        #expect(paths(relaunched) == [again.path, again.path, healthy.path, absent, again.path])
     }
 
     @Test func aMemberChangedDuringItsCheckIsLeftAlone() async throws {

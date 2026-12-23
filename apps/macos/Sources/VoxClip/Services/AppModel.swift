@@ -524,6 +524,8 @@ extension ProviderChoice {
             loadingSettings = false
             if !pendingSettings.isEmpty || retired { scheduleSettingsSave() }
             pendingSettings.removeAll()
+            // A project opened from Finder can be here before its groups are.
+            shell.followOpenProject()
         } catch {
             loadingSettings = false
             notice = await safeError(error, context: .settings, messageContext: "Settings could not be loaded.")
