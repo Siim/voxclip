@@ -165,9 +165,14 @@ public enum AgentTurns {
         func receipts(_ project: Project) -> [AgentTurn.Event] {
             (project.agentThread?.turns ?? []).flatMap(\.events).filter { $0.kind == .bought }
         }
-        var owed = receipts(live)
-        for event in receipts(other) { if let index = owed.firstIndex(of: event) { owed.remove(at: index) } }
-        return owed
+        return unfiled(receipts(live), in: receipts(other))
+    }
+
+    /// The events `filed` doesn't hold, each as often as it is missing: a repeat that happened is never taken for a copy.
+    public static func unfiled(_ events: [AgentTurn.Event], in filed: [AgentTurn.Event]) -> [AgentTurn.Event] {
+        var missing = events
+        for event in filed { if let index = missing.firstIndex(of: event) { missing.remove(at: index) } }
+        return missing
     }
 
     /// An older state of a project put back in place of `live` (Undo, Redo, File › Revert) keeps what was paid for since: every
@@ -632,7 +637,7 @@ public enum AgentTurns {
         thread.turns += rows.filter { $0.state == .queued && !present.contains($0.id) }
         // A legacy queued row can hold a receipt. Dropping the row on Undo must not drop the spend (MERGE4).
         let filed = thread.turns.filter { $0.state != .queued }.flatMap(\.events).filter { $0.kind == .bought }
-        file(dropped.filter { receipt in !filed.contains(receipt) }, sourceTurnId: nil, in: &thread)
+        file(unfiled(dropped, in: filed), sourceTurnId: nil, in: &thread)
         var next = project
         next.agentThread = thread
         return next

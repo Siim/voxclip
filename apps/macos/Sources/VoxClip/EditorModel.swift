@@ -1700,8 +1700,7 @@ struct EditorRenderSnapshot {
                 if [.running, .queued].contains(mine.state), [.stopped, .failed, .queued].contains(other.state), other.changes.count <= mine.changes.count {
                     thread.turns[index] = other
                 } else {
-                    let added = other.events.filter { event in event.kind == .bought && !mine.events.contains(event) }
-                    thread.turns[index].events += added
+                    thread.turns[index].events += AgentTurns.unfiled(other.events.filter { $0.kind == .bought }, in: mine.events)
                 }
             }
             base.agentThread = thread

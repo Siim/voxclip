@@ -269,6 +269,30 @@ import Testing
         #expect(AgentTurns.keepingPurchases(of: live, in: other, placed: true) == other, "never another project's purchases")
     }
 
+    /// 0.1.0 review R2: a receipt is the same one as its saved copy, whose time is in whole milliseconds. A repeat that
+    /// happened still counts, and so does a charge a millisecond later.
+    @Test(arguments: [1_798_000_000.123, 1_798_000_000.123_456_7, 1_798_000_000.999_9]) func aSavedReceiptIsTheSameReceipt(seconds: Double) throws {
+        var live = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let now = Date(timeIntervalSince1970: seconds)
+        var turn = AgentTurn(id: "t1", createdAt: now, request: .init(text: "Save this"), connector: "claude-code", model: "default", state: .kept)
+        turn.completedAt = now
+        let receipt = AgentTurn.Event(kind: .bought, undoName: "$0.05", target: "Save as skill", at: now)
+        turn.events = [receipt, receipt]
+        live.agentThread = AgentThread(id: "agent-1", turns: [turn])
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(live))
+        for (one, other) in [(live, saved), (saved, live)] {
+            #expect(AgentTurns.owedReceipts(from: one, to: other).isEmpty)
+            #expect(AgentTurns.keepingPurchases(of: one, in: other, placed: false) == other)
+        }
+        var once = saved
+        once.agentThread?.turns[0].events.removeLast()
+        #expect(AgentTurns.owedReceipts(from: live, to: once).count == 1)
+        #expect(AgentTurns.spentUSD(in: AgentTurns.keepingPurchases(of: live, in: once, placed: false)) == Decimal(string: "0.10"))
+        var later = receipt
+        later.at = now.addingTimeInterval(0.001)
+        #expect(later != receipt)
+    }
+
     /// One voice take's charges read as one purchase, also after a save; two purchases with the same label stay two.
     @Test func aPurchaseChargedInPartsReadsAsOne() throws {
         let start = Date(timeIntervalSince1970: 1_790_000_000.123456)
