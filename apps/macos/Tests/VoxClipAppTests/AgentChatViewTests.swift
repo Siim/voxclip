@@ -598,6 +598,31 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.currentAim == .clip(editor.renderedActiveClipID))
     }
 
+    /// With Chat hidden, K and X never decide on the card it holds; they work again once Chat shows.
+    @Test func hiddenChatIgnoresKeepAndUndoKeys() throws {
+        let editor = try open(withThreeTakes: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let url = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/pending-turn.voxclip")
+        var project = editor.project
+        project.schemaVersion = 8
+        project.agentThread = try ProjectJSON.decode(Data(contentsOf: url)).agentThread
+        editor.replace(project, name: "Fixture review rows")
+        let row = try #require(chat.reviewRows.first)
+        chat.openChangeCard(turnID: row.turnID, changeID: row.change.id, from: .turn)
+        let shell = editor.app.shell
+        #expect(shell.layout.chatVisible)
+        shell.toggleChat(for: editor)
+        #expect(!shell.layout.chatVisible)
+        #expect(!chat.handleChangeKey("x"))
+        #expect(!chat.handleChangeKey("k"))
+        #expect(chat.reviewRows.first?.state == row.state)
+        shell.toggleChat(for: editor)
+        #expect(chat.openChange?.change.id == row.change.id)
+        #expect(chat.handleChangeKey("x"))
+        #expect(chat.reviewRows.first?.state == .undone)
+    }
+
     @Test func changesViewKeepsItsSelectionAndKeepsOnlySafeRows() throws {
         let editor = try open(withThreeTakes: true)
         defer { editor.close() }
