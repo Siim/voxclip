@@ -213,16 +213,24 @@ public sealed class ShellViewModelTests
         foreach (var end in new Action<TaskCompletionSource>[] { open => open.SetResult(), open => open.SetException(new IOException("gone")), open => open.SetCanceled(TestContext.Current.CancellationToken) })
         {
             var media = new TaskCompletionSource();
-            var first = opening.RunAsync(@"C:\Takes\a.voxclip", "first", take => { opens.Add("first"); take(@"C:\Takes\new.voxclip"); return media.Task; });
+            var first = opening.RunAsync(@"C:\Takes\a.voxclip", "first", take =>
+            {
+                // An import takes the project it makes beside the video, then its fallback in the Autosave folder.
+                opens.Add("first");
+                take(@"C:\Takes\new.voxclip");
+                take(@"C:\Data\Autosave\new.voxclip");
+                return media.Task;
+            });
             // The same file, still opening: the first window comes forward. Another file opens as usual.
             Assert.Equal("first", await opening.RunAsync(@"C:\TAKES\A.voxclip", "second", _ => { opens.Add("second"); return Task.CompletedTask; }));
-            Assert.Equal("first", await opening.RunAsync(@"C:\Takes\new.voxclip", "second", _ => { opens.Add("second"); return Task.CompletedTask; }));
+            foreach (var made in new[] { @"C:\Takes\new.voxclip", @"C:\Data\AUTOSAVE\new.voxclip" })
+                Assert.Equal("first", await opening.RunAsync(made, "second", _ => { opens.Add("second"); return Task.CompletedTask; }));
             Assert.Null(await opening.RunAsync(@"C:\Takes\b.voxclip", "second", _ => Task.CompletedTask));
             end(media);
             await ((Task)first).ContinueWith(_ => { }, TestContext.Current.CancellationToken, TaskContinuationOptions.None, TaskScheduler.Default).WaitAsync(Wait, TestContext.Current.CancellationToken);
             Assert.Equal(["first"], opens);
             // Opened, failed or cancelled, the path is free again.
-            foreach (var path in new[] { "a", "new" }) Assert.Null(await opening.RunAsync($@"C:\Takes\{path}.voxclip", "second", _ => Task.CompletedTask));
+            foreach (var path in new[] { @"Takes\a", @"Takes\new", @"Data\Autosave\new" }) Assert.Null(await opening.RunAsync($@"C:\{path}.voxclip", "second", _ => Task.CompletedTask));
             opens.Clear();
         }
     }

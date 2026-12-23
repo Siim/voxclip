@@ -85,6 +85,12 @@ public sealed class ProjectShelfViewTests
         // The path is taken for the whole app before the open's first wait.
         var open = window[window.IndexOf("internal async Task OpenPathAsync(", StringComparison.Ordinal)..];
         Assert.InRange(open.IndexOf("App.Opening.RunAsync(", StringComparison.Ordinal), 1, open.IndexOf("navigation.WaitAsync(", StringComparison.Ordinal));
+        // An import takes each project path it may write before that write, also its fallback in the Autosave folder.
+        foreach (var made in new[] { "fullPath = ProjectFactory.AvailablePath(", "fullPath = Path.Combine(App.Services.Data.Autosave, " })
+        {
+            var write = open[open.IndexOf(made, StringComparison.Ordinal)..];
+            Assert.InRange(write.IndexOf("take(fullPath);", StringComparison.Ordinal), 1, write.IndexOf("App.Services.Projects.SaveAsync(", StringComparison.Ordinal));
+        }
         // Repair and the pane's other rows take back an open that is still pending.
         var click = groups[groups.IndexOf("private async Task InvokeShelfAsync(", StringComparison.Ordinal)..];
         Assert.InRange(click.IndexOf("shelfOpens.Cancel(", StringComparison.Ordinal), 1, click.IndexOf("ShowRepair(", StringComparison.Ordinal));

@@ -420,6 +420,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                     catch (UnauthorizedAccessException)
                     {
                         fullPath = Path.Combine(App.Services.Data.Autosave, project.Id + ".voxclip");
+                        take(fullPath);
                         await App.Services.Projects.SaveAsync(project, fullPath, importToken);
                         WindowNotice.Message = "Saved in VoxClip's folder. Use Save project as… to keep it with the video.";
                         WindowNotice.IsOpen = true;
