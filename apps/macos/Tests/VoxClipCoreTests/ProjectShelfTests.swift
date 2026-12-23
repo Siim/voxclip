@@ -65,7 +65,7 @@ import Testing
             let result = ShelfRecovery.parent(row["path"] as? String, root: row["root"] as? String, reachable: (row["reachable"] as! [String]).contains)
             #expect(result.path == row["expect"] as? String && result.reason == row["reason"] as? String, "\(row)")
         }
-        let refs = (root["refs"] as! [String: [String]]).mapValues { ShelfReference(id: $0[0], path: $0[1]) }
+        let refs = (root["refs"] as! [String: [Any]]).mapValues { ShelfReference(id: $0[0] as! String, path: $0[1] as? String) }
         let stores = (root["stores"] as! [String: [String: [String]]]).mapValues { store in store.mapValues { keys in keys.map { refs[$0]! } } }
         for row in root["locate"] as! [Object] {
             var current = stores["base"]!
@@ -81,6 +81,38 @@ import Testing
             #expect(undo.label == row["label"] as? String && undo.notice == row["notice"] as? String)
             undo.restore(&current)
             #expect(current == stores[row["undo"] as! String])
+        }
+    }
+
+    @Test func memberClickUndoAndDateVectors() throws {
+        let root = try vectors("recovery", suites: ["members", "clicks", "undos", "dates"])
+        let refs = (root["refs"] as! [String: [Any]]).mapValues { ShelfReference(id: $0[0] as! String, path: $0[1] as? String) }
+        func stores(_ item: Any?) -> ShelfRecovery.Stores? { (item as? [String: [String]])?.mapValues { keys in keys.map { refs[$0]! } } }
+        for row in root["members"] as! [Object] {
+            let read = row["read"] as! [Any]
+            let path = ShelfRecovery.verifiedPath(refs[row["member"] as! String]!, read: read[0] as! String, foundID: read[1] as? String,
+                                                  verified: (row["verified"] as! [String]).map { refs[$0]! })
+            #expect(path == row["expect"] as? String, "\(row)")
+        }
+        for row in root["clicks"] as! [Object] {
+            let read = row["read"] as! [Any]
+            let step = ShelfRecovery.opening(read[0] as! String, foundID: read[1] as? String, expectedID: row["expected"] as? String, member: row["member"] as! Bool)
+            #expect(step == row["expect"] as? String, "\(row)")
+        }
+        for row in root["undos"] as! [Object] {
+            var current = try #require(stores(row["current"]))
+            let expected = stores(row["expect"])
+            let undone = ShelfRecovery.undo(&current, before: stores(row["before"])!, after: stores(row["after"])!)
+            #expect(undone == (expected != nil) && current == expected ?? stores(row["current"]), "\(row)")
+        }
+        for row in root["dates"] as! [Object] {
+            func history(_ key: String) -> RecentOpenHistory { RecentOpenHistory(JSONValue.object((row[key] as! [String: String]).mapValues(JSONValue.string))) }
+            let opened = history("opened"), before = row["before"] as! [String], after = row["after"] as! [String]
+            var dates = opened
+            dates.follow(from: before, to: after)
+            #expect(dates == history("expect"), "\(row)")
+            dates.restore(opened, paths: before + after)
+            #expect(dates == opened, "\(row)")
         }
     }
 

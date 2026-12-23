@@ -63,6 +63,22 @@ public struct RecentOpenHistory: Equatable, Sendable {
         entries.removeValue(forKey: Self.normalize(path))
     }
 
+    /// Keeps dates with their files across one Recent edit: a located file takes its date along (the later one when both have a
+    /// date), and a removed file's date goes.
+    public mutating func follow(from before: [String], to after: [String]) {
+        for (index, path) in before.enumerated() where !after.contains(path) {
+            guard before.count == after.count else { remove(path: path); continue }
+            move(from: path, to: after[index], at: [openedAt(for: path), openedAt(for: after[index])].compactMap { $0 }.max())
+        }
+    }
+
+    /// Puts back the dates `earlier` had for these files, for Undo.
+    public mutating func restore(_ earlier: RecentOpenHistory, paths: some Sequence<String>) {
+        for path in paths {
+            if let date = earlier.openedAt(for: path) { record(path: path, at: date) } else { remove(path: path) }
+        }
+    }
+
     /// The Continue editing timestamp line: "Open now" when open, "Last opened <day>" when a local
     /// `lastOpenedAt` exists, or "Edited <day>" as an honest fallback when it hasn't been recorded yet.
     public static func continueOpenedLine(
@@ -138,7 +154,8 @@ public struct RecentOpenHistory: Equatable, Sendable {
     private static func normalize(_ path: String) -> String {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        return URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        // Home asks for dates while it draws: naming the path a file keeps the disk, and a share that stopped answering, out of it.
+        return URL(fileURLWithPath: trimmed, isDirectory: false).standardizedFileURL.path
     }
 
     private static func capped(_ entries: [String: Date]) -> [String: Date] {
