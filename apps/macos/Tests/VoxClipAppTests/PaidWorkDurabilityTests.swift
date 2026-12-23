@@ -14,6 +14,7 @@ import VoxClipTestSupport
 @Suite("Paid work durability", .serialized, .offlineFixtures)
 @MainActor struct PaidWorkDurabilityTests {
     enum Leave: CaseIterable { case switchProject, closeWindow, quit }
+    enum Ending: CaseIterable { case failure, chatStop, noticeStop }
 
     /// A provider request that has gone out and answers when the test lets it.
     private final class Provider: Sendable {
@@ -222,7 +223,7 @@ import VoxClipTestSupport
     }
 
     /// The wait ends without a charge when the provider fails or the creator stops it; the project then leaves.
-    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func aFailureOrStopEndsTheWait(stopping: Bool) async throws {
+    @Test(.timeLimit(.minutes(5)), arguments: Ending.allCases) func aFailureOrStopEndsTheWait(ending: Ending) async throws {
         let fixture = try await fixture()
         defer { fixture.close() }
         let provider = fixture.provider
@@ -238,7 +239,15 @@ import VoxClipTestSupport
         let leaving = Task { left = await fixture.app.shell.closeProject() }
         try await Task.sleep(for: .milliseconds(200))
         #expect(!left)
-        if stopping { fixture.chat.stop() } else { provider.answer() }
+        let shell = fixture.app.shell
+        #expect(shell.notice == WorkspaceShell.finishingPaidVersion && shell.leaveNoticeAction == "Stop Generating")
+        #expect(fixture.chat.composerStop == .preflight, "the chat's Stop is there for the paid version alone")
+        #expect(fixture.chat.composerShortcut(escape: true, draftEmpty: true) == .none, "Escape never ends a paid request")
+        switch ending {
+        case .failure: provider.answer()
+        case .chatStop: fixture.chat.stopFromComposer()
+        case .noticeStop: shell.stopWorkFromLeaveNotice()
+        }
         #expect(await TestDeadline.until { left }, "the project closes")
         await bounded(provider) { await leaving.value }
         await bounded(fixture.provider) { await purchase.value }
@@ -246,6 +255,42 @@ import VoxClipTestSupport
         defer { reopened.close() }
         #expect(receipts(reopened.project).isEmpty)
         #expect(reopened.agentChat.turns.flatMap(\.offers).first { $0.id == id }?.state == .offered)
+    }
+
+    /// A voice take is stored in parts. The leave waits past the first stored part for the whole take, then goes on without
+    /// waiting for its placement, which can render for a long time.
+    @Test(.timeLimit(.minutes(5))) func aLeaveWaitsForTheWholeVoiceTakeButNotItsPlacement() async throws {
+        let fixture = try await fixture(music: false)
+        defer { fixture.close() }
+        let id = try fixture.paidID, provider = fixture.provider
+        var whole = false
+        fixture.service.voice = VoiceTakeService(generate: { basis, _, _, _, _, _, charge, persist in
+            let take = try PaidVersionServiceTests.take("A", on: basis)
+            charge(0.03)
+            persist("raw-audio")
+            await provider.send()
+            charge(0.02)
+            whole = true
+            persist(take.assetID)
+            try await Task.sleep(for: .seconds(3_600))
+            return take
+        }, hasRecoverableAsset: { _, _ in whole })
+        let purchase = Task { await fixture.service.generateVersion(offerID: id) }
+        try #require(await TestDeadline.until { provider.count == 1 })
+        var left = false
+        let leaving = Task { left = await fixture.app.shell.closeProject() }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!left, "one stored part is not the take")
+        provider.answer()
+        await bounded(provider) { await leaving.value }
+        await bounded(provider) { purchase.cancel(); await purchase.value }
+        #expect(left)
+        let saved = try VoxClipDocument(data: Data(contentsOf: fixture.url)).project
+        #expect(receipts(saved) == [Decimal(string: "0.03"), Decimal(string: "0.02")])
+        let offer = saved.agentThread?.turns.flatMap(\.offers).first { $0.id == id }
+        let asset = try PaidVersionServiceTests.take("A", on: saved).assetID
+        #expect(offer?.state == .bought && offer?.assetId == asset, "\(String(describing: offer))")
+        #expect(saved.voiceLab.segments.isEmpty, "placing it is free later")
     }
 
     /// Cancel in Quit's review: the project stays open and can buy again.
