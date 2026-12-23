@@ -290,9 +290,9 @@ run_lane() {
     macos-e2e) e2e ;;
     dotnet-*) dotnet_tests "${lane#dotnet-}" ;;
     harness)
-      "$base_python" tools/schemas/test_harness_contract.py
+      "$python" tools/schemas/test_harness_contract.py
       (cd "$windows"; VOXCLIP_CLI="$net_cli.dll" \
-        "$base_python" ../../tools/schemas/test_harness_contract.py -k overlay_proposal)
+        "$python" ../../tools/schemas/test_harness_contract.py -k overlay_proposal)
       ;;
     plan-parity)
       VOXCLIP_MAC_CLI="$(cat "$scratch/release.bin")/voxclip-cli" VOXCLIP_WIN_CLI="$net_cli" \

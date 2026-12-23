@@ -2,7 +2,7 @@
 
 Status: normative for 0.1.0. Date: 2026-10-25.
 
-Releases are built and signed **locally**: macOS on the maintainer's Mac, Windows on the existing UTM Windows VM driven from the Mac over SSH. CI never signs. Every release is a **draft** GitHub Release on `github.com/Siim/voxclip` until a human publishes it. The clip.voxconvo.com page on GitHub Pages links directly to the latest stable release's assets (publishing.md section 4). The voxconvo.com/download page is dropped (user decision, 2026-10-27). Both platforms launch together; there is no Mac-only 0.1.0 (ADR-R33).
+Releases are built and signed **locally**: macOS on the maintainer's Mac, Windows on the existing UTM Windows VM driven from the Mac over SSH. CI never signs. Every release is a **draft** GitHub Release on `github.com/Siim/voxclip` until a human publishes it. The clip.voxconvo.com page on GitHub Pages links directly to the latest stable release's assets (publishing.md section 4). The voxconvo.com/download page is dropped (user decision, 2026-10-27). Both platforms launch together; there is no Mac-only 0.1.0 (ADR-R33). A numbered Mac-only beta may go out first (ADR-R62).
 
 **No secret ever enters this repository, a command line, a log or the VM disk.** Secrets are named here by variable and file location only.
 

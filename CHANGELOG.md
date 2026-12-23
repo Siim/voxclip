@@ -2,6 +2,32 @@
 
 User-facing changes, newest first, one line each. The release scripts read the section whose heading starts with `## <version>` (doc/release.md section 4); replace "Unreleased" with the release date (`YYYY-MM-DD`) in the release commit.
 
+## 0.1.0-beta.1 - 2026-12-23
+
+The first public test build of VoxClip, for Macs with Apple silicon and macOS 26 or later. Windows follows with 0.1.0.
+
+**What to try**
+
+- Drop in a long talking-head recording and let Claude make the clips: it picks the moments, cuts on words, adds captions, frames your face and writes the post text. You can undo every choice.
+- Edit video by editing words, on a timeline that cuts at quiet points.
+- Chat with Claude about the edit. Queue requests while it works, compare versions, and keep or undo each change on its own.
+- Rewrite a sentence in your own cloned voice, with lip sync. Every paid step shows its price first and stays under the cap you set.
+- Find your projects in the new Library and Activity views, and pick up where you left off from Home.
+
+**You need**
+
+- Your own AI: a Claude Code or Codex sign-in, an API key, or a local model. Without one you can still transcribe, edit, caption and export.
+- For your cloned voice and lip sync: your own ElevenLabs and fal.ai keys.
+
+**Known limits**
+
+- Chat replies on an API key show an estimate, but they aren't counted against the video's spending cap yet (#132). Voice, music and other purchases are.
+- Claude can offer several free versions of a change. Paid voice and music versions on the change card come later; use Rewrite or the Music panel for those (#132).
+- VoxClip doesn't offer new betas by itself. Get the next one from the Releases page. It will tell you when 0.1.0 is out.
+- Projects saved with this beta may not open in older test builds.
+
+Found a problem? [Open an issue](https://github.com/Siim/voxclip/issues) and say what you did, what you expected and what happened. Please don't attach private recordings.
+
 ## 0.1.0 - Unreleased
 
 - On Mac, Undo, Redo and Revert keep every charge: the video's cap counts each one exactly once.
