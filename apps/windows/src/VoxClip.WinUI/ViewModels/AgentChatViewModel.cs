@@ -797,11 +797,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         }
         Chips = chips;
         var resumeReason = WriteReason;
+        // Continue shows exactly while a click on it would resume something.
+        var continues = session?.OffersContinue == true ? "Continue" : null;
         AgentChatNotice? sessionNotice = session?.Status switch
         {
-            Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue", resumeReason),
-            // A Continue held because the chat couldn't write its project keeps its action (r25 E1, JJ6).
-            Status.Stopped when session?.ResumeHeldForWrite == true => new("Stopped. What's done is pending.", "Continue", resumeReason),
+            Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", continues, resumeReason),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
             // Try Again shows only while there is a request to resend; one the quote took back is resent from there (r21 A2).
             Status.Failed failure => new(failure.Message.Replace("claude-code", "Claude Code", StringComparison.Ordinal)
@@ -815,9 +815,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         // A reset of the composer's aim shows only while that aim hasn't moved since (#114 F3, YM1, ZM1).
         var posted = localNotice is { } local && (noticeGeneration is not { } generation || generation == aimGeneration) ? local : null;
         var shown = posted;
-        // One resumed turn can finish while another is still held: Continue stays for the one that is held (WRITABILITY3).
-        if (sessionNotice?.Action is null && session?.ResumeHeldForWrite == true)
-            sessionNotice = new("Stopped. What's done is pending.", "Continue", resumeReason);
+        // One turn can finish while another still waits for its Continue, such as one a write hold kept (WRITABILITY3).
+        if (sessionNotice?.Action is null && continues is not null)
+            sessionNotice = new("Stopped. What's done is pending.", continues, resumeReason);
         Notice = shown is { } line && sessionNotice is { Action: not null } acting
             ? acting with { Text = $"{line.Text}\n{acting.Text}" }
             : shown ?? sessionNotice;

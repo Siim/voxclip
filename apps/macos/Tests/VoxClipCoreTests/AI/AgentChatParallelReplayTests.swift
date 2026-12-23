@@ -1340,8 +1340,8 @@ import VoxClipTestSupport
         }
     }
 
-    /// 198 pending rows, then Clip 1 stops at its one-step limit (resumable) and Clip 2 finishes: the chat is full and
-    /// Clip 1's stopped row is the oldest row it can evict.
+    /// 198 pending rows, then Clip 1 stops at its one-step limit (resumable) and Clip 2, sent beside it, finishes: the chat is
+    /// full and Clip 1's stopped row is the oldest row it can evict.
     private func fullChatWithAResumableStop(gate: StatusGate, log: CallLog, clip3Entered: AsyncGate) async throws
         -> (session: AgentChatSession, connector: ScriptedConnector, stoppedID: String, keptID: String, clip3: String) {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
@@ -1352,11 +1352,17 @@ import VoxClipTestSupport
         })
         let planning = reply("Planning.", done: false)
         let done = reply("Done.")
+        let planned = AsyncGate()
+        let clip2Sent = AsyncGate()
         let connector = ScriptedConnector(script: (0..<6).map { _ in
             { request, model in
                 let current = Self.currentMessage(in: request.instruction)
                 log.add(current)
-                if current.contains("Plan clip one") { return RawCompletion(object: planning, model: model, stop: .complete) }
+                if current.contains("Plan clip one") {
+                    planned.open()
+                    await clip2Sent.wait()
+                    return RawCompletion(object: planning, model: model, stop: .complete)
+                }
                 if current.contains("Trim clip three") { clip3Entered.open() }
                 return RawCompletion(object: done, model: model, stop: .complete)
             }
@@ -1366,8 +1372,12 @@ import VoxClipTestSupport
         })
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture",
                                            stepBudget: 1)
-        await session.send(.init(text: "Plan clip one", aim: .clip(fixture.clip1)))
+        let planningClip1 = Task { await session.send(.init(text: "Plan clip one", aim: .clip(fixture.clip1))) }
+        await planned.wait()
         await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
+        clip2Sent.open()
+        _ = await planningClip1.value
+        await session.waitUntilIdle()
         let turns = try #require(session.project.agentThread?.turns)
         #expect(turns.count == 200)
         let stopped = try #require(turns.first { $0.request.text == "Plan clip one" })

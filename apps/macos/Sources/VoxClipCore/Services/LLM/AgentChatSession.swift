@@ -437,6 +437,9 @@ public enum BillingRecency {
     /// Every Continue a write hold or a stopped check kept, in the order they were held (WRITABILITY3). One slot used to
     /// drop the other when two resumes paused together.
     private var resumableRuns: [LiveRun] = []
+    /// Moves on when the creator sends a new request to an idle chat: what stopped before it is left behind. Run on, Allow,
+    /// Continue and Try Again go on with the same work.
+    private var workPeriod: UInt64 = 0
     /// Turns a check stopped at a step boundary because the thread needed spending approval, in the order they stopped.
     /// Allow resumes them before the queue runs (#112).
     private var approvalStoppedRuns: [LiveRun] = []
@@ -617,6 +620,9 @@ public enum BillingRecency {
         /// Stopped because the chat couldn't write its project (r25 E1): an unsent request waits again behind Run on, and a
         /// Continue keeps its checkpoint.
         var heldForWrite = false
+        /// The work period this turn stopped in, and whether it failed: what `continueCovers` reads.
+        var stoppedIn: UInt64 = 0
+        var failed = false
         /// Started by Continue or an approval's resume.
         var resumed = false
         /// Something went out since this admission (r25 E1): only the first send of an admission asks whether the project can
@@ -1230,6 +1236,8 @@ public enum BillingRecency {
         guard !Task.isCancelled else { return nil }
         // The idle → busy edge reads the provider; a send while the queue is held is saved without it (#112).
         if approvalNeeded == nil && !awaitingResume, let refusal = admitBinding() { return refusal }
+        // A new request to an idle chat leaves what stopped before it behind.
+        if !isBusy && approvalNeeded == nil && !awaitingResume { workPeriod &+= 1 }
         let requestID = allocateRequestID()
         pendingRequests[requestID] = .init(request: stamped, turnID: nil, answers: answers)
         entryEpochs[requestID] = stopEpoch
@@ -1413,11 +1421,28 @@ public enum BillingRecency {
     /// behind Run on, with its row, rather than in the quote, and a Continue keeps its checkpoint. True when it stopped
     /// anything.
     /// Replaces the held resume for this turn, or appends it, so two pauses keep both (WRITABILITY3).
-    private func recordResumable(_ live: LiveRun) {
+    private func recordResumable(_ live: LiveRun, failed: Bool = false) {
+        // A failure is never a hold, even when the project stopped being writable as it was saved.
+        if failed { live.heldForWrite = false }
+        live.failed = failed
+        live.stoppedIn = workPeriod
         if let index = resumableRuns.firstIndex(where: { $0.run.turn.id == live.run.turn.id }) {
             resumableRuns[index] = live
         } else {
             resumableRuns.append(live)
+        }
+    }
+
+    /// The one rule for what Continue covers. A turn held because the chat couldn't write its project keeps its checkpoint and
+    /// its Continue until it resumes (r25 E1, JJ6). A turn that ran out of steps or was blocked keeps it until the creator
+    /// sends something new instead. A failed turn belongs to Try Again: it is covered only while its failure is what the chat
+    /// shows, and never because Continue is there for another turn.
+    private func continueCovers(_ live: LiveRun) -> Bool {
+        guard live.failed else { return live.heldForWrite || live.stoppedIn == workPeriod }
+        switch lastTerminalStatus {
+        case .failed, .modelUnavailable:
+            return live.stoppedIn == workPeriod && !resumableRuns.contains { !$0.failed && continueCovers($0) }
+        default: return false
         }
     }
 
@@ -1547,7 +1572,8 @@ public enum BillingRecency {
     /// Continue (#112): resumes the turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the
     /// thread (#114 Z13). A question ended its turn, so there is nothing to continue after one.
     public func resume() async {
-        guard !isRunning, !resumableRuns.isEmpty else { return }
+        let runs = resumableRuns.filter(continueCovers)
+        guard !isRunning, !runs.isEmpty else { return }
         if approvalNeeded != nil {
             // Nothing starts while the thread needs spending approval: the banner stays and every turn stays resumable.
             refreshStatusAndNotify()
@@ -1559,7 +1585,6 @@ public enum BillingRecency {
             refreshStatusAndNotify()
             return
         }
-        let runs = resumableRuns
         resumableRuns.removeAll()
         var valid: [LiveRun] = []
         for live in runs {
@@ -2266,7 +2291,9 @@ public enum BillingRecency {
                 if resumable && !saveFailed {
                     // Allow never revives a turn stopped after the authorizing action; Continue stays the creator's.
                     if waitsForApproval && mayGoOn { approvalStoppedRuns.append(live) }
-                    recordResumable(live)
+                    var failed = false
+                    if case .failed = outcome { failed = true } else if case .modelUnavailable = outcome { failed = true }
+                    recordResumable(live, failed: failed)
                 }
                 // In the order they were accepted: those the cycle guard deferred, those taken for the next request, then
                 // those still waiting.

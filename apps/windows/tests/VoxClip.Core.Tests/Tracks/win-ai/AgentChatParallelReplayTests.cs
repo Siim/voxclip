@@ -1776,8 +1776,8 @@ public sealed class AgentChatParallelReplayTests
     private sealed record FullChatRig(AgentChatSession Session, ScriptedConnector Connector, List<string> Calls, string StoppedId,
         string KeptId, string Clip3, TaskCompletionSource Clip3Entered);
 
-    // 198 pending rows, then Clip 1 stops at its one-step limit (resumable) and Clip 2 finishes: the chat is full and
-    // Clip 1's stopped row is the oldest row it can evict.
+    // 198 pending rows, then Clip 1 stops at its one-step limit (resumable) and Clip 2, sent beside it, finishes: the chat is
+    // full and Clip 1's stopped row is the oldest row it can evict.
     private static async Task<FullChatRig> FullChatWithAResumableStopAsync(StatusGate gate, CancellationToken cancellation)
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
@@ -1788,21 +1788,32 @@ public sealed class AgentChatParallelReplayTests
         project = project with { AgentThread = new AgentThread($"agent-{project.Id}", AgentMode.Propose, earlier) };
         var calls = new List<string>();
         var clip3Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        var planned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip2Sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
         {
             var current = CurrentMessage(request.Instruction);
             lock (calls) calls.Add(current);
             if (current.Contains("Plan clip one", StringComparison.Ordinal))
-                return Task.FromResult(new RawCompletion(null, Reply("Planning.", false), model, new StopKind.Complete(), null, null));
+            {
+                planned.TrySetResult();
+                await clip2Sent.Task.WaitAsync(ct);
+                return new RawCompletion(null, Reply("Planning.", false), model, new StopKind.Complete(), null, null);
+            }
             if (current.Contains("Trim clip three", StringComparison.Ordinal)) clip3Entered.TrySetResult();
-            return Task.FromResult(new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null));
+            return new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null);
         })
         {
             StatusProbe = (_, ct) => gate.CheckAsync(ct)
         };
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
-        await session.SendAsync(new("Plan clip one", [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), cancellation);
-        await session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), cancellation);
+        var planning = session.SendAsync(new("Plan clip one", [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), cancellation);
+        await planned.Task.WaitAsync(Limit, cancellation);
+        await session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), cancellation).WaitAsync(Limit, cancellation);
+        clip2Sent.SetResult();
+        await planning.WaitAsync(Limit, cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(Limit, cancellation);
+        Assert.True(session.OffersContinue);
         var turns = session.Project.AgentThread!.Turns;
         Assert.Equal(200, turns.Count);
         var stopped = turns.Single(turn => turn.Request.Text == "Plan clip one");

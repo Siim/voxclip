@@ -354,17 +354,22 @@ public sealed class AgentChatStopOwnershipTests
     [Fact]
     public async Task RemovingTheLastRowEndsTheHoldAndDropsAHeldContinue()
     {
-        var a = new ScriptedConnector([Reply(Reading), Reply(Done), Reply(Done)]);
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector([Gated(first, Reading), Reply(Done), Reply(Done)]);
         var (project, clip1, _) = Clips();
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, a, "fixture", stepBudget: 1);
-        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
-        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
-        // Key billing: the next request waits for approval, and Not Now holds it behind Run on.
+        var tighten = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        await UntilAsync("the first request", () => a.Requests.Count == 1);
+        // Key billing: the request queued behind it waits for approval, and Not Now holds it behind Run on.
         a.AuthMethod = "api_key";
         await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation).WaitAsync(Bound, Cancellation);
+        first.SetResult();
+        await tighten.WaitAsync(Bound, Cancellation);
         await UntilAsync("the approval banner", () => session.ApprovalBanner is not null);
         Assert.Null(await session.RespondAsync(session.ApprovalBanner!, false, Cancellation));
+        Assert.True(session.OffersContinue);
         await session.ResumeAsync(ct: Cancellation).WaitAsync(Bound, Cancellation);
+        Assert.False(session.OffersContinue);
         Assert.True(session.NeedsResume);
         var row = session.QueuedRequests.Single(item => item.Request.Text == "Then trim clip one");
         Assert.True(session.RemoveQueued(row.Id));
@@ -378,7 +383,8 @@ public sealed class AgentChatStopOwnershipTests
     }
 
     /// <summary>G9, the second timing: Stop one tick after a turn stopped for approval, while another clip keeps the chat busy.
-    /// A later Allow revives neither, and Continue still resumes the approval-stopped turn.</summary>
+    /// A later Allow revives neither. Continue is offered for the approval-stopped turn until the creator sends something
+    /// new.</summary>
     [Fact]
     public async Task AStopAfterAnApprovalStopKeepsAllowFromRevivingIt()
     {
@@ -400,7 +406,7 @@ public sealed class AgentChatStopOwnershipTests
         await busy.WaitAsync(Bound, Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Equal(0, ApprovalStopped(session));
-        Assert.True(Resumable(session));
+        Assert.True(session.OffersContinue);
 
         // A later request asks for approval; Allow runs it and nothing from before the Stop.
         Assert.Null(await session.SendAsync(Ask("Trim clip two", clip2), Cancellation).WaitAsync(Bound, Cancellation));
@@ -408,10 +414,11 @@ public sealed class AgentChatStopOwnershipTests
         Assert.Null(await session.RespondAsync(session.ApprovalBanner!, true, Cancellation).WaitAsync(Bound, Cancellation));
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Equal(3, a.Requests.Count);
-        // Continue is the creator's own action: it still resumes the turn.
+        // The creator moved past the stopped turn: Continue is gone, and takes nothing.
+        Assert.False(session.OffersContinue);
         await session.ResumeAsync(ct: Cancellation).WaitAsync(Bound, Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
-        Assert.Equal(4, a.Requests.Count);
+        Assert.Equal(3, a.Requests.Count);
     }
 
     /// <summary>G10: an approval hold and a Stop hold at once. A row's Allow for the held binding releases the approval only;
@@ -680,6 +687,42 @@ public sealed class AgentChatStopOwnershipTests
         await session.ResumeAsync(Cancellation).WaitAsync(Bound, Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Equal((1, 2), (sent("Tighten clip one"), sent("Trim clip two")));
+    }
+
+    /// <summary>Continue shown for a write-held turn takes that turn alone: a later turn that failed after it went out, or ran out
+    /// of steps, stays where the creator left it once something else finished.</summary>
+    [Theory, InlineData(true), InlineData(false)]
+    public async Task ContinueForAHeldTurnTakesNoTurnTheCreatorMovedPast(bool laterFails)
+    {
+        var sent = new List<string>();
+        int Sent(string text) { lock (sent) return sent.Count(item => item == text); }
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            var message = request.Instruction.Split("CURRENT USER MESSAGE AND CONTEXT (data)\n")[1].Split('\n')[0];
+            var text = new[] { "Hold clip one", "Tighten clip two", "Finish clip two" }.Single(item => message.Contains(item, StringComparison.Ordinal));
+            lock (sent) sent.Add(text);
+            if (text == "Tighten clip two" && laterFails) throw new InvalidOperationException("The agent dropped the connection.");
+            return Task.FromResult(Completion(text != "Finish clip two" && Sent(text) == 1 ? Reading() : Done(), model));
+        });
+        var (project, clip1, clip2) = Clips();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        async Task IdleAsync(Task work)
+        {
+            await work.WaitAsync(TimeSpan.FromSeconds(60), Cancellation);
+            await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(60), Cancellation);
+        }
+        await IdleAsync(session.SendAsync(Ask("Hold clip one", clip1), Cancellation));
+        session.WriteReason = () => "Missing";
+        await IdleAsync(session.ResumeAsync(Cancellation));
+        session.WriteReason = null;
+        await IdleAsync(session.SendAsync(Ask("Tighten clip two", clip2), Cancellation));
+        await IdleAsync(session.SendAsync(Ask("Finish clip two", clip2), Cancellation));
+        Assert.True(session.OffersContinue);
+        await IdleAsync(session.ResumeAsync(Cancellation));
+        Assert.Equal((2, 1, 1), (Sent("Hold clip one"), Sent("Tighten clip two"), Sent("Finish clip two")));
+        Assert.False(session.OffersContinue);
+        await IdleAsync(session.ResumeAsync(Cancellation));
+        Assert.Equal((2, 1, 1), (Sent("Hold clip one"), Sent("Tighten clip two"), Sent("Finish clip two")));
     }
 
     /// <summary>A failed turn leaves Continue the moment its Try Again is accepted, so nothing is left to send it a third time.</summary>

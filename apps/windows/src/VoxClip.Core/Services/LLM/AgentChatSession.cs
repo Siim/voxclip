@@ -487,15 +487,25 @@ public sealed partial class AgentChatSession : IDisposable
         set { awaitingResumeValue = value; SyncPromotionHoldLocked(); }
     }
     public bool NeedsResume { get { lock (gate) return awaitingResume && scheduler.Queued.Count > 0; } }
-    /// <summary>A Continue or an approval's resume the chat held because it couldn't write its project (r25 E1, JJ6): the turn
-    /// keeps its checkpoint, and Continue resumes it once the project can be written.</summary>
-    public bool ResumeHeldForWrite { get { lock (gate) return resumableRuns.Any(live => live.HeldForWrite); } }
+    /// <summary>Whether Continue has a turn to resume now. The button shows by this, and a click takes exactly the turns
+    /// <see cref="ContinueCoversLocked"/> covers.</summary>
+    public bool OffersContinue { get { lock (gate) return !IsRunningLocked && approvalNeeded is null && resumableRuns.Any(ContinueCoversLocked); } }
+
+    /// <summary>The one rule for what Continue covers. A turn held because the chat couldn't write its project keeps its
+    /// checkpoint and its Continue until it resumes (r25 E1, JJ6). A turn that ran out of steps or was blocked keeps it until the
+    /// creator sends something new instead. A failed turn belongs to Try Again: it is covered only while its failure is what the
+    /// chat shows, and never because Continue is there for another turn.</summary>
+    private bool ContinueCoversLocked(LiveRun live) => live.Failed
+        ? live.StoppedIn == workPeriod && (lastTerminalStatus is SessionStatus.ModelUnavailable || FailedRequest is not null)
+            && !resumableRuns.Any(other => !other.Failed && ContinueCoversLocked(other))
+        : live.HeldForWrite || live.StoppedIn == workPeriod;
     private readonly Dictionary<string, LiveRun> activeRuns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveRun> resumingRuns = new(StringComparer.Ordinal);
     /// <summary>Every Continue a write hold or a stopped check kept, in the order they were held (WRITABILITY3).</summary>
     private readonly List<LiveRun> resumableRuns = [];
-    /// <summary>The busy period now, or the next one while idle: <see cref="FinishIdleIfNeeded"/> moves it on as one ends.</summary>
-    private long busyPeriod;
+    /// <summary>Moves on when the creator sends a new request to an idle chat: what stopped before it is left behind. Run on,
+    /// Allow, Continue and Try Again go on with the same work.</summary>
+    private long workPeriod;
     /// <summary>Turns a check stopped at a step boundary because the thread needed spending approval, in the order they
     /// stopped. Allow resumes them before the queue runs (#112).</summary>
     private readonly List<LiveRun> approvalStoppedRuns = [];
@@ -809,9 +819,9 @@ public sealed partial class AgentChatSession : IDisposable
         /// <summary>Stopped because the chat couldn't write its project (r25 E1): an unsent request waits again behind Run on,
         /// and a Continue keeps its checkpoint.</summary>
         internal bool HeldForWrite;
-        /// <summary>The busy period whose end offers Continue for this stopped turn. Null for a turn that failed: Try Again
-        /// offers that one.</summary>
-        internal long? OfferedIn;
+        /// <summary>The work period this turn stopped in, and whether it failed: what <see cref="ContinueCoversLocked"/> reads.</summary>
+        internal long StoppedIn;
+        internal bool Failed;
         /// <summary>Started by Continue or an approval's resume.</summary>
         internal bool Resumed;
         /// <summary>Something went out since this admission (r25 E1): only the first send of an admission asks whether the
@@ -983,6 +993,8 @@ public sealed partial class AgentChatSession : IDisposable
             }
             else
             {
+                // A new request to an idle chat leaves what stopped before it behind.
+                if (retries is null && !IsBusyLocked && approvalNeeded is null && !awaitingResume) workPeriod++;
                 var requestId = AllocateRequestIdLocked();
                 ownRequestId = requestId;
                 ownScope = scope;
@@ -1421,7 +1433,8 @@ public sealed partial class AgentChatSession : IDisposable
         // One critical section (#112, W5): the edge, the checks and the enqueue happen together.
         lock (gate)
         {
-            if (IsRunningLocked || resumableRuns.Count == 0) return;
+            var runs = resumableRuns.Where(ContinueCoversLocked).ToArray();
+            if (IsRunningLocked || runs.Length == 0) return;
             if (approvalNeeded is not null)
             {
                 // Nothing starts while the thread needs spending approval: the banner stays and every turn stays resumable.
@@ -1435,7 +1448,6 @@ public sealed partial class AgentChatSession : IDisposable
             }
             else
             {
-                var runs = resumableRuns.ToArray();
                 resumableRuns.Clear();
                 foreach (var live in runs)
                 {
@@ -1863,15 +1875,15 @@ public sealed partial class AgentChatSession : IDisposable
     /// step, send or charge, and waiting work goes behind Run on. A request admitted but not yet sent waits again at its
     /// place behind Run on, with its row, rather than in the quote, and a Continue keeps its checkpoint. True when it
     /// stopped anything.</summary>
-    /// <summary>Replaces the held resume for this turn, or appends it, so two pauses keep both (WRITABILITY3). Continue
-    /// resumes only the work it is offered for: every write-held turn and the turns this busy period stopped. A failed turn
-    /// belongs to Try Again, and the creator moved past one an earlier busy period stopped, so both leave the list.</summary>
+    /// <summary>Replaces the held resume for this turn, or appends it, so two pauses keep both (WRITABILITY3). Turns no Continue
+    /// can cover any more go; <see cref="ContinueCoversLocked"/> decides which of the rest it covers.</summary>
     private void RecordResumableLocked(LiveRun live, bool failed = false)
     {
         // A failure is never a hold, even when the project stopped being writable as it was saved.
         if (failed) live.HeldForWrite = false;
-        live.OfferedIn = failed ? null : busyPeriod;
-        resumableRuns.RemoveAll(item => item != live && !item.HeldForWrite && item.OfferedIn != busyPeriod);
+        live.Failed = failed;
+        live.StoppedIn = workPeriod;
+        resumableRuns.RemoveAll(item => !item.HeldForWrite && item.StoppedIn != workPeriod);
         var index = resumableRuns.FindIndex(item => item.Run.Turn.Id == live.Run.Turn.Id);
         if (index >= 0) resumableRuns[index] = live;
         else resumableRuns.Add(live);
@@ -3712,11 +3724,7 @@ public sealed partial class AgentChatSession : IDisposable
         {
             // The one place a busy period ends (#112): the drain settled with nothing left, so the next edge reads the
             // provider again.
-            if (binding is not null && !IsBusyLocked)
-            {
-                binding = null;
-                busyPeriod++;
-            }
+            if (binding is not null && !IsBusyLocked) binding = null;
             if (entryWaiters.Count > 0)
             {
                 for (var idx = entryWaiters.Count - 1; idx >= 0; idx--)

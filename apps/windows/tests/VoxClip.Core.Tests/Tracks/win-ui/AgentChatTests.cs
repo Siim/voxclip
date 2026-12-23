@@ -6625,6 +6625,66 @@ public sealed class AgentChatTests
         Assert.Equal(2, connector.Requests.Count);
     }
 
+    /// <summary>Continue is held by a missing recording and comes back with Locate. A later request then fails after it went out,
+    /// and another one works: the Continue that remains is the held turn's, and it never sends the failed request again.</summary>
+    [Fact]
+    public async Task ContinueAfterLocateNeverResendsALaterFailedRequest()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var limit = TimeSpan.FromSeconds(60);
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int held = 0, failed = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Tighten clip one", StringComparison.Ordinal))
+                return Task.FromResult(Completion(model, done: Interlocked.Increment(ref held) > 1));
+            if (!message.Contains("Tighten clip two", StringComparison.Ordinal)) return Task.FromResult(Completion(model));
+            Interlocked.Increment(ref failed);
+            return Task.FromException<RawCompletion>(new InvalidOperationException("The agent dropped the connection."));
+        })
+        {
+            StatusProbe = async (call, token) =>
+            {
+                if (call == 2)
+                {
+                    checking.TrySetResult();
+                    await checkedIn.Task.WaitAsync(limit, token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (editor, chat) = OpenWired(FiveQuestions(), connector, stepBudget: 1);
+        async Task IdleAsync(Task work)
+        {
+            await work.WaitAsync(limit, ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(limit, ct);
+        }
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        await IdleAsync(chat.SendAsync("Tighten clip one", ct));
+        var resuming = chat.ContinueAsync(ct);
+        try
+        {
+            await checking.Task.WaitAsync(limit, ct);
+            editor.SetMediaUnavailable(true);
+        }
+        finally { checkedIn.TrySetResult(); }
+        await IdleAsync(resuming);
+        editor.SetMediaUnavailable(false);
+        Assert.Equal("Continue", chat.Notice?.Action);
+
+        chat.SetAim(AgentAim.Clip("fq-clip-2"));
+        await IdleAsync(chat.SendAsync("Tighten clip two", ct));
+        Assert.Equal("Try Again", chat.Notice?.Action);
+        chat.SetAim(AgentAim.Clip("fq-clip-3"));
+        await IdleAsync(chat.SendAsync("Tighten clip three", ct));
+        Assert.Equal("Continue", chat.Notice?.Action);
+        await IdleAsync(chat.ContinueAsync(ct));
+        Assert.Equal((2, 1), (held, failed));
+        Assert.Null(chat.Notice?.Action);
+    }
+
     /// <summary>r25 E1 (MERGE2; replaces r24 D7's receipt-row hold): an older project's waiting row can hold a receipt. Its ×
     /// works with the recording unavailable: the receipt moves into the history, and the file and a reopen count it once.</summary>
     [Fact]
