@@ -8,6 +8,8 @@ struct MusicBedInlineResult: Sendable {
     let entry: ProjectMusic
     let assetID: String
     let spentUSD: Decimal
+    /// False when the track's details file couldn't be written; the track itself is stored and can still be placed.
+    let detailsSaved: Bool
 }
 
 enum MusicBedServiceError: LocalizedError, Equatable {
@@ -115,14 +117,17 @@ struct MusicBedService {
             let audioURL = MusicRenderInput.url(for: stored.track.asset, dataRoot: dataRoot)
             if FileManager.default.isReadableFile(atPath: audioURL.path) { return true }
         }
-        return false
+        return MusicAssetStore.undescribedFile(id: assetID, projectId: projectID, dataRoot: dataRoot) != nil
     }
 
     static func placeStoredTrack(assetID: String, in basis: Project, clipID: String?,
-                                 musicShape: ClipPlanMusicShape?, dataRoot: URL) async throws -> (placed: Project, entry: ProjectMusic) {
-        guard let stored = await storedTrack(assetID: assetID, projectID: basis.id, dataRoot: dataRoot) else {
-            throw MusicBedServiceError.recoveryUnavailable
+                                 musicShape: ClipPlanMusicShape?, brief: String = "", dataRoot: URL) async throws -> (placed: Project, entry: ProjectMusic) {
+        var found = await storedTrack(assetID: assetID, projectID: basis.id, dataRoot: dataRoot)
+        if found == nil {
+            try Task.checkCancellation()
+            found = try await MusicAssetStore.describing(id: assetID, title: trackTitle(for: brief), prompt: brief, projectId: basis.id, dataRoot: dataRoot)
         }
+        guard let stored = found else { throw MusicBedServiceError.recoveryUnavailable }
         return try place(stored, in: basis, clipID: clipID, musicShape: musicShape)
     }
 
@@ -150,12 +155,18 @@ struct MusicBedService {
                                        title: title, license: .generated, fileExtension: composed.fileExtension,
                                        prompt: quoted.prompt, durationSeconds: Double(quoted.lengthSeconds),
                                        estimate: quoted.estimate)
-        let stored = try await Self.importing(composed.data, candidate: candidate, projectId: basis.id,
-                                                         clipId: clipID, dataRoot: dataRoot(), mood: title)
-        onPersistedAsset(stored.id)
+        // Paid for: Stop no longer reaches it, so the track is always stored, and its receipt names it as soon as its bytes are
+        // on disk, before anything that can fail.
+        let root = dataRoot()
+        let (stored, detailsSaved) = try await Task {
+            let file = try MusicAssetStore.store(composed.data, title: title, fileExtension: composed.fileExtension, projectId: basis.id, dataRoot: root)
+            onPersistedAsset(MusicAssetStore.identifier(file))
+            let track = try await Self.importing(composed.data, candidate: candidate, projectId: basis.id, clipId: clipID, dataRoot: root, mood: title)
+            return (track, await Self.storedTrack(assetID: track.id, projectID: basis.id, dataRoot: root) != nil)
+        }.value
 
         let (placed, placedEntry) = try Self.place(stored, in: basis, clipID: clipID, musicShape: musicShape)
-        return MusicBedInlineResult(placed: placed, entry: placedEntry, assetID: stored.id, spentUSD: price)
+        return MusicBedInlineResult(placed: placed, entry: placedEntry, assetID: stored.id, spentUSD: price, detailsSaved: detailsSaved)
     }
 
     static func trackTitle(for brief: String) -> String {
