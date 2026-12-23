@@ -229,7 +229,7 @@ import VoxClipCore
     /// a way out.
     private var shownAtQuit: Set<String> = []
     /// A paid skill draft or learning reply that is only in memory, because its file couldn't be written: tried once more,
-    /// then shown with its text and the reason, to copy or to save again without another request (0.1.0 review R6).
+    /// then shown with its text and the reason, to copy or to save again without another request (release review R6).
     private func showsUnstoredReply() -> Bool {
         if let id = model.skillsSettings.unstoredPaidDraft(shown: &shownAtQuit) {
             model.skillsSettings.show(id)

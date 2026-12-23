@@ -174,7 +174,7 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public init(kind: Kind, undoName: String, target: String, at: Date, patch: [AgentPatch]? = nil) {
             self.kind = kind; self.undoName = undoName; self.target = target; self.at = at; self.patch = patch
         }
-        /// The file keeps whole milliseconds, so an event is the same one as its saved copy (0.1.0 review R2).
+        /// The file keeps whole milliseconds, so an event is the same one as its saved copy (release review R2).
         public static func == (left: Event, right: Event) -> Bool {
             func written(_ date: Date) -> Int64? { UTCTimestamp.milliseconds(from: date) }
             return left.kind == right.kind && left.undoName == right.undoName && left.target == right.target && left.patch == right.patch
