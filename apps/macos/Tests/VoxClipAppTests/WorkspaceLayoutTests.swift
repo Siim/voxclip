@@ -96,37 +96,19 @@ import Testing
         #expect(ProjectGroups.memberFile(.init(id: "unsaved", path: nil), resolvedPath: nil) == .unsaved)
     }
 
-    @Test func groupedProjectResolvesMovedPathByIDAndRepairsMembership() throws {
+    @Test func membersTakeTheirVerifiedPathAndHealthyCopiesStay() throws {
         var groups = ProjectGroups(nil)
-        let created = groups.create("Interviews")
-        let group = try #require(created)
-        let original = ProjectGroupReference(id: "first", path: "/old/first.voxclip")
-        let moved = ProjectGroupReference(id: "first", path: "/new/first.voxclip")
-        let unrelated = ProjectGroupReference(id: "other", path: "/new/other.voxclip")
-        let added = groups.add(original, to: group)
-        #expect(added)
-        func projectID(_ path: String) -> String? { path == moved.path ? moved.id : nil }
-        #expect(ProjectGroups.resolvePath(original, known: [unrelated, moved], projectIDAtPath: projectID) == moved.path)
-        let repaired = groups.repairPaths(from: [unrelated, moved], projectIDAtPath: projectID)
+        let moved = ProjectGroupReference(id: "first", path: "/old/first.voxclip"), healthy = ProjectGroupReference(id: "first", path: "/copies/first.voxclip")
+        for (name, member) in [("Interviews", moved), ("Keepers", healthy)] {
+            let created = groups.create(name)
+            _ = groups.add(member, to: try #require(created))
+        }
+        func verified(_ member: ProjectGroupReference) -> String? { member == moved ? "/new/first.voxclip" : nil }
+        let repaired = groups.repairMembers(verified)
         #expect(repaired)
-        #expect(groups.entries[0].projects == [moved])
-        #expect(ProjectGroups.resolvePath(original, known: [unrelated], projectIDAtPath: projectID) == nil)
-    }
-
-    @Test func groupedProjectRejectsReusedPathAndFindsVerifiedMove() throws {
-        let files = FileManager.default
-        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try files.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer { try? files.removeItem(at: folder) }
-        let old = folder.appendingPathComponent("old.voxclip")
-        let moved = folder.appendingPathComponent("moved.voxclip")
-        try Data(#"{"id":"replacement"}"#.utf8).write(to: old)
-        try Data(#"{"id":"original"}"#.utf8).write(to: moved)
-        let original = ProjectGroupReference(id: "original", path: old.path)
-        let relocated = ProjectGroupReference(id: original.id, path: moved.path)
-
-        #expect(ProjectGroups.resolvePath(original, known: []) == nil)
-        #expect(ProjectGroups.resolvePath(original, known: [original, relocated]) == moved.path)
+        #expect(groups.entries.flatMap(\.projects).map(\.path) == ["/new/first.voxclip", healthy.path])
+        let again = groups.repairMembers(verified)
+        #expect(!again)
     }
 
     @Test func projectGroupsRoundTripWithoutChangingOtherSettings() throws {

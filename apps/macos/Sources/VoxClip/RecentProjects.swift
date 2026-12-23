@@ -4,25 +4,75 @@ import Foundation
 import Observation
 import VoxClipCore
 
+/// One descriptor watching one path.
 private final class ShelfFileWatch: @unchecked Sendable {
-    private let sources: [DispatchSourceFileSystemObject]
+    private let source: DispatchSourceFileSystemObject
 
-    init(files: Set<URL>, changed: @escaping @Sendable () -> Void) {
-        var watched = Set<URL>()
-        sources = files.compactMap { file in
-            let target = FileManager.default.fileExists(atPath: file.path) ? file : file.deletingLastPathComponent()
-            guard target.path != "/", watched.insert(target).inserted else { return nil }
-            let descriptor = open(target.path, O_EVTONLY | O_CLOEXEC)
-            guard descriptor >= 0 else { return nil }
-            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete, .attrib, .revoke], queue: .global(qos: .utility))
-            source.setEventHandler(handler: changed)
-            source.setCancelHandler { close(descriptor) }
-            source.resume()
-            return source
+    init?(_ path: URL, changed: @escaping @Sendable () -> Void) {
+        let descriptor = open(path.path, O_EVTONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete, .attrib, .revoke], queue: .global(qos: .utility))
+        source.setEventHandler(handler: changed)
+        source.setCancelHandler { close(descriptor) }
+        source.resume()
+    }
+    deinit { source.cancel() }
+}
+
+/// The listed projects' file watches. macOS gives an app 256 descriptors by default and a library has no limit, so watches keep to
+/// `limit`: projects that need the same path (copies with one video, missing files in one folder) share its watch, and the open
+/// project and Recent always have room. A project left without a watch is read again when Home or the Projects panel appears or
+/// the app becomes active.
+@MainActor private final class ShelfWatches {
+    static let limit = 96
+    /// The open project and 20 Recent files, with two paths each.
+    private static let reserved = 42
+    private var watches: [URL: (watch: ShelfFileWatch, projects: Set<URL>)] = [:]
+    private var opening = 0
+    var changed: (URL) -> Void = { _ in }
+    /// The projects that always have room; one that stops being one gives its watches up until its next read.
+    var priority: Set<URL> = [] {
+        didSet { for project in oldValue.subtracting(priority) { release(project) } }
+    }
+
+    func release(_ project: URL) {
+        for (path, entry) in watches where entry.projects.contains(project) {
+            let others = entry.projects.subtracting([project])
+            watches[path] = others.isEmpty ? nil : (entry.watch, others)
         }
     }
-    deinit { for source in sources { source.cancel() } }
+
+    func releaseAll() { watches.removeAll() }
+
+    /// Watches a project's files, or the folder a missing one was in.
+    func watch(_ project: URL, files: [URL], isCurrent: () -> Bool) async {
+        let paths = await Task.detached(priority: .utility) {
+            Set(files.map { FileManager.default.fileExists(atPath: $0.path) ? $0 : $0.deletingLastPathComponent() }.filter { $0.path != "/" })
+        }.value
+        guard isCurrent() else { return }
+        let ordinary = watches.values.count { $0.projects.isDisjoint(with: priority) }
+        guard priority.contains(project) || ordinary + opening + paths.count { watches[$0] == nil } <= Self.limit - Self.reserved else {
+            release(project)
+            return
+        }
+        opening += paths.count
+        let opened = await Task.detached(priority: .utility) { [weak self] in
+            paths.compactMap { path in
+                ShelfFileWatch(path) { Task { @MainActor in self?.fired(path) } }.map { (path, $0) }
+            }
+        }.value
+        opening -= paths.count
+        guard isCurrent() else { return }
+        release(project)
+        // A fresh descriptor replaces a shared one too: the file at the path may be a new one.
+        for (path, watch) in opened { watches[path] = (watch, (watches[path]?.projects ?? []).union([project])) }
+    }
+
+    private func fired(_ path: URL) { watches[path]?.projects.forEach(changed) }
 }
+
+/// One read of a project file, in the words of the shared rules (`ShelfRecovery`): its outcome, and the project ID it found.
+typealias ProjectRead = (read: String, id: String?)
 
 /// What Home shows for one recent project (design §7 and §5.4).
 struct RecentProject: Equatable, Sendable {
@@ -85,7 +135,7 @@ struct RecentProject: Equatable, Sendable {
         var states = recent.map { diagnoses[$0] ?? ShelfDiagnosis(read: "pending") }
         for member in members {
             guard let path = member.path else { states.append(.init(read: nil)); continue }
-            let url = URL(fileURLWithPath: path).standardizedFileURL
+            let url = URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL
             if let loaded = items[url]?.importedProject?.reference.id, loaded != member.id {
                 states.append(.init(read: "notFound"))
             } else { states.append(diagnoses[url] ?? .init(read: "pending")) }
@@ -102,7 +152,7 @@ struct RecentProject: Equatable, Sendable {
         }.path
     }
     @ObservationIgnored private var knownIDs: [URL: String] = [:]
-    @ObservationIgnored private var watches: [URL: ShelfFileWatch] = [:]
+    @ObservationIgnored private let watches = ShelfWatches()
     @ObservationIgnored private var invalidations: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored private var cardKeys: [URL: CardKey] = [:]
     @ObservationIgnored private var tasks: [URL: Task<Void, Never>] = [:]
@@ -110,7 +160,36 @@ struct RecentProject: Equatable, Sendable {
 
     private struct CardKey: Equatable { let text: CaptionCardText; let styleId: String; let overrides: [String: JSONValue] }
 
-    init(app: AppModel) { self.app = app }
+    init(app: AppModel) {
+        self.app = app
+        watches.changed = { [weak self] in self?.invalidate($0) }
+    }
+
+    /// A click's own read of a project file (design.md §3.4). It has a dispatch thread to itself, so neither the thumbnail workers
+    /// nor a share that stopped answering holds it up.
+    @ObservationIgnored var readProject: @Sendable (URL) async -> ProjectRead = { url in
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do { continuation.resume(returning: ("read", try JSONProjectStore.decode(Data(contentsOf: url)).id)) }
+                catch { continuation.resume(returning: (RecentProjects.outcome(of: error), nil)) }
+            }
+        }
+    }
+
+    nonisolated private static func outcome(of error: any Error) -> String {
+        switch (error as? CocoaError)?.code {
+        case .fileReadNoSuchFile?, .fileNoSuchFile?: "notFound"
+        case .fileReadNoPermission?: "permissionDenied"
+        default: error is DecodingError ? "read" : "readError"
+        }
+    }
+
+    /// Says on the project's row why its file can't be opened, until it is read again.
+    func fail(_ url: URL, read: String) {
+        diagnoses[url] = ShelfDiagnosis(read: read)
+        forget(url)
+        failed[url] = read == "notFound" ? .projectMissing : .projectUnreadable
+    }
 
     /// A Home tile's stand-in sources, or a Recent row's at sidebar size.
     func sources(_ url: URL, row: Bool = false) -> StandInSources {
@@ -139,15 +218,16 @@ struct RecentProject: Equatable, Sendable {
     /// style changed, and forgets projects no longer listed.
     func refresh(_ urls: [URL]) {
         requested = urls.map(\.standardizedFileURL)
-        let members = (app.projectGroups.entries.flatMap(\.projects) + app.projectImports.map(\.reference)).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let members = (app.projectGroups.entries.flatMap(\.projects) + app.projectImports.map(\.reference)).compactMap { $0.path.map { URL(fileURLWithPath: $0, isDirectory: false) } }
         let urls = requested + (members + shelfExtras).map(\.standardizedFileURL)
         let previous = listed
         listed = Set(urls)
+        watches.priority = Set(requested.prefix(20) + [app.shell.document?.fileURL?.standardizedFileURL].compactMap { $0 })
         queue.removeAll { !listed.contains($0) }
         for url in previous.subtracting(listed) {
             tasks.removeValue(forKey: url)?.cancel()
             generations[url] = nil
-            watches[url] = nil
+            watches.release(url)
             invalidations.removeValue(forKey: url)?.cancel()
             diagnoses[url] = nil
             parents[url] = nil
@@ -201,7 +281,7 @@ struct RecentProject: Equatable, Sendable {
     func knownProjectID(_ url: URL) -> String? { knownIDs[url.standardizedFileURL] }
 
     func cancel() {
-        watches.removeAll()
+        watches.releaseAll()
         invalidations.values.forEach { $0.cancel() }
         invalidations.removeAll()
         queue.removeAll()
@@ -212,17 +292,11 @@ struct RecentProject: Equatable, Sendable {
 
     private func watch(_ url: URL, media: URL? = nil) async {
         guard let generation = generations[url] else { return }
-        let files = Set([url, media].compactMap { $0 })
-        let watch = await Task.detached(priority: .utility) { [weak self] in
-            ShelfFileWatch(files: files) { [weak self] in
-                Task { @MainActor in self?.invalidate(url, generation: generation) }
-            }
-        }.value
-        if generations[url] == generation && !Task.isCancelled { watches[url] = watch }
+        await watches.watch(url, files: [url, media].compactMap { $0 }) { generations[url] == generation && !Task.isCancelled }
     }
 
-    private func invalidate(_ url: URL, generation: UUID) {
-        guard generations[url] == generation else { return }
+    private func invalidate(_ url: URL) {
+        guard let generation = generations[url] else { return }
         invalidations[url]?.cancel()
         invalidations[url] = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
@@ -262,18 +336,14 @@ struct RecentProject: Equatable, Sendable {
             await watch(url)
             guard !Task.isCancelled else { return }
             guard case .failure(let error) = result else { return }
-            let code = (error as? CocoaError)?.code
-            let missing = code == .fileReadNoSuchFile || code == .fileNoSuchFile
-            let read = missing ? "notFound" : code == .fileReadNoPermission ? "permissionDenied" : error is DecodingError ? "read" : "readError"
-            diagnoses[url] = ShelfDiagnosis(read: read)
-            forget(url)
-            failed[url] = missing ? .projectMissing : .projectUnreadable
+            fail(url, read: Self.outcome(of: error))
+            app.shell.repairMembers()
             return
         }
         failed[url] = nil
         let project = decoded.project
         let media = try? await app.projectStore.resolveSource(for: project, projectURL: url)
-        await watch(url, media: media ?? URL(fileURLWithPath: project.media.source.absolutePath))
+        await watch(url, media: media ?? URL(fileURLWithPath: project.media.source.absolutePath, isDirectory: false))
         guard !Task.isCancelled else { return }
         let item = RecentProject(url: url, title: decoded.title, duration: project.media.source.durationSeconds,
             keptClips: project.edits.clips.filter { $0.origin == .manual || $0.selected }.count, modified: date ?? project.modifiedAt,
@@ -284,6 +354,7 @@ struct RecentProject: Equatable, Sendable {
         items[url] = item
         diagnoses[url] = ShelfDiagnosis(read: "read", decode: "valid", media: media == nil ? "notFound" : "ready")
         knownIDs[url] = project.id
+        app.shell.repairMembers()
         frames[url] = nil
         unreadable.remove(url)
         await drawCard(item, wordsVisible: wordsVisible)

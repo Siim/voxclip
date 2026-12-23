@@ -158,7 +158,11 @@ enum WorkspaceCanvasTab: String, CaseIterable {
 @MainActor @Observable final class WorkspaceShell {
     let app: AppModel
     let cardImport: CardImport
-    private(set) var document: VoxClipDocument?
+    private(set) var document: VoxClipDocument? {
+        didSet { groupedLocation = document?.fileURL?.standardizedFileURL }
+    }
+    /// Where the open project's file was when its groups last followed it.
+    @ObservationIgnored private var groupedLocation: URL?
     private(set) var editor: EditorModel?
     var selection: SidebarItem = .home {
         didSet {
@@ -187,6 +191,8 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     var shelfFilter = ShelfFilterSession<ShelfBookmark>()
     var shelfFocus: SidebarItem?
     var repairID: String?
+    /// The listed file a click is opening, and that click.
+    @ObservationIgnored var openingListed: (url: URL, click: UUID)?
     var repairError: String?
     var recoveryUndo: ShelfUndo?
     var recoverySaving = false
@@ -318,7 +324,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         if let title = project.title, !title.isEmpty { return title }
         if let fileURL { return fileURL.deletingPathExtension().lastPathComponent }
         let path = project.media.source.absolutePath
-        return path == "/" || path.isEmpty ? "VoxClip" : URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        return path == "/" || path.isEmpty ? "VoxClip" : URL(fileURLWithPath: path, isDirectory: false).deletingPathExtension().lastPathComponent
     }
     /// The window title: "VoxClip" while Home is selected (design §7).
     var title: String { showsHome ? "VoxClip" : projectTitle }
@@ -333,7 +339,12 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     func documentRestorationChanged(_ changed: VoxClipDocument) {
         guard changed === document else { return }
         if let url = changed.fileURL {
-            repairGroupPaths { $0.updatePath(for: changed.project.id, to: url.standardizedFileURL.path) }
+            // Groups follow the file when it is saved somewhere new. Saving a copy in place moves no member that names another file.
+            let id = changed.project.id, file = url.standardizedFileURL, old = groupedLocation?.path
+            if file != groupedLocation {
+                repairGroupPaths { $0.repairMembers { $0.id == id && ($0.path == nil || $0.path == old) ? file.path : nil } }
+                groupedLocation = file
+            }
             if let folder = changed.projectImportFolder {
                 app.recordProjectImport(changed.project, at: url, folder: folder)
                 changed.projectImportFolder = nil

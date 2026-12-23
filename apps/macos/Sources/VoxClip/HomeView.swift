@@ -87,6 +87,8 @@ import VoxClipCore
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in shell.cardImport.removableCards() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in shell.cardImport.removableCards() }
         .task(id: app.recent) { app.recentProjects.refresh(app.recent) }
+        // Projects without a file watch are read again here, also while the Projects panel is hidden.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in app.recentProjects.recheckFailed() }
         .onChange(of: app.bool("general.showPlaceholderWords", fallback: true)) { app.recentProjects.refresh(app.recent) }
         .onChange(of: app.string("captions.defaultStyleId", fallback: "vox-highlight")) { app.recentProjects.refresh(app.recent) }
     }

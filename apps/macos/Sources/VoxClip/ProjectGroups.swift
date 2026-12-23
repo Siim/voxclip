@@ -194,36 +194,17 @@ struct ProjectGroups: Equatable {
         return first.path != nil && first.path == second.path
     }
 
-    private struct ProjectIdentity: Decodable { let id: String }
-
-    static func projectID(atPath path: String) -> String? {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { return nil }
-        return (try? JSONDecoder().decode(ProjectIdentity.self, from: data))?.id
-    }
-
-    static func resolvePath(_ project: ProjectGroupReference, known: [ProjectGroupReference],
-                            projectIDAtPath: (String) -> String? = ProjectGroups.projectID(atPath:)) -> String? {
-        func matches(_ path: String) -> Bool { projectIDAtPath(path) == project.id }
-        return known.lazy.filter { $0.id == project.id }.compactMap(\.path).first(where: matches)
-            ?? project.path.flatMap { matches($0) ? $0 : nil }
-    }
-
     static func memberFile(_ project: ProjectGroupReference, resolvedPath: String?) -> GroupProjectFile {
         resolvedPath.map(GroupProjectFile.available) ?? (project.path == nil ? .unsaved : .missing)
     }
 
-    /// Why a member's last known file can't open: no file there is Project missing; a file that can't be read or decoded is
-    /// Can't read project; a readable project with another ID means the member moved, so it is missing too (design.md §3.4).
-    static func unavailableState(atPath path: String, projectIDAtPath: (String) -> String? = ProjectGroups.projectID(atPath:)) -> ShelfFileState {
-        guard FileManager.default.fileExists(atPath: path) else { return .projectMissing }
-        return projectIDAtPath(path) == nil ? .projectUnreadable : .projectMissing
-    }
-
-    mutating func repairPaths(from known: [ProjectGroupReference],
-                              projectIDAtPath: (String) -> String? = ProjectGroups.projectID(atPath:)) -> Bool {
+    /// Saves the verified path of each member that needs one; every other member, healthy copies included, stays as it is.
+    mutating func repairMembers(_ verified: (ProjectGroupReference) -> String?) -> Bool {
         var changed = false
-        for id in Set(entries.flatMap(\.projects).map(\.id)) {
-            if let path = Self.resolvePath(.init(id: id, path: nil), known: known, projectIDAtPath: projectIDAtPath), updatePath(for: id, to: path) {
+        for index in entries.indices {
+            for (row, member) in entries[index].projects.enumerated() {
+                guard let path = verified(member) else { continue }
+                entries[index].projects[row] = ProjectGroupReference(id: member.id, path: path)
                 changed = true
             }
         }
@@ -251,7 +232,7 @@ struct ProjectGroups: Equatable {
 
         init(project: Project, url: URL?) {
             let source = project.media.source.absolutePath
-            let folder = source.hasPrefix("/") ? URL(fileURLWithPath: source).deletingLastPathComponent().path : nil
+            let folder = source.hasPrefix("/") ? URL(fileURLWithPath: source, isDirectory: false).deletingLastPathComponent().path : nil
             self.init(reference: .init(id: project.id, path: url?.standardizedFileURL.path), created: project.createdAt, folder: folder)
         }
     }
@@ -303,7 +284,7 @@ struct ProjectGroups: Equatable {
             if let index = sections.firstIndex(where: { $0.id == key }) {
                 sections[index].projects.append(project.reference)
             } else {
-                let name = URL(fileURLWithPath: folder).lastPathComponent
+                let name = URL(fileURLWithPath: folder, isDirectory: true).lastPathComponent
                 sections.append(ProjectGroup(id: key, name: "\(name) · \(formatter.string(from: project.created))", projects: [project.reference]))
             }
         }
@@ -345,7 +326,7 @@ extension AppModel {
         let file = url.standardizedFileURL
         if let id = app.recentProjects.knownProjectID(file) { return .init(id: id, path: file.path) }
         let saved = app.projectGroups.entries.flatMap(\.projects) + app.projectImports.map(\.reference)
-        let ids = Set(saved.filter { $0.hasProjectID && $0.path.map { URL(fileURLWithPath: $0).standardizedFileURL } == file }.map(\.id))
+        let ids = Set(saved.filter { $0.hasProjectID && $0.path.map { URL(fileURLWithPath: $0, isDirectory: false).standardizedFileURL } == file }.map(\.id))
         return .init(id: ids.count == 1 ? ids.first! : "", path: file.path)
     }
 
@@ -503,6 +484,24 @@ extension AppModel {
         groupNoticeTask = nil
         groupNotice = nil
         groupFeedback = nil
+    }
+
+    /// The path a group or import member should have (`ShelfRecovery.verifiedPath`), judged by the finished read of its own file.
+    func verifiedPath(_ member: ProjectGroupReference) -> String? {
+        guard member.hasProjectID else { return nil }
+        let cache = app.recentProjects
+        let file = member.path.map { URL(fileURLWithPath: $0, isDirectory: false).standardizedFileURL }
+        let found = file.flatMap { cache.items[$0]?.importedProject?.reference.id }
+        var read = found == nil ? "pending" : "read"
+        if let failure = file.flatMap({ cache.failed[$0] }) { read = failure == .projectMissing ? "notFound" : "readError" }
+        return ShelfRecovery.verifiedPath(member, read: read, foundID: found, verified: shelfKnownLocations)
+    }
+
+    /// Runs after every finished read of a listed file, so a moved or replaced member is saved at its verified copy. A Locate or
+    /// removal that is saving reads every file again when it ends.
+    func repairMembers() {
+        guard !recoverySaving else { return }
+        repairGroupPaths { $0.repairMembers(verifiedPath) }
     }
 
     func repairGroupPaths(_ repair: (inout ProjectGroups) -> Bool) {

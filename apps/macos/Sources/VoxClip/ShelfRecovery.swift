@@ -54,18 +54,13 @@ struct ShelfUndo {
     let before: ShelfRecovery.Stores
     let after: ShelfRecovery.Stores
     let imports: [ProjectGroups.Imported]
+    let opened: RecentOpenHistory
     let focus: SidebarItem?
 }
 
 extension WorkspaceShell {
     func invokeRecentShortcut(_ url: URL) {
-        let row = shelfRow(url: url)
-        if row.file == .projectMissing || row.file == .projectUnreadable {
-            if !sidebarShown { toggleSidebar() }
-            if !explorerExpanded(.recent) { setExplorerExpanded(.recent, true) }
-            shelfFocus = .recent(url)
-        }
-        invokeShelf(row, id: recentIdentifier(url))
+        invokeShelf(shelfRow(url: url), id: recentIdentifier(url), revealing: true)
     }
 
     func recentIdentifier(_ url: URL) -> String {
@@ -116,7 +111,8 @@ extension WorkspaceShell {
         return true
     }
 
-    func invokeShelf(_ row: ShelfRowModel, id: String) {
+    /// A click on a listed project. `revealing` shows the Projects panel for a repair when the click came from a menu.
+    func invokeShelf(_ row: ShelfRowModel, id: String, revealing: Bool = false) {
         if id.hasPrefix("explorer.row.activity."), row.line.kind == .review {
             Task { await jumpToWaitingReview(row) }
             return
@@ -127,12 +123,48 @@ extension WorkspaceShell {
             return
         }
         if row.file == .projectMissing || row.file == .projectUnreadable || row.file == .unsaved {
-            repairError = nil
-            repairID = id
+            showRepair(id, for: row.url, revealing: revealing)
             return
         }
-        guard let url = row.url, row.item != nil else { return }
-        Task { await openRecent(url, expectedProjectID: row.expectedProjectID ?? row.item?.importedProject?.reference.id) }
+        if let url = row.url { openListed(row, at: url, id: id, revealing: revealing) }
+    }
+
+    /// The click reads the project file itself, so it works while the row is still loading. A second click on a file that is still
+    /// opening does nothing, and a later click on another file, or another project opening, wins over a read that hasn't ended.
+    private func openListed(_ row: ShelfRowModel, at url: URL, id: String, revealing: Bool) {
+        guard openingListed?.url != url else { return }
+        let click = UUID(), shown = document
+        openingListed = (url, click)
+        Task {
+            defer { if openingListed?.click == click { openingListed = nil } }
+            let found = await app.recentProjects.readProject(url)
+            guard openingListed?.click == click, document === shown else { return }
+            let expected = row.expectedProjectID ?? row.item?.importedProject?.reference.id
+            switch ShelfRecovery.opening(found.read, foundID: found.id, expectedID: expected, member: row.expectedProjectID != nil) {
+            case "open": await openRecent(url)
+            case "recheck": app.recentProjects.recheckFailed()
+            default:
+                if found.id == nil { app.recentProjects.fail(url, read: found.read) }
+                showRepair(id, for: url, revealing: revealing)
+            }
+        }
+    }
+
+    private func showRepair(_ id: String, for url: URL?, revealing: Bool) {
+        var id = id
+        if revealing, let url {
+            if !sidebarShown { toggleSidebar() }
+            if projectsView == .activity { app.set("ui.explorer.activity.needsYou", .bool(true)) }
+            else if !explorerExpanded(.recent) { setExplorerExpanded(.recent, true) }
+            shelfFocus = .recent(url)
+        }
+        // An Activity row's identifier names its lane, which a failed read changes to Needs you.
+        if let url, projectsView == .activity, !id.hasPrefix("home."), let row = activityLanes.flatMap(\.rows).first(where: { $0.row.reference.path == url.path }) {
+            id = row.id
+            if revealing { shelfFocus = .shelf(id) }
+        }
+        repairError = nil
+        repairID = id
     }
 
     var recoveryStores: ShelfRecovery.Stores {
@@ -166,8 +198,11 @@ extension WorkspaceShell {
             }
             message = "Located “\(row.title)”."
         }
-        let undo = ShelfUndo(message: message, before: before, after: after, imports: app.projectImports, focus: shelfFocus)
-        guard await persistShelf(after, imports: undo.imports) else { return }
+        let undo = ShelfUndo(message: message, before: before, after: after, imports: app.projectImports, opened: openHistory, focus: shelfFocus)
+        // A Recent file keeps its "last opened" date through Locate, and Undo brings a removed one back.
+        var opened = undo.opened
+        opened.follow(from: recentPaths(before), to: recentPaths(after))
+        guard await persistShelf(after, imports: undo.imports, opened: opened) else { return }
         clearGroupNotice()
         repairID = nil
         repairError = nil
@@ -182,24 +217,18 @@ extension WorkspaceShell {
     func undoRecovery() async {
         guard let edit = recoveryUndo, !recoverySaving else { return }
         var stores = recoveryStores
-        for (key, original) in edit.before where original != edit.after[key] {
-            guard let expected = edit.after[key], var current = stores[key] else { return }
-            for (index, old) in original.enumerated() where !expected.contains(old) {
-                if original.count > expected.count {
-                    if !current.contains(old) { current.insert(old, at: min(index, current.count)) }
-                } else {
-                    guard let position = current.firstIndex(of: expected[index]) else { return }
-                    current[position] = old
-                }
-            }
-            stores[key] = current
-        }
-        guard await persistShelf(stores, imports: app.projectImports + edit.imports) else { return }
+        guard ShelfRecovery.undo(&stores, before: edit.before, after: edit.after) else { recoveryUndo = nil; return }
+        var opened = openHistory
+        opened.restore(edit.opened, paths: Set(recentPaths(edit.before)).symmetricDifference(recentPaths(edit.after)))
+        guard await persistShelf(stores, imports: app.projectImports + edit.imports, opened: opened) else { return }
         recoveryUndo = nil
         if shelfFocus == nil || shelfFocus == edit.focus { shelfFocus = edit.focus }
     }
 
-    private func persistShelf(_ stores: ShelfRecovery.Stores, imports: [ProjectGroups.Imported]) async -> Bool {
+    private var openHistory: RecentOpenHistory { RecentOpenHistory(app.settings.values[RecentOpenHistory.settingsKey]) }
+    private func recentPaths(_ stores: ShelfRecovery.Stores) -> [String] { (stores["recent"] ?? []).compactMap(\.path) }
+
+    private func persistShelf(_ stores: ShelfRecovery.Stores, imports: [ProjectGroups.Imported], opened: RecentOpenHistory) async -> Bool {
         recoverySaving = true
         defer { recoverySaving = false }
         var groups = app.projectGroups
@@ -208,9 +237,11 @@ extension WorkspaceShell {
             guard let old = imports.first(where: { $0.reference.id == ref.id }) else { return nil }
             return .init(reference: ref, created: old.created, folder: old.folder)
         }
-        let urls = (stores["recent"] ?? []).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let urls = recentPaths(stores).map { URL(fileURLWithPath: $0, isDirectory: false) }
+        var changes = [ProjectGroups.key: groups.value, ProjectGroups.importsKey: ProjectGroups.encodeImports(records)]
+        if opened != openHistory { changes[RecentOpenHistory.settingsKey] = opened.encoded() }
         do {
-            try await app.saveShelf([ProjectGroups.key: groups.value, ProjectGroups.importsKey: ProjectGroups.encodeImports(records)], recent: urls)
+            try await app.saveShelf(changes, recent: urls)
             return true
         } catch { repairError = "Settings could not be saved."; return false }
     }
@@ -224,7 +255,7 @@ extension WorkspaceShell {
     @FocusState private var action: String?
 
     var body: some View {
-        let url = row.reference.path.map { URL(fileURLWithPath: $0).standardizedFileURL }
+        let url = row.reference.path.map { URL(fileURLWithPath: $0, isDirectory: false).standardizedFileURL }
         let parent = url.flatMap { shell.app.recentProjects.parents[$0] }
         let group = shell.app.projectGroups.entries.first { "group." + $0.id == source }
         let key = identifier + ".recovery"
