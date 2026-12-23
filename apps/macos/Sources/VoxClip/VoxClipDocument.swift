@@ -16,6 +16,8 @@ extension UTType {
         var project: Project
         var revision = 0
         var openedDigest: SHA256.Digest?
+        /// The last read put receipts or bought versions back that its file doesn't have.
+        var keptPurchases = false
         var mediaResolved = false
         var warnings: [String] = []
         /// A duplicate's source file name, which its title may still be (design §2).
@@ -171,8 +173,11 @@ extension UTType {
         let digest = SHA256.hash(data: data)
         let previousID = state.withLock { current -> String in
             let oldID = current.project.id
-            current.project = project; current.revision += 1; current.warnings = warnings; current.mediaResolved = false
-            current.openedDigest = digest
+            // The same project read again (a revert) keeps what was paid for since; `revert` then has it saved.
+            let kept = AgentTurns.keepingPurchases(of: current.project, in: project, placed: false)
+            current.keptPurchases = kept != project
+            current.project = kept; current.revision += 1; current.warnings = warnings; current.mediaResolved = false
+            current.openedDigest = current.keptPurchases ? nil : digest
             return oldID
         }
         Task { @MainActor [weak self] in
@@ -186,7 +191,12 @@ extension UTType {
     /// Rewrite asks inline ("Revert the project and discard …?", Keep Working the default). Discard and Revert discards the
     /// Rewrite at once, then reverts. With another question up in Rewrite (a price to approve), that one is answered first,
     /// then the revert comes back and asks, or reverts when nothing paid is left to ask about.
+    /// A paid version still generating needs its change to land on, so the revert waits for it, as Undo does.
     override public func revert(toContentsOf url: URL, ofType typeName: String) throws {
+        if let chat = editorModel?.existingAgentChat, chat.generatingOfferID != nil {
+            chat.postNotice(AgentChatViewModel.paidVersionReason)
+            throw CocoaError(.userCancelled)
+        }
         if let editor = editorModel, let session = editor.openRewrite, session.asksBeforeClosing {
             session.confirmDiscardPaidWork(.revert, waiting: { [weak self] in
                 guard let self else { return }
@@ -202,6 +212,7 @@ extension UTType {
         }
         try super.revert(toContentsOf: url, ofType: typeName)
         projectUndoManager.removeAllActions()
+        if state.withLock({ $0.keptPurchases }) { updateChangeCount(.changeDone) }
     }
     /// Projects never own a window: the app-owned main window hosts whichever one is
     /// open (ADR-R29). AppKit asking for windows routes the document through the
@@ -252,6 +263,8 @@ extension UTType {
             })
             let inUse = VoiceLabAssetRetention.references(in: project)
             retainedVoiceLabFiles.formUnion(inUse)
+            // Takes paid for on the change card and not placed yet are there to place for free.
+            retainedVoiceLabFiles.formUnion(VoiceTakeService.recoverableFiles(projectID: project.id, dataRoot: editorModel.app.locations.root))
             do {
                 // Every file of the session's history stays; only what the project as it closes uses ends a paid take's
                 // journal entry, so a take or whole clip Use put in and Undo took out again stays adoptable after a relaunch.

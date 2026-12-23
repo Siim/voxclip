@@ -310,6 +310,16 @@ struct VoiceTakeService {
         return allAssetsPresent && allVideosPresent ? recovery : nil
     }
 
+    /// The files of every take this project can still place for free.
+    static func recoverableFiles(projectID: String, dataRoot: URL) -> Set<String> {
+        guard let folder = recoveryURL(assetID: "take", projectID: projectID, dataRoot: dataRoot)?.deletingLastPathComponent(),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [] }
+        return names.filter { $0.hasSuffix(".json") }.reduce(into: []) { files, name in
+            guard let recovery = loadRecovery(assetID: String(name.dropLast(5)), projectID: projectID, dataRoot: dataRoot) else { return }
+            files.formUnion(recovery.assets.map(\.file) + recovery.videoAssets.map(\.file))
+        }
+    }
+
     static func placeRecovered(assetID: String, on basis: Project, dataRoot: URL) throws -> VoiceTakeInlineResult {
         guard let recovery = loadRecovery(assetID: assetID, projectID: basis.id, dataRoot: dataRoot) else {
             throw VoiceTakeServiceError.recoveryUnavailable

@@ -10,8 +10,12 @@ import VoxClipMedia
         var topUp: Decimal?
     }
 
+    static let detailsNotSaved = "The paid track is saved, but its details couldn't be written. You can still place it for free."
+
     private unowned let chat: AgentChatViewModel
-    private(set) var generatingOfferID: String?
+    var generatingOfferID: String? { chat.generatingOfferID }
+    /// The purchase or placement `generatingOfferID` names.
+    @ObservationIgnored private var running: Task<Void, Never>?
     var voice: VoiceTakeService
     var music: MusicBedService?
     var prerequisites: (AgentTurn.Offer) -> String?
@@ -40,7 +44,7 @@ import VoxClipMedia
 
     func suffix(for alternate: AgentChange.Alternate) -> String? {
         guard let id = alternate.offerId, let item = offer(id) else { return nil }
-        return alternate.hasBoundPatch ? "Ready" : price(item)
+        return alternate.hasBoundPatch ? "Ready" : item.state == .bought ? "Paid" : price(item)
     }
 
     private func price(_ offer: AgentTurn.Offer) -> String {
@@ -54,15 +58,11 @@ import VoxClipMedia
         let editor = chat.editor
         var reason = chat.publishReason(to: "generate this version", over: row.cursor)
         if !editor.capabilities.edit { reason = "This project can't be edited." }
+        if chat.purchasesHeld { reason = EditorModel.chatLeavingReason }
         if generatingOfferID != nil { reason = "Wait for the other version to finish." }
         if item.state == .bought {
-            let isVoice = item.kind == .revoice
-            let available = item.assetId.map { asset in
-                isVoice ? voice.hasRecoverableAsset(asset, editor.project) :
-                    MusicBedService.hasStoredTrack(assetID: asset, projectID: editor.project.id, dataRoot: editor.app.locations.root)
-            } ?? false
-            return Action(title: isVoice ? "Place paid take" : "Place paid track",
-                          reason: reason ?? (available ? nil : "Already paid. The saved audio isn't available to place."))
+            return Action(title: item.kind == .revoice ? "Place paid take" : "Place paid track",
+                          reason: reason ?? (isStored(item) ? nil : "Already paid. The saved audio isn't available to place."))
         }
         let title = "Generate to hear · " + price(item)
         if item.state != .offered { reason = AgentTurns.withdrawnTake }
@@ -74,24 +74,51 @@ import VoxClipMedia
         return Action(title: title, reason: nil)
     }
 
+    /// A bought version's audio is on disk, whole, so it can be placed for free.
+    private func isStored(_ item: AgentTurn.Offer) -> Bool {
+        guard item.state == .bought, let asset = item.assetId else { return false }
+        let editor = chat.editor
+        return item.kind == .revoice ? voice.hasRecoverableAsset(asset, editor.project) :
+            MusicBedService.hasStoredTrack(assetID: asset, projectID: editor.project.id, dataRoot: editor.app.locations.root)
+    }
+
+    /// Stop: ends the request. What the provider already accepted keeps its receipt and its audio.
+    func stop() { running?.cancel() }
+
+    /// A leaving project waits for the receipt and the stored audio. It doesn't wait for the placement, which is free once
+    /// the project is open again.
+    func settleForLeave() async {
+        guard let running, let id = generatingOfferID else { return }
+        if offer(id).map(isStored) == true { running.cancel() }
+        await running.value
+    }
+
     func generateVersion(offerID id: String, topUp: Decimal? = nil) async {
-        guard generatingOfferID == nil, let action = action(for: id), action.topUp == topUp,
+        guard generatingOfferID == nil, !chat.purchasesHeld, let action = action(for: id), action.topUp == topUp,
               action.reason == nil || topUp != nil else { return }
         let chat = chat
+        chat.generatingOfferID = id
+        let task = Task { await generate(id, topUp: topUp, for: chat) }
+        running = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    private func generate(_ id: String, topUp: Decimal?, for chat: AgentChatViewModel) async {
         let editor = chat.editor
-        generatingOfferID = id
-        defer { generatingOfferID = nil; chat.authorizeVersion(id, extra: nil) }
+        defer { chat.generatingOfferID = nil; running = nil; chat.authorizeVersion(id, extra: nil) }
         do {
             let target = try AgentTurns.alternateBasis(editor.project, offerId: id)
             let item = target.offer
             let basis = target.basis
             guard let clip = item.target, let brief = item.brief else { throw AgentTurns.Refusal.unavailable(AgentTurns.withdrawnTake) }
             let placed: Project
+            var detailsSaved = true
             if item.state == .bought, let asset = item.assetId {
                 if item.kind == .revoice { placed = try await voice.recover(asset, basis).placed }
                 else {
                     placed = try await MusicBedService.placeStoredTrack(assetID: asset, in: basis, clipID: clip,
-                                                                       musicShape: item.musicShape, dataRoot: editor.app.locations.root).placed
+                                                                       musicShape: item.musicShape, brief: item.brief ?? "",
+                                                                       dataRoot: editor.app.locations.root).placed
                 }
             } else {
                 chat.authorizeVersion(id, extra: topUp)
@@ -100,38 +127,34 @@ import VoxClipMedia
                     throw AgentTurns.Refusal.unavailable(chat.openOfferReason ?? "Check this video's spending cap.")
                 }
                 defer { purchase.release() }
-                var receipt: AgentTurn.Event?
-                var total: Decimal = 0
+                // Every accepted charge is a receipt of its own, never edited afterwards: Undo compares and keeps them whole.
+                let started = Date()
+                var charges = 0
                 let charge: @MainActor (Decimal) -> Void = { amount in
                     guard editor.project.id == basis.id else { return }
                     let extra = purchase.capture(amount)
-                    total += amount
-                    if let previous = receipt {
-                        var project = editor.project
-                        guard var thread = project.agentThread, let turn = thread.turns.firstIndex(where: { $0.id == target.turnId }),
-                              let index = thread.turns[turn].events.lastIndex(of: previous) else { return }
-                        thread.turns[turn].events[index].undoName = "$" + NSDecimalNumber(decimal: total).stringValue
-                        receipt = thread.turns[turn].events[index]
-                        project.agentThread = thread
-                        chat.saveVersion(project, name: "Record chat purchase")
-                    } else {
-                        chat.recordPurchase(offerID: id, assetID: nil, title: item.label, usd: total, usedExtra: extra)
-                        receipt = chat.turns.first { $0.id == target.turnId }?.events.last { $0.kind == .bought && $0.target == item.label }
-                    }
+                    chat.recordPurchase(offerID: id, assetID: nil, title: item.label, usd: amount, usedExtra: extra, continuing: charges > 0,
+                                        at: AgentTurns.receiptTime(started, charge: charges))
+                    charges += 1
                 }
-                let persist: @MainActor (String) -> Void = { asset in
-                    guard receipt != nil, editor.project.id == basis.id else { return }
+                let persist: @MainActor (String) -> Void = { [weak self] asset in
+                    guard charges > 0, editor.project.id == basis.id else { return }
                     chat.attachPurchase(offerID: id, assetID: asset)
+                    // The project is leaving and has all it waits for.
+                    if let self, chat.purchasesHeld, offer(id).map(isStored) == true { stop() }
                 }
                 if item.kind == .revoice {
                     let envelope = AudioEnvelope(sampleRate: Double(basis.media.source.audio?.sampleRate ?? 48_000), levels: editor.waveform?.fine ?? [])
                     placed = try await voice.generateInline(basis: basis, clipID: clip, wordIDs: item.words ?? [], replacementText: brief,
                                                             envelope: envelope, approvedMaxUSD: maximum, onAcceptedCharge: charge, onPersistedAsset: persist).placed
                 } else if let music {
-                    placed = try await music.generateInline(basis: basis, clipID: clip, brief: brief, musicShape: item.musicShape,
-                                                            approvedMaxUSD: maximum, onAcceptedCharge: charge, onPersistedAsset: persist).placed
+                    let made = try await music.generateInline(basis: basis, clipID: clip, brief: brief, musicShape: item.musicShape,
+                                                              approvedMaxUSD: maximum, onAcceptedCharge: charge, onPersistedAsset: persist)
+                    placed = made.placed
+                    detailsSaved = made.detailsSaved
                 } else { throw MusicBedServiceError.pricingUnavailable }
             }
+            if !detailsSaved { chat.postNotice(Self.detailsNotSaved) }
             try Task.checkCancellation()
             let cursor = ProposalCursor(turnID: target.turnId, changeID: target.changeId)
             let publishing = chat.publishReason(to: "place this version", over: cursor) != nil
@@ -154,6 +177,7 @@ import VoxClipMedia
             chat.saveVersion(project, name: "Update version price")
             chat.postNotice("Price updated to \(price). Click Generate to hear again.")
         } catch is CancellationError { return }
+        catch where Task.isCancelled { return }
         catch AgentTurns.Refusal.unavailable(let reason) { chat.postNotice(reason) }
         catch let error as VoiceTakeServiceError { chat.postNotice(error.localizedDescription) }
         catch let error as MusicBedServiceError { chat.postNotice(error.localizedDescription) }

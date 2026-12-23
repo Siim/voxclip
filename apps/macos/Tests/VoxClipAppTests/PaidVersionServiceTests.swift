@@ -28,14 +28,20 @@ import VoxClipTestSupport
         return editor
     }
 
-    private func take(_ letter: String, on basis: Project) throws -> VoiceTakeInlineResult {
-        let node = try Self.replay()[ai: "paidVoiceABSameSlot"][ai: "placedTake" + letter]
+    static func take(_ letter: String, on basis: Project) throws -> VoiceTakeInlineResult {
+        let node = try replay()[ai: "paidVoiceABSameSlot"][ai: "placedTake" + letter]
         let asset = try ProjectJSON.decoder().decode(VoiceLabAsset.self, from: JSONEncoder().encode(node[ai: "asset"]))
         let segment = try ProjectJSON.decoder().decode(VoiceLabSegment.self, from: JSONEncoder().encode(node[ai: "segment"]))
         var placed = basis
         placed.voiceLab.assets = (basis.voiceLab.assets ?? []) + [asset]
         placed.voiceLab.segments.append(segment)
         return .init(placed: placed, assetID: asset.id, spentUSD: 0.05, segments: [segment], assets: [asset], voice: nil, videoAssets: [])
+    }
+
+    /// The turn's purchases as the chat shows them: each one's whole amount.
+    private static func purchases(_ turn: AgentTurn) -> [Decimal?] {
+        turn.events.indices.filter { turn.purchaseReceipts(at: $0).first == $0 }
+            .map { turn.purchaseReceipts(at: $0).compactMap { AgentTurns.receiptAmount(turn.events[$0]) }.reduce(0, +) }
     }
 
     @Test(arguments: [false, true]) func checkoutCompareKeepUndo(music: Bool) async throws {
@@ -54,13 +60,14 @@ import VoxClipTestSupport
         var calls = 0
         service.voice = VoiceTakeService(generate: { basis, _, _, _, _, _, charge, persist in
             #expect(basis.voiceLab.segments.isEmpty)
-            let result = try self.take(calls == 0 ? "A" : "B", on: basis)
+            let result = try Self.take(calls == 0 ? "A" : "B", on: basis)
             calls += 1
             charge(0.03)
             #expect(chat.turns.first?.offers.filter { $0.state == .bought }.count == calls)
             charge(0.02)
-            #expect(chat.turns.first?.events.filter { $0.kind == .bought }.count == calls)
-            #expect(chat.turns.first?.events.last?.undoName == "$0.05")
+            // Each accepted charge is a receipt of its own; the chat shows them as one purchase (0.1.0 review A4).
+            #expect(chat.turns.first.map(Self.purchases) == Array(repeating: Decimal(string: "0.05"), count: calls))
+            #expect(chat.turns.first?.events.suffix(2).map(\.undoName) == ["$0.03", "$0.02"])
             persist(result.assetID)
             #expect(chat.turns.first?.offers.contains { $0.assetId == result.assetID } == true)
             return result
@@ -103,7 +110,7 @@ import VoxClipTestSupport
             } else { #expect(preview.voiceLab.segments.map(\.id) == ["vl-alt-" + letter.lowercased()]) }
         }
         #expect(chat.turns.first?.offers.compactMap(\.assetId).count == 2)
-        #expect(chat.turns.first?.events.filter { $0.kind == .bought }.count == 2)
+        #expect(chat.turns.first.map(Self.purchases)?.count == 2)
         #expect(Set(chat.turns.first?.offers.compactMap(\.assetId) ?? []).count == 2)
         let ready = try #require(chat.openChange)
         chat.selectChangeAlternate(ready, id: "A")
@@ -166,7 +173,7 @@ import VoxClipTestSupport
         let id = try #require(chat.activeAlternate(for: row)?.offerId)
         var charges = 0
         service.voice = VoiceTakeService(generate: { basis, _, _, _, _, _, charge, persist in
-            let result = try self.take("B", on: basis)
+            let result = try Self.take("B", on: basis)
             #expect(service.generatingOfferID == id)
             await service.generateVersion(offerID: id)
             if withdrawn {
@@ -189,7 +196,7 @@ import VoxClipTestSupport
             persist(result.assetID)
             if !withdrawn { throw CancellationError() }
             return result
-        }, hasRecoverableAsset: { _, _ in true }, recover: { _, basis in try self.take("B", on: basis) })
+        }, hasRecoverableAsset: { _, _ in true }, recover: { _, basis in try Self.take("B", on: basis) })
         await service.generateVersion(offerID: id)
         let current = try #require(chat.openChange)
         #expect(chat.keepCardReason(current) != nil)
