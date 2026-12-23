@@ -6,6 +6,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 - A chat steer that can't join a turn still working on another clip now goes out as its own request when that turn ends, instead of disappearing when the turn takes several steps; Stop quotes it as unsent.
 - On Windows, **Continue** in Chat resumes only the turn it is offered for, and never sends an earlier request again that failed or that **Try Again** already finished.
+- In Chat, Keep, Undo and Revise on a change wait while the turn that made it is still working, even after you steer it to another clip, so the rest of that turn is always saved.
 - After reverting a project with several recordings, you can locate a missing original right away (#145).
 - On the change card, generate a paid voice or music version in place: the price sits on the version, Generate to hear charges once inside the video's cap, and Preview and Keep stay off until that version is placed (#129).
 - Review cards and the preview comparison use opaque ink, teal, amber and coral, including in high contrast (#135).

@@ -9207,6 +9207,99 @@ public sealed class AgentChatTests
         finally { release.TrySetResult(); }
     });
 
+    /// <summary>A turn steered from Clip 1 onto Clip 2 still owns its Clip 1 change: its card waits with the running-turn reason,
+    /// and so does an Undo Both that would take that change along. Another turn's own change on Clip 1 stays editable, and the
+    /// steered turn saves everything it made.</summary>
+    [Fact]
+    public Task ASteeredTurnsOwnCardWaitsUntilTheTurnEnds() => OnUiThread(async () =>
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondIn = Gate();
+        var releaseSecond = Gate();
+        var steeredIn = Gate();
+        var releaseSteered = Gate();
+        var calls = 0;
+        static RawCompletion Step(string model, string say, bool done, JsonObject? args = null) => new(null, new JsonObject
+        {
+            ["say"] = say, ["done"] = done,
+            ["calls"] = args is null ? new JsonArray() : new JsonArray(new JsonObject { ["tool"] = "propose_timeline", ["args"] = args }),
+        }, model, new StopKind.Complete(), null, null);
+        static JsonObject Speed(string clip, double rate) => new() { ["clipId"] = clip, ["reason"] = "Speed", ["speed"] = new JsonObject { ["rate"] = rate } };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Set the pace", StringComparison.Ordinal)) return Step(model, "Set the pace.", true, Speed(clip1, 1.1));
+            if (message.Contains("Warm the look", StringComparison.Ordinal))
+                return Step(model, "Warmed.", true, new JsonObject
+                {
+                    ["clipId"] = clip1, ["reason"] = "Warm", ["look"] = new JsonObject { ["id"] = "softSkin", ["amount"] = 60 },
+                });
+            if (request.Instruction.Contains("Now Clip 2", StringComparison.Ordinal))
+            {
+                steeredIn.TrySetResult();
+                await releaseSteered.Task.WaitAsync(cancellation);
+                return Step(model, "Sped up Clip 2.", true, Speed(clip2, 1.15));
+            }
+            if (Interlocked.Increment(ref calls) == 1) return Step(model, "Sped up Clip 1.", false, Speed(clip1, 1.2));
+            secondIn.TrySetResult();
+            await releaseSecond.Task.WaitAsync(cancellation);
+            return Step(model, "Looking again.", false);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        AgentTurn Turn(string text) => editor.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == text);
+        AgentChatViewModel.ReviewRow Card(string text) => chat.ReviewRows.First(row => row.Entry.Turn.Request.Text == text);
+        try
+        {
+            chat.SetAim(AgentAim.Clip(clip1));
+            await chat.SendAsync("Set the pace", ct);
+            await chat.SendAsync("Warm the look", ct);
+            var running = chat.SendAsync("Speed it up more", ct);
+            await secondIn.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.SendAsync(new AgentRequest("Now Clip 2", [], AgentAim.Clip(clip2)), steer: true, ct: ct);
+            releaseSecond.TrySetResult();
+            await steeredIn.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+            var own = Card("Speed it up more");
+            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.KeepCardReason(own));
+            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.ReviseCardReason(own));
+            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.UndoAction(own.Entry.Turn.Id, own.Change.Id).Reason);
+            chat.KeepChangeCard(own);
+            chat.UndoChangeCard(own);
+            Assert.Equal(AgentTurnState.Running, Turn("Speed it up more").State);
+
+            // Undoing the earlier pace would take the running turn's speed along, so it waits too, at the click and at the commit.
+            var pace = Card("Set the pace");
+            var both = AgentTurns.PlanUndo(editor.Project, pace.Entry.Turn.Id, pace.Change.Id);
+            Assert.Contains(both.Dependants, item => item.TurnId == own.Entry.Turn.Id);
+            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.UndoAction(pace.Entry.Turn.Id, pace.Change.Id).Reason);
+            chat.UndoReviewed(both);
+            Assert.Equal(AgentTurnState.Running, Turn("Speed it up more").State);
+            Assert.Equal(AgentChangeState.Applied, Turn("Set the pace").Changes[0].State);
+
+            // The look on Clip 1 belongs to a finished turn and overlaps nothing: it stays editable.
+            var look = Card("Warm the look");
+            Assert.Null(chat.KeepCardReason(look));
+            Assert.Null(chat.UndoAction(look.Entry.Turn.Id, look.Change.Id).Reason);
+            chat.UndoChangeCard(look);
+            Assert.Equal(AgentChangeState.Undone, Turn("Warm the look").Changes[0].State);
+
+            releaseSteered.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await WaitUntilAsync(() => !chat.IsRunning, ct);
+            Assert.Equal(AgentTurnState.Pending, Turn("Speed it up more").State);
+            Assert.Equal(2, Turn("Speed it up more").Changes.Count);
+            Assert.Null(chat.Notice?.Action);
+            Assert.Null(chat.UndoAction(own.Entry.Turn.Id, own.Change.Id).Reason);
+        }
+        finally { releaseSecond.TrySetResult(); releaseSteered.TrySetResult(); }
+    });
+
     /// <summary>r18 V5 (WINFIXES2): one project-changing update brings back a failed queued message and lets the question it
     /// held answer. Everything is said in the Mac's order, the quote first and the question last, even though the refresh
     /// nested in the project update already finds that card answerable.</summary>

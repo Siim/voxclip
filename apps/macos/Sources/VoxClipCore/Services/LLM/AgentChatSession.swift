@@ -1311,11 +1311,12 @@ public enum BillingRecency {
         return await send(request, onAccepted: onAccepted)
     }
 
-    /// Whether a request that is running or checking could still publish over this change's clips: the change card acts on
-    /// any other change while other clips' turns run (#110 under #112).
+    /// Whether a request that is running or checking could still publish over this change's clips, or the change belongs to a
+    /// turn that still runs, whatever clip a steer moved that turn to: deciding on it would end the turn's row under it. The
+    /// change card acts on any other change while other clips' turns run (#110 under #112).
     public func mayPublishOver(turnID: String, changeID: String) -> Bool {
         let scope = AgentChatScope.resolve(request: .init(text: "", aim: .change(turnID, change: changeID)), in: project)
-        return scheduler.running.contains { $0.scope.overlaps(scope) }
+        return liveTurnIDs(in: .running).contains(turnID) || scheduler.running.contains { $0.scope.overlaps(scope) }
     }
 
     @discardableResult

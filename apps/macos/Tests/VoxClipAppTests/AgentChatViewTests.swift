@@ -5871,6 +5871,84 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(after.changes.first?.decidedAt != nil)
     }
 
+    /// A turn steered from Clip 1 onto Clip 2 still owns its Clip 1 change: its card waits with the running-turn reason, and
+    /// so does an Undo Both that would take that change along. Another turn's own change on Clip 1 stays editable, and the
+    /// steered turn saves everything it made.
+    @Test func aSteeredTurnsOwnCardWaitsUntilTheTurnEnds() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let secondIn = ParallelGate(), releaseSecond = ParallelGate(), steeredIn = ParallelGate(), releaseSteered = ParallelGate()
+        func speed(_ clip: String, _ rate: Double) -> JSONValue {
+            call("propose_timeline", ["clipId": .string(clip), "reason": .string("Speed"), "speed": .object(["rate": .number(rate)])])
+        }
+        let pace = reply([speed(clip1, 1.1)])
+        let warm = reply([call("propose_timeline", ["clipId": .string(clip1), "reason": .string("Warm"),
+                                                    "look": .object(["id": .string("softSkin"), "amount": .number(60)])])])
+        let faster = reply([speed(clip1, 1.2)], done: false)
+        let looking = reply([], done: false)
+        let second = reply([speed(clip2, 1.15)])
+        let calls = Mutex(0)
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Set the pace") { return .init(object: pace, model: model, stop: .complete) }
+            if message.contains("Warm the look") { return .init(object: warm, model: model, stop: .complete) }
+            if request.instruction.contains("Now Clip 2") {
+                steeredIn.open()
+                await releaseSteered.wait()
+                return .init(object: second, model: model, stop: .complete)
+            }
+            if calls.withLock({ $0 += 1; return $0 }) == 1 { return .init(object: faster, model: model, stop: .complete) }
+            secondIn.open()
+            await releaseSecond.wait()
+            return .init(object: looking, model: model, stop: .complete)
+        }
+        let editor = try openFiveQuestions(ScriptedConnector(script: Array(repeating: step, count: 6)))
+        defer { editor.close(); releaseSecond.open(); releaseSteered.open() }
+        let chat = editor.agentChat
+        func turn(_ text: String) throws -> AgentTurn { try #require(editor.project.agentThread?.turns.first { $0.request.text == text }) }
+        func card(_ text: String) throws -> AgentChatViewModel.ReviewRow {
+            let id = try turn(text).id
+            return try #require(chat.reviewRows.first { $0.turnID == id })
+        }
+        chat.aim = .clip(clip1)
+        await chat.send("Set the pace")
+        await chat.send("Warm the look")
+        let running = Task { await chat.send("Speed it up more") }
+        await secondIn.wait()
+        await chat.send("Now Clip 2", steer: true, aim: .clip(clip2))
+        releaseSecond.open()
+        await steeredIn.wait()
+
+        let own = try card("Speed it up more")
+        #expect(chat.keepCardReason(own) == "Stop the running turn to change this proposal.")
+        #expect(chat.reviseCardReason(own) == "Stop the running turn to undo a change.")
+        #expect(chat.undoReason(own.turnID, change: own.change.id) == "Stop the running turn to undo a change.")
+        chat.keepChangeCard(own)
+        chat.undo(own.turnID, change: own.change.id)
+        #expect(try turn("Speed it up more").state == .running)
+
+        // Undoing the earlier pace would take the running turn's speed along: its confirmation waits.
+        let paceRow = try card("Set the pace")
+        let both = try AgentTurns.planUndo(editor.project, turnId: paceRow.turnID, changeId: paceRow.change.id)
+        #expect(both.requiresConfirmation)
+        #expect(chat.undoConfirmReason(both) == "Stop the running turn to undo a change.")
+        chat.applyUndo(both)
+        #expect(try turn("Speed it up more").state == .running)
+        #expect(try turn("Set the pace").changes.first?.state == .applied)
+
+        // The look on Clip 1 belongs to a finished turn and overlaps nothing: it stays editable.
+        let look = try card("Warm the look")
+        #expect(chat.keepCardReason(look) == nil)
+        chat.undo(look.turnID, change: look.change.id)
+        #expect(try turn("Warm the look").changes.first?.state == .undone)
+
+        releaseSteered.open()
+        _ = await running.value
+        try #require(await TestDeadline.until { !chat.isRunning })
+        #expect(try turn("Speed it up more").state == .pending)
+        #expect(try turn("Speed it up more").changes.count == 2)
+        #expect(chat.undoReason(own.turnID, change: own.change.id) == nil)
+    }
+
     @Test func parallelTurnsOnOtherClipsDoNotPausePlaybackOrRebuildActiveClipPreview() async throws {
         let clip1 = "fq-clip-1", clip2 = "fq-clip-2", clip3 = "fq-clip-3"
         let entered = Mutex(0)

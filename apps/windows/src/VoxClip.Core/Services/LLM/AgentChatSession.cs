@@ -1050,14 +1050,15 @@ public sealed partial class AgentChatSession : IDisposable
             && AnsweringScopeLocked(only.Turn) is null ? new(only.Turn, only.Question) : null;
     }
 
-    /// <summary>Whether a request that is running or checking could still publish over this change's clips: the change card
-    /// acts on any other change while other clips' turns run (#110 under #112).</summary>
+    /// <summary>Whether a request that is running or checking could still publish over this change's clips, or the change
+    /// belongs to a turn that still runs, whatever clip a steer moved that turn to: deciding on it would end the turn's row
+    /// under it. The change card acts on any other change while other clips' turns run (#110 under #112).</summary>
     public bool MayPublishOver(string turnId, string changeId)
     {
         lock (gate)
         {
             var scope = AgentChatScope.Resolve(new AgentRequest("", [], AgentAim.Change(turnId, changeId)), project);
-            return scheduler.Running.Any(entry => entry.Scope.Overlaps(scope));
+            return activeRuns.Values.Any(live => live.Run.Turn.Id == turnId) || scheduler.Running.Any(entry => entry.Scope.Overlaps(scope));
         }
     }
 

@@ -265,6 +265,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// <summary>A card action on one change waits only for a request that could still publish over that change's clips; another
     /// clip's running turn doesn't block it (#110 under #112). Anything else waits for every running turn.</summary>
     internal string? CardEditReason(string turnId, string changeId) => editReason() ?? PublishReason("change this proposal", turnId, changeId);
+    private string? CardEditReason((string Turn, string Change)[] changes) =>
+        changes.Select(change => CardEditReason(change.Turn, change.Change)).FirstOrDefault(reason => reason is not null);
+
+    /// <summary>The changes undoing one change edits: its own, and each later change that goes with it.</summary>
+    private static (string Turn, string Change)[] UndoneChanges(AgentTurns.UndoPlan plan) =>
+        [.. new[] { (plan.TurnId, plan.ChangeId) }.Concat(plan.Dependants.Select(item => (item.TurnId, item.ChangeId)))
+            .Where(item => item.ChangeId is not null).Select(item => (item.TurnId, item.ChangeId!))];
 
     /// <summary>A stopped answer waits behind Run on, holding its card (#112).</summary>
     internal const string AnswerHeldReason = "Your answer waits behind Run on. Run on, or remove it to answer again.";
@@ -1446,6 +1453,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         try
         {
             var plan = AgentTurns.PlanUndo(project(), turnId, changeId);
+            // Undo Both edits each later change too, so it waits for every one of them.
+            if (changeId is not null && CardEditReason(UndoneChanges(plan)) is { } busy) return new("Undo Both", busy);
             return new(plan.RequiresConfirmation ? "Undo Both" : label, null, plan);
         }
         catch (AgentTurnException error) { return new(label, UndoReason(error)); }
@@ -1453,10 +1462,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     /// <summary>Every proposal edit, Keep, Undo and choosing a version included, waits while a turn can still publish over it
     /// (#114, #112).</summary>
-    /// <param name="only">The one change this edit touches, which may change while other clips' turns run.</param>
-    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null, (string Turn, string Change)? only = null)
+    /// <param name="only">The changes this edit touches, which may change while other clips' turns run.</param>
+    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null, (string Turn, string Change)[]? only = null)
     {
-        if ((only is { } key ? CardEditReason(key.Turn, key.Change) : EditReason) is not null) return;
+        if ((only is not null ? CardEditReason(only) : EditReason) is not null) return;
         try
         {
             var current = project();

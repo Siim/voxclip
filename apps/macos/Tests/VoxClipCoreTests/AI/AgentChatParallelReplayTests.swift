@@ -2256,6 +2256,65 @@ import VoxClipTestSupport
         #expect(await Array(rig.sent().dropFirst(4)) == rig.vector.deferredSteers + [later])
     }
 
+    /// A turn steered onto Clip 2 still owns the change it made on Clip 1: a decision on that change waits until the turn ends,
+    /// while an earlier turn's change on Clip 1 stays editable.
+    @Test(.timeLimit(.minutes(5))) func aSteeredTurnsOwnChangeWaitsWhileOtherChangesOnItsOldClipStayEditable() async throws {
+        let fixture = try FixtureLoader.decode(SteeredTurnsFixture.self, at: "fixtures/agent-chat/replays/steered-turns.json")
+        let vector = fixture.ownChange
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let cut = reply("Cut it.", calls: [vector.earlierProposal])
+        let sped = reply("Sped up Clip 1.", done: false, calls: [vector.proposal])
+        let looking = reply("Looking again.", done: false)
+        let warmed = reply("Warmed up Clip 2.", calls: [vector.steerProposal])
+        let secondIn = AsyncGate()
+        let releaseSecond = AsyncGate()
+        let steeredIn = AsyncGate()
+        let releaseSteered = AsyncGate()
+        let calls = Mutex(0)
+        let connector = ScriptedConnector(script: (0..<6).map { _ in
+            { request, model in
+                if Self.currentMessage(in: request.instruction).contains(vector.earlierRequest) {
+                    return RawCompletion(object: cut, model: model, stop: .complete)
+                }
+                if request.instruction.contains(vector.steer) {
+                    steeredIn.open()
+                    await releaseSteered.wait()
+                    return RawCompletion(object: warmed, model: model, stop: .complete)
+                }
+                if calls.withLock({ $0 += 1; return $0 }) == 1 { return RawCompletion(object: sped, model: model, stop: .complete) }
+                secondIn.open()
+                await releaseSecond.wait()
+                return RawCompletion(object: looking, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        defer { releaseSecond.open(); releaseSteered.open(); session.close() }
+        await session.send(.init(text: vector.earlierRequest, aim: .clip(fixture.clip1)))
+        let running = Task { await session.send(.init(text: vector.request, aim: .clip(fixture.clip1))) }
+        #expect(await secondIn.wait(upTo: .seconds(15)))
+        func row(_ text: String) throws -> AgentTurn { try #require(session.project.agentThread?.turns.first { $0.request.text == text }) }
+        let old = try row(vector.earlierRequest)
+        let own = try row(vector.request)
+        let oldChange = try #require(old.changes.first)
+        let ownChange = try #require(own.changes.first)
+        #expect(session.mayPublishOver(turnID: own.id, changeID: ownChange.id))
+        #expect(session.mayPublishOver(turnID: old.id, changeID: oldChange.id))
+
+        #expect(await session.steer(.init(text: vector.steer, aim: .clip(fixture.clip2))) == nil)
+        releaseSecond.open()
+        #expect(await steeredIn.wait(upTo: .seconds(15)))
+        #expect(!session.mayPublishOver(turnID: old.id, changeID: oldChange.id))
+        #expect(session.mayPublishOver(turnID: own.id, changeID: ownChange.id))
+
+        releaseSteered.open()
+        _ = await running.value
+        await session.waitUntilIdle()
+        let ended = try row(vector.request)
+        #expect(ended.state == vector.expectedState)
+        #expect(ended.changes.count == vector.expectedChanges)
+        #expect(!session.mayPublishOver(turnID: own.id, changeID: ownChange.id))
+    }
+
     /// Stop while a steer is waiting for its clip quotes that steer and sends nothing more for the turn (#145).
     @Test(.timeLimit(.minutes(2))) func stoppingASteerThatIsWaitingQuotesIt() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")

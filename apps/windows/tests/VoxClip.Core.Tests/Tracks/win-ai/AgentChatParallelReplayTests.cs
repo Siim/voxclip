@@ -2762,6 +2762,71 @@ public sealed class AgentChatParallelReplayTests
             steers.Single(steer => CurrentMessage(request.Instruction).Contains(steer, StringComparison.Ordinal))));
     }
 
+    /// <summary>A turn steered onto Clip 2 still owns the change it made on Clip 1: a decision on that change waits until the turn
+    /// ends, while an earlier turn's change on Clip 1 stays editable.</summary>
+    [Fact]
+    public async Task ASteeredTurnsOwnChangeWaitsWhileOtherChangesOnItsOldClipStayEditable()
+    {
+        var ct = Cancellation;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/steered-turns.json"))!;
+        var vector = fixture["ownChange"]!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = AgentAim.Clip(fixture["clip1"]!.GetValue<string>());
+        var earlier = vector["earlierRequest"]!.GetValue<string>();
+        var text = vector["request"]!.GetValue<string>();
+        var steer = vector["steer"]!.GetValue<string>();
+        TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondIn = Gate();
+        var releaseSecond = Gate();
+        var steeredIn = Gate();
+        var releaseSteered = Gate();
+        var calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            JsonObject body;
+            if (CurrentMessage(request.Instruction).Contains(earlier, StringComparison.Ordinal))
+                body = Reply("Cut it.", true, [vector["earlierProposal"]]);
+            else if (request.Instruction.Contains(steer, StringComparison.Ordinal))
+            {
+                steeredIn.TrySetResult();
+                await releaseSteered.Task.WaitAsync(token);
+                body = Reply("Warmed up Clip 2.", true, [vector["steerProposal"]]);
+            }
+            else if (Interlocked.Increment(ref calls) == 1) body = Reply("Sped up Clip 1.", false, [vector["proposal"]]);
+            else
+            {
+                secondIn.TrySetResult();
+                await releaseSecond.Task.WaitAsync(token);
+                body = Reply("Looking again.", false);
+            }
+            return new RawCompletion(null, body, model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new(earlier, [], clip1), ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var running = session.SendAsync(new(text, [], clip1), ct);
+        await secondIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        AgentTurn Row(string request) => session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == request);
+        var old = Row(earlier);
+        var own = Row(text);
+        var ownChange = Assert.Single(own.Changes);
+        Assert.True(session.MayPublishOver(own.Id, ownChange.Id));
+        Assert.True(session.MayPublishOver(old.Id, old.Changes[0].Id));
+
+        Assert.Null(await session.SteerAsync(new(steer, [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), ct));
+        releaseSecond.TrySetResult();
+        await steeredIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.False(session.MayPublishOver(old.Id, old.Changes[0].Id));
+        Assert.True(session.MayPublishOver(own.Id, ownChange.Id));
+
+        releaseSteered.TrySetResult();
+        await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var ended = Row(text);
+        Assert.Equal(vector["expectedState"]!.GetValue<string>(), ended.State.ToString(), ignoreCase: true);
+        Assert.Equal(vector["expectedChanges"]!.GetValue<int>(), ended.Changes.Count);
+        Assert.False(session.MayPublishOver(own.Id, ownChange.Id));
+    }
+
     [Fact]
     public async Task StoppingASteerThatIsWaitingQuotesIt()
     {
