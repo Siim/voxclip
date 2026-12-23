@@ -4,14 +4,12 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
-- On Mac, closing or switching a project, closing the window or quitting while a paid version generates waits for its receipt and audio; the version is there to place for free when you open the project again.
-- On Mac, Undo, Redo and Revert never put a price back on a version you already paid for, and the video's cap keeps counting what was spent.
-- On Mac, Undo, Redo and Revert wait while a paid version generates, and say why.
-- On Mac, a paid voice take charged in several parts counts exactly once against the cap, also after Undo.
+- On Mac, Undo, Redo and Revert keep every charge: the video's cap counts each one exactly once.
+- On Mac, Quit waits for running work the way Close Project does: it says what is still running and offers to stop it.
 - On Mac, quitting while a paid **Save as skill** draft is on its way waits for it, so the draft is in Settings → Skills next time.
-- On Mac, a paid music track can still be placed when its details file couldn't be saved, and the card says so.
+- On Mac, if a paid skill draft or learning can't be saved, quitting stops once and shows its text, so you can copy it or save it again without paying twice.
 - After reverting a project with several recordings, you can locate a missing original right away (#145).
-- On the change card, generate a paid voice or music version in place: the price sits on the version, Generate to hear charges once inside the video's cap, and Preview and Keep stay off until that version is placed (#129).
+- Chat offers other versions of a change only for free edits. Paid voice and music versions come later; for now use Rewrite or Music (#129).
 - Review cards and the preview comparison use opaque ink, teal, amber and coral, including in high contrast (#135).
 - Switch Projects between Library and Activity to see what needs review, what’s running and what’s ready. VoxClip remembers your view on this device (#150).
 - Agent chat follows a steer onto its clip, waits when that clip is still busy, and a steer that never goes out is not sent again on Continue (#145).

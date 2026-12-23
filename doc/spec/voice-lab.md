@@ -287,7 +287,7 @@ Key words: "must" is a requirement, "should" is a default, and "may" is optional
 
 ### Change-card voice versions (Mac and Windows, issue #129)
 
-Rewrite and the change card share one headless pipeline. On Mac, `VoiceTakeService` builds and runs the take plan, and `VoiceLabPlacement.apply` writes the result onto the project it is given. On Windows, `VoiceTakeService` and `VoiceLabPlacement.Apply` do the same. The Rewrite panel still places on the open project. A paid voice version never opens Rewrite. `PaidVersionService` asks Core for that version's own basis (the row undone, so another version already on the timeline is not in it), the take service places the take on that basis, and Core binds the patch by offer ID. Preview and Keep stay off until that patch is bound. See [paid versions on the change card](agent-chat-proposals.md#paid-versions-on-the-change-card).
+Generating one is off in 0.1.0; a take already bought is still placed. Rewrite and the change card share one headless pipeline. On Mac, `VoiceTakeService` builds and runs the take plan, and `VoiceLabPlacement.apply` writes the result onto the project it is given. On Windows, `VoiceTakeService` and `VoiceLabPlacement.Apply` do the same. The Rewrite panel still places on the open project. A paid voice version never opens Rewrite. `PaidVersionService` asks Core for that version's own basis (the row undone, so another version already on the timeline is not in it), the take service places the take on that basis, and Core binds the patch by offer ID. Preview and Keep stay off until that patch is bound. See [paid versions on the change card](agent-chat-proposals.md#paid-versions-on-the-change-card).
 
 ---
 
