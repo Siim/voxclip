@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Synchronization
 import Testing
+import UniformTypeIdentifiers
 @testable import VoxClipCore
 @testable import VoxClip
 
@@ -331,6 +332,52 @@ import Testing
         try await waitUntil { shell.notice != nil }
         #expect(shell.notice != nil)
     }
+
+    #if DEBUG
+    @Test(.timeLimit(.minutes(5))) func aLaterClickWinsWhileTheOutgoingProjectSaves() async throws {
+        let app = makeApp(), shell = app.shell, folder = try folder()
+        defer { app.recentProjects.cancel(); try? FileManager.default.removeItem(at: folder) }
+        let kept = folder.appendingPathComponent("c.voxclip", isDirectory: false), local = folder.appendingPathComponent("a.voxclip", isDirectory: false)
+        let gone = folder.appendingPathComponent("b.voxclip", isDirectory: false)
+        // C is open behind Home with an unsaved edit, and its drive is slow to save.
+        let outgoing = VoxClipDocument(project: try JSONProjectStore.decode(bytes(id: "c")), demo: false)
+        let type = UTType.voxclipProject.identifier
+        let saved = await withCheckedContinuation { continuation in outgoing.save(to: kept, ofType: type, for: .saveOperation) { continuation.resume(returning: $0 == nil) } }
+        try #require(saved)
+        await shell.attachForTesting(outgoing, selection: .home, preview: nil)
+        let editor = try #require(shell.editor)
+        defer { shell.editor?.close() }
+        outgoing.markEdited()
+        let barrier = VoxClipDocument.WriteBarrier()
+        outgoing.installWriteBarrier(barrier)
+        app.recent = [local, gone]
+        app.recentProjects.fail(gone, read: "notFound")
+        // The second half of a click on A: its file is read, and it replaces C once C has saved.
+        let incoming = VoxClipDocument(project: try JSONProjectStore.decode(bytes(id: "a")), demo: false)
+        incoming.fileURL = local
+        var opened: Bool?
+        let click = Task { opened = await shell.replaceProject(with: incoming, refused: {}) }
+        shell.openingListed = (local, click)
+        let saving = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: barrier.arrived.wait(timeout: .now() + 60) == .success) }
+        }
+        #expect(saving && editor.isLeaving)
+        // B is missing, so the click on it only shows its repair. Then the save succeeds.
+        shell.invokeShelf(shell.shelfRow(url: gone), id: shell.recentIdentifier(gone))
+        outgoing.installWriteBarrier(nil)
+        barrier.release.signal()
+        await click.value
+        #expect(opened == false && shell.document === outgoing && shell.editor === editor && shell.showsHome)
+        #expect(shell.repairID == shell.recentIdentifier(gone) && shell.notice == nil)
+        #expect(!outgoing.isDocumentEdited, "the save went through")
+        // C is as usable as before the click: nothing is frozen, it can be charged for, and the next switch goes ahead.
+        #expect(!editor.isLeaving && !editor.projectSwitchLocked && !shell.holdsForPaidWork(incoming))
+        let charge = editor.agentChat.holdCharge(.init(dispatch: AgentSkillDraft.Dispatch(), capture: {}, withdrawn: {}))
+        #expect(charge != nil)
+        if let charge { editor.agentChat.releaseCharge(charge) }
+        #expect(await shell.replaceProject(with: incoming) && shell.document === incoming)
+    }
+    #endif
 
     @Test func aMemberNeverOpensTheProjectThatTookItsFileName() async throws {
         let app = makeApp(), shell = app.shell

@@ -889,11 +889,13 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         #if DEBUG
         if injectSaveFailure { injectSaveFailure = false; closes = false }
         #endif
-        guard closes, document === self.document else {
+        // A later click can cancel the switch while this project saves: it stays open, as after a refused close.
+        let cancelled = closes && Task.isCancelled
+        guard closes, !cancelled, document === self.document else {
             editor.isLeaving = false
             // A named project that cannot close failed to save. Cancelling the untitled
             // keep/delete prompt is silent.
-            if document.fileURL != nil { notice = "Couldn't save “\(projectTitle)”, so it stays open. Your video and edits are still here." }
+            if document.fileURL != nil, !cancelled { notice = "Couldn't save “\(projectTitle)”, so it stays open. Your video and edits are still here." }
             return false
         }
         detach(document, editor)
