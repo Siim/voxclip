@@ -32,13 +32,13 @@ The first public test build of VoxClip, for Macs with Apple silicon and macOS 26
 - Your AI can offer several free versions of a change in Chat. Paid voice and music versions there come later; use Rewrite or the Music panel for those (#132).
 - VoxClip doesn't offer new betas by itself. Get the next one from the Releases page. It will tell you when 0.1.0 is out.
 - Projects saved with this beta may not open in older test builds.
-- Finding clips was tested live with Claude Code, Codex and Apple's on-device model, and Chat with Codex. The other AI services pass our automated tests but haven't been tried live with this beta.
+- Live checks passed for finding clips with Claude Code, Codex and Apple's on-device model, and for Chat with Codex. The other AI services, and Chat with Claude Code, pass our automated tests but haven't passed a live check with this beta yet.
 
 Found a problem? [Open an issue](https://github.com/Siim/voxclip/issues) and say what you did, what you expected and what happened. Please don't attach private recordings.
 
 ## 0.1.0 - Unreleased
 
-- When a chat request fails because you're signed out, over a usage limit or offline, Chat now says so and what to do. An expired Claude Code sign-in is recognised too.
+- When you're signed out, over a usage limit or the AI service is busy, Chat says so instead of "The chat step failed". An expired Claude Code sign-in is recognised too.
 - On Mac, Undo, Redo and Revert keep every charge: the video's cap counts each one exactly once.
 - On Mac, Quit waits for running work the way Close Project does: it says what is still running and offers to stop it.
 - On Mac, quitting while a paid **Save as skill** draft is on its way waits for it, so the draft is in Settings → Skills next time.

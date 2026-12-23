@@ -884,7 +884,7 @@ On Windows, the inline error reads “{cli} couldn't reach its server from VoxCl
 
 **Agent chat.** Each request runs one ephemeral Codex process against the [open-project MCP tools](../harness.md#in-app-tool-surface). Codex keeps the step-loop sandbox, with web and approvals off, no user config, and a scratch working directory. Only the `mcp_servers` override changes, from empty to the single VoxClip endpoint. `--json` streams completed reasoning for the Working header; the live tool calls supply its steps and clip rows. `--output-schema` gives the same final turn result as Claude Code. Stop cancels the process tree; a revision carries forward the pending turn without resuming a saved CLI session. See [ADR-R58](../adr/R58-live-harness-sessions.md).
 
-**Verified on this machine (2026-10-25, codex-cli 0.163.0-alpha.10.2 bundled in the ChatGPT desktop app, macOS 27.0.1, signed in with ChatGPT).** That bundled copy is a private component of the ChatGPT app, not a Codex install, so VoxClip does not search for it (catalog `searchPaths`); the behaviour below must be re-verified on a standalone Codex release (Homebrew or npm `@openai/codex`) before 0.1.0 (§14 item 5). `$EMPTY` and `$IO` were two fresh temporary directories:
+**Verified on this machine (2026-10-25, codex-cli 0.163.0-alpha.10.2 bundled in the ChatGPT desktop app, macOS 27.0.1, signed in with ChatGPT).** VoxClip now searches that copy too and runs the newest Codex it finds (catalog `searchPaths`). Standalone copies were checked on 2026-12-23 (§13.9, §14 item 5). `$EMPTY` and `$IO` were two fresh temporary directories:
 
 ```sh
 printf 'Reply with {"ok":true}' | codex exec --json --ephemeral --skip-git-repo-check \
@@ -1781,13 +1781,18 @@ For each HTTP connector, a fixed `LLMRequest` (the F1 transcript, preset `best`,
 | Service | Test | Find clips on `five-questions.voxclip` | Agent chat (`AILiveTests`) |
 |---|---|---|---|
 | Claude Code 2.1.357 | pass | pass, 3 clips | not passed yet: needs a fresh plan sign-in |
-| Codex 0.178.0 (standalone), signed in | pass | pass, 3 clips | pass, session and step loop |
+| Codex 0.180.0-alpha.5 (ChatGPT app), 0.179.0 and 0.178.0 (standalone packages), signed in | pass on each | pass on each, 3 clips | pass on each, session and step loop |
 | Apple on-device model | pass | pass, 1 clip | not offered in chat |
-| Gemini | not passed: the test key had no credit (HTTP 402), reported as `quotaExceeded` | not passed, same reason | not offered in chat |
+| Gemini | not passed: the test key had no credit | not passed, same reason | not offered in chat |
 | Anthropic, OpenAI and xAI keys | not run: no key available to the CLI | not run | not run (Anthropic, OpenAI) |
 | Ollama, LM Studio | not run: no chat model installed; LM Studio not installed | not run | not run |
 
-Failures are recognised correctly: a wrong key on Anthropic, OpenAI, xAI and Gemini, Codex signed out, and an Estonian project on Apple's model. Not run: Claude Code signed out, and how the app shows these messages. The Mac CLI prints them as a failed export (issue 188). An expired Claude Code sign-in was not recognised and chat said only "The chat step failed"; both are fixed, and the same live request now asks the user to sign in. Chat also ignores a connection set in Claude Code's own settings (issue 189).
+How each result was read:
+
+- **Codex copy:** VoxClip runs the newest copy it finds. In the default Test run the running process was `ChatGPT.app/…/codex`; the default Find clips and chat runs follow the same rule. The other copies were seen running in every check: `~/.codex/packages/app-server-daemon/current/bin/codex` and `~/.local/bin/codex`, with the newer copies hidden from the test process.
+- **Failures:** the Mac CLI prints every service failure as `exportFailed` with a number (issue 188). The numbers match the internal cases for a refused key (wrong keys on Anthropic, OpenAI, xAI and Gemini), no credit (Gemini), signed out (Codex) and an unsupported language (Estonian on Apple's model). How the app shows them was not checked.
+- **HTTP details:** Gemini's 402 and xAI's 400 come from direct requests to the services, not from VoxClip's output.
+- **Claude Code chat:** an expired sign-in was not recognised, and chat said only "The chat step failed". Both are fixed, and the same live request now asks the user to sign in. Chat also ignores a connection set in Claude Code's own settings (issue 189).
 
 - **Test** passes for each API connector with a real key and for each CLI when signed in.
 - Each CLI shows "Not signed in" correctly when signed out.
@@ -1802,11 +1807,11 @@ Each item needs a check before 0.1.0. The owner records the result in this file.
 
 1. **LM Studio context endpoint.** `GET /api/v0/models/{id}` and the `loaded_context_length` / `max_context_length` fields are taken from the research and have not been run (LM Studio on this machine had no models).
 2. **Gemini `responseJsonSchema`** with the exact `clips` and `tighten_edits` schemas, on `gemini-3.8-flash`. The field name comes from the 2026 docs; the docs page fetched on 2026-10-25 showed only the newer Interactions API.
-3. **xAI strict `json_schema`** on `grok-4.5`, and the exact status and body for an invalid key. *Invalid key, 2026-12-23: HTTP 400 with `{"code":"invalid-argument","error":"Incorrect API key provided. …"}`; VoxClip reports it as a refused key. The schema check is still open.*
+3. **xAI strict `json_schema`** on `grok-4.5`, and the exact status and body for an invalid key. *Invalid key, 2026-12-23, direct request to `/v1/responses`: HTTP 400 with `{"code":"invalid-argument","error":"Incorrect API key provided. …"}`. The schema check is still open.*
 4. **OpenAI Responses `prompt_cache_key`** is accepted together with `store: false` on the curated models.
-5. **CLI locations and standalone Codex.** Re-verify §6.9 against a standalone Codex release (Homebrew or npm `@openai/codex`) on macOS and update the catalog `verified` entry; the only verified copy so far is the one bundled inside ChatGPT.app, which VoxClip does not use. On the UTM VM check the Claude Code native installer path (`%USERPROFILE%\.local\bin\claude.exe`), Codex install paths and the npm shim scripts, and that the `node.exe <script>` launch works for both. *2026-12-23, macOS: the standalone Codex 0.178.0 in `~/.local/bin` passes Test, Find clips, live chat and the read-only sandbox probe. The Windows checks are still open.*
+5. **CLI locations and standalone Codex.** Re-verify §6.9 against a standalone Codex release (Homebrew or npm `@openai/codex`) on macOS and update the catalog `verified` entry. On the UTM VM check the Claude Code native installer path (`%USERPROFILE%\.local\bin\claude.exe`), Codex install paths and the npm shim scripts, and that the `node.exe <script>` launch works for both. *2026-12-23, macOS: the standalone Codex 0.178.0 in `~/.local/bin` passes Test, Find clips, live chat and the read-only sandbox probe, with the newer copies hidden so VoxClip had to run it (§13.9). A Homebrew or npm install and the Windows checks are still open.*
 6. **Claude Code on Windows** prints the same result envelope. **Codex on Windows** accepts `--sandbox read-only` and the feature names in `disableFeatures`.
-7. **Ollama tags** in `suggestedModels` exist on ollama.com, and each returns valid `clips` JSON on the F1 transcript. *2026-12-23: all three tags exist (`qwen3.5:4b`, `gemma4:12b`, `qwen3.5:27b`). Their `clips` output is still open.*
+7. **Ollama tags** in `suggestedModels` exist on ollama.com, and each returns valid `clips` JSON on the F1 transcript. *2026-12-23: all three tags exist (`qwen3.5:4b`, `gemma4:12b`, `qwen3.5:27b`; their manifests answer 200 on registry.ollama.ai). Their `clips` output is still open.*
 8. **Policy reading for the subscription connectors** (§7.2). The lead asks Anthropic and OpenAI to confirm in writing that a local app invoking the user's own signed-in CLI, under rules 1–9, is acceptable, and records the answer (date, sender, quote) here. This is not a release gate: on 2026-10-25 the lead decided to ship both connectors enabled in 0.1.0 without waiting for the answers (ADR-R20). If a vendor objects, the next release sets that connector's `enabled` to `false` (release.md §4 step 3a).
 9. **Codex usage overhead.** Each call carries about 12k tokens of Codex base instructions (§6.9). Decide whether the UI should mention this.
 

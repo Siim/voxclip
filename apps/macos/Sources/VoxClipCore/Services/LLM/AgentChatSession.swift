@@ -2835,22 +2835,30 @@ public enum BillingRecency {
                                           : "Claude's reply couldn't be read. What's done is pending.")
         case .network, .timeout: .failed("Couldn't reach \(connector.id.rawValue). Nothing changed in this step.")
         case .cancelled: .stopped
-        case .cliSignedOut?, .planLimit?, .rateLimited?, .overloaded?, .quotaExceeded?, .unauthorized?, .contextTooLong?,
-             .cliMissing?, .cliTooOld?, .cliNetworkUnreachable?:
-            .failed(connectorMessage(error) ?? Self.stepFailed)
-        default: .failed(Self.stepFailed)
+        default: .failed(actionMessage(error) ?? "The chat step failed. The project and paid output are intact.")
         }
     }
 
-    private static let stepFailed = "The chat step failed. The project and paid output are intact."
-
-    /// What the rest of the app says about a failure the user can act on: sign in, wait, or pick another model.
-    private func connectorMessage(_ error: Error) -> String? {
+    /// What chat says about a failure the user can act on: sign in, wait, or pick another model. The words are fixed: a
+    /// service's own text can hold a path, a plan or a local server has no key to limit, and a chat request holds more
+    /// than the transcript.
+    private func actionMessage(_ error: Error) -> String? {
         guard let error = error as? LLMError, let config = try? LLMCatalog(shared: shared).connector(connector.id) else { return nil }
-        return error.userMessage(label: config[ai: "label"].aiString ?? connector.id.rawValue, model: model,
-                                 installHint: config[ai: "cli"][ai: "installHint"].aiString ?? "",
-                                 signInHint: config[ai: "cli"][ai: "signInHint"].aiString ?? "",
-                                 cli: connector.id == .claudeCode ? "Claude Code" : connector.id == .codex ? "Codex" : nil)
+        let cli = connector.id == .claudeCode ? "Claude Code" : connector.id == .codex ? "Codex" : nil
+        let service = cli ?? config[ai: "label"].aiString ?? connector.id.rawValue
+        switch error {
+        case .planLimit:
+            return "Your \(service) plan's usage limit is reached. Try again after it resets, or pick another agent. Your edits are saved."
+        case .rateLimited(let after):
+            let wait = after.map { "in \(Int(min(86400, max(0, $0.rounded(.up))))) s" } ?? "in a minute"
+            return "\(service) is limiting requests. Try again \(wait). Your edits are saved."
+        case .contextTooLong:
+            return "This request is too large for the model. Pick a model with a larger context. Your edits are saved."
+        case .cliSignedOut, .overloaded, .quotaExceeded, .unauthorized, .cliMissing, .cliTooOld, .cliNetworkUnreachable:
+            return error.userMessage(label: service, installHint: config[ai: "cli"][ai: "installHint"].aiString ?? "",
+                                     signInHint: config[ai: "cli"][ai: "signInHint"].aiString ?? "", cli: cli)
+        default: return nil
+        }
     }
 
     private var threadID: String { project.agentThread?.id ?? "agent-\(project.id)" }

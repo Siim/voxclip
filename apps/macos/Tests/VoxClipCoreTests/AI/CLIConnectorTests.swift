@@ -1114,7 +1114,7 @@ struct CLIConnectorTests {
     func sharedClaudeResultEnvelopes() async throws {
         let data = try Data(contentsOf: aiGoldenSharedRoot().appendingPathComponent("fixtures/llm/cli-replies.json"))
         let cases = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "cases"].aiArray
-        #expect(cases.count == 99)
+        #expect(cases.count == 102)
         let catalog = try cliTestCatalog()
         for item in cases {
             let id = item[ai: "id"].aiString ?? "?"
@@ -1186,6 +1186,8 @@ struct CLIConnectorTests {
                 outcome = "modelNotFound"
             } catch LLMError.contextTooLong {
                 outcome = "contextTooLong"
+            } catch LLMError.cliNetworkUnreachable {
+                outcome = "cliNetworkUnreachable"
             }
             let expectedOutcome = id == "claude-overload-marker-limit-status" ? "rateLimited" : expected[ai: "error"].aiString ?? "reply"
             #expect(outcome == expectedOutcome, "\(id)")

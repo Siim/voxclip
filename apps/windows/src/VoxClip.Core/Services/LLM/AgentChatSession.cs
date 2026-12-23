@@ -3166,12 +3166,33 @@ public sealed partial class AgentChatSession : IDisposable
                 new SessionStatus.Failed($"Couldn't reach {LlmCatalog.WireId(connector.Id)}. Your proposal is waiting for review."),
         LlmErrorKind.Network or LlmErrorKind.Timeout => new SessionStatus.Failed($"Couldn't reach {LlmCatalog.WireId(connector.Id)}. Nothing changed in this step."),
         LlmErrorKind.Cancelled => new SessionStatus.Stopped(),
-        // What the rest of the app says about a failure the user can act on: sign in, wait, or pick another model.
-        LlmErrorKind.CliSignedOut or LlmErrorKind.PlanLimit or LlmErrorKind.RateLimited or LlmErrorKind.Overloaded or LlmErrorKind.QuotaExceeded
-            or LlmErrorKind.Unauthorized or LlmErrorKind.ContextTooLong or LlmErrorKind.CliMissing or LlmErrorKind.CliTooOld
-            or LlmErrorKind.CliNetworkUnreachable => new SessionStatus.Failed(((LlmException)error).Error.UserMessage),
-        _ => new SessionStatus.Failed("The chat step failed. The project and paid output are intact.")
+        _ => new SessionStatus.Failed(ActionMessage((error as LlmException)?.Error) ?? "The chat step failed. The project and paid output are intact.")
     };
+
+    /// <summary>What chat says about a failure the user can act on: sign in, wait, or pick another model. The words are fixed: a
+    /// service's own text can hold a path, a plan or a local server has no key to limit, and a chat request holds more than the
+    /// transcript.</summary>
+    private string? ActionMessage(LlmError? error)
+    {
+        if (error is null) return null;
+        var service = connector.Id switch
+        {
+            ConnectorId.ClaudeCode => "Claude Code",
+            ConnectorId.Codex => "Codex",
+            _ => new LlmCatalog(sharedRoot).Provider(connector.Id)["label"]!.GetValue<string>()
+        };
+        var wait = error.RetryAfter is { } after
+            ? "in " + ((int)Math.Clamp(Math.Ceiling(after.TotalSeconds), 0, 86400)).ToString(System.Globalization.CultureInfo.InvariantCulture) + " s" : "in a minute";
+        return error.Kind switch
+        {
+            LlmErrorKind.PlanLimit => $"Your {service} plan's usage limit is reached. Try again after it resets, or pick another agent. Your edits are saved.",
+            LlmErrorKind.RateLimited => $"{service} is limiting requests. Try again {wait}. Your edits are saved.",
+            LlmErrorKind.ContextTooLong => "This request is too large for the model. Pick a model with a larger context. Your edits are saved.",
+            LlmErrorKind.CliSignedOut or LlmErrorKind.Overloaded or LlmErrorKind.QuotaExceeded or LlmErrorKind.Unauthorized or LlmErrorKind.CliMissing
+                or LlmErrorKind.CliTooOld or LlmErrorKind.CliNetworkUnreachable => LlmErrors.Create(error.Kind, service, detail: error.Reason).Error.UserMessage,
+            _ => null
+        };
+    }
 
     /// <summary>The thread needs spending approval (#112): nothing new starts until Allow. A Resume stays stopped for Allow
     /// to resume, and a request is requeued at the front and saved as an ordinary queued row (an answer keeps its question),

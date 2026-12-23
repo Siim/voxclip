@@ -823,7 +823,9 @@ public actor CLIConnector: LLMConnector {
         }
         let redacted = await safeMessage(message)
         if matches("authErrorMarkers") || (id == .claudeCode && [401, 403].contains(status ?? 0)) { return .cliSignedOut }
-        if ["usage limit", "quota", "hit your limit"].contains(where: { message.localizedCaseInsensitiveContains($0) }) {
+        // A full disk is not a plan limit.
+        if !message.localizedCaseInsensitiveContains("disk quota"),
+           ["usage limit", "quota", "hit your limit"].contains(where: { message.localizedCaseInsensitiveContains($0) }) {
             return .planLimit(message: redacted)
         }
         if (id == .claudeCode && status == 429) ||
