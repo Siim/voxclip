@@ -146,8 +146,12 @@ public static class ShelfRecovery
         return null;
     }
 
-    /// <summary>The path a group member should have, judged by the finished read of its own file: when nothing is there, or another
-    /// project is, the first verified copy (open now, then Recent). Null when the member stays as it is.</summary>
+    /// <summary>The outcome of a read that found no file, from that file's <see cref="Parent"/>: "notFound", or "readError" while its
+    /// drive or share can't be reached, because the file may still be there.</summary>
+    public static string NotFound(string? parent) => parent is null ? "readError" : "notFound";
+
+    /// <summary>The verified copy (open now, then Recent) that stands for a group member while nothing, or another project, is at its own
+    /// path. Null when the member's own path holds. Only an opened project saves the result (design.md §3.4).</summary>
     public static string? VerifiedPath(ShelfReference member, string read, string? foundId, IEnumerable<ShelfReference> verified)
     {
         if (string.IsNullOrEmpty(member.Id)) return null;

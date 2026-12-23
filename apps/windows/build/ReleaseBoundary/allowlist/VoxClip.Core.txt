@@ -14464,6 +14464,7 @@ member VoxClip.Core.Domain.Shared.ShelfProjection :: method public set_HistoryCo
 member VoxClip.Core.Domain.Shared.ShelfProjection :: method public set_HistoryExpanded(bool)
 member VoxClip.Core.Domain.Shared.ShelfProjection :: method public set_Recent(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ShelfReference>)
 member VoxClip.Core.Domain.Shared.ShelfRecovery :: method public Locate(System.Collections.Generic.Dictionary`2<string,System.Collections.Generic.List`1<VoxClip.Core.Domain.Shared.ShelfReference>>,string,VoxClip.Core.Domain.Shared.ShelfReference,string,string)
+member VoxClip.Core.Domain.Shared.ShelfRecovery :: method public NotFound(string)
 member VoxClip.Core.Domain.Shared.ShelfRecovery :: method public Opening(string,string,string,bool)
 member VoxClip.Core.Domain.Shared.ShelfRecovery :: method public Parent(string,string,System.Func`2<string,bool>)
 member VoxClip.Core.Domain.Shared.ShelfRecovery :: method public Remove(System.Collections.Generic.Dictionary`2<string,System.Collections.Generic.List`1<VoxClip.Core.Domain.Shared.ShelfReference>>,string,VoxClip.Core.Domain.Shared.ShelfReference,string,string)

@@ -12,13 +12,13 @@
     {"name":"ready","path":"/p/b.voxclip","probe":["read","valid","ready"],"expect":["available",null,null,"open",false,true]}
   ],
   "parents":[
-    {"name":"immediate parent not file","path":"/p/a.voxclip","root":"/","reachable":["/","/p"],"expect":"/p","reason":null},
-    {"name":"two missing folders","path":"/work/cuts/old/day/film.voxclip","root":"/","reachable":["/","/work","/work/cuts"],"expect":"/work/cuts","reason":null},
-    {"name":"drive nested","path":"D:\\work\\cuts\\old\\day\\film.voxclip","root":"D:\\","reachable":["D:\\","D:\\work","D:\\work\\cuts"],"expect":"D:\\work\\cuts","reason":null},
-    {"name":"mounted root is a directory","path":"D:\\old\\film.voxclip","root":"D:\\","reachable":["D:\\"],"expect":"D:\\","reason":null},
-    {"name":"unmounted volume never escapes to Volumes","path":"/Volumes/Card/takes/a.voxclip","root":"/Volumes/Card","reachable":["/","/Volumes"],"expect":null,"reason":"No parent folder is reachable."},
-    {"name":"offline drive","path":"Z:\\archive\\a.voxclip","root":"Z:\\","reachable":["C:\\"],"expect":null,"reason":"No parent folder is reachable."},
-    {"name":"offline UNC share never opens server","path":"\\\\nas\\cuts\\2026\\a.voxclip","root":"\\\\nas\\cuts","reachable":["\\\\nas"],"expect":null,"reason":"No parent folder is reachable."},
+    {"name":"immediate parent not file","path":"/p/a.voxclip","root":"/","reachable":["/","/p"],"expect":"/p","reason":null,"read":"notFound"},
+    {"name":"two missing folders","path":"/work/cuts/old/day/film.voxclip","root":"/","reachable":["/","/work","/work/cuts"],"expect":"/work/cuts","reason":null,"read":"notFound"},
+    {"name":"drive nested","path":"D:\\work\\cuts\\old\\day\\film.voxclip","root":"D:\\","reachable":["D:\\","D:\\work","D:\\work\\cuts"],"expect":"D:\\work\\cuts","reason":null,"read":"notFound"},
+    {"name":"mounted root is a directory","path":"D:\\old\\film.voxclip","root":"D:\\","reachable":["D:\\"],"expect":"D:\\","reason":null,"read":"notFound"},
+    {"name":"unmounted volume never escapes to Volumes","path":"/Volumes/Card/takes/a.voxclip","root":"/Volumes/Card","reachable":["/","/Volumes"],"expect":null,"reason":"No parent folder is reachable.","read":"readError"},
+    {"name":"offline drive","path":"Z:\\archive\\a.voxclip","root":"Z:\\","reachable":["C:\\"],"expect":null,"reason":"No parent folder is reachable.","read":"readError"},
+    {"name":"offline UNC share never opens server","path":"\\\\nas\\cuts\\2026\\a.voxclip","root":"\\\\nas\\cuts","reachable":["\\\\nas"],"expect":null,"reason":"No parent folder is reachable.","read":"readError"},
     {"name":"no saved file","path":null,"root":null,"reachable":[],"expect":null,"reason":"This project hasn't been saved."}
   ],
   "refs":{
@@ -44,11 +44,11 @@
     {"name":"one manual membership only","from":"g1","target":"old","label":"Remove from Field recordings","remaining":[["b","old","copy","c"],["old","b"],["b","c"],["older","other"]],"notice":"Removed “Small Hours” from Field recordings.","undo":"base"}
   ],
   "members":[
-    {"name":"moved file with its new path open or in Recent","member":"old","read":["notFound",null],"verified":["b","new","copy"],"expect":"/fixed/a.voxclip"},
+    {"name":"missing file with a copy open or in Recent","member":"old","read":["notFound",null],"verified":["b","new","copy"],"expect":"/fixed/a.voxclip"},
     {"name":"another project took the file name","member":"old","read":["read","z"],"verified":["other","copy"],"expect":"/other/copy.voxclip"},
     {"name":"healthy member keeps its file","member":"old","read":["read","a"],"verified":["copy","new"],"expect":null},
     {"name":"unfinished read decides nothing","member":"old","read":["pending",null],"verified":["copy"],"expect":null},
-    {"name":"unreadable file may come back","member":"old","read":["readError",null],"verified":["copy"],"expect":null},
+    {"name":"unreadable file, or one on a drive that is not connected, may come back","member":"old","read":["readError",null],"verified":["copy"],"expect":null},
     {"name":"undecodable file is still the member's","member":"old","read":["read",null],"verified":["copy"],"expect":null},
     {"name":"open at its own path is healthy","member":"old","read":["notFound",null],"verified":["old","copy"],"expect":null},
     {"name":"no verified copy","member":"old","read":["notFound",null],"verified":["b","other"],"expect":null},

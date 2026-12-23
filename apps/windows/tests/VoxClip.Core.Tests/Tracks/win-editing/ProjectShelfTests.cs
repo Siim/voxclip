@@ -76,6 +76,8 @@ public sealed class ProjectShelfTests
             var result = ShelfRecovery.Parent(row.GetProperty("path").GetString(), row.GetProperty("root").GetString(), path => reachable.Contains(path));
             Assert.Equal(row.GetProperty("expect").GetString(), result.Path);
             Assert.Equal(row.GetProperty("reason").GetString(), result.Reason);
+            // What a read that found no file means there.
+            if (row.TryGetProperty("read", out var read)) Assert.Equal(read.GetString(), ShelfRecovery.NotFound(result.Path));
         }
         var refs = root.GetProperty("refs").EnumerateObject().ToDictionary(pair => pair.Name, pair => new ShelfReference(pair.Value[0].GetString()!, pair.Value[1].GetString()));
         List<ShelfReference> Resolve(JsonElement list) => list.EnumerateArray().Select(key => refs[key.GetString()!]).ToList();
