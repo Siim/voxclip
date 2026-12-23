@@ -260,6 +260,25 @@ public sealed class ShellViewModelTests
     }
 
     [Fact]
+    public async Task AFileClickedAgainAfterItsOpenWasCancelledStillOpens()
+    {
+        // The cancelled open is still letting go of the window, whose navigation runs one open at a time.
+        var opening = new OpeningFiles<string>();
+        TaskCompletionSource cancelled = new(), again = new();
+        var ran = false;
+        var first = opening.RunAsync("/share/a.voxclip", "first", _ => cancelled.Task);
+        var second = opening.RunAsync("/share/a.voxclip", "first", _ => { ran = true; return again.Task; });
+        Assert.True(ran);
+        cancelled.SetResult();
+        Assert.Null(await first.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        // The path stays taken until the second one ends too.
+        Assert.Equal("first", await opening.RunAsync("/share/a.voxclip", "second", _ => Task.CompletedTask));
+        again.SetResult();
+        Assert.Null(await second.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.Null(await opening.RunAsync("/share/a.voxclip", "second", _ => Task.CompletedTask));
+    }
+
+    [Fact]
     public async Task AClickOpensAFileWhoseRowIsStillLoadingAndOnlyOnce()
     {
         var opener = new ShelfOpener();

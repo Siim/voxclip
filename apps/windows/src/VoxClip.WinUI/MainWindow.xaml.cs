@@ -342,7 +342,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             existing.FollowOpenProject();
             return;
         }
-        // Another window, or this one, may still be opening the file: it comes forward and the file opens once.
+        // Another window may still be opening the file: it comes forward and the file opens once.
         if (await App.Opening.RunAsync(fullPath, this, take => OpenFileAsync(fullPath, via, demo, newImport, importClock, take, click)) is { } opening) opening.Activate();
     }
 
@@ -353,7 +353,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #if DEBUG
         OpenStage("navigation");
 #endif
-        if (App.Restart.IsPreparing || click.IsCancellationRequested) { navigation.Release(); return; }
+        if (App.Restart.IsPreparing || click.IsCancellationRequested || string.Equals(ProjectPath, fullPath, StringComparison.OrdinalIgnoreCase)) { navigation.Release(); return; }
         var previous = editor;
         var previousContent = ContentFrame.Content;
         EditorPage? incoming = null;
@@ -385,7 +385,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             if (Path.GetExtension(fullPath).Equals(".voxclip", StringComparison.OrdinalIgnoreCase))
             {
                 using var reading = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, click);
-                var opened = await App.Services.Projects.LoadAsync(fullPath, reading.Token);
+                // A cancelled open lets go of the window at once, also when its drive has stopped answering.
+                var opened = await App.Services.Projects.LoadAsync(fullPath, reading.Token).WaitAsync(reading.Token);
                 reading.Token.ThrowIfCancellationRequested();
                 project = opened.Project;
                 mediaPath = opened.ResolvedMediaPath;

@@ -9433,7 +9433,7 @@ member VoxClip.App.ViewModels.OpenProjectCacheLease :: method internal get_Key()
 member VoxClip.App.ViewModels.OpenProjectCacheLease :: method internal get_Touches()
 member VoxClip.App.ViewModels.OpenProjectCacheLease :: method public .ctor(VoxClip.Core.Services.Project.CacheIndex)
 member VoxClip.App.ViewModels.OpenProjectCacheLease :: method public Dispose()
-member VoxClip.App.ViewModels.OpeningFiles`1 :: field private windows
+member VoxClip.App.ViewModels.OpeningFiles`1 :: field private taken
 member VoxClip.App.ViewModels.OpeningFiles`1 :: method public .ctor()
 member VoxClip.App.ViewModels.OpeningFiles`1 :: method public RunAsync(string,!0,System.Func`2<System.Action`1<string>,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.PaidPriceUpdated :: method internal get_Usd()
