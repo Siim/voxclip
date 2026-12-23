@@ -534,7 +534,7 @@ extension ProviderChoice {
             let cache = locations.cache
             let temporary = FileManager.default.temporaryDirectory
             let exports = [ExportSelection.folder(string("export.folder", fallback: "~/Movies/VoxClip"))]
-                + exportLedger.records.map { URL(fileURLWithPath: $0.outputPath).deletingLastPathComponent() }
+                + exportLedger.records.map { URL(fileURLWithPath: $0.outputPath, isDirectory: false).deletingLastPathComponent() }
             _ = await Task.detached(priority: .utility) { ScratchCleanup.sweep(registry: registry, cache: cache, temporary: temporary, exportDirectories: exports) }.value
             // The cache size limit is kept in the background, first 30 s after launch (architecture §8.2).
             cacheEviction.scheduleAfterLaunch()
