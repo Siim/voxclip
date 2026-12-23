@@ -193,6 +193,60 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(editor.agentChat.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount) == (charge > 0 ? [charge] : []))
     }
 
+    /// 0.1.0 review R8: a priced run has paid for its voice and still waits for music. Quit gives Close Project's reason and
+    /// Stop. Stopping the run files what was spent, and then the quit goes ahead.
+    @Test(.timeLimit(.minutes(5))) func quitWaitsForAPricedRunAsCloseProjectDoes() async throws {
+        let source = try fixture(plan: Self.plan())
+        defer { try? FileManager.default.removeItem(at: source.root) }
+        let app = source.editor.app, services = source.editor.makeIt.services
+        var music = try #require(source.editor.musicPanel.services)
+        let offer = AgentTurn.Offer(id: "chat", kind: .makeItPostable, label: "Make it postable", quoteUSD: "0.60", target: "clip-main")
+        var project = source.editor.project
+        project.agentThread = .init(id: "thread", turns: [
+            .init(id: "turn", createdAt: Date(), request: .init(text: "Make it postable"), connector: "fake", model: "fake", offers: [offer])
+        ])
+        source.editor.close()
+        await app.shell.attachForTesting(VoxClipDocument(project: project, demo: true))
+        let shell = app.shell, editor = try #require(shell.editor)
+        let gate = AsyncStream<Void>.makeStream(), searching = Mutex(false)
+        defer { gate.continuation.finish(); editor.document.fileURL = nil; editor.close() }
+        let suggest = music.suggest
+        music.suggest = { brief, limit in
+            searching.withLock { $0 = true }
+            for await _ in gate.stream { break }
+            return await suggest(brief, limit)
+        }
+        editor.mediaResolved = true
+        editor.refresh()
+        editor.undoManager = nil
+        editor.makeIt.services = services
+        editor.musicPanel.services = music
+        await editor.makeIt.refreshVoiceReady(editor)
+        editor.agentChat.openOffer(offer)
+        let run = try #require(editor.makeIt.run(for: "clip-main"))
+        try #require(await TestDeadline.until { searching.withLock { $0 } })
+        try #require(run.spent == Decimal(string: "0.01"))
+
+        let delegate = AppDelegate(model: app)
+        var spentAtReview: Decimal?
+        delegate.reviewDocuments = { _ in spentAtReview = AgentTurns.spentUSD(in: editor.project) }
+        delegate.replyToTermination = { _ in }
+        #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateCancel)
+        let reason = "Wait for Make It to finish saving its results, or stop it after the current step."
+        #expect(shell.notice == reason && shell.leaveNoticeAction == "Stop Make It")
+        shell.notice = nil
+        #expect(await shell.closeProject() == false)
+        #expect(shell.notice == reason, "Close Project gives the same one")
+        #expect(!editor.agentChat.purchasesHeld && spentAtReview == nil)
+
+        shell.stopWorkFromLeaveNotice()
+        gate.continuation.finish()
+        try #require(await TestDeadline.until { editor.makeIt.active == nil })
+        #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
+        try #require(await TestDeadline.until { spentAtReview != nil })
+        #expect(spentAtReview == Decimal(string: "0.01"), "the voice is on the receipt")
+    }
+
     enum AutomaticMusicOutcome: CaseIterable { case success, failure, cancel }
 
     @Test func automaticRewriteCountsEachAcceptedRequestEvenWhenCancelled() async throws {

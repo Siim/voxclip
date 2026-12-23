@@ -637,6 +637,17 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         return nil
     }
 
+    /// Quit asks what Close Project asks: while work runs in the open project that must finish or be stopped first, its
+    /// window comes forward with the reason and its Stop (0.1.0 review R8). Paid audio that couldn't be saved holds a quit
+    /// once, by its ID in `shown`: with nothing running to stop, quitting again is the way out.
+    func holdsQuit(shown: inout Set<String>) -> Bool {
+        guard let blocker = projectLeaveBlocker else { return false }
+        if case .voiceSave = blocker, let voice = editor?.voiceChange, !shown.insert(voice.recoveryID.uuidString).inserted { return false }
+        notice = blocker.message
+        windowController?.window?.makeKeyAndOrderFront(nil)
+        return true
+    }
+
     private func canBeginProjectSwitch() -> Bool {
         if openingProject || leaving || editor?.projectSwitchLocked == true { notice = busyNotice; return false }
         if let blocker = projectLeaveBlocker { notice = blocker.message; return false }

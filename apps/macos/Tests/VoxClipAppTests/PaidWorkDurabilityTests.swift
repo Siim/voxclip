@@ -593,13 +593,34 @@ import VoxClipTestSupport
 
     /// A3: ⌘Q while a paid Save as skill reply is pending. The quit waits for the draft before any document is reviewed, and
     /// the draft is in Settings after a relaunch.
-    @Test(.timeLimit(.minutes(5))) func quittingKeepsAPaidSkillDraft() async throws {
+    /// A finished chat turn whose paid Save as skill is quoted and not sent yet.
+    @MainActor private final class SkillFixture {
+        let root: URL, app: AppModel, editor: EditorModel, provider: Provider, connector: ScriptedConnector, recipe: String, price: Decimal
+        var chat: AgentChatViewModel { editor.agentChat }
+        init(root: URL, app: AppModel, editor: EditorModel, provider: Provider, connector: ScriptedConnector, recipe: String, price: Decimal) {
+            self.root = root; self.app = app; self.editor = editor; self.provider = provider
+            self.connector = connector; self.recipe = recipe; self.price = price
+        }
+        /// What a relaunch finds: the draft files, read by a new Settings model.
+        func storedDrafts() throws -> [String] {
+            let settings = SkillsSettingsModel()
+            settings.load(SkillEditorStore(shared: try SharedResources.locate().root, data: root))
+            return settings.drafts.map(\.markdown)
+        }
+        func close() {
+            provider.answer()
+            editor.document.fileURL = nil
+            editor.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+    }
+
+    private func skillFixture() async throws -> SkillFixture {
         struct Replay: Decodable { let recipe: String }
         _ = NSApplication.shared
         let shared = try SharedResources.locate()
         let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: shared.root.appending(path: "fixtures/agent-chat/replays/save-as-skill.json")))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-paid-skill-" + UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
         let provider = Provider()
         let connector = ScriptedConnector(id: .anthropic, script: [
             { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
@@ -618,13 +639,12 @@ import VoxClipTestSupport
         let project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appending(path: "fixtures/projects/clip-from-long-take.voxclip")))
         await app.shell.attachForTesting(VoxClipDocument(project: project, demo: true))
         let editor = try #require(app.shell.editor)
-        defer { provider.answer(); editor.close() }
         editor.mediaResolved = true
         editor.refresh()
         let chat = editor.agentChat
         chat.showSkillSettings = {}
         await bounded(provider) { await chat.send("Tighten the open clip") }
-        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected key approval, got \(chat.status)"); return }
+        guard case .approvalRequired(let approval) = chat.status else { throw TestDeadlineFailure.timedOut("key approval, got \(chat.status)") }
         await bounded(provider) {
             await chat.respond(approval, allow: true)
             await chat.waitUntilIdle()
@@ -632,23 +652,104 @@ import VoxClipTestSupport
         let turn = try #require(chat.turns.last)
         await bounded(provider) { await chat.prepareSkillDraft(turn)?.value }
         let price = try #require(chat.skillDraftQuote?.maximumUSD)
-        chat.confirmSkillDraft()
-        try #require(await TestDeadline.until { provider.count == 1 })
+        return SkillFixture(root: root, app: app, editor: editor, provider: provider, connector: connector, recipe: replay.recipe, price: price)
+    }
 
-        let delegate = AppDelegate(model: app)
+    @Test(.timeLimit(.minutes(5))) func quittingKeepsAPaidSkillDraft() async throws {
+        let fixture = try await skillFixture()
+        defer { fixture.close() }
+        fixture.chat.confirmSkillDraft()
+        try #require(await TestDeadline.until { fixture.provider.count == 1 })
+
+        let delegate = AppDelegate(model: fixture.app)
         var reviewed = false
         var spentAtReview: Decimal?
-        delegate.reviewDocuments = { _ in reviewed = true; spentAtReview = AgentTurns.spentUSD(in: editor.project) }
+        delegate.reviewDocuments = { _ in reviewed = true; spentAtReview = AgentTurns.spentUSD(in: fixture.editor.project) }
         delegate.replyToTermination = { _ in }
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
         try await Task.sleep(for: .milliseconds(300))
         #expect(!reviewed, "the quit waits for the paid draft")
-        provider.answer()
+        fixture.provider.answer()
         try #require(await TestDeadline.until { reviewed })
-        #expect(spentAtReview == price)
-        // What a relaunch finds: the draft file, read by a new Settings model.
-        let settings = SkillsSettingsModel()
-        settings.load(SkillEditorStore(shared: shared.root, data: root))
-        #expect(settings.drafts.map(\.markdown) == [replay.recipe])
+        #expect(spentAtReview == fixture.price)
+        #expect(try fixture.storedDrafts() == [fixture.recipe])
+    }
+
+    /// R6: the paid draft's file can't be written. The quit is cancelled once, the chat buys again, and Settings shows the
+    /// draft with its text and why. Quitting again stores it if that works by now, and goes ahead either way. One request.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func aPaidSkillDraftThatCantBeSavedStopsTheQuitOnce(writable: Bool) async throws {
+        let fixture = try await skillFixture()
+        defer { fixture.close() }
+        let skills = fixture.root.appendingPathComponent("skills", isDirectory: true)
+        try FileManager.default.createDirectory(at: skills, withIntermediateDirectories: true)
+        let blocked = skills.appendingPathComponent(".drafts")
+        try Data().write(to: blocked)
+        fixture.chat.confirmSkillDraft()
+        try #require(await TestDeadline.until { fixture.provider.count == 1 })
+
+        let delegate = AppDelegate(model: fixture.app)
+        var reviews = 0, shown = 0
+        var replies: [Bool] = []
+        delegate.reviewDocuments = { _ in reviews += 1 }
+        delegate.replyToTermination = { replies.append($0) }
+        delegate.showSettings = { shown += 1 }
+        #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
+        fixture.provider.answer()
+        try #require(await TestDeadline.until { !replies.isEmpty || reviews > 0 })
+        #expect(replies == [false] && reviews == 0 && shown == 1)
+        #expect(!fixture.chat.purchasesHeld)
+        let settings = fixture.app.skillsSettings
+        #expect(fixture.app.settingsPane == "skills" && settings.isEditing && settings.markdown == fixture.recipe)
+        #expect(settings.error == "VoxClip couldn't resolve the skills folder.")
+        #expect(AgentTurns.spentUSD(in: fixture.editor.project) == fixture.price)
+
+        if writable { try FileManager.default.removeItem(at: blocked) }
+        #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
+        try #require(await TestDeadline.until { reviews == 1 || replies.count == 2 })
+        #expect(reviews == 1 && replies == [false] && shown == 1)
+        #expect(try fixture.storedDrafts() == (writable ? [fixture.recipe] : []))
+        #expect(await fixture.connector.requests.count == 2, "one paid request")
+    }
+
+    /// R2: buy, save, edit, revert to that paid save without closing, save and reopen. The live receipt's time is finer than
+    /// the file's, and it is still the same receipt.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func aRevertToThePaidSaveCountsTheChargeOnce(skill: Bool) async throws {
+        var cleanup: () -> Void = {}
+        defer { cleanup() }
+        let editor: EditorModel, url: URL, spent: Decimal
+        if skill {
+            let fixture = try await skillFixture()
+            cleanup = { fixture.close() }
+            editor = fixture.editor
+            url = fixture.root.appendingPathComponent("paid.voxclip")
+            editor.document.fileURL = url
+            fixture.chat.confirmSkillDraft()
+            fixture.provider.answer()
+            try #require(await TestDeadline.until { fixture.chat.paidSkillDraft == nil && !fixture.chat.skillDraftBusy })
+            spent = fixture.price
+        } else {
+            let fixture = try await fixture()
+            cleanup = { fixture.close() }
+            editor = fixture.editor
+            url = fixture.url
+            let id = try fixture.paidID
+            fixture.provider.answer()
+            await generate(id, in: editor, provider: fixture.provider)
+            spent = AgentTurns.spentUSD(in: editor.project)
+        }
+        let paid = receipts(editor.project)
+        try #require(spent > 0 && paid.reduce(0, +) == spent)
+        try await save(editor.document, to: url)
+        let edits = editor.project.edits
+        edit(editor, "Cut a word") { project in
+            project.edits.cutWordIds.append(project.transcript?.words.last { $0.kind == .word }?.id ?? "")
+        }
+        try #require(editor.project.edits != edits)
+        try editor.document.revert(toContentsOf: url, ofType: UTType.voxclipProject.identifier)
+        try #require(await TestDeadline.until { editor.project.edits == edits })
+        #expect(!editor.document.isDocumentEdited, "nothing had to be kept")
+        #expect(receipts(editor.project) == paid)
+        try await save(editor.document, to: url)
+        #expect(receipts(try VoxClipDocument(data: Data(contentsOf: url)).project) == paid)
     }
 }

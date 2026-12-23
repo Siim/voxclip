@@ -284,6 +284,12 @@ public enum SkillPassages {
 
     public static func apply(_ edit: JSONValue, to text: String) throws(Failure) -> String { try applied(edit, to: text).text }
 
+    /// All the new text an edit holds, a line each, to read or copy when the edit itself can't be saved.
+    public static func newText(_ edit: JSONValue) -> String {
+        (edit[ai: "replace"].aiArray.map { $0[ai: "new"].aiString } + [edit[ai: "append"].aiString])
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
     /// The passage an edit adds is its appended line, or else its last replacement's new text, trimmed.
     public static func applied(_ edit: JSONValue, to text: String) throws(Failure) -> Applied {
         guard let fields = edit.aiObject, Set(fields.keys) == ["replace", "append"],

@@ -176,6 +176,8 @@ import VoxClipCore
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminating else { return .terminateLater }
+        // Running work first, as Close Project does; stopping it frees the quit.
+        if model.shell.holdsQuit(shown: &shownAtQuit) { return .terminateCancel }
         // An open Rewrite's unused or running paid work asks first, inline in that Rewrite ("Quit VoxClip and discard 3 paid
         // takes (≈ $0.12)?", Keep Working the default), never in an alert; its Discard and Quit discards it and quits again.
         if let session = rewriteHoldingPaidWork {
@@ -196,6 +198,8 @@ import VoxClipCore
             for editor in openEditors { await editor.musicPanel.finishUsing() }
             await model.learnings.paidRequest?.value
             model.shell.endedPaidVersionWait()
+            // Work that started while the charges settled, and a paid reply that couldn't be stored, hold the quit too.
+            if model.shell.holdsQuit(shown: &shownAtQuit) || showsUnstoredReply() { documentsReviewed(false); return }
             let documents = NSDocumentController.shared.documents.compactMap { $0 as? VoxClipDocument }
             for document in documents { await document.pendingTitleWrite?.value }
             reviewDocuments(self)
@@ -221,6 +225,23 @@ import VoxClipCore
         let main = model.shell.editor
         return [main].compactMap { $0 } + documents.filter { $0 !== main }
     }
+    /// Paid work that couldn't be saved holds a quit once. Quitting again after it was shown goes ahead, so there is always
+    /// a way out.
+    private var shownAtQuit: Set<String> = []
+    /// A paid skill draft or learning reply that is only in memory, because its file couldn't be written: tried once more,
+    /// then shown with its text and the reason, to copy or to save again without another request (0.1.0 review R6).
+    private func showsUnstoredReply() -> Bool {
+        if let id = model.skillsSettings.unstoredPaidDraft(shown: &shownAtQuit) {
+            model.skillsSettings.show(id)
+            model.settingsPane = "skills"
+        } else if let id = model.learnings.unstoredReply(shown: &shownAtQuit) {
+            model.learnings.review(id)
+        } else { return false }
+        showSettings()
+        return true
+    }
+    /// Opens Settings at the pane just chosen; tests replace it.
+    var showSettings: @MainActor () -> Void = { openVoxClipSettings() }
     /// The chats whose purchases wait for this quit; they buy again when it is cancelled.
     private var heldForQuit: [AgentChatViewModel] = []
     /// Shows the quit question in `session`, in front: its window, then its project rather than Home, its tab and its job

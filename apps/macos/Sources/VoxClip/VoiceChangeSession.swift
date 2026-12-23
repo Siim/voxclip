@@ -5,7 +5,7 @@ import VoxClipMedia
 
 @MainActor @Observable final class VoiceChangeSession {
     private static var pendingSaves: [UUID: VoiceChangeSession] = [:]
-    @ObservationIgnored private let recoveryID = UUID()
+    @ObservationIgnored let recoveryID = UUID()
     enum Phase: Equatable {
         case idle, discovering, choosing, preparing, quoted, converting, reviewing, ready, accepted, stopped, failed
     }

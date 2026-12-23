@@ -395,6 +395,21 @@ import VoxClipCore
         finish(id, request: request, store: store, skills: skills)
     }
 
+    /// The rule whose paid reply learnings.json still can't take after one more try, so it is only in memory. Each reply is
+    /// given once, by its request in `shown`.
+    func unstoredReply(shown: inout Set<String>) -> String? {
+        if let store, let shared = app?.shared, let app {
+            let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
+            for (id, reply) in held { complete(id, request: reply.request, edit: reply.reply, store: store, skills: skills) }
+        }
+        return held.first { shown.insert($0.value.request).inserted }?.key
+    }
+
+    /// The text of a reply that is only in memory, to copy.
+    func heldText(_ id: String) -> String? {
+        held[id].map { SkillPassages.newText($0.reply) }
+    }
+
     private func finish(_ id: String, request: String, store: LearningsStore, skills: SkillEditorStore) {
         do { _ = try store.approve(id, request: request, skills: skills) }
         catch is LearningsStore.Superseded {}
@@ -510,6 +525,9 @@ import VoxClipCore
             .disabled(!editable)
             ForEach(Array(learning.evidence.enumerated()), id: \.offset) { _, evidence in evidenceRow(evidence) }
             if let error = model.rowErrors[learning.id] { Text(error).font(.caption).foregroundStyle(.secondary) }
+            if let text = model.heldText(learning.id) {
+                Text(text).font(.caption.monospaced()).textSelection(.enabled).accessibilityLabel("Claude's text for \(learning.skill): \(text)")
+            }
             status
             actions
         } header: {

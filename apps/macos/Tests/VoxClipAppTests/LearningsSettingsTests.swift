@@ -641,6 +641,59 @@ import VoxClipTestSupport
         #expect(receipts.isEmpty)
     }
 
+    /// 0.1.0 review R6: learnings.json can't take a paid reply. The quit is cancelled once and Settings shows the rule with
+    /// Claude's text and why. Quitting again saves it if that works by now, and goes ahead either way. One request.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func aPaidReplyThatCantBeSavedStopsTheQuitOnce(writable: Bool) async throws {
+        _ = NSApplication.shared
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
+            .appending(path: "fixtures/agent-chat/replays/learnings.json")))
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        func setWritable(_ on: Bool) throws {
+            try FileManager.default.setAttributes([.posixPermissions: on ? 0o755 : 0o555], ofItemAtPath: root.path)
+        }
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { request, model in
+                request.skillDraftDispatch?.markSent()
+                try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+                return RawCompletion(object: replay[ai: "approve"][ai: "edit"], model: model, stop: .complete)
+            },
+        ])
+        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5", root: root)
+        defer { fixture.editor.close(); try? setWritable(true); try? FileManager.default.removeItem(at: root) }
+        fixture.editor.mediaResolved = true
+        fixture.editor.refresh()
+        fixture.app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        fixture.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        await fixture.chat.send("Approve the key for this thread.")
+        guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
+        await fixture.chat.respond(approval, allow: true)
+        let model = fixture.app.learnings
+        await model.approve(fixture.learning)?.value
+        try #require(model.confirmQuote() != nil)
+
+        let delegate = AppDelegate(model: fixture.app)
+        var reviews = 0, shown = 0
+        var replies: [Bool] = []
+        delegate.reviewDocuments = { _ in reviews += 1 }
+        delegate.replyToTermination = { replies.append($0) }
+        delegate.showSettings = { shown += 1 }
+        #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
+        try #require(await TestDeadline.until { !replies.isEmpty || reviews > 0 })
+        #expect(replies == [false] && reviews == 0 && shown == 1)
+        #expect(fixture.app.settingsPane == "learnings" && model.focused == fixture.learning.id)
+        #expect(model.rowErrors[fixture.learning.id] == LearningsModel.replyHeld)
+        #expect(model.heldText(fixture.learning.id) == "Keep music at least 12 dB under my voice")
+        render(fixture.app)
+
+        if writable { try setWritable(true) }
+        #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
+        try #require(await TestDeadline.until { reviews == 1 || replies.count == 2 })
+        #expect(reviews == 1 && replies == [false] && shown == 1)
+        #expect((model.learnings.first?.state == .approved) == writable)
+        #expect(await connector.requests.count == 2, "one paid request")
+    }
+
     /// P3 parity: an evidence line shows a chat message that spans lines with its line breaks collapsed to spaces, as on Windows.
     @Test func aTwoLineMessageShowsOnOneEvidenceLine() {
         let said = Learning.Evidence(kind: .said, turnId: "t1", summary: "Keep the music low.\nAnd no drums\r\nunder my voice.")
