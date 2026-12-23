@@ -71,6 +71,23 @@ public enum LeaveResult
     ShowEditor,
 }
 
+/// <summary>The files being opened anywhere in the app, by normalized path: one file has one editor (design §2).</summary>
+internal sealed class OpeningFiles<TWindow> where TWindow : class
+{
+    private readonly Dictionary<string, TWindow> windows = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Runs <paramref name="open"/> with the path taken until it ends, however it ends. It can take another path: the project
+    /// an import makes. Returns the window that already has the path, to bring forward, without running it.</summary>
+    public async Task<TWindow?> RunAsync(string path, TWindow window, Func<Action<string>, Task> open)
+    {
+        if (!windows.TryAdd(path, window)) return windows[path];
+        List<string> taken = [path];
+        try { await open(more => { if (windows.TryAdd(more, window)) taken.Add(more); }); }
+        finally { foreach (var item in taken) windows.Remove(item); }
+        return null;
+    }
+}
+
 /// <summary>The window's navigation decisions (ADR-R29, design §2). Sidebar Home, Ctrl+1 and Alt+Left only show Home, and the
 /// scope rows and Ctrl+2 only show the editor: nothing is saved. Every path that opens a project — a Recent row, a Home tile
 /// and its Open, Import video…, Open project…, a drop, file activation and launch — opens in place and saves the open

@@ -289,14 +289,26 @@ internal sealed class ProjectGroups
         return ShelfRecovery.VerifiedPath(new(member.Id, member.Path), read, id, verified.Select(copy => new ShelfReference(copy.Id, copy.Path)));
     }
 
-    /// <summary>Saves the verified path of each member that needs one; every other member, healthy copies included, stays as it is.</summary>
-    public bool RepairMembers(Func<ProjectGroupReference, string?> verified)
+    /// <summary>The one way a group takes a moved project's path (design.md §3.4), run when the user has opened that project: each member
+    /// that names it at another path is read there again, and <paramref name="save"/> gets the edit for each whose file is gone or holds
+    /// another project. The edit leaves a member alone that has changed since.</summary>
+    public static Task FollowAsync(ProjectGroups groups, ProjectGroupReference opened, Func<string, Task<(string Read, string? Id)>> read,
+        Action<Func<ProjectGroups, bool>> save) =>
+        Task.WhenAll(groups.Entries.SelectMany(group => group.Projects).Where(member => member.Id == opened.Id && member.Path != opened.Path).Distinct().ToArray().Select(async member =>
+        {
+            var (outcome, id) = member.Path is { } path ? await read(path) : ("notFound", null);
+            if (ShelfRecovery.VerifiedPath(new(member.Id, member.Path), outcome, id, [new(opened.Id, opened.Path)]) is { } moved)
+                save(updated => updated.RepairMembers(item => item == member ? moved : null));
+        }));
+
+    /// <summary>Gives each member the path <paramref name="moved"/> has for it; the others stay as they are.</summary>
+    public bool RepairMembers(Func<ProjectGroupReference, string?> moved)
     {
         var changed = false;
         foreach (var group in entries)
             for (var index = 0; index < group.Projects.Count; index++)
             {
-                if (verified(group.Projects[index]) is not { } path) continue;
+                if (moved(group.Projects[index]) is not { } path) continue;
                 group.Projects[index] = group.Projects[index] with { Path = path };
                 changed = true;
             }
@@ -521,24 +533,32 @@ internal sealed class ShelfMemberModels
 }
 
 /// <summary>Opens a listed project from a click (design.md §3.4). The click reads its own file, so it never waits for the thumbnail
-/// workers. A second click on a file that is still opening does nothing, and a later click on another file wins over a read that
-/// hasn't ended.</summary>
+/// workers. A second click on a file that is still opening does nothing. The last click wins: any later one cancels it.</summary>
 internal sealed class ShelfOpener
 {
-    private object? latest;
-    private string? opening;
+    private (string Path, CancellationTokenSource Click)? opening;
 
-    public async Task RunAsync(string path, Func<Task<(string Read, string? Id)>> read, Func<string, string?, Task> act)
+    /// <summary>A click on something else, or another way of opening a file, cancels the pending open of any file but
+    /// <paramref name="except"/>.</summary>
+    public void Cancel(string? except = null)
     {
-        if (path.Equals(opening, StringComparison.OrdinalIgnoreCase)) return;
-        var click = new object();
-        (latest, opening) = (click, path);
+        if (opening is not { } pending || pending.Path.Equals(except, StringComparison.OrdinalIgnoreCase)) return;
+        opening = null;
+        pending.Click.Cancel();
+    }
+
+    public async Task RunAsync(string path, Func<Task<(string Read, string? Id)>> read, Func<string, string?, CancellationToken, Task> act)
+    {
+        Cancel(except: path);
+        if (opening is not null) return;
+        using var click = new CancellationTokenSource();
+        opening = (path, click);
         try
         {
             var (outcome, id) = await read();
-            if (ReferenceEquals(latest, click)) await act(outcome, id);
+            if (!click.IsCancellationRequested) await act(outcome, id, click.Token);
         }
-        finally { if (ReferenceEquals(latest, click)) (latest, opening) = (null, null); }
+        finally { if (opening?.Click == click) opening = null; }
     }
 }
 

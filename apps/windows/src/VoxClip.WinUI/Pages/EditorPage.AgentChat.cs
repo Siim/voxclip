@@ -76,7 +76,7 @@ public sealed partial class EditorPage
         // The chat's one session (#112): made here, never replaced, closed only when the page goes. The provider is read at
         // each idle → busy edge.
         if (App.Services.SharedRoot is { } sharedRoot)
-            chat.AttachSession(chat.NewSession(ViewModel.Project, sharedRoot, ChatProvision, owner.ProjectPath, ViewModel.MakeIt.AgentWorkers,
+            chat.AttachSession(chat.NewSession(ViewModel.Project, sharedRoot, ChatProvision, ProjectPath, ViewModel.MakeIt.AgentWorkers,
                 markComposer, RecaptureMark), sharedRoot);
         chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity,
             announcement.Queue ? AutomationNotificationProcessing.All : AutomationNotificationProcessing.MostRecent);

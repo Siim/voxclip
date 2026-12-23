@@ -229,15 +229,15 @@ public sealed partial class MainWindow
         var member = source != "recent";
         if (project.Path is not { } path || model is null || model.ShowsFileGlyph || model.IsLoaded && project.Verified && model.GroupReference.Id != project.Id)
         {
+            shelfOpens.Cancel(except: project.Path);
             ShowRepair(project, key, model, via);
             return;
         }
         // A Recent row is its file, whatever project is in it; only a member, or a row that has loaded, expects one project.
         var expected = member && project.Verified || model.IsLoaded ? project.Id : null;
-        var open = editor;
-        await shelfOpens.RunAsync(path, () => ReadProjectAsync(path), async (read, id) =>
+        await shelfOpens.RunAsync(path, () => ReadProjectAsync(path), async (read, id, click) =>
         {
-            if (lifetime.IsCancellationRequested || !ReferenceEquals(editor, open)) return;
+            if (lifetime.IsCancellationRequested) return;
             var step = home.Snapshot(path) == model ? ShelfRecovery.Opening(read, id, expected, member) : "recheck";
             if (step == "recheck") home.RecheckFailedRecents();
             else if (step == "repair")
@@ -246,8 +246,8 @@ public sealed partial class MainWindow
                 SyncProjectGroups();
                 ShowRepair(project, key, model, via);
             }
-            else if (model.Missing || model.Unreadable) await LocateProjectAsync(path);
-            else await OpenPathAsync(path, via);
+            else if (model.Missing || model.Unreadable) await LocateProjectAsync(path, click);
+            else await OpenPathAsync(path, via, click: click);
         });
     }
 
@@ -276,7 +276,11 @@ public sealed partial class MainWindow
     private async Task<(string Read, string? Id)> ReadProjectAsync(string path)
     {
         try { return ("read", await Task.Run(async () => ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, lifetime.Token)).Id, lifetime.Token)); }
-        catch (Exception exception) { return (exception is FileNotFoundException or DirectoryNotFoundException ? "notFound" : "readError", null); }
+        catch (Exception exception)
+        {
+            return (exception is FileNotFoundException or DirectoryNotFoundException
+                ? ShelfRecovery.NotFound(await Task.Run(() => Pages.HomePage.ReachableParent(path))) : "readError", null);
+        }
     }
 
     private async Task<string?> DecodedIdAsync(string path) => (await ReadProjectAsync(path)).Id;
@@ -499,6 +503,14 @@ public sealed partial class MainWindow
 
     private void RepairProjectGroups(Func<ProjectGroups, bool> repair) => _ = EditGroups(groups => (repair(groups), null, false), repair);
 
+    /// <summary>The user opened a project and its editor is here: its groups follow it to this file (design.md §3.4).</summary>
+    private void FollowOpenProject()
+    {
+        if (CurrentGroupedProject?.Reference is not { } opened) return;
+        _ = ProjectGroups.FollowAsync(ProjectGroups.Read(App.Services.Settings), opened, ReadProjectAsync,
+            move => RepairProjectGroups(groups => CurrentGroupedProject?.Reference == opened && move(groups)));
+    }
+
     /// <summary>Writes one group edit under the write lock. A change clears the line under GROUPS; the edit may return a new line,
     /// with Undo (restoring the groups as they were) when <c>Undo</c> is true.</summary>
     private async Task EditGroups(Func<ProjectGroups, (bool Changed, string? Line, bool Undo)> change, Func<ProjectGroups, bool>? repair = null)
@@ -645,7 +657,7 @@ public sealed partial class MainWindow
     {
         var reference = TrustedReference(row);
         var review = row.NeedsReview && row.ShelfFile == ShelfFileState.Available;
-        if (editor?.ViewModel.Project.Id == reference.Id && !row.ShowsFileGlyph) ShowScope(null, via: ShellPath.EditorShortcut);
+        if (editor?.ViewModel.Project.Id == reference.Id && !row.ShowsFileGlyph) { shelfOpens.Cancel(); ShowScope(null, via: ShellPath.EditorShortcut); }
         else await InvokeShelfAsync(reference, ActivitySource(row), key, row, ShellPath.RecentRow);
         if (review && App.Windows.FirstOrDefault(window => string.Equals(window.ProjectPath, row.Path, StringComparison.OrdinalIgnoreCase)) is { ShowingHome: false } target
             && target.editor?.ViewModel.Project.Id == reference.Id) target.editor.ReviewWaiting();
@@ -676,15 +688,12 @@ public sealed partial class MainWindow
         SyncProjectGroupOffer(groups);
         // Another window may have added the removed project again, or deleted its group.
         if (recoveryEdit is { } edit && !ShelfRecovery.Undo(ShelfStores(App.Services.Settings), edit.Before, edit.After)) ClearShelfUndo();
-        string? Verified(ProjectGroupReference member) => ProjectGroups.VerifiedPath(member, home.Snapshot(member.Path), known);
-        if (groups.Entries.SelectMany(group => group.Projects).Any(member => Verified(member) is not null))
-            DispatcherQueue.TryEnqueue(() => RepairProjectGroups(updated => updated.RepairMembers(Verified)));
         var settings = App.Services.Settings;
         foreach (var (key, expanded) in pendingDisclosures) settings = settings.With(key, JsonSerializer.SerializeToElement(expanded));
         var reviewing = editor?.ViewModel.Chat?.NeedsYouCount > 0;
         var exporting = editor?.ViewModel.ShelfExport;
         var models = recent.Concat(groups.Entries.SelectMany(group => group.Projects).Concat(imports.Select(item => item.Reference))
-            .Select(member => home.Snapshot(Verified(member) ?? member.Path) is { } file ? shelfMembers.ForMember(member, file) : null).OfType<RecentProject>()).Distinct().ToList();
+            .Select(member => home.Snapshot(ProjectGroups.VerifiedPath(member, home.Snapshot(member.Path), known) ?? member.Path) is { } file ? shelfMembers.ForMember(member, file) : null).OfType<RecentProject>()).Distinct().ToList();
         var live = editor is { IsDemo: false } page ? new ProjectActivityLive(Summary(page.ViewModel),
             ProjectPath is { } path && TranscriptionActivity.Status(path) is not null, exporting is not null, page.ViewModel.Chat?.IsRunning == true) : null;
         if (ProjectPath is { } currentPath) models = models.OrderByDescending(row => row.Path.Equals(currentPath, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -756,7 +765,7 @@ public sealed partial class MainWindow
             var project = new ProjectGroupReference(reference.Id, reference.Path);
             var file = home.Snapshot(project.Path);
             var path = file is { IsLoaded: true } && project.Verified && file.GroupReference.Id != project.Id ? null : project.Path;
-            // A missing or replaced member shows its verified copy at once; the sync saves that path (design.md §3.4).
+            // A missing or replaced member shows its verified copy until its own file is back (design.md §3.4).
             if (ProjectGroups.VerifiedPath(project, file, known) is { } verified) (path, file) = (verified, home.Snapshot(verified));
             RecentProject? model = null;
             if (path is not null)

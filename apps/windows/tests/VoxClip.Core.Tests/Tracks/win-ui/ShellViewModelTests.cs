@@ -132,25 +132,99 @@ public sealed class ShellViewModelTests
         return row;
     }
 
-    [Fact]
-    public void AGroupMemberFollowsItsMovedFileToTheVerifiedCopyAndSavesIt()
-    {
-        // The user moved A, opened it at its new path, then opened B: A is only in Recent, and its group still names the old path.
-        var groups = ProjectGroups.Read(new AppSettings("voxclip-settings/1"));
-        var group = Assert.IsType<string>(groups.Create("Interviews"));
-        var other = Assert.IsType<string>(groups.Create("Keepers"));
-        var stored = new ProjectGroupReference("first", "/old/first.voxclip");
-        var healthy = new ProjectGroupReference("first", "/copies/first.voxclip");
-        Assert.True(groups.Add(group, stored));
-        Assert.True(groups.Add(other, healthy));
-        var files = new[] { Listed(stored.Path!, null), Listed(healthy.Path!, "first"), Listed("/new/first.voxclip", "first") }.ToDictionary(row => row.Path);
-        ProjectGroupReference[] known = [new("second", "/takes/second.voxclip"), files["/new/first.voxclip"].GroupReference];
-        string? Verified(ProjectGroupReference member) => ProjectGroups.VerifiedPath(member, files.GetValueOrDefault(member.Path!), known);
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(60);
 
-        Assert.Equal("/new/first.voxclip", Verified(stored));
-        Assert.True(groups.RepairMembers(Verified));
-        Assert.Equal(new[] { "/new/first.voxclip", "/copies/first.voxclip" }, groups.Entries.Select(entry => Assert.Single(entry.Projects).Path));
-        Assert.False(groups.RepairMembers(Verified));
+    private static ProjectGroups Grouped(params ProjectGroupReference[] members)
+    {
+        var groups = ProjectGroups.Read(new AppSettings("voxclip-settings/1"));
+        for (var index = 0; index < members.Length; index++) Assert.True(groups.Add(Assert.IsType<string>(groups.Create("Group " + index)), members[index]));
+        return groups;
+    }
+
+    private static IEnumerable<string?> Paths(ProjectGroups groups) => groups.Entries.Select(entry => Assert.Single(entry.Projects).Path);
+
+    [Fact]
+    public void AMemberShowsItsVerifiedCopyOnlyUntilItsOwnFileIsBack()
+    {
+        // The local copy has other edits. The stored file is on a drive that is unplugged, then plugged in again.
+        var member = new ProjectGroupReference("first", "E:\\Takes\\first.voxclip");
+        ProjectGroupReference[] known = [new("first", "C:\\Takes\\first.voxclip")];
+        var unplugged = new RecentProject(member.Path!, "Interview");
+        unplugged.Fail(missingFile: ShelfRecovery.NotFound(ShelfRecovery.Parent(member.Path, "E:\\", path => path.StartsWith("C:", StringComparison.Ordinal)).Path) == "notFound");
+        Assert.Null(ProjectGroups.VerifiedPath(member, unplugged, known));
+        Assert.Equal(new ShelfLine(ShelfLineKind.Warning, "Can't read project"), unplugged.ShelfLine);
+        Assert.Null(ProjectGroups.VerifiedPath(member, Listed(member.Path!, "first"), known));
+        // On a drive that is there, a deleted file's row shows the copy, and goes back when the file does.
+        Assert.Equal(known[0].Path, ProjectGroups.VerifiedPath(member, Listed(member.Path!, null), known));
+        Assert.Null(ProjectGroups.VerifiedPath(member, Listed(member.Path!, "first"), known));
+    }
+
+    [Fact]
+    public async Task OpeningAMovedProjectSavesItsPathInItsGroups()
+    {
+        var opened = new ProjectGroupReference("first", "/new/first.voxclip");
+        var groups = Grouped(new("first", "/old/first.voxclip"), new("first", "/reused/first.voxclip"), new("first", "/copies/first.voxclip"),
+            new("first", "/unplugged/first.voxclip"), new("first", null), opened, new("second", "/old/first.voxclip"));
+        var reads = new List<string>();
+        await ProjectGroups.FollowAsync(groups, opened, path =>
+        {
+            reads.Add(path);
+            return Task.FromResult<(string, string?)>(path switch
+            {
+                "/old/first.voxclip" => ("notFound", null),
+                "/reused/first.voxclip" => ("read", "third"),
+                "/copies/first.voxclip" => ("read", "first"),
+                _ => ("readError", null),
+            });
+        }, save => Assert.True(save(groups))).WaitAsync(Wait, TestContext.Current.CancellationToken);
+        // Each stored path is read at that moment, and only a file that is gone or holds another project gives its place up.
+        Assert.Equal(["/copies/first.voxclip", "/old/first.voxclip", "/reused/first.voxclip", "/unplugged/first.voxclip"], reads.Order());
+        Assert.Equal([opened.Path, opened.Path, "/copies/first.voxclip", "/unplugged/first.voxclip", opened.Path, opened.Path, "/old/first.voxclip"], Paths(groups));
+        // The settings keep it, so it is there after a restart.
+        var settings = new AppSettings("voxclip-settings/1").With(ProjectGroups.Key, groups.Encode());
+        Assert.Equal(Paths(groups), Paths(ProjectGroups.Read(settings)));
+    }
+
+    [Fact]
+    public async Task AMemberChangedDuringItsCheckIsLeftAloneAndAStalledOneHoldsUpNothing()
+    {
+        var opened = new ProjectGroupReference("first", "/new/first.voxclip");
+        var groups = Grouped(new("first", "/old/first.voxclip"), new("first", "/located/first.voxclip"), new("first", "/stalled/first.voxclip"));
+        var reads = new[] { "/old/first.voxclip", "/located/first.voxclip", "/stalled/first.voxclip" }
+            .ToDictionary(path => path, _ => new TaskCompletionSource<(string, string?)>());
+        var follow = ProjectGroups.FollowAsync(groups, opened, path => reads[path].Task, save => save(groups));
+        // Locate finds the second one before its check ends.
+        Assert.True(groups.RepairMembers(member => member.Path == "/located/first.voxclip" ? "/found/first.voxclip" : null));
+        reads["/located/first.voxclip"].SetResult(("notFound", null));
+        reads["/old/first.voxclip"].SetResult(("notFound", null));
+        Assert.Equal([opened.Path, "/found/first.voxclip", "/stalled/first.voxclip"], Paths(groups));
+        Assert.False(follow.IsCompleted);
+        // The file is back when its check ends.
+        reads["/stalled/first.voxclip"].SetResult(("read", "first"));
+        await follow.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Equal([opened.Path, "/found/first.voxclip", "/stalled/first.voxclip"], Paths(groups));
+    }
+
+    [Fact]
+    public async Task TwoWindowsOpenOneFileOnce()
+    {
+        var opening = new OpeningFiles<string>();
+        var opens = new List<string>();
+        foreach (var end in new Action<TaskCompletionSource>[] { open => open.SetResult(), open => open.SetException(new IOException("gone")), open => open.SetCanceled(TestContext.Current.CancellationToken) })
+        {
+            var media = new TaskCompletionSource();
+            var first = opening.RunAsync(@"C:\Takes\a.voxclip", "first", take => { opens.Add("first"); take(@"C:\Takes\new.voxclip"); return media.Task; });
+            // The same file, still opening: the first window comes forward. Another file opens as usual.
+            Assert.Equal("first", await opening.RunAsync(@"C:\TAKES\A.voxclip", "second", _ => { opens.Add("second"); return Task.CompletedTask; }));
+            Assert.Equal("first", await opening.RunAsync(@"C:\Takes\new.voxclip", "second", _ => { opens.Add("second"); return Task.CompletedTask; }));
+            Assert.Null(await opening.RunAsync(@"C:\Takes\b.voxclip", "second", _ => Task.CompletedTask));
+            end(media);
+            await ((Task)first).ContinueWith(_ => { }, TestContext.Current.CancellationToken, TaskContinuationOptions.None, TaskScheduler.Default).WaitAsync(Wait, TestContext.Current.CancellationToken);
+            Assert.Equal(["first"], opens);
+            // Opened, failed or cancelled, the path is free again.
+            foreach (var path in new[] { "a", "new" }) Assert.Null(await opening.RunAsync($@"C:\Takes\{path}.voxclip", "second", _ => Task.CompletedTask));
+            opens.Clear();
+        }
     }
 
     [Fact]
@@ -196,8 +270,8 @@ public sealed class ShellViewModelTests
             return Task.CompletedTask;
         }
         var reading = new TaskCompletionSource<(string, string?)>();
-        var first = opener.RunAsync("/takes/a.voxclip", () => reading.Task, (read, id) => Act("a", read, id));
-        await opener.RunAsync("/TAKES/a.voxclip", () => Task.FromResult<(string, string?)>(("read", "a")), (read, id) => Act("twice", read, id));
+        var first = opener.RunAsync("/takes/a.voxclip", () => reading.Task, (read, id, _) => Act("a", read, id));
+        await opener.RunAsync("/TAKES/a.voxclip", () => Task.FromResult<(string, string?)>(("read", "a")), (read, id, _) => Act("twice", read, id));
         Assert.Empty(opened);
         reading.SetResult(("read", "a"));
         await first;
@@ -205,13 +279,41 @@ public sealed class ShellViewModelTests
 
         // A later click on another file wins over one that is still being read, and the first file can be clicked again.
         var slow = new TaskCompletionSource<(string, string?)>();
-        var waiting = opener.RunAsync("/share/slow.voxclip", () => slow.Task, (read, id) => Act("slow", read, id));
-        await opener.RunAsync("/takes/b.voxclip", () => Task.FromResult<(string, string?)>(("notFound", null)), (read, id) => Act("b", read, id));
+        var waiting = opener.RunAsync("/share/slow.voxclip", () => slow.Task, (read, id, _) => Act("slow", read, id));
+        await opener.RunAsync("/takes/b.voxclip", () => Task.FromResult<(string, string?)>(("notFound", null)), (read, id, _) => Act("b", read, id));
         slow.SetResult(("read", "slow"));
         await waiting;
         Assert.Equal(["a open", "b repair"], opened);
-        await opener.RunAsync("/share/slow.voxclip", () => Task.FromResult<(string, string?)>(("read", "slow")), (read, id) => Act("slow", read, id));
+        await opener.RunAsync("/share/slow.voxclip", () => Task.FromResult<(string, string?)>(("read", "slow")), (read, id, _) => Act("slow", read, id));
         Assert.Equal("slow open", opened[^1]);
+    }
+
+    [Fact]
+    public async Task TheLastClickWins()
+    {
+        var opener = new ShelfOpener();
+        var opened = new List<string>();
+        var reading = new TaskCompletionSource<(string, string?)>();
+        // The first file's read ends well after a click on a missing file showed its repair, which reads nothing.
+        var pending = opener.RunAsync("/share/a.voxclip", () => reading.Task, (_, _, _) => { opened.Add("a"); return Task.CompletedTask; });
+        opener.Cancel(except: "/takes/gone.voxclip");
+        reading.SetResult(("read", "a"));
+        await pending.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Empty(opened);
+
+        // A later click also takes back a project that is still being loaded.
+        var loading = new TaskCompletionSource();
+        var click = CancellationToken.None;
+        pending = opener.RunAsync("/share/a.voxclip", () => Task.FromResult<(string, string?)>(("read", "a")), (_, _, token) => { click = token; return loading.Task; });
+        opener.Cancel(except: "/SHARE/a.voxclip");
+        Assert.False(click.IsCancellationRequested);
+        await opener.RunAsync("/takes/b.voxclip", () => Task.FromResult<(string, string?)>(("read", "b")), (_, _, _) => { opened.Add("b"); return Task.CompletedTask; });
+        Assert.True(click.IsCancellationRequested);
+        loading.SetResult();
+        await pending.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Equal(["b"], opened);
+        await opener.RunAsync("/share/a.voxclip", () => Task.FromResult<(string, string?)>(("read", "a")), (_, _, _) => { opened.Add("a"); return Task.CompletedTask; });
+        Assert.Equal(["b", "a"], opened);
     }
 
     [Fact]

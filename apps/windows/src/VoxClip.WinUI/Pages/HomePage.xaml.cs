@@ -288,7 +288,7 @@ public sealed partial class HomePage : Page
             // An unreadable project keeps its tile so the user can show it in Explorer or remove it, and says why, also when
             // it loaded before (a deleted file replaces its old row). It is read again when the project file changes.
             if (ct.IsCancellationRequested) return;
-            row.Fail(missingFile: exception is FileNotFoundException or DirectoryNotFoundException);
+            row.Fail(missingFile: exception is FileNotFoundException or DirectoryNotFoundException && ShelfRecovery.NotFound(ParentFor(row.Path)) == "notFound");
             App.Services.Log.Write(Core.Services.Logging.LogLevel.Warn, "home", $"action=Recent project code={(exception is VoxClipException known ? known.WireCode : exception.GetType().Name)}");
         }
     }

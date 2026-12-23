@@ -21,7 +21,7 @@ namespace VoxClip.App;
 /// <summary>Native title bar, Explorer, document tabs and full-window status routing.</summary>
 public sealed partial class MainWindow : Window, IUpdateRestartWindow
 {
-    internal string? ProjectPath { get; private set; }
+    internal string? ProjectPath => editor?.ProjectPath;
     internal string VoiceEnrollmentLanguage => editor?.ViewModel?.Project.Transcript?.Language
         ?? home.ViewModel.RecentProjects.Select(project => project.TranscriptLanguage).FirstOrDefault(language => language is not null) ?? "en";
     /// <summary>The editor's open project as own-voice training audio (voice-lab.md §6.5 a), or null when this window has none.</summary>
@@ -308,7 +308,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     /// <summary>Launch-smoke diagnostics: each step of opening a project, so a hung open shows where it stopped.</summary>
     private static void OpenStage(string stage) => App.Services.Log.Write(Core.Services.Logging.LogLevel.Info, "startup", "open stage=" + stage);
 #endif
-    internal async Task OpenPathAsync(string path, ShellPath via, bool demo = false)
+    internal async Task OpenPathAsync(string path, ShellPath via, bool demo = false, CancellationToken click = default)
     {
 #if DEBUG
         OpenStage("begin");
@@ -317,6 +317,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         DebugOpenError = null;
 #endif
         if (App.Restart.IsPreparing || home.ViewModel.IsImporting) return;
+        shelfOpens.Cancel(except: path);
         var fullPath = Path.GetFullPath(path);
         if (Path.GetExtension(fullPath).Equals(".lrf", StringComparison.OrdinalIgnoreCase)) return;
         var newImport = !Path.GetExtension(fullPath).Equals(".voxclip", StringComparison.OrdinalIgnoreCase);
@@ -338,15 +339,22 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             }
             existing!.Activate();
             existing.ShowOpenProject();
+            existing.FollowOpenProject();
             return;
         }
+        // Another window, or this one, may still be opening the file: it comes forward and the file opens once.
+        if (await App.Opening.RunAsync(fullPath, this, take => OpenFileAsync(fullPath, via, demo, newImport, importClock, take, click)) is { } opening) opening.Activate();
+    }
+
+    /// <summary>Opens a file no window has. Until <paramref name="click"/>'s project is read, a later click cancels it.</summary>
+    private async Task OpenFileAsync(string fullPath, ShellPath via, bool demo, bool newImport, ClaudeModeClock? importClock, Action<string> take, CancellationToken click)
+    {
         await navigation.WaitAsync();
 #if DEBUG
         OpenStage("navigation");
 #endif
-        if (App.Restart.IsPreparing) { navigation.Release(); return; }
+        if (App.Restart.IsPreparing || click.IsCancellationRequested) { navigation.Release(); return; }
         var previous = editor;
-        var previousPath = ProjectPath;
         var previousContent = ContentFrame.Content;
         EditorPage? incoming = null;
         var installed = false;
@@ -376,7 +384,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #endif
             if (Path.GetExtension(fullPath).Equals(".voxclip", StringComparison.OrdinalIgnoreCase))
             {
-                var opened = await App.Services.Projects.LoadAsync(fullPath, lifetime.Token);
+                using var reading = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, click);
+                var opened = await App.Services.Projects.LoadAsync(fullPath, reading.Token);
+                reading.Token.ThrowIfCancellationRequested();
                 project = opened.Project;
                 mediaPath = opened.ResolvedMediaPath;
                 if (folderImports.TryGetValue(fullPath, out var savedImport))
@@ -404,6 +414,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                     project = ProjectFactory.Create(fullPath, media, contentKey);
                     mediaPath = fullPath;
                     fullPath = ProjectFactory.AvailablePath(Path.ChangeExtension(fullPath, ".voxclip"));
+                    take(fullPath);
                     try { await App.Services.Projects.SaveAsync(project, fullPath, importToken); }
                     catch (UnauthorizedAccessException)
                     {
@@ -424,11 +435,10 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                 }
             }
             if (renaming is not null) FinishInlineRename(false, restoreFocus: false);
-            incoming = new EditorPage();
+            incoming = new EditorPage { ProjectPath = fullPath };
 #if DEBUG
         OpenStage("page");
 #endif
-            ProjectPath = fullPath;
             ContentFrame.Content = incoming;
             var newVideoImport = !demo && (newImport || folderImport is not null);
             await incoming.OpenAsync(this, project, mediaPath, demo, newVideoImport && project.Transcript is null,
@@ -448,6 +458,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                 incoming.ViewModel.RestoreFolderImportRetakeReview(folderImport.Retakes);
             }
             UpdateShell();
+            FollowOpenProject();
             _ = RefreshTakeAsync();
             if (previous is not null)
             {
@@ -487,7 +498,6 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                 try
                 {
                     ContentFrame.Content = previousContent;
-                    ProjectPath = previousPath;
                     if (incoming is not null) { try { await incoming.CloseAsync(); } catch (Exception cleanup) { App.Services.Log.Write(Core.Services.Logging.LogLevel.Warn, "project", cleanup.GetType().Name); } }
                 }
                 finally { previous?.ResumeAfterFailedLeave(); UpdateShell(); }
@@ -499,9 +509,10 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 
     internal void SetProjectPath(string path)
     {
-        var previous = ProjectPath;
-        ProjectPath = path;
-        if (editor is { IsDemo: false } current)
+        if (editor is not { } current) return;
+        var previous = current.ProjectPath;
+        current.ProjectPath = path;
+        if (!current.IsDemo)
         {
             // Groups follow the file this window had; a member that names another copy stays with it.
             var id = current.ViewModel.Project.Id;
@@ -511,9 +522,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             RecordSummary(current.ViewModel);
         }
     }
-    internal async Task LocateProjectAsync(string path)
+    internal async Task LocateProjectAsync(string path, CancellationToken click = default)
     {
-        await OpenPathAsync(path, ShellPath.HomeTileOpen);
+        await OpenPathAsync(path, ShellPath.HomeTileOpen, click: click);
         if (string.Equals(ProjectPath, path, StringComparison.OrdinalIgnoreCase) && editor is not null) await editor.LocateAsync();
     }
     private double? rightColumnWidth;
@@ -1065,8 +1076,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             case SidebarKind.FullTake: ShowScope(null); break;
             case SidebarKind.Clip or SidebarKind.Suggestion: ShowScope(row.ClipId); break;
             case SidebarKind.Outline: SelectOutlineRow(row); break;
-            default: SyncSelection(); break;
+            default: SyncSelection(); return;
         }
+        shelfOpens.Cancel();
     }
     private async void NavItemInvoked(object sender, ItemClickEventArgs args)
     {
