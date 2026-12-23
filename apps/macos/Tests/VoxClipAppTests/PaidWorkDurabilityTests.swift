@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 import VoxClipTestSupport
 @testable import VoxClip
 
+#if DEBUG // The project and window helpers these tests use exist only in debug builds.
 /// Paid work is never lost or charged twice (0.1.0 review A1–A5 and B5): a purchase from the change card keeps its receipt
 /// and its audio across a leave, Undo, Redo and Revert, and a version that was paid for is never priced again. The provider
 /// is a stand-in: nothing is sent, paid, played or read from the keychain, and no window is shown.
@@ -753,3 +754,4 @@ import VoxClipTestSupport
         #expect(receipts(try VoxClipDocument(data: Data(contentsOf: url)).project) == paid)
     }
 }
+#endif
