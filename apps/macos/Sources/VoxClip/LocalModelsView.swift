@@ -23,7 +23,7 @@ import VoxClipCore
         self.app = app
         let confirmation = ModelDownloadConfirmation()
         self.confirmation = confirmation
-        self.store = store ?? ModelStore(catalog: BundledModelCatalog(shared: app.shared ?? SharedResources(root: URL(fileURLWithPath: "/"))), locations: app.locations, confirm: { model, bytes in try await confirmation.request(model, bytes: bytes) })
+        self.store = store ?? ModelStore(catalog: BundledModelCatalog(shared: app.shared ?? SharedResources(root: URL(fileURLWithPath: "/", isDirectory: true))), locations: app.locations, confirm: { model, bytes in try await confirmation.request(model, bytes: bytes) })
     }
     func load() async {
         guard let shared = app.shared else { return }

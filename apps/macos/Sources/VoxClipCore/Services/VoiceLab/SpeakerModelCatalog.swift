@@ -124,7 +124,7 @@ public struct SpeakerModelCatalog: ModelCatalog {
         let document = try JSONDecoder().decode(Document.self, from: Data(contentsOf: shared.root.appendingPathComponent("catalog/voice-lab-models.json")))
         guard document.schema == "voxclip-voice-models/1", document.models.count == 1, let entry = document.models.first,
               entry.id.range(of: "^[a-z0-9-]+$", options: .regularExpression) != nil,
-              entry.files.allSatisfy({ $0.name == URL(fileURLWithPath: $0.name).lastPathComponent && !$0.name.hasPrefix(".") && $0.url.scheme == "https" && $0.bytes > 0 && $0.sha256.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil }),
+              entry.files.allSatisfy({ $0.name == URL(fileURLWithPath: $0.name, isDirectory: false).lastPathComponent && !$0.name.hasPrefix(".") && $0.url.scheme == "https" && $0.bytes > 0 && $0.sha256.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil }),
               entry.files.reduce(Int64(0), { $0 + $1.bytes }) == entry.totalBytes else { throw VoiceConsentError.speakerUnavailable }
         self.entry = entry
     }

@@ -61,7 +61,7 @@ struct SpeechCatalogDocument: Decodable {
                   model.requires.allSatisfy(identifiers.contains), model.totalBytes == model.files.reduce(0, { $0 + $1.bytes }),
                   entry.repo.revision.range(of: "^[a-f0-9]{40}$", options: .regularExpression) != nil else { throw VoxClipError.transcriptionFailed("Invalid model catalogue entry") }
             for file in model.files {
-                guard file.bytes > 0, file.name == URL(fileURLWithPath: file.name).lastPathComponent,
+                guard file.bytes > 0, file.name == URL(fileURLWithPath: file.name, isDirectory: false).lastPathComponent,
                       file.sha256.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
                       file.url.absoluteString.hasPrefix("https://huggingface.co/\(entry.repo.id)/resolve/\(entry.repo.revision)/") else { throw VoxClipError.transcriptionFailed("Invalid pinned model file") }
             }

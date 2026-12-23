@@ -54,7 +54,7 @@ actor RegressionSettingsStore: SettingsStore {
         let router = FileOpenRouter()
         var projects: [URL] = [], movies: [URL] = []
         router.projectOpener = { projects.append($0) }
-        let movie = URL(fileURLWithPath: "/tmp/cold.mov"), project = URL(fileURLWithPath: "/tmp/cold.voxclip")
+        let movie = URL(fileURLWithPath: "/tmp/cold.mov", isDirectory: false), project = URL(fileURLWithPath: "/tmp/cold.voxclip", isDirectory: false)
         router.receive([movie, project])
         check("cold project opens route without a scene", projects == [project] && movies.isEmpty)
         router.installMovieOpener { movies.append($0) }

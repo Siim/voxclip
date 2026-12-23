@@ -12,7 +12,7 @@ private extension URL {
             let parent = file.deletingLastPathComponent().resolvingSymlinksInPath()
             let key = parent.appendingPathComponent(file.lastPathComponent, isDirectory: false).standardizedFileURL
             if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: key.path) {
-                file = URL(fileURLWithPath: target, relativeTo: parent)
+                file = URL(fileURLWithPath: target, isDirectory: false, relativeTo: parent)
                 continue
             }
             let volume = try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
@@ -558,8 +558,8 @@ private extension URL {
         if primary.transcript != nil {
             for other in others {
                 guard let transcript = other.transcript else { continue }
-                let gain = try? await RecordingLoudness.match(primary: URL(fileURLWithPath: primary.media.source.absolutePath),
-                    project: primary, recording: URL(fileURLWithPath: other.media.source.absolutePath), transcript: transcript)
+                let gain = try? await RecordingLoudness.match(primary: URL(fileURLWithPath: primary.media.source.absolutePath, isDirectory: false),
+                    project: primary, recording: URL(fileURLWithPath: other.media.source.absolutePath, isDirectory: false), transcript: transcript)
                 try Task.checkCancellation()
                 combined = try RecordingEdits.apply(.addSpokenSource(key: other.media.source.contentKey, transcript: transcript, gainDb: gain),
                                                     project: combined).get().project

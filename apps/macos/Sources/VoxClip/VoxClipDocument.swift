@@ -121,7 +121,7 @@ extension UTType {
         let title = project.title.flatMap { $0.isEmpty ? nil : $0 }
         guard title != name else { return nil }
         let path = project.media.source.absolutePath
-        let video = path == "/" || path.isEmpty ? nil : defaultTitle(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
+        let video = path == "/" || path.isEmpty ? nil : defaultTitle(URL(fileURLWithPath: path, isDirectory: false).deletingPathExtension().lastPathComponent)
         guard title == nil || title == video || previousNames.compactMap(defaultTitle).contains(title ?? "") else { return nil }
         return name
     }
@@ -133,7 +133,7 @@ extension UTType {
     override public func defaultDraftName() -> String {
         if let title = project.title, !title.isEmpty { return title }
         let path = project.media.source.absolutePath
-        guard path != "/", !path.isEmpty, let name = Self.defaultTitle(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent) else {
+        guard path != "/", !path.isEmpty, let name = Self.defaultTitle(URL(fileURLWithPath: path, isDirectory: false).deletingPathExtension().lastPathComponent) else {
             return super.defaultDraftName()
         }
         return name
@@ -300,7 +300,7 @@ extension UTType {
             project.savedBy = ProjectWriter(version: AppVersion.projectWriterVersion)
             project.modifiedAt = Date()
             if current.mediaResolved && project.media.source.absolutePath != "/" {
-                project.media.source.relativePath = JSONProjectStore.relativePath(source: URL(fileURLWithPath: project.media.source.absolutePath), projectURL: url)
+                project.media.source.relativePath = JSONProjectStore.relativePath(source: URL(fileURLWithPath: project.media.source.absolutePath, isDirectory: false), projectURL: url)
             }
             // Save As and Move write the file's new name as the title while it is a default.
             if change != nil, let title = Self.followingTitle(project, previousNames: names, destination: url) { project.title = title }
@@ -585,7 +585,7 @@ extension UTType {
         copy.savedBy = ProjectWriter(version: AppVersion.projectWriterVersion)
         copy.modifiedAt = Date()
         if state.withLock({ $0.mediaResolved }), let destination {
-            copy.media.source.relativePath = JSONProjectStore.relativePath(source: URL(fileURLWithPath: copy.media.source.absolutePath), projectURL: destination)
+            copy.media.source.relativePath = JSONProjectStore.relativePath(source: URL(fileURLWithPath: copy.media.source.absolutePath, isDirectory: false), projectURL: destination)
         }
         return copy
     }

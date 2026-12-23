@@ -45,7 +45,7 @@ public struct ClipFootage: Codable, Sendable, Equatable, Identifiable {
         guard self.clipID == clipID, start >= span.lowerBound, end <= span.upperBound,
               let source = sources.first(where: { $0.footageKey == footage.sourceKey }),
               source.video != nil, fits(duration: source.durationSeconds) else { return nil }
-        return ClipFootageRenderInput(entry: self, url: resolveURL(URL(fileURLWithPath: source.absolutePath)), expectedKey: source.contentKey)
+        return ClipFootageRenderInput(entry: self, url: resolveURL(URL(fileURLWithPath: source.absolutePath, isDirectory: false)), expectedKey: source.contentKey)
     }
 
 }

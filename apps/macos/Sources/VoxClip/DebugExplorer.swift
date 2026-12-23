@@ -208,14 +208,14 @@ import VoxClipCore
         var untitled = two
         untitled.title = nil
         untitled.media.source.absolutePath = "/Movies/Take 3.mov"
-        let saved = URL(fileURLWithPath: "/Projects/renamed.voxclip")
+        let saved = URL(fileURLWithPath: "/Projects/renamed.voxclip", isDirectory: false)
         check("the title is Project.title, else the file name, else the video's name",
               WorkspaceShell.projectTitle(titled, fileURL: saved) == "Five questions" && WorkspaceShell.projectTitle(untitled, fileURL: saved) == "renamed"
               && WorkspaceShell.projectTitle(untitled, fileURL: nil) == "Take 3")
         // Save As, Move and Rename give a default title the file's new name (design §2).
         var named = two
         named.media.source.absolutePath = "/Movies/IMG_1234.mov"
-        let interview = URL(fileURLWithPath: "/Projects/Interview.voxclip")
+        let interview = URL(fileURLWithPath: "/Projects/Interview.voxclip", isDirectory: false)
         named.title = nil
         let unset = VoxClipDocument.followingTitle(named, previousNames: [], destination: interview)
         named.title = "IMG_1234"

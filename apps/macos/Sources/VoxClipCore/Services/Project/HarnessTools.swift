@@ -85,7 +85,7 @@ public enum HarnessTools {
             }
             let sources: [JSONValue] = project.media.additionalSources.filter { $0.video != nil }.map {
                 .object(["sourceKey": .string($0.footageKey), "duration": .number($0.durationSeconds),
-                         "name": .string(URL(fileURLWithPath: $0.absolutePath).lastPathComponent)])
+                         "name": .string(URL(fileURLWithPath: $0.absolutePath, isDirectory: false).lastPathComponent)])
             }
             return .init(["projectId": .string(project.id), "clips": .array(clips), "footageSources": .array(sources),
                           "recordings": Self.recordings(project, clock: clock)])
@@ -241,10 +241,10 @@ public enum HarnessTools {
         let style = shared.flatMap { try? CaptionStyleLibrary(shared: $0).style(id: styleID) }
         let missing: Set<String>
         if let projectURL {
-            let primary = URL(fileURLWithPath: project.media.source.absolutePath)
+            let primary = URL(fileURLWithPath: project.media.source.absolutePath, isDirectory: false)
             let references = [project.media.source] + project.media.additionalSources
             missing = Set(references.enumerated().compactMap { index, reference in
-                let original = URL(fileURLWithPath: reference.absolutePath)
+                let original = URL(fileURLWithPath: reference.absolutePath, isDirectory: false)
                 var candidates = [original]
                 if let relative = reference.relativePath {
                     candidates.append(projectURL.deletingLastPathComponent().appendingPathComponent(relative))
@@ -324,7 +324,7 @@ public enum HarnessTools {
     }
 
     public static func sourceURL(_ media: MediaReference, projectURL: URL?) throws -> URL {
-        var candidates = [URL(fileURLWithPath: media.absolutePath)]
+        var candidates = [URL(fileURLWithPath: media.absolutePath, isDirectory: false)]
         if let relative = media.relativePath, let projectURL { candidates.append(projectURL.deletingLastPathComponent().appendingPathComponent(relative).standardizedFileURL) }
         guard let source = candidates.first(where: { candidate in
             guard ["mp4", "mov", "m4v"].contains(candidate.pathExtension.lowercased()),

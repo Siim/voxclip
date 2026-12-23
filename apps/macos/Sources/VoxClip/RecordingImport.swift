@@ -90,7 +90,7 @@ extension EditorModel {
 
     func recordingURL(_ reference: MediaReference) -> URL {
         if let url = recordingResolution(reference.contentKey)?.url { return url }
-        let original = URL(fileURLWithPath: reference.absolutePath)
+        let original = URL(fileURLWithPath: reference.absolutePath, isDirectory: false)
         if FileManager.default.fileExists(atPath: original.path) { return original }
         if let relative = reference.relativePath, let documentURL = document.fileURL {
             let candidate = documentURL.deletingLastPathComponent().appendingPathComponent(relative)
@@ -132,7 +132,7 @@ extension EditorModel {
                             cache.check(url, reference, reusing: previous, checking: checking)
                         }
                     }
-                    let saved = URL(fileURLWithPath: primary.absolutePath)
+                    let saved = URL(fileURLWithPath: primary.absolutePath, isDirectory: false)
                     let resolvedPrimary = resolve(primary, beside: saved)
                     var resolved = [primary.contentKey: resolvedPrimary]
                     for reference in inputs.references where resolved[reference.contentKey] == nil {
@@ -327,7 +327,7 @@ extension EditorModel {
         let label = ProjectClock.label(source)
         let original = project
         let gain = try? await RecordingLoudness.match(primary: sourceURL, project: original,
-            recording: URL(fileURLWithPath: source.absolutePath), transcript: transcript)
+            recording: URL(fileURLWithPath: source.absolutePath, isDirectory: false), transcript: transcript)
         try Task.checkCancellation()
         guard !isLeaving, pendingRecording === pending, project.media.source.contentKey == original.media.source.contentKey else { return false }
         var base = project

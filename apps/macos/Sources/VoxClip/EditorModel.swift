@@ -683,7 +683,7 @@ struct EditorRenderSnapshot {
     /// Renders in the export under way: targets × aspects (nil before the first).
     var exportTotal: Int?
     var exportStartedAt: Date?
-    var sourceURL: URL { URL(fileURLWithPath: project.media.source.absolutePath) }
+    var sourceURL: URL { URL(fileURLWithPath: project.media.source.absolutePath, isDirectory: false) }
     var mediaResolved = false { didSet { document.setMediaResolved(mediaResolved); if mediaResolved { verifiedSource = Self.identity(of: project.media.source) }; if !mediaResolved { suspendWorkWithoutVideo() }; followWaveformKey(); chatWritabilityChanged() } }
     /// The recording source last found usable (r26 F5): a check of that same source again keeps the chat writable, while a
     /// first or changed source holds new chat work until its check answers.
@@ -1773,7 +1773,7 @@ struct EditorRenderSnapshot {
         // Found, missing, unreadable or cancelled, the check has answered unless a newer one replaced it.
         defer { if check == mediaCheck { mediaChecked = true } }
         let reference = project.media.source
-        let projectURL = document.fileURL ?? sourceURL.deletingLastPathComponent().appendingPathComponent("Untitled.voxclip")
+        let projectURL = document.fileURL ?? sourceURL.deletingLastPathComponent().appendingPathComponent("Untitled.voxclip", isDirectory: false)
         #if DEBUG
         let resolved: URL
         if let lookup = mediaLookupForTests { resolved = try await lookup(project) }
@@ -2647,7 +2647,7 @@ struct EditorRenderSnapshot {
             throw CancellationError()
         }
         let source = project.media.source
-        let primaryURL = recordingResolutions?[source.contentKey]?.url ?? URL(fileURLWithPath: source.absolutePath)
+        let primaryURL = recordingResolutions?[source.contentKey]?.url ?? URL(fileURLWithPath: source.absolutePath, isDirectory: false)
         let request = RenderRequest(sourceURL: primaryURL, plan: plan, captions: layout?.track ?? CaptionTrack(),
             output: output, forPreview: target == nil, captionLayout: layout, voiceLab: voiceLab)
         var prepared = try RenderCallerInputs.prepare(request, project: project, clipID: clip?.id, dataRoot: app.locations.root.resolvingSymlinksInPath(),

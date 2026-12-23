@@ -810,7 +810,7 @@ extension ProviderChoice {
         if selected == .codex {
             if let codexConnector, codexConnector.path == path { return codexConnector.cli }
             let cli = CLIConnector(id: selected, catalog: catalog, log: log,
-                executable: path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath),
+                executable: path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: false),
                 onModelFallback: { [weak self] missing, replacement in
                     await self?.recordCodexFallback(from: missing, to: replacement, path: path)
                 })

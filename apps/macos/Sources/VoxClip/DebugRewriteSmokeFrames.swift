@@ -66,7 +66,7 @@ extension DebugRewriteSmoke.Harness {
             return FrameObservation(time: time, faceCount: 1, face: face, screens: time > opening + 0.7 ? [phone] : [])
         }
         let analyzer = FrameAnalyzer(vision: SmokeFrameVision(look), decoder: SmokeGreyDecoder(), cache: nil)
-        let source = URL(fileURLWithPath: editor.project.media.source.absolutePath), key = editor.project.media.source.contentKey
+        let source = URL(fileURLWithPath: editor.project.media.source.absolutePath, isDirectory: false), key = editor.project.media.source.contentKey
         editor.makeIt.services?.framePass = { _ in VideoFramePass(analyzer: analyzer, source: source, contentKey: key, words: words) }
         let ai = images ? MakeItFrameAI(name: "Claude", images: true, billing: .plan("Claude")) : MakeItFrameAI(name: "Ollama", images: false, billing: .free)
         editor.makeIt.services?.frameAI = { _ in ai }

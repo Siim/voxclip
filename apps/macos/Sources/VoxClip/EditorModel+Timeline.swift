@@ -454,7 +454,7 @@ extension EditorModel {
 
     /// V1's name strip (notes.md §6): the end of the take's file name, as "…0075_D".
     var timelineMediaName: String {
-        let stem = (URL(fileURLWithPath: project.media.source.absolutePath).lastPathComponent as NSString).deletingPathExtension
+        let stem = (URL(fileURLWithPath: project.media.source.absolutePath, isDirectory: false).lastPathComponent as NSString).deletingPathExtension
         return stem.count > 7 ? "\u{2026}" + String(stem.suffix(6)) : stem
     }
 
