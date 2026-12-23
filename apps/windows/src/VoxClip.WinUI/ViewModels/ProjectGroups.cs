@@ -275,18 +275,31 @@ internal sealed class ProjectGroups
         }
     }
 
-    public static string? ResolvePath(ProjectGroupReference project, IEnumerable<ProjectGroupReference> known, Func<string, string?>? projectIdAtPath = null)
+    /// <summary>The Core's <see cref="ShelfRecovery.VerifiedPath"/> for a member whose own file is <paramref name="file"/>.</summary>
+    public static string? VerifiedPath(ProjectGroupReference member, RecentProject? file, IEnumerable<ProjectGroupReference> verified)
     {
-        projectIdAtPath ??= ReadProjectId;
-        return known.Where(candidate => candidate.Id == project.Id).Select(candidate => candidate.Path)
-            .Append(project.Path).FirstOrDefault(path => path is not null && projectIdAtPath(path) == project.Id);
+        if (!member.Verified) return null;
+        var (read, id) = file switch
+        {
+            { ShelfFile: ShelfFileState.ProjectMissing } => ("notFound", null),
+            { ShowsFileGlyph: true } => ("readError", null),
+            { IsLoaded: true } => ("read", file.GroupReference.Id),
+            _ => ("pending", (string?)null),
+        };
+        return ShelfRecovery.VerifiedPath(new(member.Id, member.Path), read, id, verified.Select(copy => new ShelfReference(copy.Id, copy.Path)));
     }
 
-    public bool RepairPaths(IReadOnlyList<ProjectGroupReference> known, Func<string, string?>? projectIdAtPath = null)
+    /// <summary>Saves the verified path of each member that needs one; every other member, healthy copies included, stays as it is.</summary>
+    public bool RepairMembers(Func<ProjectGroupReference, string?> verified)
     {
         var changed = false;
-        foreach (var id in entries.SelectMany(group => group.Projects).Select(project => project.Id).Distinct().ToArray())
-            if (ResolvePath(new(id, null), known, projectIdAtPath) is { } path) changed |= UpdatePath(id, path);
+        foreach (var group in entries)
+            for (var index = 0; index < group.Projects.Count; index++)
+            {
+                if (verified(group.Projects[index]) is not { } path) continue;
+                group.Projects[index] = group.Projects[index] with { Path = path };
+                changed = true;
+            }
         return changed;
     }
 
@@ -488,11 +501,44 @@ internal sealed class ShelfMemberModels
         return (model, true);
     }
 
+    private readonly Dictionary<ProjectGroupReference, RecentProject> replaced = [];
+
+    /// <summary>A member's row outside its group (Activity): its file's own row, or, when another project has that file name now, a
+    /// Project missing row that keeps the member's ID, so the other project is never listed or opened for it.</summary>
+    public RecentProject ForMember(ProjectGroupReference member, RecentProject file)
+    {
+        if (!member.Verified || !file.IsLoaded || file.GroupReference.Id == member.Id) { replaced.Remove(member); return file; }
+        if (!replaced.TryGetValue(member, out var row)) replaced[member] = row = RecentProject.MissingMember(member);
+        return row;
+    }
+
     /// <summary>Forgets the own models of members no longer shown outside Recent.</summary>
     public void Keep(IEnumerable<string> paths)
     {
         var shown = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var gone in own.Keys.Where(path => !shown.Contains(path)).ToArray()) own.Remove(gone);
+    }
+}
+
+/// <summary>Opens a listed project from a click (design.md §3.4). The click reads its own file, so it never waits for the thumbnail
+/// workers. A second click on a file that is still opening does nothing, and a later click on another file wins over a read that
+/// hasn't ended.</summary>
+internal sealed class ShelfOpener
+{
+    private object? latest;
+    private string? opening;
+
+    public async Task RunAsync(string path, Func<Task<(string Read, string? Id)>> read, Func<string, string?, Task> act)
+    {
+        if (path.Equals(opening, StringComparison.OrdinalIgnoreCase)) return;
+        var click = new object();
+        (latest, opening) = (click, path);
+        try
+        {
+            var (outcome, id) = await read();
+            if (ReferenceEquals(latest, click)) await act(outcome, id);
+        }
+        finally { if (ReferenceEquals(latest, click)) (latest, opening) = (null, null); }
     }
 }
 

@@ -277,6 +277,13 @@ public sealed class RecentProject(string path, string name) : ObservableObject
     public string Path { get; } = path;
     internal ImportedProject? Import { get; private set; }
     internal ProjectGroupReference GroupReference => Import?.Reference ?? new(Path, Path);
+    /// <summary>A group or import member whose file name another project has now.</summary>
+    internal static RecentProject MissingMember(ProjectGroupReference member)
+    {
+        var row = new RecentProject(member.Path!, ProjectShelf.Title(null, member.Path)) { Import = new(member, default, null) };
+        row.Fail(missingFile: true);
+        return row;
+    }
     private bool canOpen = true;
     public bool CanOpen { get => canOpen; internal set => SetProperty(ref canOpen, value); }
     /// <summary>The file name without its extension, shown until the project's own title loads.</summary>

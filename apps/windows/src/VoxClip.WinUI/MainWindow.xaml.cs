@@ -499,10 +499,14 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 
     internal void SetProjectPath(string path)
     {
+        var previous = ProjectPath;
         ProjectPath = path;
         if (editor is { IsDemo: false } current)
         {
-            RepairProjectGroups(groups => groups.UpdatePath(current.ViewModel.Project.Id, path));
+            // Groups follow the file this window had; a member that names another copy stays with it.
+            var id = current.ViewModel.Project.Id;
+            RepairProjectGroups(groups => groups.RepairMembers(member =>
+                member.Id == id && (member.Path is null || member.Path.Equals(previous, StringComparison.OrdinalIgnoreCase)) ? path : null));
             MoveProjectImport(current.ViewModel.Project.Id, path);
             RecordSummary(current.ViewModel);
         }

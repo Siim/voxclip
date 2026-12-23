@@ -62,6 +62,22 @@ public sealed class ProjectShelfViewTests
     }
 
     [Fact]
+    public void ProjectSyncRepairsMembersOpensPendingRowsAndDropsStaleUndo()
+    {
+        var window = Source("MainWindow.ProjectGroups.cs");
+        // C2: the sync that follows every finished read saves the verified path of a missing or replaced member.
+        Assert.Contains("updated.RepairMembers(", window, StringComparison.Ordinal);
+        // C4: a click never waits for the thumbnail workers or gets dropped because its row is still loading.
+        Assert.DoesNotContain("IsLoaded: false, ShowsFileGlyph: false }) return;", window, StringComparison.Ordinal);
+        Assert.Contains("shelfOpens.RunAsync(", window, StringComparison.Ordinal);
+        // C5: Undo is refused inside the serialized edit, and every window's sync drops a stale one.
+        Assert.Contains("if (!ShelfRecovery.Undo(stores, undo.Before, undo.After)) return settings;", window, StringComparison.Ordinal);
+        Assert.Contains("!ShelfRecovery.Undo(ShelfStores(App.Services.Settings), edit.Before, edit.After)) ClearShelfUndo();", window, StringComparison.Ordinal);
+        // Activity gets each member's own row, never whatever project now has its file name.
+        Assert.Contains("shelfMembers.ForMember(", window, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ShelfHasIndependentFilterRepairAndAccessibleGrip()
     {
         var shell = Source("MainWindow.xaml") + Source("MainWindow.Shell.cs") + Source("MainWindow.ProjectGroups.cs");
