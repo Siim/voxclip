@@ -509,7 +509,7 @@ fi
         self.assertNotIn("gh release create", self.calls.read_text())
 
     def test_upload_creates_missing_draft_with_exact_changelog_section(self):
-        self.prepare_upload(draft="missing")
+        self.prepare_upload(draft="missing", version="0.1.0")
         result = self.run_function("DRY_RUN=false; prepare_draft")
         self.assertEqual(result.returncode, 0, result.stderr)
         invocations = self.calls.read_text()
@@ -538,7 +538,7 @@ fi
         self.assertIn("--prerelease", creation)
 
     def test_release_prerelease_flag_must_match_version(self):
-        script = self.prepare_upload()
+        script = self.prepare_upload(version="0.1.0")
         self.environment["MOCK_PRERELEASE"] = "true"
         self.assert_failed(self.run_bundle(script, "--upload-only", "--dry-run"),
                            "Release isPrerelease disagrees with version")

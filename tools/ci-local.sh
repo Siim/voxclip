@@ -290,9 +290,9 @@ run_lane() {
     macos-e2e) e2e ;;
     dotnet-*) dotnet_tests "${lane#dotnet-}" ;;
     harness)
-      "$base_python" tools/schemas/test_harness_contract.py
+      "$python" tools/schemas/test_harness_contract.py
       (cd "$windows"; VOXCLIP_CLI="$net_cli.dll" \
-        "$base_python" ../../tools/schemas/test_harness_contract.py -k overlay_proposal)
+        "$python" ../../tools/schemas/test_harness_contract.py -k overlay_proposal)
       ;;
     plan-parity)
       VOXCLIP_MAC_CLI="$(cat "$scratch/release.bin")/voxclip-cli" VOXCLIP_WIN_CLI="$net_cli" \
@@ -325,7 +325,7 @@ deps() {
     macos-e2e) echo python-setup swift-release-build ;;
     dotnet-core|dotnet-media) echo python-setup dotnet-build ;;
     dotnet-ui) echo dotnet-build ;;
-    harness) echo swift-debug-build dotnet-build ;;
+    harness) echo python-setup swift-debug-build dotnet-build ;;
     plan-parity|caption-parity) echo python-setup swift-release-build dotnet-build ;;
     release-boundary) echo swift-release-build ;;
     hygiene) echo python-setup ;;

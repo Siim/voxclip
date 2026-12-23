@@ -37,7 +37,7 @@ The rest follow while you watch the first. Every choice shows up as a row you ca
 VoxClip transcribes your take with word timestamps, so cutting is just deleting text. Fillers and long pauses come out in one click. Each cut edge moves to the nearest quiet point, so cutting one word out never leaves half of it or clips the next, and paid voice work stays as it was. Turn Snapping off to mark exact moments and ranges on the timeline, down to the frame.
 
 ### Say it again, in your own voice
-Misspoke a number, or want a punchier line? Rewrite the sentence. VoxClip says it again in your cloned voice, fits it to the gap and lip-syncs it, or revoices the whole clip with no seams. Every paid step shows its price first.
+Misspoke a number, or want a punchier line? Rewrite the sentence. VoxClip says it again in your cloned voice, fits it to the gap and lip-syncs it, or revoices the whole clip with no seams. You see the estimated price of voice takes and lip sync before you buy them.
 
 Not quite right? Talk back to Claude under the change itself. Ask for it shorter or closer to your words, get three more versions and flip between them, or type your own words. Only the version you keep is voiced.
 
@@ -86,7 +86,7 @@ An AI agent working in CapCut took about 12 minutes to its first draft of a comp
 ## Your AI, your keys, your machine
 
 - **Bring your own AI.** Use your Claude Code or Codex sign-in, or API keys for Anthropic, OpenAI, xAI or Gemini. Or run it all locally with Ollama, LM Studio or Apple's on-device model.
-- **Bring your own voice.** ElevenLabs for your cloned voice and fal.ai for lip sync, both with your own keys and priced before every send.
+- **Bring your own voice.** ElevenLabs for your cloned voice and fal.ai for lip sync, both with your own keys. You see the estimated price before you buy.
 - **Transcription.** Local Whisper or Apple speech recognition, both free and on your machine, or ElevenLabs Scribe.
 - **Privacy.** Analysis, transcription and checks run on your machine. Every send to an AI says what it carries before it goes. Keys stay in your system keychain.
 
