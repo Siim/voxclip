@@ -306,6 +306,19 @@ import VoxClipTestSupport
         #expect(session.openQuestions.isEmpty)
     }
 
+    /// A failure the user can do something about says so. A live check with an expired sign-in ended in "The chat step failed".
+    @Test(arguments: [
+        (LLMError.cliSignedOut, "Claude Code isn't signed in. Open Terminal, run claude, and sign in. Your edits are saved."),
+        (.planLimit(message: "Resets at 5 pm."), "Your Claude Code plan's usage limit is reached. Resets at 5 pm. Your edits are saved."),
+        (.cliNetworkUnreachable(detail: "ENOTFOUND"), "Claude Code couldn't reach its server from VoxClip. \(LLMError.cliNetworkRecovery) Your edits are saved."),
+        (.cliFailed("exit 9"), "The chat step failed. The project and paid output are intact.")
+    ]) func aFailedStepSaysWhatToDo(error: LLMError, message: String) async throws {
+        let (session, clips) = try session(Choice(bound(ScriptedConnector(script: [{ _, _ in throw error }]), "model-a")))
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        #expect(session.status == .failed(message))
+        #expect(session.project.agentThread?.turns.first?.state == .failed)
+    }
+
     @Test func aResumeOnAnotherAgentRunsThereAndSaysSoOnItsRow() async throws {
         let a = ScriptedConnector(script: [{ _, _ in throw LLMError.modelNotFound("model-a") }])
         let b = ScriptedConnector(id: .codex, replies: [Self.done])

@@ -3166,6 +3166,77 @@
       }
     },
     {
+      "id": "claude-expired-sign-in",
+      "kind": "cli-reply",
+      "origin": "voxclip",
+      "source": "doc/spec/ai.md §6.8",
+      "notes": "The first category in list order matching a marker or status wins.",
+      "input": {
+        "connector": "claude-code",
+        "model": "sonnet",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rewrite"
+          ],
+          "properties": {
+            "rewrite": {
+              "type": "string"
+            },
+            "audioTags": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "beforeToken",
+                  "tag"
+                ],
+                "properties": {
+                  "beforeToken": {
+                    "type": "integer"
+                  },
+                  "tag": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "nextActions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label",
+                  "instruction"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "instruction": {
+                    "type": "string"
+                  },
+                  "ordinals": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "stdout": "{\"type\":\"result\",\"is_error\":true,\"result\":\"Failed to authenticate: OAuth session expired and could not be refreshed\",\"api_error_status\":null}"
+      },
+      "expected": {
+        "error": "cliSignedOut"
+      }
+    },
+    {
       "id": "claude-model-usage-integral-float",
       "kind": "cli-reply",
       "origin": "voxclip",

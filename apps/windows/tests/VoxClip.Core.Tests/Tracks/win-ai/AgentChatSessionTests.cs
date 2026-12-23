@@ -206,6 +206,23 @@ public sealed class AgentChatSessionTests
         Assert.Equal(applied.ColorGrade, Assert.Single(remaining.ClipControls).ColorGrade);
     }
 
+    /// <summary>A failure the user can do something about says so. A live check with an expired sign-in ended in "The chat step failed".</summary>
+    [Theory]
+    [InlineData(LlmErrorKind.CliSignedOut, null, "Claude Code isn't signed in. Open Terminal, run claude, and sign in. Your edits are saved.")]
+    [InlineData(LlmErrorKind.PlanLimit, "Resets at 5 pm.", "Your Claude Code plan's usage limit is reached. Resets at 5 pm. Your edits are saved.")]
+    [InlineData(LlmErrorKind.CliNetworkUnreachable, "ENOTFOUND", "Claude Code couldn't reach its server from VoxClip. Check your network or proxy, then try again. Your edits are saved.")]
+    [InlineData(LlmErrorKind.CliFailed, "exit 9", "The chat step failed. The project and paid output are intact.")]
+    public async Task AFailedStepSaysWhatToDo(LlmErrorKind kind, string? detail, string message)
+    {
+        var session = SyntheticSession(new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, _, _) => throw LlmErrors.Create(kind, "Claude Code (installed CLI)", detail: detail),
+        }));
+        await session.SendAsync(new("Tidy this clip.", []), Cancellation);
+        Assert.Equal(new AgentChatSession.SessionStatus.Failed(message), session.Status);
+        Assert.Equal(AgentTurnState.Failed, session.Project.AgentThread!.Turns[0].State);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

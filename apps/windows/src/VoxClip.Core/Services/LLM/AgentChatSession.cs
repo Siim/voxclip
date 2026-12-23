@@ -3166,6 +3166,10 @@ public sealed partial class AgentChatSession : IDisposable
                 new SessionStatus.Failed($"Couldn't reach {LlmCatalog.WireId(connector.Id)}. Your proposal is waiting for review."),
         LlmErrorKind.Network or LlmErrorKind.Timeout => new SessionStatus.Failed($"Couldn't reach {LlmCatalog.WireId(connector.Id)}. Nothing changed in this step."),
         LlmErrorKind.Cancelled => new SessionStatus.Stopped(),
+        // What the rest of the app says about a failure the user can act on: sign in, wait, or pick another model.
+        LlmErrorKind.CliSignedOut or LlmErrorKind.PlanLimit or LlmErrorKind.RateLimited or LlmErrorKind.Overloaded or LlmErrorKind.QuotaExceeded
+            or LlmErrorKind.Unauthorized or LlmErrorKind.ContextTooLong or LlmErrorKind.CliMissing or LlmErrorKind.CliTooOld
+            or LlmErrorKind.CliNetworkUnreachable => new SessionStatus.Failed(((LlmException)error).Error.UserMessage),
         _ => new SessionStatus.Failed("The chat step failed. The project and paid output are intact.")
     };
 

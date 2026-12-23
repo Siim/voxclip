@@ -555,7 +555,9 @@ for (const [id, message, status, error] of [
   ['claude-auth-marker-overload-status', 'Not logged in', '529', 'cliSignedOut'],
   ['claude-auth-marker-overload-float-status', 'Not logged in', '529.0', 'cliSignedOut'],
   ['claude-limit-marker-auth-status', 'Usage limit reached', '401', 'cliSignedOut'],
-  ['claude-overload-marker-limit-status', 'Overloaded', '429', 'planLimit']
+  ['claude-overload-marker-limit-status', 'Overloaded', '429', 'planLimit'],
+  // The real reply of Claude Code 2.1.357 with an expired sign-in: no status, and none of its other sign-in words.
+  ['claude-expired-sign-in', 'Failed to authenticate: OAuth session expired and could not be refreshed', 'null', 'cliSignedOut']
 ]) add('cli-replies', id, 'cli-reply', { connector: 'claude-code', model: 'sonnet', schema: voiceLabPrompts.voiceRewrite.schema,
   stdout: '{"type":"result","is_error":true,"result":' + JSON.stringify(message) + ',"api_error_status":' + status + '}' },
 { error }, 'doc/spec/ai.md §6.8', 'The first category in list order matching a marker or status wins.')

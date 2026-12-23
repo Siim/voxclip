@@ -2835,8 +2835,22 @@ public enum BillingRecency {
                                           : "Claude's reply couldn't be read. What's done is pending.")
         case .network, .timeout: .failed("Couldn't reach \(connector.id.rawValue). Nothing changed in this step.")
         case .cancelled: .stopped
-        default: .failed("The chat step failed. The project and paid output are intact.")
+        case .cliSignedOut?, .planLimit?, .rateLimited?, .overloaded?, .quotaExceeded?, .unauthorized?, .contextTooLong?,
+             .cliMissing?, .cliTooOld?, .cliNetworkUnreachable?:
+            .failed(connectorMessage(error) ?? Self.stepFailed)
+        default: .failed(Self.stepFailed)
         }
+    }
+
+    private static let stepFailed = "The chat step failed. The project and paid output are intact."
+
+    /// What the rest of the app says about a failure the user can act on: sign in, wait, or pick another model.
+    private func connectorMessage(_ error: Error) -> String? {
+        guard let error = error as? LLMError, let config = try? LLMCatalog(shared: shared).connector(connector.id) else { return nil }
+        return error.userMessage(label: config[ai: "label"].aiString ?? connector.id.rawValue, model: model,
+                                 installHint: config[ai: "cli"][ai: "installHint"].aiString ?? "",
+                                 signInHint: config[ai: "cli"][ai: "signInHint"].aiString ?? "",
+                                 cli: connector.id == .claudeCode ? "Claude Code" : connector.id == .codex ? "Codex" : nil)
     }
 
     private var threadID: String { project.agentThread?.id ?? "agent-\(project.id)" }
