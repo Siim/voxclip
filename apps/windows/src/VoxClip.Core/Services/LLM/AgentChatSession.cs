@@ -3185,7 +3185,7 @@ public sealed partial class AgentChatSession : IDisposable
             ? "in " + ((int)Math.Clamp(Math.Ceiling(after.TotalSeconds), 0, 86400)).ToString(System.Globalization.CultureInfo.InvariantCulture) + " s" : "in a minute";
         return error.Kind switch
         {
-            LlmErrorKind.PlanLimit => $"Your {service} plan's usage limit is reached. Try again after it resets, or pick another agent. Your edits are saved.",
+            LlmErrorKind.PlanLimit => $"{service} reported a usage limit. Check your account's usage and billing, or pick another agent. Your edits are saved.",
             LlmErrorKind.RateLimited => $"{service} is limiting requests. Try again {wait}. Your edits are saved.",
             LlmErrorKind.ContextTooLong => "This request is too large for the model. Pick a model with a larger context. Your edits are saved.",
             LlmErrorKind.CliSignedOut or LlmErrorKind.Overloaded or LlmErrorKind.QuotaExceeded or LlmErrorKind.Unauthorized or LlmErrorKind.CliMissing

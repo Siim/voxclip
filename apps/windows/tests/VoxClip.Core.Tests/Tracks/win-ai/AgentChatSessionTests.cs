@@ -211,7 +211,7 @@ public sealed class AgentChatSessionTests
     [Theory]
     [InlineData(ConnectorId.ClaudeCode, LlmErrorKind.CliSignedOut, null, null, "Claude Code isn't signed in. Open Terminal, run claude, and sign in. Your edits are saved.")]
     [InlineData(ConnectorId.Codex, LlmErrorKind.CliSignedOut, null, null, "Codex isn't signed in. Open Terminal and run codex login. Your edits are saved.")]
-    [InlineData(ConnectorId.ClaudeCode, LlmErrorKind.PlanLimit, "limit in /Volumes/Client/a.log", null, "Your Claude Code plan's usage limit is reached. Try again after it resets, or pick another agent. Your edits are saved.")]
+    [InlineData(ConnectorId.ClaudeCode, LlmErrorKind.PlanLimit, "limit in /Volumes/Client/a.log", null, "Claude Code reported a usage limit. Check your account's usage and billing, or pick another agent. Your edits are saved.")]
     [InlineData(ConnectorId.ClaudeCode, LlmErrorKind.CliNetworkUnreachable, "ENOTFOUND", null, "Claude Code couldn't reach its server from VoxClip. Check your network or proxy, then try again. Your edits are saved.")]
     [InlineData(ConnectorId.Codex, LlmErrorKind.RateLimited, null, null, "Codex is limiting requests. Try again in a minute. Your edits are saved.")]
     [InlineData(ConnectorId.Ollama, LlmErrorKind.RateLimited, null, 1.2, "Ollama is limiting requests. Try again in 2 s. Your edits are saved.")]

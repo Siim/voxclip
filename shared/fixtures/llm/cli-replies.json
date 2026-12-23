@@ -2582,6 +2582,148 @@
       }
     },
     {
+      "id": "codex-windows-quota",
+      "kind": "cli-reply",
+      "origin": "voxclip",
+      "source": "doc/spec/ai.md §6.9 step 3",
+      "notes": "First matching category wins; prompt is too long matches no Codex catalog marker and contains no context.",
+      "input": {
+        "connector": "codex",
+        "model": "default",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rewrite"
+          ],
+          "properties": {
+            "rewrite": {
+              "type": "string"
+            },
+            "audioTags": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "beforeToken",
+                  "tag"
+                ],
+                "properties": {
+                  "beforeToken": {
+                    "type": "integer"
+                  },
+                  "tag": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "nextActions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label",
+                  "instruction"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "instruction": {
+                    "type": "string"
+                  },
+                  "ordinals": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "stdout": "{\"type\":\"turn.failed\",\"error\":{\"message\":\"Not enough quota is available to process this command\"}}"
+      },
+      "expected": {
+        "error": "cliFailed"
+      }
+    },
+    {
+      "id": "codex-billing-quota",
+      "kind": "cli-reply",
+      "origin": "voxclip",
+      "source": "doc/spec/ai.md §6.9 step 3",
+      "notes": "First matching category wins; prompt is too long matches no Codex catalog marker and contains no context.",
+      "input": {
+        "connector": "codex",
+        "model": "default",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rewrite"
+          ],
+          "properties": {
+            "rewrite": {
+              "type": "string"
+            },
+            "audioTags": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "beforeToken",
+                  "tag"
+                ],
+                "properties": {
+                  "beforeToken": {
+                    "type": "integer"
+                  },
+                  "tag": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "nextActions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label",
+                  "instruction"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "instruction": {
+                    "type": "string"
+                  },
+                  "ordinals": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "stdout": "{\"type\":\"turn.failed\",\"error\":{\"message\":\"Quota exceeded. Check your plan and billing details.\"}}"
+      },
+      "expected": {
+        "error": "planLimit"
+      }
+    },
+    {
       "id": "codex-overloaded-fallback",
       "kind": "cli-reply",
       "origin": "voxclip",
@@ -3443,7 +3585,78 @@
             }
           }
         },
-        "stdout": "{\"type\":\"result\",\"is_error\":true,\"result\":\"Disk quota exceeded writing session.log\",\"api_error_status\":null}"
+        "stdout": "{\"type\":\"result\",\"is_error\":true,\"result\":\"Disk quota limit reached writing session.log\",\"api_error_status\":null}"
+      },
+      "expected": {
+        "error": "cliFailed"
+      }
+    },
+    {
+      "id": "claude-disc-quota",
+      "kind": "cli-reply",
+      "origin": "voxclip",
+      "source": "doc/spec/ai.md §6.8",
+      "notes": "The first category in list order matching a marker or status wins.",
+      "input": {
+        "connector": "claude-code",
+        "model": "sonnet",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rewrite"
+          ],
+          "properties": {
+            "rewrite": {
+              "type": "string"
+            },
+            "audioTags": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "beforeToken",
+                  "tag"
+                ],
+                "properties": {
+                  "beforeToken": {
+                    "type": "integer"
+                  },
+                  "tag": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "nextActions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label",
+                  "instruction"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "instruction": {
+                    "type": "string"
+                  },
+                  "ordinals": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "stdout": "{\"type\":\"result\",\"is_error\":true,\"result\":\"Disc quota exceeded\",\"api_error_status\":null}"
       },
       "expected": {
         "error": "cliFailed"

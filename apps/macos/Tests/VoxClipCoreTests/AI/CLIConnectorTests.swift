@@ -1114,7 +1114,7 @@ struct CLIConnectorTests {
     func sharedClaudeResultEnvelopes() async throws {
         let data = try Data(contentsOf: aiGoldenSharedRoot().appendingPathComponent("fixtures/llm/cli-replies.json"))
         let cases = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "cases"].aiArray
-        #expect(cases.count == 102)
+        #expect(cases.count == 105)
         let catalog = try cliTestCatalog()
         for item in cases {
             let id = item[ai: "id"].aiString ?? "?"

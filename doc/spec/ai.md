@@ -857,6 +857,7 @@ What the flags do:
 3. `is_error == false` with a nonzero exit: classify only the selected stderr line, falling back to `cliFailed`; the successful model `result` text and `api_error_status` are never error-classification evidence. With a zero exit, first the stop. `stop_reason` `max_tokens` is `truncated`, and `refusal` is `refused` with no category; any other value, or none, is a complete reply. Then use `structured_output` (an object) as `RawCompletion.object`. If it is absent, extract JSON from the `result` string (§4.5). Either way the reply holds at most 64 levels.
 4. `is_error == true`: `message = result`. Classify case-insensitively: the first matching category in list order wins. Each category matches its markers OR its numeric status, not all statuses before all markers:
    - `authErrorMarkers`, or `api_error_status` 401 or 403, means `cliSignedOut`.
+   - A local quota ("disk quota", "disc quota", `EDQUOT`, "not enough quota") means `cliFailed(message)`, before any limit check.
    - Explicit usage-limit or quota messages mean `planLimit(message)`, even with status 429.
    - Rate-limit, 429, too-many-requests or try-again-in messages, or `api_error_status` 429, mean `rateLimited`. Other `limitMarkers` mean `planLimit(message)`.
    - `overloadMarkers`, or `api_error_status` 529, means `overloaded`.
@@ -968,6 +969,7 @@ Then emit a closing `"`. The argument is `developer_instructions=` followed by t
 2. Success means exit 0, a `turn.completed` event was seen and no `turn.failed` event was seen (even one without a usable message). The text is `last.json` if it is non-empty, otherwise the `text` of the last `item.completed` whose `item.type` is `agent_message`. That text is a reply (§4.5).
 3. Failure: `message` is `turn.failed.error.message`, else the last non-progress `error` event message, else the first stderr line selected by §6.8, including its empty-stderr fallback. Classify case-insensitively; the first matching category in this list wins. Marker text comes from the connector's catalog lists (with code defaults for `networkErrorMarkers`):
    - `authErrorMarkers` means `cliSignedOut`.
+   - A local quota ("disk quota", "disc quota", `EDQUOT`, "not enough quota") means `cliFailed(message)`, before any limit check.
    - Explicit usage-limit or quota messages mean `planLimit(message)`, even when the message contains 429.
    - Rate-limit, 429, too-many-requests or try-again-in messages mean `rateLimited`. Other `limitMarkers` mean `planLimit(message)`.
    - `overloadMarkers` means `overloaded`.

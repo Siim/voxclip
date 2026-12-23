@@ -533,7 +533,9 @@ for (const [id, message, error] of [
   ['codex-context-window', 'CONTEXT WINDOW exceeded', 'contextTooLong'],
   ['codex-context-length', 'Context length exceeded', 'contextTooLong'],
   ['codex-prompt-too-long-cli-failed', 'prompt is too long', 'cliFailed'],
-  ['codex-disk-quota', 'Disk quota exceeded writing session.log', 'cliFailed']
+  ['codex-disk-quota', 'Disk quota exceeded writing session.log', 'cliFailed'],
+  ['codex-windows-quota', 'Not enough quota is available to process this command', 'cliFailed'],
+  ['codex-billing-quota', 'Quota exceeded. Check your plan and billing details.', 'planLimit']
 ]) add('cli-replies', id, 'cli-reply', { connector: 'codex', model: 'default', schema: voiceLabPrompts.voiceRewrite.schema,
   stdout: codexFailure(message) }, { error }, 'doc/spec/ai.md §6.9 step 3',
   'First matching category wins; prompt is too long matches no Codex catalog marker and contains no context.')
@@ -560,7 +562,8 @@ for (const [id, message, status, error] of [
   // The real reply of Claude Code 2.1.357 with an expired sign-in: no status, and none of its other sign-in words.
   ['claude-expired-sign-in', 'Failed to authenticate: OAuth session expired and could not be refreshed', 'null', 'cliSignedOut'],
   ['claude-sign-in-check-offline', 'Failed to authenticate: getaddrinfo ENOTFOUND api.anthropic.com', 'null', 'cliNetworkUnreachable'],
-  ['claude-disk-quota', 'Disk quota exceeded writing session.log', 'null', 'cliFailed']
+  ['claude-disk-quota', 'Disk quota limit reached writing session.log', 'null', 'cliFailed'],
+  ['claude-disc-quota', 'Disc quota exceeded', 'null', 'cliFailed']
 ]) add('cli-replies', id, 'cli-reply', { connector: 'claude-code', model: 'sonnet', schema: voiceLabPrompts.voiceRewrite.schema,
   stdout: '{"type":"result","is_error":true,"result":' + JSON.stringify(message) + ',"api_error_status":' + status + '}' },
 { error }, 'doc/spec/ai.md §6.8', 'The first category in list order matching a marker or status wins.')

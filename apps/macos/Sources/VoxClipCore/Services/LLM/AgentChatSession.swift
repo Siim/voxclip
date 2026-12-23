@@ -2848,7 +2848,7 @@ public enum BillingRecency {
         let service = cli ?? config[ai: "label"].aiString ?? connector.id.rawValue
         switch error {
         case .planLimit:
-            return "Your \(service) plan's usage limit is reached. Try again after it resets, or pick another agent. Your edits are saved."
+            return "\(service) reported a usage limit. Check your account's usage and billing, or pick another agent. Your edits are saved."
         case .rateLimited(let after):
             let wait = after.map { "in \(Int(min(86400, max(0, $0.rounded(.up))))) s" } ?? "in a minute"
             return "\(service) is limiting requests. Try again \(wait). Your edits are saved."

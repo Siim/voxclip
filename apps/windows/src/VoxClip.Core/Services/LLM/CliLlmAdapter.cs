@@ -568,8 +568,10 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
         bool Contains(params string[] markers) => markers.Any(marker => message.Contains(marker, StringComparison.OrdinalIgnoreCase));
         if (Matches("authErrorMarkers") || id == ConnectorId.ClaudeCode && status is 401 or 403)
             return Failure(LlmErrorKind.CliSignedOut, model, feature, message);
-        // A full disk is not a plan limit.
-        if (!Contains("disk quota") && Contains("usage limit", "quota", "hit your limit"))
+        // A full disk or a Windows resource quota is not a usage limit.
+        if (Contains("disk quota", "disc quota", "EDQUOT", "not enough quota"))
+            return Failure(LlmErrorKind.CliFailed, model, feature, message);
+        if (Contains("usage limit", "quota", "hit your limit"))
             return Failure(LlmErrorKind.PlanLimit, model, feature, message);
         if (id == ConnectorId.ClaudeCode && status == 429 || Contains("rate limit", "429", "too many requests", "try again in"))
             return Failure(LlmErrorKind.RateLimited, model, feature, message);
