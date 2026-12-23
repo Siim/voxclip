@@ -332,7 +332,7 @@ public sealed class ShellViewModelTests
         Assert.True(groups.Add(first, take));
         Assert.False(groups.Add(first, take));
         Assert.True(groups.Add(first, new("second", null)));
-        Assert.True(groups.UpdatePath("second", "/takes/second.voxclip"));
+        Assert.True(groups.RepairMembers(member => member.Id == "second" ? "/takes/second.voxclip" : null));
         Assert.True(groups.Add(second, take));
         var restored = ProjectGroups.Read(legacy.With(ProjectGroups.Key, groups.Encode()));
         Assert.Equal(new[] { "Weekly Q&A", "Product tips" }, restored.Entries.Select(group => group.Name));

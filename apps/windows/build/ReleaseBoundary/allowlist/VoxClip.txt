@@ -10066,7 +10066,6 @@ member VoxClip.App.ViewModels.ProjectGroups :: method public ReadImports(VoxClip
 member VoxClip.App.ViewModels.ProjectGroups :: method public Remove(string,string)
 member VoxClip.App.ViewModels.ProjectGroups :: method public Rename(string,string)
 member VoxClip.App.ViewModels.ProjectGroups :: method public RepairMembers(System.Func`2<VoxClip.App.ViewModels.ProjectGroupReference,string>)
-member VoxClip.App.ViewModels.ProjectGroups :: method public UpdatePath(string,string)
 member VoxClip.App.ViewModels.ProjectGroups :: method public ValidName(string,string)
 member VoxClip.App.ViewModels.ProjectGroups :: method public VerifiedPath(VoxClip.App.ViewModels.ProjectGroupReference,VoxClip.App.ViewModels.RecentProject,System.Collections.Generic.IEnumerable`1<VoxClip.App.ViewModels.ProjectGroupReference>)
 member VoxClip.App.ViewModels.ProjectGroups :: method public get_Entries()

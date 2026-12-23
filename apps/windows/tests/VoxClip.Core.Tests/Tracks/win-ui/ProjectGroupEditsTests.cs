@@ -54,8 +54,9 @@ public sealed class ProjectGroupEditsTests
         Assert.Same(notice, notice.Feedback(drop.Notice!));
         Assert.Equal(3, ProjectGroups.Decode(notice.Undo!.Value).Entries.Count);
         Assert.True(notice.AppliesTo(groups));
-        var repaired = notice.Repair(model => model.UpdatePath("a", "/new/a.voxclip"));
-        groups.UpdatePath("a", "/new/a.voxclip");
+        static bool Move(ProjectGroups model) => model.RepairMembers(member => member.Id == "a" ? "/new/a.voxclip" : null);
+        var repaired = notice.Repair(Move);
+        Move(groups);
         Assert.True(repaired.AppliesTo(groups));
         var restored = ProjectGroups.Decode(repaired.Undo!.Value);
         Assert.Equal(["g1", "g2", "g3"], restored.Entries.Select(group => group.Id));

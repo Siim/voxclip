@@ -200,19 +200,6 @@ internal sealed class ProjectGroups
         return index >= 0 && entries[index].Projects.RemoveAll(project => project.Id == projectId) != 0;
     }
 
-    public bool UpdatePath(string projectId, string path)
-    {
-        var changed = false;
-        foreach (var group in entries)
-        {
-            var index = group.Projects.FindIndex(project => project.Id == projectId);
-            if (index < 0 || group.Projects[index].Path == path) continue;
-            group.Projects[index] = group.Projects[index] with { Path = path };
-            changed = true;
-        }
-        return changed;
-    }
-
     /// <summary>A group header's context menu (design.md §3.4): Rename, Move Up, Move Down and Delete Group. The move items stay at
     /// the ends, disabled with their reason.</summary>
     public IReadOnlyList<GroupMenuItem> HeaderMenu(string id)
