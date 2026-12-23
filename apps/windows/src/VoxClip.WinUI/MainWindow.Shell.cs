@@ -50,7 +50,7 @@ public sealed partial class MainWindow
     private void ClipStripSelectionChanged(object sender, SelectionChangedEventArgs args)
     {
         if (!syncingSelection && !ShowingHome && ReferenceEquals(sender, clipStrip) && clipStrip?.SelectedItem is SidebarRow { ClipId: { } id }
-            && editor?.ViewModel.State?.ActiveClipId != id) ShowScope(id);
+            && editor?.ViewModel.State?.ActiveClipId != id) { shelfOpens.Cancel(); ShowScope(id); }
     }
 
     private async void ClipToolInvoked(object sender, ItemClickEventArgs args)

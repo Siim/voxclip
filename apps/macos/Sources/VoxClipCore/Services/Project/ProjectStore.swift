@@ -57,7 +57,7 @@ public actor JSONProjectStore: ProjectStore {
         if let resolved = try? await resolveSource(for: snapshot, projectURL: url) { snapshot.media.source.absolutePath = resolved.path }
         snapshot.modifiedAt = Date()
         snapshot.savedBy = ProjectWriter(version: appVersion)
-        snapshot.media.source.relativePath = Self.relativePath(source: URL(fileURLWithPath: snapshot.media.source.absolutePath), projectURL: url)
+        snapshot.media.source.relativePath = Self.relativePath(source: URL(fileURLWithPath: snapshot.media.source.absolutePath, isDirectory: false), projectURL: url)
         let data = try Self.encodeForSave(snapshot)
         do { try AtomicJSON.write(data, to: url, overwrite: overwrite) }
         catch let error as CocoaError where !overwrite && error.code == .fileWriteFileExists { throw error }
@@ -172,9 +172,10 @@ public actor JSONProjectStore: ProjectStore {
         return Data(result.utf8)
     }
 
-    public func resolveSource(for project: Project, projectURL: URL) async throws -> URL {
+    /// Off the actor: a file on a share that stopped answering holds up only its own check.
+    nonisolated public func resolveSource(for project: Project, projectURL: URL) async throws -> URL {
         let source = project.media.source
-        var candidates = [URL(fileURLWithPath: source.absolutePath)]
+        var candidates = [URL(fileURLWithPath: source.absolutePath, isDirectory: false)]
         if let relative = source.relativePath { candidates.append(projectURL.deletingLastPathComponent().appendingPathComponent(relative).standardizedFileURL) }
         for candidate in candidates {
             try Task.checkCancellation()
@@ -182,7 +183,7 @@ public actor JSONProjectStore: ProjectStore {
                (attributes[.size] as? NSNumber)?.int64Value == source.sizeBytes,
                (try? Self.contentKey(for: candidate)) == source.contentKey { return candidate }
         }
-        throw VoxClipError.mediaMissing(URL(fileURLWithPath: source.absolutePath).lastPathComponent)
+        throw VoxClipError.mediaMissing(URL(fileURLWithPath: source.absolutePath, isDirectory: false).lastPathComponent)
     }
 
     public static func footageURL(_ original: URL, beside primary: URL) -> URL {
@@ -196,7 +197,7 @@ public actor JSONProjectStore: ProjectStore {
 
     public static func resolveRecording(_ reference: MediaReference, beside primary: URL, projectURL: URL? = nil,
                                         checking: (URL, MediaReference) -> RecordingMediaResolution = recordingIdentity) -> RecordingMediaResolution {
-        let original = URL(fileURLWithPath: reference.absolutePath)
+        let original = URL(fileURLWithPath: reference.absolutePath, isDirectory: false)
         var candidates = [original]
         if let relative = reference.relativePath, let projectURL {
             candidates.append(projectURL.deletingLastPathComponent().appendingPathComponent(relative))

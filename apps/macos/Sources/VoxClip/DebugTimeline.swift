@@ -516,7 +516,7 @@ import VoxClipCore
     /// The whole panel as the window server composites it (SwiftUI toolbar and AppKit lanes).
     private static func windowServerCapture(_ window: NSWindow, name: String, directory: URL) async -> Bool {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture", isDirectory: false)
         process.arguments = ["-x", "-o", "-l", String(window.windowNumber), directory.appendingPathComponent("\(name).png").path]
         guard (try? process.run()) != nil else { return false }
         while process.isRunning { try? await Task.sleep(for: .milliseconds(20)) }

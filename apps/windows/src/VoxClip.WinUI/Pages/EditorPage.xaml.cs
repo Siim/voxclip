@@ -83,6 +83,8 @@ public sealed partial class EditorPage : Page
         Aspect.Loaded -= AspectLoaded;
         aspectLoaded.TrySetResult();
     }
+    /// <summary>The project file, set before the page opens and moved by Save As.</summary>
+    internal string? ProjectPath { get; set; }
     /// <summary>The take's resolved video, or null when it can't be found or the project is a demo fixture.</summary>
     internal string? MediaPath { get; private set; }
     internal bool IsDemo => demo;
@@ -312,7 +314,7 @@ public sealed partial class EditorPage : Page
             {
                 var clock = ProjectClock.Build(project);
                 var paths = await RecordingRendering.AvailableAsync(project, App.Services.Projects,
-                    owner.ProjectPath ?? source.Path, request.Token, source.Path);
+                    ProjectPath ?? source.Path, request.Token, source.Path);
                 if (!disposed && !request.IsCancellationRequested && ReferenceEquals(waveformRequest, request)) Timeline.SetRecordingMedia(paths);
                 const double bucketSeconds = .05;
                 var samples = new float[checked((int)Math.Ceiling(clock.TotalSamples / (clock.SampleRate * bucketSeconds)))];
@@ -389,7 +391,7 @@ public sealed partial class EditorPage : Page
         var snapshot = new ComposeSnapshot(source, plan, captions, output)
             { VoiceLab = voice, Clip = clip, LutDataRoot = Core.Services.Project.DataLocations.Resolve().Root };
         snapshot = voice?.CaptureSnapshot(snapshot) ?? snapshot;
-        var projectPath = owner.ProjectPath ?? source.Path;
+        var projectPath = ProjectPath ?? source.Path;
         var recordingMedia = !demo && project.Media.SpokenSources is { Count: > 0 }
             ? await ViewModel.RefreshRecordingMediaAsync(App.Services.Projects, projectPath, source.Path, ct, project) : null;
         snapshot = await Task.Run(() => RecordingRendering.BindAsync(project, snapshot, App.Services.Projects,
@@ -398,7 +400,7 @@ public sealed partial class EditorPage : Page
         return snapshot with
         {
             ContextDemo = VoxClip.Core.Domain.ContextDemo.ContextDemoRendering.Resolve(project, project.Edits.ActiveClipId, snapshot.Timeline, App.Services.Data.Root),
-            Footage = await FootageRendering.ResolveAsync(project, snapshot, App.Services.Projects, owner.ProjectPath ?? source.Path, ct),
+            Footage = await FootageRendering.ResolveAsync(project, snapshot, App.Services.Projects, ProjectPath ?? source.Path, ct),
         };
     }
     private void PositionChanged(PreviewPosition position)
@@ -601,7 +603,7 @@ public sealed partial class EditorPage : Page
         await saves.WaitAsync(ct);
         try
         {
-            var path = owner.ProjectPath;
+            var path = ProjectPath;
             if (projectWrites.HasChanges && !ViewModel.IsReadOnly) projectWrites.Mark(ViewModel.Project);
             if (path is not null)
             {
@@ -618,7 +620,7 @@ public sealed partial class EditorPage : Page
     private async void LocateClicked(object sender, RoutedEventArgs args) => await LocateAsync();
     internal async Task LocateAsync() => await RunAsync(async () =>
     {
-        if (owner.ProjectPath is not { } projectPath || demo) return;
+        if (ProjectPath is not { } projectPath || demo) return;
         autosave?.Cancel();
         await pendingSave;
         if (ViewModel.HasSpokenCompanions) await SaveAsync(lifetime.Token);
@@ -1266,7 +1268,7 @@ public sealed partial class EditorPage : Page
             try
             {
                 if (ViewModel.IsLeaving) return;
-                var previous = owner.ProjectPath;
+                var previous = ProjectPath;
                 var snapshot = ViewModel.Project;
                 await App.Services.Projects.SaveAsync(snapshot, file.Path, lifetime.Token);
                 ViewModel.MarkSaved(snapshot);
@@ -1276,7 +1278,7 @@ public sealed partial class EditorPage : Page
             finally { saves.Release(); }
         }
     }, "Save project");
-    private void ShowProjectClicked(object sender, RoutedEventArgs args) { if (owner.ProjectPath is { } path) ShareHelpers.Reveal(path); }
+    private void ShowProjectClicked(object sender, RoutedEventArgs args) { if (ProjectPath is { } path) ShareHelpers.Reveal(path); }
     /// <summary>Export video… for Full take; Export clip… opens Export with only the active clip chosen (design §2 step 7).</summary>
     private async void ExportClicked(object sender, RoutedEventArgs args) => await OpenExportTargetAsync(ViewModel.State?.ActiveClipId, startPending: true);
     /// <summary>A kept clip row's "Export clip…": Export opens with only that clip chosen (design §6.2).</summary>

@@ -131,7 +131,7 @@ import VoxClipCore
         case .footage(let entry):
             let title = switch entry.kind { case .bRoll: "B-roll"; case .screenshot: "Screenshot"; case .videoStack: "Two-video stack" }
             let source = project.media.additionalSources.first { $0.footageKey == entry.footage.sourceKey }
-            let name = source.map { URL(fileURLWithPath: $0.absolutePath).deletingPathExtension().lastPathComponent }
+            let name = source.map { URL(fileURLWithPath: $0.absolutePath, isDirectory: false).deletingPathExtension().lastPathComponent }
             return name.map { "\(title) from \($0)" } ?? title
         case .effect(let effect):
             let title = Self.rowTitle(operation)

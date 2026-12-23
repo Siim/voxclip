@@ -111,7 +111,7 @@ extension WorkspaceShell {
         return app.recent.filter { $0.standardizedFileURL != open }
     }
 
-    /// Where group members were last seen: the open project and the loaded recents.
+    /// The verified copies: the open project, then each Recent file whose read found its project.
     var shelfKnownLocations: [ShelfReference] {
         [currentGroupedProject?.reference].compactMap { $0 } + app.recent.compactMap { app.recentProjects.items[$0]?.importedProject?.reference }
     }
@@ -169,12 +169,13 @@ extension WorkspaceShell {
             return ShelfRowModel(reference: current.reference, title: projectTitle, line: line, url: fileURL, item: item, media: media, isOpen: true, file: file)
         }
         let cache = app.recentProjects
-        let location = reference.path.map { URL(fileURLWithPath: $0).standardizedFileURL }
+        let path = verifiedPath(reference) ?? reference.path
+        let location = path.map { URL(fileURLWithPath: $0, isDirectory: false).standardizedFileURL }
         let loadedID = location.flatMap { cache.items[$0]?.importedProject?.reference.id }
-        let verified = loadedID == reference.id ? reference.path : nil
+        let verified = loadedID == reference.id ? path : nil
         switch ProjectGroups.memberFile(reference, resolvedPath: verified) {
         case .available(let path):
-            let row = shelfRow(url: URL(fileURLWithPath: path))
+            let row = shelfRow(url: URL(fileURLWithPath: path, isDirectory: false))
             return ShelfRowModel(reference: ShelfReference(id: reference.id, path: path), title: row.title, line: row.line, url: row.url,
                                  expectedProjectID: reference.id, item: row.item, media: row.media, file: row.file, openedAt: row.openedAt)
         case .unsaved:
@@ -182,8 +183,10 @@ extension WorkspaceShell {
                                  line: ProjectShelf.status(file: .unsaved, needsReview: false, job: nil, meta: ""), url: nil, file: .unsaved)
         case .missing:
             let state: ShelfFileState = loadedID != nil ? .projectMissing : location.flatMap { cache.failed[$0] } ?? .available
+            // A member that is still loading can be clicked: the click reads its file and checks the project ID.
             return ShelfRowModel(reference: reference, title: ProjectShelf.title(saved: nil, path: reference.path),
-                                 line: ProjectShelf.status(file: state, needsReview: false, job: nil, meta: ""), url: nil, file: state)
+                                 line: ProjectShelf.status(file: state, needsReview: false, job: nil, meta: ""), url: state == .available ? location : nil,
+                                 expectedProjectID: reference.id, file: state)
         }
     }
 }

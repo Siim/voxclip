@@ -101,7 +101,7 @@ import VoxClipCore
             Text(transcription.title).font(.system(size: 15, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            Text("\(durationLabel(model.sourceDuration)) · \(URL(fileURLWithPath: model.project.media.source.absolutePath).lastPathComponent)")
+            Text("\(durationLabel(model.sourceDuration)) · \(URL(fileURLWithPath: model.project.media.source.absolutePath, isDirectory: false).lastPathComponent)")
                 .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.tertiary")).lineLimit(1).truncationMode(.middle)
         }.padding(.leading, 49)
     }

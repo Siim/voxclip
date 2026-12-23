@@ -215,7 +215,7 @@ public sealed partial class EditorPage
             project.Transcript?.Words is not { } words || !words.Any(word => word.Kind == WordKind.Word)) return null;
         frameText ??= new WindowsFrameText();
         var clock = ProjectClock.Build(project);
-        var recordings = clock.Regions.Count > 1 ? new RecordingFrameDecoder(project, clock, App.Services.Projects, owner.ProjectPath ?? path) : null;
+        var recordings = clock.Regions.Count > 1 ? new RecordingFrameDecoder(project, clock, App.Services.Projects, ProjectPath ?? path) : null;
         IFrameDecoding decoder = (IFrameDecoding?)recordings ?? (ViewModel.ImportPreviewFor(project) is { } preview
             ? new ImportPreviewDecoder(preview.Path) : new FfmpegFrameDecoder());
         var analyzer = new FrameAnalyzer(faces, FrameAnalyzer.ScreensWith(frameText), decoder, new FrameAnalysisCache(),

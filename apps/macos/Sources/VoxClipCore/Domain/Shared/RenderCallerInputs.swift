@@ -145,7 +145,7 @@ public enum RenderCallerInputs {
         result.contextDemo = nil
         result.contextDemoRoot = nil
         if let document = project.contextDemo {
-            guard request.sourceURL.standardizedFileURL == URL(fileURLWithPath: project.media.source.absolutePath).standardizedFileURL else {
+            guard request.sourceURL.standardizedFileURL == URL(fileURLWithPath: project.media.source.absolutePath, isDirectory: false).standardizedFileURL else {
                 throw ContextDemoError.staleNarration
             }
             let selected = try timeline(project: project, clipID: clipID)

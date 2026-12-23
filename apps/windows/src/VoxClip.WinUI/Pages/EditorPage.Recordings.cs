@@ -346,7 +346,7 @@ public sealed partial class EditorPage
         if (demo || disposed || ViewModel.IsLeaving) return;
         recordingMediaInput = ViewModel.Project.Media;
         var primary = (ViewModel.IsRelinking ? null : MediaPath) ?? ViewModel.Project.Media.Source.AbsolutePath;
-        await ViewModel.RefreshRecordingMediaAsync(App.Services.Projects, owner.ProjectPath ?? primary, primary, ct);
+        await ViewModel.RefreshRecordingMediaAsync(App.Services.Projects, ProjectPath ?? primary, primary, ct);
     }
 
     private void RecordingDragOver(object sender, DragEventArgs args)
@@ -429,7 +429,7 @@ public sealed partial class EditorPage
 
             Task<bool> CommitAsync(Transcript transcript, CancellationToken ct) => ViewModel.AddSpokenRecordingAsync(source, transcript,
                 (project, command, matchToken) => RecordingLevelMatch.MatchOnAddAsync(project, command, App.Services.Projects,
-                    owner.ProjectPath ?? path, matchToken), ct);
+                    ProjectPath ?? path, matchToken), ct);
         }
         finally
         {
@@ -449,7 +449,7 @@ public sealed partial class EditorPage
         if (key == ViewModel.Project.Media.Source.ContentKey) { await LocateAsync(); return; }
         if (await PickRecordingFileAsync() is not { } path) return;
         var primary = MediaPath ?? ViewModel.Project.Media.Source.AbsolutePath;
-        await ViewModel.LocateRecordingAsync(App.Services.Projects, source, path, owner.ProjectPath ?? primary, primary, lifetime.Token);
+        await ViewModel.LocateRecordingAsync(App.Services.Projects, source, path, ProjectPath ?? primary, primary, lifetime.Token);
     }, "Locate recording");
 
 

@@ -52,7 +52,7 @@ public sealed partial class EditorPage
 
     private async Task RefreshHarnessAsync()
     {
-        if (disposed || readingHarness || owner.ProjectPath is not { } path) return;
+        if (disposed || readingHarness || ProjectPath is not { } path) return;
         readingHarness = true;
         var version = harnessActionVersion;
         HarnessProposal? pending = null;
@@ -136,7 +136,7 @@ public sealed partial class EditorPage
         UpdateHarnessButtons();
     }
 
-    private bool IsHarnessPath(string path) => string.Equals(owner.ProjectPath, path, StringComparison.OrdinalIgnoreCase);
+    private bool IsHarnessPath(string path) => string.Equals(ProjectPath, path, StringComparison.OrdinalIgnoreCase);
 
     private async void HarnessKeepClicked(object sender, RoutedEventArgs args) => await ReviewHarnessAsync(keep: true);
     private async void HarnessUndoClicked(object sender, RoutedEventArgs args) => await ReviewHarnessAsync(keep: false);

@@ -20,7 +20,7 @@ public enum LLMConnectors {
         if id == .claudeCode || id == .codex {
             let path = settings.values["llm.cliPath.\(id.rawValue)"]?.aiString ?? ""
             return CLIConnector(id: id, runner: processes, catalog: catalog, log: log,
-                                executable: path.isEmpty ? nil : URL(fileURLWithPath: path), appVersion: AppVersion.current)
+                                executable: path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: false), appVersion: AppVersion.current)
         }
         do {
             let value = id == .ollama || id == .lmstudio

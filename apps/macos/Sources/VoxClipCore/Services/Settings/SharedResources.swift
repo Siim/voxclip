@@ -4,7 +4,7 @@ import Foundation
 public struct SharedResources: Sendable, Equatable {
     public let root: URL
     public init(root: URL) { self.root = root }
-    public static func locate(environment: [String: String] = ProcessInfo.processInfo.environment, executableURL: URL = URL(fileURLWithPath: CommandLine.arguments[0]), bundleURL: URL? = Bundle.main.resourceURL) throws -> SharedResources {
+    public static func locate(environment: [String: String] = ProcessInfo.processInfo.environment, executableURL: URL = URL(fileURLWithPath: CommandLine.arguments[0], isDirectory: false), bundleURL: URL? = Bundle.main.resourceURL) throws -> SharedResources {
         let manager = FileManager.default
         func valid(_ url: URL) -> Bool {
             ["caption-styles", "data/share-text.json"].allSatisfy { manager.fileExists(atPath: url.appendingPathComponent($0).path) }

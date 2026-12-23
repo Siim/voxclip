@@ -80,8 +80,12 @@ extension WorkspaceShell {
             let groups = app.projectGroups.entries.map { ShelfMembership(id: $0.id, name: $0.name, ids: $0.projects.map(\.id)) }
             occurrences = ShelfSearch.match(query, occurrences.map(\.candidate), groups).map { occurrences[$0.index] }
         }
-        let byID = Dictionary(occurrences.map { ($0.row.reference.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let input = ShelfInput(open: open.flatMap { byID[$0.id] == nil ? nil : $0 }, recent: occurrences.map(\.row.reference),
+        // A file whose project ID isn't known counts by its path, as in the filter, so every missing file is listed.
+        func listed(_ reference: ShelfReference) -> ShelfReference {
+            reference.hasProjectID ? reference : ShelfReference(id: reference.path ?? "", path: reference.path)
+        }
+        let byID = Dictionary(occurrences.map { (listed($0.row.reference).id, $0) }, uniquingKeysWith: { first, _ in first })
+        let input = ShelfInput(open: open.flatMap { byID[$0.id] == nil ? nil : $0 }, recent: occurrences.map { listed($0.row.reference) },
                                recentLimit: nil, groups: [], history: [], historyExpanded: true)
         let live = editor.map { ProjectActivityLive(summary: $0.activitySummary(), isTranscribing: $0.progress != nil,
                                                    isExporting: $0.exporting, isClaudeWorking: $0.existingAgentChat?.isRunning == true) }
@@ -97,7 +101,7 @@ extension WorkspaceShell {
                     else if occurrence.row.isOpen, let editor, editor.exporting { occurrence.row.line = ShelfLine(kind: .job, text: "Exporting \(editor.exportPercent)%") }
                     else if occurrence.row.isOpen, live?.isClaudeWorking == true { occurrence.row.line = ShelfLine(kind: .job, text: "Claude working") }
                 }
-                occurrence.id = "explorer.row.activity.\(section.kind.rawValue).\(reference.id)"
+                occurrence.id = "explorer.row.activity.\(section.kind.rawValue)." + (reference.hasProjectID ? reference.id : ShelfSearch.encode(reference.id))
                 return occurrence
             })
         }

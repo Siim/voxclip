@@ -726,7 +726,7 @@ import VoxClipMedia
     #if DEBUG
     func showFixture(_ state: String, project: Project, phrases: [ClipTakePlan.Phrase]) throws {
         let plan = try VoiceLabOutputPlanner.build(project, scope: .full)
-        let request = RenderRequest(sourceURL: URL(fileURLWithPath: "/synthetic/lipsync.mp4"),
+        let request = RenderRequest(sourceURL: URL(fileURLWithPath: "/synthetic/lipsync.mp4", isDirectory: false),
             plan: EditPlan(sampleRate: plan.sampleRate, totalSamples: plan.totalSourceSamples,
                 kept: [MediaInterval(startSample: 0, endSample: plan.totalSourceSamples)]),
             output: OutputSpec(size: PixelSize(width: 320, height: 180), fps: 30, videoBitrate: 1_000_000))
