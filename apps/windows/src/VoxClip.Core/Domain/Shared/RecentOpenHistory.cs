@@ -90,6 +90,26 @@ public sealed class RecentOpenHistory
         if (key.Length > 0) entries.Remove(key);
     }
 
+    /// <summary>Keeps dates with their files across one Recent edit: a located file takes its date along (the later one when both
+    /// have a date), and a removed file's date goes.</summary>
+    public void Follow(IReadOnlyList<string> before, IReadOnlyList<string> after)
+    {
+        for (var index = 0; index < before.Count; index++)
+        {
+            if (after.Contains(before[index], StringComparer.OrdinalIgnoreCase)) continue;
+            if (before.Count != after.Count) Remove(before[index]);
+            else Move(before[index], after[index], new[] { OpenedAt(before[index]), OpenedAt(after[index]) }.Max());
+        }
+    }
+
+    /// <summary>Puts back the dates <paramref name="earlier"/> had for these files, for Undo.</summary>
+    public void Restore(RecentOpenHistory earlier, IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+            if (earlier.OpenedAt(path) is { } date) Record(path, date);
+            else Remove(path);
+    }
+
     /// <summary>The Continue editing timestamp line: "Open now" when open, "Last opened &lt;day&gt;" when a local
     /// <c>lastOpenedAt</c> exists, or "Edited &lt;day&gt;" as an honest fallback when it hasn't been recorded yet.</summary>
     public static string ContinueOpenedLine(
