@@ -325,7 +325,7 @@ deps() {
     macos-e2e) echo python-setup swift-release-build ;;
     dotnet-core|dotnet-media) echo python-setup dotnet-build ;;
     dotnet-ui) echo dotnet-build ;;
-    harness) echo swift-debug-build dotnet-build ;;
+    harness) echo python-setup swift-debug-build dotnet-build ;;
     plan-parity|caption-parity) echo python-setup swift-release-build dotnet-build ;;
     release-boundary) echo swift-release-build ;;
     hygiene) echo python-setup ;;
