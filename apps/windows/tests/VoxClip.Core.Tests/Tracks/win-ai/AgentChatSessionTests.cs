@@ -206,6 +206,29 @@ public sealed class AgentChatSessionTests
         Assert.Equal(applied.ColorGrade, Assert.Single(remaining.ClipControls).ColorGrade);
     }
 
+    /// <summary>A failure the user can do something about says so. A live check with an expired sign-in ended in "The chat step failed".
+    /// The words fit the service: a plan and a local server have no key, and a service's own text (a path) stays out.</summary>
+    [Theory]
+    [InlineData(ConnectorId.ClaudeCode, LlmErrorKind.CliSignedOut, null, null, "Claude Code isn't signed in. Open Terminal, run claude, and sign in. Your edits are saved.")]
+    [InlineData(ConnectorId.Codex, LlmErrorKind.CliSignedOut, null, null, "Codex isn't signed in. Open Terminal and run codex login. Your edits are saved.")]
+    [InlineData(ConnectorId.ClaudeCode, LlmErrorKind.PlanLimit, "limit in /Volumes/Client/a.log", null, "Claude Code reported a usage limit. Check your account's usage and billing, or pick another agent. Your edits are saved.")]
+    [InlineData(ConnectorId.ClaudeCode, LlmErrorKind.CliNetworkUnreachable, "ENOTFOUND", null, "Claude Code couldn't reach its server from VoxClip. Check your network or proxy, then try again. Your edits are saved.")]
+    [InlineData(ConnectorId.Codex, LlmErrorKind.RateLimited, null, null, "Codex is limiting requests. Try again in a minute. Your edits are saved.")]
+    [InlineData(ConnectorId.Ollama, LlmErrorKind.RateLimited, null, 1.2, "Ollama is limiting requests. Try again in 2 s. Your edits are saved.")]
+    [InlineData(ConnectorId.Ollama, LlmErrorKind.ContextTooLong, null, null, "This request is too large for the model. Pick a model with a larger context. Your edits are saved.")]
+    [InlineData(ConnectorId.ClaudeCode, LlmErrorKind.CliFailed, "exit 9", null, "The chat step failed. The project and paid output are intact.")]
+    public async Task AFailedStepSaysWhatToDo(ConnectorId id, LlmErrorKind kind, string? detail, double? retrySeconds, string message)
+    {
+        var session = SyntheticSession(new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, _, _) => throw LlmErrors.Create(kind, "The label the connector used", detail: detail,
+                retryAfter: retrySeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null),
+        }, id));
+        await session.SendAsync(new("Tidy this clip.", []), Cancellation);
+        Assert.Equal(new AgentChatSession.SessionStatus.Failed(message), session.Status);
+        Assert.Equal(AgentTurnState.Failed, session.Project.AgentThread!.Turns[0].State);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

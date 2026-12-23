@@ -21920,6 +21920,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method internal set_Cancell
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal set_StartingToolHost(System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private .cctor()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private AcceptedLocked(VoxClip.Core.Domain.Editing.AgentRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private ActionMessage(VoxClip.Core.Services.LLM.LlmError)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ActiveOtherClips(string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private AdmitBindingLocked(string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private AdmitResumeLocked(string,VoxClip.Core.Services.LLM.AgentChatSession+LiveRun,VoxClip.Core.Domain.Editing.AgentTurn)

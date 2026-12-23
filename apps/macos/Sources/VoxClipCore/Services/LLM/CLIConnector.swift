@@ -823,6 +823,10 @@ public actor CLIConnector: LLMConnector {
         }
         let redacted = await safeMessage(message)
         if matches("authErrorMarkers") || (id == .claudeCode && [401, 403].contains(status ?? 0)) { return .cliSignedOut }
+        // A full disk or a Windows resource quota is not a usage limit.
+        if ["disk quota", "disc quota", "EDQUOT", "not enough quota"].contains(where: { message.localizedCaseInsensitiveContains($0) }) {
+            return .cliFailed(redacted)
+        }
         if ["usage limit", "quota", "hit your limit"].contains(where: { message.localizedCaseInsensitiveContains($0) }) {
             return .planLimit(message: redacted)
         }

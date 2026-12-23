@@ -306,6 +306,24 @@ import VoxClipTestSupport
         #expect(session.openQuestions.isEmpty)
     }
 
+    /// A failure the user can do something about says so. A live check with an expired sign-in ended in "The chat step failed".
+    /// The words fit the service: a plan and a local server have no key, and a service's own text (a path) stays out.
+    @Test(arguments: [
+        (ConnectorID.claudeCode, LLMError.cliSignedOut, "Claude Code isn't signed in. Open Terminal, run claude, and sign in. Your edits are saved."),
+        (.claudeCode, .planLimit(message: "limit in /Volumes/Client/a.log"), "Claude Code reported a usage limit. Check your account's usage and billing, or pick another agent. Your edits are saved."),
+        (.claudeCode, .cliNetworkUnreachable(detail: "ENOTFOUND"), "Claude Code couldn't reach its server from VoxClip. \(LLMError.cliNetworkRecovery) Your edits are saved."),
+        (.codex, .rateLimited(retryAfter: nil), "Codex is limiting requests. Try again in a minute. Your edits are saved."),
+        (.ollama, .rateLimited(retryAfter: 1.2), "Ollama is limiting requests. Try again in 2 s. Your edits are saved."),
+        (.ollama, .contextTooLong, "This request is too large for the model. Pick a model with a larger context. Your edits are saved."),
+        (.claudeCode, .cliFailed("exit 9"), "The chat step failed. The project and paid output are intact.")
+    ]) func aFailedStepSaysWhatToDo(id: ConnectorID, error: LLMError, message: String) async throws {
+        let connector = ScriptedConnector(id: id, script: [{ _, _ in throw error }])
+        let (session, clips) = try session(Choice(bound(connector, "model-a")))
+        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
+        #expect(session.status == .failed(message))
+        #expect(session.project.agentThread?.turns.first?.state == .failed)
+    }
+
     @Test func aResumeOnAnotherAgentRunsThereAndSaysSoOnItsRow() async throws {
         let a = ScriptedConnector(script: [{ _, _ in throw LLMError.modelNotFound("model-a") }])
         let b = ScriptedConnector(id: .codex, replies: [Self.done])
