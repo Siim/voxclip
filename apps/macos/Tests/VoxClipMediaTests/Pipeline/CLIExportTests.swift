@@ -1069,7 +1069,11 @@ func cliOutputPreflightUsesPinnedUsageCopy(_ option: String, _ scenario: String)
     #expect(result.status == 0)
     #expect(result.stdout.isEmpty)
     let version = try runCLI(["version"], directory: directory)
-    #expect(String(decoding: version.stdout, as: UTF8.self) == "VoxClip 0.1.0 (macos-arm64)\n")
+    // The release version lives only in the app's Info.plist (doc/release.md section 1), so the test follows it.
+    let plist = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../Sources/VoxClip/Info.plist").standardizedFileURL
+    let info = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil) as? [String: Any])
+    let released = try #require(info["CFBundleShortVersionString"] as? String)
+    #expect(String(decoding: version.stdout, as: UTF8.self) == "VoxClip \(released) (macos-arm64)\n")
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: ["partial", "no-audio", "missing-parent", "unwritable-parent"])
