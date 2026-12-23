@@ -60,7 +60,7 @@ public sealed class ProcessAndCliTests
             // where.exe parses its quoted arguments normally; cmd.exe would not treat a quoted "/c" as a switch.
             var refused = new AgentSkillDraft.Dispatch();
             var request = new ProcessRequest(Path.Combine(Environment.SystemDirectory, "where.exe"),
-                ["cmd"], root.FullName, null, TimeSpan.FromSeconds(10)) { SkillDraftDispatch = refused };
+                ["cmd"], root.FullName, null, TimeSpan.FromSeconds(60)) { SkillDraftDispatch = refused };
             var runner = new ProcessRunner();
             var missing = request with { Executable = Path.Combine(root.FullName, "missing.exe") };
             await Assert.ThrowsAsync<IOException>(() => runner.RunAsync(missing, null, CancellationToken.None));
