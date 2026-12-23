@@ -2113,6 +2113,149 @@ import VoxClipTestSupport
         #expect(followedIndex != nil && convertedIndex != nil && followedIndex! < convertedIndex!)
     }
 
+    private struct SteeredTurnsFixture: Decodable {
+        struct MutualWait: Decodable {
+            let clip1Request: String
+            let clip1Steer: String
+            let clip2Request: String
+            let deferredSteers: [String]
+            let wholeAim: AgentAim
+            let expectedSends: [String]
+            let expectedUnsentAfterStop: [String]
+        }
+        struct OwnChange: Decodable {
+            let earlierRequest: String
+            let earlierProposal: JSONValue
+            let request: String
+            let proposal: JSONValue
+            let steer: String
+            let steerProposal: JSONValue
+            let expectedState: AgentTurn.State
+            let expectedChanges: Int
+        }
+        let project: String
+        let clip1: String
+        let clip2: String
+        let mutualWait: MutualWait
+        let ownChange: OwnChange
+    }
+
+    @MainActor private struct MutualWaitRig {
+        let session: AgentChatSession
+        let connector: ScriptedConnector
+        let vector: SteeredTurnsFixture.MutualWait
+        let clip1: Task<Void, Never>
+        let clip2: Task<Void, Never>
+        let clip2Release: [AsyncGate]
+
+        func close() {
+            clip2Release.forEach { $0.open() }
+            session.close()
+        }
+        /// The message of each request sent so far, in order.
+        func sent() async -> [String] {
+            await connector.requests.map { request in
+                let message = AgentChatParallelReplayTests.currentMessage(in: request.instruction)
+                return (vector.expectedSends + ["Finish with the whole project."]).first { message.contains($0) } ?? message
+            }
+        }
+    }
+
+    /// Clip 1 waits for the whole project behind Clip 2, whose turn takes three steps. A whole-project steer lands on Clip 2
+    /// during its first step and another during its second; the rig returns with the third step in flight.
+    private func deferTwoSteersOnClipTwo() async throws -> MutualWaitRig {
+        let fixture = try FixtureLoader.decode(SteeredTurnsFixture.self, at: "fixtures/agent-chat/replays/steered-turns.json")
+        let vector = fixture.mutualWait
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let reading = reply("Reading.", done: false)
+        let done = reply("Done.")
+        let clip1In = AsyncGate()
+        let releaseClip1 = AsyncGate()
+        let clip2In = (0..<3).map { _ in AsyncGate() }
+        let clip2Release = (0..<3).map { _ in AsyncGate() }
+        let calls = Mutex((clip1: 0, clip2: 0))
+        let connector = ScriptedConnector(script: (0..<10).map { _ in
+            { request, model in
+                let message = Self.currentMessage(in: request.instruction)
+                if message.contains(vector.clip1Request), calls.withLock({ $0.clip1 += 1; return $0.clip1 }) == 1 {
+                    clip1In.open()
+                    await releaseClip1.wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                if message.contains(vector.clip2Request) {
+                    let step = min(calls.withLock { $0.clip2 += 1; return $0.clip2 }, 3) - 1
+                    clip2In[step].open()
+                    await clip2Release[step].wait()
+                    return RawCompletion(object: step == 2 ? done : reading, model: model, stop: .complete)
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let first = Task { await session.send(.init(text: vector.clip1Request, aim: .clip(fixture.clip1))); return }
+        #expect(await clip1In.wait(upTo: .seconds(15)))
+        #expect(await session.steer(.init(text: vector.clip1Steer, aim: vector.wholeAim)) == nil)
+        let second = Task { await session.send(.init(text: vector.clip2Request, aim: .clip(fixture.clip2))); return }
+        #expect(await clip2In[0].wait(upTo: .seconds(15)))
+        releaseClip1.open()
+        try await Task.sleep(for: .milliseconds(200))
+        for (step, steer) in vector.deferredSteers.enumerated() {
+            #expect(await session.steer(.init(text: steer, aim: vector.wholeAim)) == nil)
+            clip2Release[step].open()
+            #expect(await clip2In[step + 1].wait(upTo: .seconds(15)))
+        }
+        // Clip 2 went on without them: neither steer is part of any step it sent.
+        let requests = await connector.requests
+        #expect(!requests.contains { request in vector.deferredSteers.contains { request.instruction.contains($0) } })
+        return MutualWaitRig(session: session, connector: connector, vector: vector, clip1: first, clip2: second, clip2Release: clip2Release)
+    }
+
+    /// Two turns that would wait on each other: the later one goes on for several steps without its deferred steers, and each
+    /// of them then goes out once as its own request, in the order they were accepted.
+    @Test(.timeLimit(.minutes(5))) func steersDeferredDuringAMultiStepReplyEachGoOutOnce() async throws {
+        let rig = try await deferTwoSteersOnClipTwo()
+        defer { rig.close() }
+        rig.clip2Release[2].open()
+        await rig.clip1.value
+        await rig.clip2.value
+        await rig.session.waitUntilIdle()
+        #expect(await rig.sent() == rig.vector.expectedSends)
+        #expect(rig.session.takeRefusedRequests().isEmpty)
+        #expect(rig.session.queuedRequests.isEmpty)
+    }
+
+    /// Stop during a later step hands back each deferred steer once, in the order they were accepted.
+    @Test(.timeLimit(.minutes(5))) func stopQuotesEachDeferredSteerOnce() async throws {
+        let rig = try await deferTwoSteersOnClipTwo()
+        defer { rig.close() }
+        let sent = await rig.connector.requests.count
+        rig.session.stop()
+        rig.clip2Release[2].open()
+        await rig.clip1.value
+        await rig.clip2.value
+        await rig.session.waitUntilIdle()
+        let unsent = rig.session.takeRefusedRequests()
+        #expect(unsent.map(\.request.text) == rig.vector.expectedUnsentAfterStop)
+        #expect(unsent.allSatisfy { $0.reason == AgentChatSession.stoppedBeforeSentReason })
+        #expect(await rig.connector.requests.count == sent)
+        #expect(rig.session.queuedRequests.isEmpty)
+    }
+
+    /// A steer that would move the turn never overtakes one the turn already deferred, even once the other turn stopped
+    /// waiting: both become requests, in the order they were accepted.
+    @Test(.timeLimit(.minutes(5))) func aLaterMoveNeverOvertakesADeferredSteer() async throws {
+        let rig = try await deferTwoSteersOnClipTwo()
+        defer { rig.close() }
+        let later = "Finish with the whole project."
+        rig.session.stop(turnID: try #require(rig.session.runningTurns.first { $0.requestText == rig.vector.clip1Request }?.id))
+        await rig.clip1.value
+        #expect(await rig.session.steer(.init(text: later, aim: rig.vector.wholeAim)) == nil)
+        rig.clip2Release[2].open()
+        await rig.clip2.value
+        await rig.session.waitUntilIdle()
+        #expect(await Array(rig.sent().dropFirst(4)) == rig.vector.deferredSteers + [later])
+    }
+
     /// Stop while a steer is waiting for its clip quotes that steer and sends nothing more for the turn (#145).
     @Test(.timeLimit(.minutes(2))) func stoppingASteerThatIsWaitingQuotesIt() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")

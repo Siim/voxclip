@@ -569,9 +569,18 @@ public sealed partial class AgentChatSession : IDisposable
     /// <paramref name="reason"/> (#112).</summary>
     private void HandBackSteersLocked(LiveRun live, string reason = StoppedBeforeSentReason)
     {
-        foreach (var item in live.Undispatched.Concat(live.Run.PendingSteering)) RefuseSteerLocked(live, item.Request, reason);
+        foreach (var item in TakeUndeliveredLocked(live)) RefuseSteerLocked(live, item.Request, reason);
+    }
+
+    /// <summary>Takes every steer accepted for <paramref name="live"/> that never went out, in the order they were accepted:
+    /// those the cycle guard deferred, those taken for the next request, then those still waiting.</summary>
+    private static Steer[] TakeUndeliveredLocked(LiveRun live)
+    {
+        Steer[] undelivered = [.. live.Deferred, .. live.Undispatched, .. live.Run.PendingSteering];
+        live.Deferred.Clear();
         live.Undispatched.Clear();
         live.Run.PendingSteering.Clear();
+        return undelivered;
     }
 
     /// <summary>The one settle for a request that ends stopped or cancelled, wherever that lands (#112): after its check,
@@ -820,6 +829,10 @@ public sealed partial class AgentChatSession : IDisposable
         /// <summary>The steers taken for the next request that haven't reached the connector yet. A stop hands them back to the
         /// composer with the pending ones (#112); they count as sent only when that request goes out (#114 Y5).</summary>
         internal readonly List<Steer> Undispatched = [];
+        /// <summary>Steers the cycle guard kept out of this turn, because moving it would leave two turns waiting on each other
+        /// (#145). They are no part of any request the turn sends, so the gate never clears them: each becomes its own request
+        /// when the turn ends, or is handed back.</summary>
+        internal readonly List<Steer> Deferred = [];
         /// <summary>Steers taken for the request being built. They join <see cref="Run.Steering"/> only when that request
         /// crosses the connector gate, so a build that fails first leaves the run as it was (#145).</summary>
         internal readonly List<AgentRequest> StagedSteering = [];
@@ -2657,10 +2670,8 @@ public sealed partial class AgentChatSession : IDisposable
                         RecordResumableLocked(live);
                     }
                     live.WaitsForApproval = false;
-                    var undelivered = live.Undispatched.Concat(live.Run.PendingSteering).ToArray();
+                    var undelivered = TakeUndeliveredLocked(live);
                     var droppedSteering = new List<AgentRequest>();
-                    live.Undispatched.Clear();
-                    live.Run.PendingSteering.Clear();
                     // A stop hands back every steer it caught before they went out, into the quote (#112), even when it landed
                     // after the turn finished: nothing goes to the agent after Stop.
                     var stopping = outcome is SessionStatus.Stopped || !PassesGateLocked(live.Epoch, live);
@@ -3588,7 +3599,8 @@ public sealed partial class AgentChatSession : IDisposable
     private enum SteeredStep { BuildApply, BuildPlain, FinishTurn, Stopped }
 
     /// <summary>After a step takes its steers: move the running entry onto the new scope, wait when another turn holds it,
-    /// or stay put when waiting would deadlock (#145). The run's aim is already the steer's.</summary>
+    /// or stay put when waiting would deadlock (#145). The run's aim is already the steer's. A steer that stays put is
+    /// deferred, and no later one moves the turn past it.</summary>
     private async Task<SteeredStep> AdoptSteeredScopeAsync(LiveRun live, bool continuedForSteering, CancellationToken ct)
     {
         AgentChatScope before;
@@ -3597,13 +3609,15 @@ public sealed partial class AgentChatSession : IDisposable
         target = AgentChatScope.Resolve(live.Run.Turn.Request, project, OpenClipIdLocked);
         if (target.Equals(before)) return SteeredStep.BuildApply;
         bool cycle;
-        lock (gate) cycle = ScopeMoveCyclesLocked(live.Run.RequestId, before, target);
+        lock (gate) cycle = live.Deferred.Count > 0 || ScopeMoveCyclesLocked(live.Run.RequestId, before, target);
         if (cycle)
         {
             lock (gate)
             {
                 live.Committed.Restore(live.Run);
                 live.Run.Scope = live.CommittedScope;
+                live.Deferred.AddRange(live.Undispatched);
+                live.Undispatched.Clear();
             }
             return continuedForSteering ? SteeredStep.FinishTurn : SteeredStep.BuildPlain;
         }

@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- A chat steer that can't join a turn still working on another clip now goes out as its own request when that turn ends, instead of disappearing when the turn takes several steps; Stop quotes it as unsent.
 - After reverting a project with several recordings, you can locate a missing original right away (#145).
 - On the change card, generate a paid voice or music version in place: the price sits on the version, Generate to hear charges once inside the video's cap, and Preview and Keep stay off until that version is placed (#129).
 - Review cards and the preview comparison use opaque ink, teal, amber and coral, including in high contrast (#135).

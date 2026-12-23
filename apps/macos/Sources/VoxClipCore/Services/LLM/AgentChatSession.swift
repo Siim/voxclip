@@ -592,6 +592,10 @@ public enum BillingRecency {
         /// The steers taken for the next request that haven't reached the connector yet. A stop hands them back to the
         /// composer with the pending ones (#112); they count as sent only when that request goes out (#114 Y5).
         var undispatched: [Steer] = []
+        /// Steers the cycle guard kept out of this turn, because moving it would leave two turns waiting on each other (#145).
+        /// They are no part of any request the turn sends, so the gate never clears them: each becomes its own request when
+        /// the turn ends, or is handed back.
+        var deferred: [Steer] = []
         /// Steers taken for the request being built. They join `run.steering` only when that request crosses the connector
         /// gate, so a build that fails first leaves the run as it was (#145).
         var stagedSteering: [AgentTurn.Request] = []
@@ -1718,13 +1722,15 @@ public enum BillingRecency {
     private enum SteeredStep { case build(applySteers: Bool), finishTurn, stopped }
 
     /// After a step takes its steers: move the running entry onto the new scope, wait when another turn holds it, or stay
-    /// put when waiting would deadlock (#145).
+    /// put when waiting would deadlock (#145). A steer that stays put is deferred, and no later one moves the turn past it.
     private func adoptSteeredScope(_ live: LiveRun, continuedForSteering: Bool) async -> SteeredStep {
         let before = live.run.scope
         let newScope = AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: openClipID)
         guard newScope != before else { return .build(applySteers: true) }
-        if scopeMoveCycles(moverID: live.run.requestID, from: before, to: newScope) {
+        if !live.deferred.isEmpty || scopeMoveCycles(moverID: live.run.requestID, from: before, to: newScope) {
             live.committed.restore(&live.run)
+            live.deferred += live.undispatched
+            live.undispatched.removeAll()
             return continuedForSteering ? .finishTurn : .build(applySteers: false)
         }
         if scheduler.moveRunning(id: live.run.requestID, to: newScope) {
@@ -2257,9 +2263,12 @@ public enum BillingRecency {
                     if waitsForApproval && mayGoOn { approvalStoppedRuns.append(live) }
                     recordResumable(live)
                 }
-                let undelivered = live.undispatched + live.pendingSteering
-                live.pendingSteering.removeAll()
+                // In the order they were accepted: those the cycle guard deferred, those taken for the next request, then
+                // those still waiting.
+                let undelivered = live.deferred + live.undispatched + live.pendingSteering
+                live.deferred.removeAll()
                 live.undispatched.removeAll()
+                live.pendingSteering.removeAll()
                 // The finishing run leaves the scheduler before any steer's save can notify (#112).
                 scheduler.stopWithoutScheduling(id: live.run.requestID)
                 var droppedSteering: [AgentTurn.Request] = []

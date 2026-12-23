@@ -22049,6 +22049,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private StopEntryLoc
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private StopReleasedLocked(string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SyncPromotionHoldLocked()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SyncResumeScopeLocked(VoxClip.Core.Services.LLM.AgentChatSession+LiveRun)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private TakeUndeliveredLocked(VoxClip.Core.Services.LLM.AgentChatSession+LiveRun)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ToolBounds(VoxClip.Core.Services.LLM.AgentChatSession+Run)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Unordered(VoxClip.Core.Domain.Shared.ProjectEdits)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private WaitForEntryAsync(string,VoxClip.Core.Services.LLM.AgentChatScope,System.Threading.CancellationToken)
@@ -22256,6 +22257,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Acti
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal ActiveStep
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Committed
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal CommittedScope
+member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Deferred
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal EndedAt
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Epoch
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal FinishedSteps

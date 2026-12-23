@@ -2646,6 +2646,122 @@ public sealed class AgentChatParallelReplayTests
         Assert.True(followedIndex >= 0 && convertedIndex > followedIndex);
     }
 
+    private sealed record MutualWaitRig(AgentChatSession Session, ScriptedConnector Connector, JsonNode Vector, Task Clip1, Task Clip2,
+        TaskCompletionSource[] Clip2In, TaskCompletionSource[] Clip2Release);
+
+    /// <summary>Clip 1 waits for the whole project behind Clip 2, whose turn takes three steps. A whole-project steer lands on
+    /// Clip 2 during its first step and another during its second; the rig returns with the third step in flight.</summary>
+    private static async Task<MutualWaitRig> DeferTwoSteersOnClipTwoAsync(CancellationToken ct)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/steered-turns.json"))!;
+        var vector = fixture["mutualWait"]!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1Request = vector["clip1Request"]!.GetValue<string>();
+        var clip2Request = vector["clip2Request"]!.GetValue<string>();
+        var steers = vector["deferredSteers"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray();
+        var whole = System.Text.Json.JsonSerializer.Deserialize<AgentAim>(vector["wholeAim"], System.Text.Json.JsonSerializerOptions.Web)!;
+        var clip1In = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource[] Gates() => [.. Enumerable.Range(0, 3).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))];
+        var clip2In = Gates();
+        var clip2Release = Gates();
+        var clip1Calls = 0;
+        var clip2Calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentMessage(request.Instruction);
+            var body = Reply("Done.");
+            if (message.Contains(clip1Request, StringComparison.Ordinal) && Interlocked.Increment(ref clip1Calls) == 1)
+            {
+                clip1In.TrySetResult();
+                await releaseClip1.Task.WaitAsync(token);
+                body = Reply("Reading.", false);
+            }
+            else if (message.Contains(clip2Request, StringComparison.Ordinal))
+            {
+                var step = Interlocked.Increment(ref clip2Calls) - 1;
+                clip2In[step].TrySetResult();
+                await clip2Release[step].Task.WaitAsync(token);
+                body = Reply("Looking.", step == 2);
+            }
+            return new RawCompletion(null, body, model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var first = session.SendAsync(new(clip1Request, [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), ct);
+        await clip1In.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Null(await session.SteerAsync(new(vector["clip1Steer"]!.GetValue<string>(), [], whole), ct));
+        var second = session.SendAsync(new(clip2Request, [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), ct);
+        await clip2In[0].Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        releaseClip1.TrySetResult();
+        await Task.Delay(200, ct);
+        for (var step = 0; step < steers.Length; step++)
+        {
+            Assert.Null(await session.SteerAsync(new(steers[step], [], whole), ct));
+            clip2Release[step].TrySetResult();
+            await clip2In[step + 1].Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+        // Clip 2 went on without them: neither steer is part of any step it sent.
+        Assert.DoesNotContain(connector.Requests, request => steers.Any(steer => request.Instruction.Contains(steer, StringComparison.Ordinal)));
+        return new(session, connector, vector, first, second, clip2In, clip2Release);
+    }
+
+    /// <summary>Two turns that would wait on each other: the later one goes on for several steps without its deferred steers,
+    /// and each of them then goes out once as its own request, in the order they were accepted.</summary>
+    [Fact]
+    public async Task SteersDeferredDuringAMultiStepReplyEachGoOutOnce()
+    {
+        var ct = Cancellation;
+        var rig = await DeferTwoSteersOnClipTwoAsync(ct);
+        rig.Clip2Release[2].TrySetResult();
+        await rig.Clip1.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await rig.Clip2.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await rig.Session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var texts = rig.Vector["expectedSends"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray();
+        Assert.Equal(texts, rig.Connector.Requests.Select(request =>
+            texts.Distinct().Single(text => CurrentMessage(request.Instruction).Contains(text, StringComparison.Ordinal))));
+        Assert.Empty(rig.Session.TakeRefusedRequests());
+        Assert.Empty(rig.Session.QueuedRequests);
+    }
+
+    /// <summary>Stop during a later step hands back each deferred steer once, in the order they were accepted.</summary>
+    [Fact]
+    public async Task StopQuotesEachDeferredSteerOnce()
+    {
+        var ct = Cancellation;
+        var rig = await DeferTwoSteersOnClipTwoAsync(ct);
+        var sent = rig.Connector.Requests.Count;
+        rig.Session.Stop();
+        rig.Clip2Release[2].TrySetResult();
+        await rig.Clip1.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await rig.Clip2.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await rig.Session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var unsent = rig.Session.TakeRefusedRequests();
+        Assert.Equal(rig.Vector["expectedUnsentAfterStop"]!.AsArray().Select(item => item!.GetValue<string>()), unsent.Select(item => item.Request.Text));
+        Assert.All(unsent, item => Assert.Equal(AgentChatSession.StoppedBeforeSentReason, item.Reason));
+        Assert.Equal(sent, rig.Connector.Requests.Count);
+        Assert.Empty(rig.Session.QueuedRequests);
+    }
+
+    /// <summary>A steer that would move the turn never overtakes one the turn already deferred, even once the other turn stopped
+    /// waiting: both become requests, in the order they were accepted.</summary>
+    [Fact]
+    public async Task ALaterMoveNeverOvertakesADeferredSteer()
+    {
+        var ct = Cancellation;
+        var rig = await DeferTwoSteersOnClipTwoAsync(ct);
+        const string later = "Finish with the whole project.";
+        var clip1Text = rig.Vector["clip1Request"]!.GetValue<string>();
+        rig.Session.Stop(rig.Session.RunningTurns.Single(turn => turn.RequestText == clip1Text).Id);
+        await rig.Clip1.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Null(await rig.Session.SteerAsync(new(later, [], AgentAim.Words("tape", ["w1"])), ct));
+        rig.Clip2Release[2].TrySetResult();
+        await rig.Clip2.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await rig.Session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        string[] steers = [.. rig.Vector["deferredSteers"]!.AsArray().Select(item => item!.GetValue<string>()), later];
+        Assert.Equal(steers, rig.Connector.Requests.Skip(4).Select(request =>
+            steers.Single(steer => CurrentMessage(request.Instruction).Contains(steer, StringComparison.Ordinal))));
+    }
+
     [Fact]
     public async Task StoppingASteerThatIsWaitingQuotesIt()
     {
