@@ -62,6 +62,54 @@ public sealed class ProjectShelfViewTests
     }
 
     [Fact]
+    public void OnlyAnOpenedProjectSavesItsPathInItsGroups()
+    {
+        string groups = Source("MainWindow.ProjectGroups.cs"), window = Source("MainWindow.xaml.cs");
+        // The sync that follows a finished check, a filter change or another window's edit saves no path.
+        var sync = groups[groups.IndexOf("private void SyncProjectGroups()", StringComparison.Ordinal)..groups.IndexOf("private void MarkOpenProject(", StringComparison.Ordinal)];
+        Assert.DoesNotContain("RepairProjectGroups(", sync, StringComparison.Ordinal);
+        Assert.DoesNotContain("RepairMembers(", sync, StringComparison.Ordinal);
+        // The window's path is its installed editor's, so no window ever sees one project's ID with another's path while B opens over A.
+        Assert.Contains("string? ProjectPath => editor?.ProjectPath;", window, StringComparison.Ordinal);
+        var installed = window.IndexOf("editor = incoming;", StringComparison.Ordinal);
+        Assert.True(installed > 0 && window.IndexOf("FollowOpenProject();", installed, StringComparison.Ordinal) > installed);
+    }
+
+    [Fact]
+    public void AFileOpensOnceInTheAppAndTheLastClickWins()
+    {
+        string groups = Source("MainWindow.ProjectGroups.cs"), window = Source("MainWindow.xaml.cs");
+        // A click never waits for the thumbnail workers or gets dropped because its row is still loading.
+        Assert.DoesNotContain("IsLoaded: false, ShowsFileGlyph: false }) return;", groups, StringComparison.Ordinal);
+        Assert.Contains("shelfOpens.RunAsync(", groups, StringComparison.Ordinal);
+        // The path is taken for the whole app before the open's first wait.
+        var open = window[window.IndexOf("internal async Task OpenPathAsync(", StringComparison.Ordinal)..];
+        Assert.InRange(open.IndexOf("App.Opening.RunAsync(", StringComparison.Ordinal), 1, open.IndexOf("navigation.WaitAsync(", StringComparison.Ordinal));
+        // An import takes each project path it may write before that write, also its fallback in the Autosave folder.
+        foreach (var made in new[] { "fullPath = ProjectFactory.AvailablePath(", "fullPath = Path.Combine(App.Services.Data.Autosave, " })
+        {
+            var write = open[open.IndexOf(made, StringComparison.Ordinal)..];
+            Assert.InRange(write.IndexOf("take(fullPath);", StringComparison.Ordinal), 1, write.IndexOf("App.Services.Projects.SaveAsync(", StringComparison.Ordinal));
+        }
+        // Repair and the pane's other rows take back an open that is still pending.
+        var click = groups[groups.IndexOf("private async Task InvokeShelfAsync(", StringComparison.Ordinal)..];
+        Assert.InRange(click.IndexOf("shelfOpens.Cancel(", StringComparison.Ordinal), 1, click.IndexOf("ShowRepair(", StringComparison.Ordinal));
+        var select = window[window.IndexOf("private void NavSelectionChanged(", StringComparison.Ordinal)..window.IndexOf("private async void NavItemInvoked(", StringComparison.Ordinal)];
+        Assert.Contains("shelfOpens.Cancel();", select, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ProjectSyncDropsStaleUndoAndGivesActivityEachMembersOwnRow()
+    {
+        var window = Source("MainWindow.ProjectGroups.cs");
+        // Undo is refused inside the serialized edit, and every window's sync drops a stale one.
+        Assert.Contains("if (!ShelfRecovery.Undo(stores, undo.Before, undo.After)) return settings;", window, StringComparison.Ordinal);
+        Assert.Contains("!ShelfRecovery.Undo(ShelfStores(App.Services.Settings), edit.Before, edit.After)) ClearShelfUndo();", window, StringComparison.Ordinal);
+        // Activity gets each member's own row, never whatever project now has its file name.
+        Assert.Contains("shelfMembers.ForMember(", window, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ShelfHasIndependentFilterRepairAndAccessibleGrip()
     {
         var shell = Source("MainWindow.xaml") + Source("MainWindow.Shell.cs") + Source("MainWindow.ProjectGroups.cs");
@@ -304,7 +352,8 @@ public sealed class ProjectShelfViewTests
         var loader = Source("Pages/HomePage.xaml.cs");
         Assert.DoesNotContain("if (!row.IsLoaded) row.Fail", loader, StringComparison.Ordinal);
         Assert.DoesNotContain("File.Exists(row.Path)", loader, StringComparison.Ordinal);
-        Assert.Contains("row.Fail(missingFile: exception is FileNotFoundException or DirectoryNotFoundException);", loader, StringComparison.Ordinal);
+        // A file is missing only where its drive or share can be reached.
+        Assert.Contains("row.Fail(missingFile: exception is FileNotFoundException or DirectoryNotFoundException && ShelfRecovery.NotFound(ParentFor(row.Path)) == \"notFound\");", loader, StringComparison.Ordinal);
     }
 
     [Fact]

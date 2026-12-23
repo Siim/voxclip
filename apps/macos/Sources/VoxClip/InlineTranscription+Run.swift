@@ -166,7 +166,7 @@ extension InlineTranscription {
         let source = request.project.media.source
         clock?.begin(.audio)
         defer { clock?.end(.audio) }
-        let audio = try await CacheStore(locations: model.app.locations).extractAudio(sourceURL: URL(fileURLWithPath: source.absolutePath), contentKey: source.contentKey, durationSeconds: source.durationSeconds, using: AVAudioExtractor()) { _ in }
+        let audio = try await CacheStore(locations: model.app.locations).extractAudio(sourceURL: URL(fileURLWithPath: source.absolutePath, isDirectory: false), contentKey: source.contentKey, durationSeconds: source.durationSeconds, using: AVAudioExtractor()) { _ in }
         try validate(request)
         return audio
     }

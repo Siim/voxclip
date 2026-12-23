@@ -145,9 +145,9 @@ import VoxClipCore
 
     private var list: some View {
         let projection = shell.shelfProjection(now: calendarRefresh)
-        let history: [URL] = shell.app.projectImports.compactMap { $0.reference.path.map { URL(fileURLWithPath: $0) } }
+        let history: [URL] = shell.app.projectImports.compactMap { $0.reference.path.map { URL(fileURLWithPath: $0, isDirectory: false) } }
         let members: [ShelfReference] = shell.app.projectGroups.entries.flatMap(\.projects)
-        let memberURLs: [URL] = members.compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let memberURLs: [URL] = members.compactMap { $0.path.map { URL(fileURLWithPath: $0, isDirectory: false) } }
         let refreshKey: [URL] = shell.app.recent + memberURLs + history
         return List(selection: Binding(get: { shell.shelfFocus ?? shell.activitySelection ?? shell.selection }, set: { row in
             if case .recent = row { shell.shelfFocus = row }
@@ -190,22 +190,10 @@ import VoxClipCore
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in calendarRefresh = .now }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in calendarRefresh = .now }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in calendarRefresh = .now }
-        // A Recent row that failed to load is read again when the app becomes active or the panel appears.
+        // A row that failed to load is read again when its drive is connected, the app becomes active or the panel appears.
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in shell.app.recentProjects.recheckFailed() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in shell.app.recentProjects.recheckFailed() }
         .onAppear { shell.app.recentProjects.recheckFailed() }
-        .onChange(of: shell.shelfKnownLocations, initial: true) { _, known in
-            let cache = shell.app.recentProjects
-            let candidates = known.filter { candidate in
-                let members = shell.app.projectGroups.entries.flatMap(\.projects).filter { $0.id == candidate.id }
-                return members.allSatisfy { member in
-                    guard let path = member.path else { return true }
-                    return cache.failed[URL(fileURLWithPath: path).standardizedFileURL] != nil
-                }
-            }
-            shell.repairGroupPaths { groups in
-                groups.repairPaths(from: candidates) { path in cache.items[URL(fileURLWithPath: path).standardizedFileURL]?.importedProject?.reference.id }
-            }
-        }
         .scrollContentBackground(.hidden)
         .background(DesignValues.color("bg.window"))
         .environment(\.defaultMinListRowHeight, ExplorerMetrics.outlineHeight)

@@ -109,7 +109,7 @@ import VoxClipCore
             project.title = title
             project.captions.styleId = style
             if let media {
-                let url = media.hasPrefix("/") ? URL(fileURLWithPath: media) : root.appendingPathComponent("fixtures/media/\(media)")
+                let url = media.hasPrefix("/") ? URL(fileURLWithPath: media, isDirectory: false) : root.appendingPathComponent("fixtures/media/\(media)")
                 project.media.source.absolutePath = url.path
                 project.media.source.sizeBytes = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
                 project.media.source.contentKey = try JSONProjectStore.contentKey(for: url)

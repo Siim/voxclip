@@ -327,7 +327,7 @@ enum ExportSelection {
         if !requestedIDs.isEmpty { return requestedIDs.map(ExportTarget.clip) }
         return selectedClips?.map(ExportTarget.clip) ?? [.fullEdit]
     }
-    static func folder(_ path: String) -> URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL }
+    static func folder(_ path: String) -> URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL }
     static func baseName(_ value: String) -> String {
         let safe = String(value.components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ ")).inverted).joined(separator: "-").trimmingCharacters(in: .whitespaces).prefix(100))
         return safe.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) } ? safe : "VoxClip-export"
@@ -732,7 +732,7 @@ extension EditorModel {
                 let recordingUsed = renderedRecordings?.contains(source.contentKey) ?? (clipID == nil || !affectedParts.isEmpty)
                 guard (recordingMissing && recordingUsed) || footageMissing else { continue }
                 missingKeys.insert(source.contentKey)
-                let name = region?.label ?? URL(fileURLWithPath: source.absolutePath).deletingPathExtension().lastPathComponent
+                let name = region?.label ?? URL(fileURLWithPath: source.absolutePath, isDirectory: false).deletingPathExtension().lastPathComponent
                 let numbers = affectedParts.isEmpty ? Array(1...max(parts.count, 1)) : affectedParts
                 let labels = numbers.map(String.init)
                 let whereUsed = labels.count == 1 ? "part \(labels[0])" : "parts \(labels.dropLast().joined(separator: ", ")) and \(labels[labels.count - 1])"
@@ -758,7 +758,7 @@ extension EditorModel {
         guard pendingExportLine != nil, !exporting else { return }
         if let media = blocker.media {
             if let region = recordingRegions.first(where: { $0.key == media.contentKey }) { locateRecording(region) }
-            else { locateExportFootage(media, label: URL(fileURLWithPath: media.absolutePath).deletingPathExtension().lastPathComponent) }
+            else { locateExportFootage(media, label: URL(fileURLWithPath: media.absolutePath, isDirectory: false).deletingPathExtension().lastPathComponent) }
             return
         }
         var revised = project

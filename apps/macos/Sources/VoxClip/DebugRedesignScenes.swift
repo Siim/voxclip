@@ -366,7 +366,7 @@ import VoxClipMedia
     private static func nativeBar(window: NSWindow, rect: CGRect, name: String, directory: URL) throws -> CGImage {
         let url = directory.appendingPathComponent(name).appendingPathExtension("png")
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture", isDirectory: false)
         process.arguments = ["-x", "-o", "-l", String(window.windowNumber), url.path]
         try process.run(); process.waitUntilExit()
         guard process.terminationStatus == 0,

@@ -54,7 +54,7 @@ public enum VoicePerVideo {
 
     /// A video's title: its media file's name without the extension.
     public static func title(mediaPath: String) -> String {
-        URL(fileURLWithPath: mediaPath).deletingPathExtension().lastPathComponent
+        URL(fileURLWithPath: mediaPath, isDirectory: false).deletingPathExtension().lastPathComponent
     }
 
     /// Why the previous video's voice is kept for now, or nil when it may be removed.

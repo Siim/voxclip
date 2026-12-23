@@ -348,7 +348,7 @@ public actor CLIConnector: LLMConnector {
         var inherited = inheritedEnvironment
         if let loginShellPATH { inherited["PATH"] = loginShellPATH }
         else {
-            let result = try await runProbe(URL(fileURLWithPath: "/bin/zsh"), arguments: ["-lc", "printf %s \"$PATH\""],
+            let result = try await runProbe(URL(fileURLWithPath: "/bin/zsh", isDirectory: false), arguments: ["-lc", "printf %s \"$PATH\""],
                                             environment: inheritedEnvironment)
             let path = String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard result.exitCode == 0, !path.isEmpty, !path.contains("\n"), !path.contains("\0") else { throw probeFailure }
@@ -364,20 +364,20 @@ public actor CLIConnector: LLMConnector {
         let cli = configuration["cli"]?.cliObject ?? [:]
         for candidate in cli["searchPaths"]?.cliObject?["macos"]?.cliStrings ?? [] {
             let expanded = (candidate as NSString).expandingTildeInPath
-            if manager.isExecutableFile(atPath: expanded) { return URL(fileURLWithPath: expanded) }
+            if manager.isExecutableFile(atPath: expanded) { return URL(fileURLWithPath: expanded, isDirectory: false) }
         }
         let lookup = cli["shellLookup"]?.cliObject?["macos"]?.cliStrings ?? []
         guard lookup == ["/bin/zsh", "-lc", "command -v \(id == .claudeCode ? "claude" : "codex")"] else {
             throw LLMError.cliMissing
         }
         let inherited = try await resolvedEnvironment()
-        let result = try await runProbe(URL(fileURLWithPath: lookup[0]), arguments: Array(lookup.dropFirst()), environment: inherited)
+        let result = try await runProbe(URL(fileURLWithPath: lookup[0], isDirectory: false), arguments: Array(lookup.dropFirst()), environment: inherited)
         guard result.exitCode == 0,
               let first = String(data: result.stdout, encoding: .utf8)?.components(separatedBy: .newlines).first,
               first.hasPrefix("/"), !first.contains("\0"), manager.isExecutableFile(atPath: first) else {
             throw LLMError.cliMissing
         }
-        return URL(fileURLWithPath: first)
+        return URL(fileURLWithPath: first, isDirectory: false)
     }
 
     private func detect(_ configuration: [String: JSONValue], refresh: Bool) async throws -> CLICapabilities {
@@ -436,7 +436,7 @@ public actor CLIConnector: LLMConnector {
         let knownPaths = configuration["cli"]?.cliObject?["searchPaths"]?.cliObject?["macos"]?.cliStrings ?? []
         urls += knownPaths.compactMap { path in
             if path.hasPrefix("~/") { return home?.appendingPathComponent(String(path.dropFirst(2))) }
-            return URL(fileURLWithPath: path)
+            return URL(fileURLWithPath: path, isDirectory: false)
         }
         let codexHome = inheritedEnvironment["CODEX_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
         for codexHome in [codexHome, home?.appendingPathComponent(".codex")].compactMap({ $0 }) {

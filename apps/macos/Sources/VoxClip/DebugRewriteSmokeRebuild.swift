@@ -91,7 +91,7 @@ extension DebugRewriteSmoke.Harness {
         let project = editor.project
         let contentKey = project.media.source.contentKey
         _ = await VoiceReferenceLearner(store: store, check: .rewriteSmoke)
-            .learn(project: project, media: URL(fileURLWithPath: project.media.source.absolutePath), recordID: old.id)
+            .learn(project: project, media: URL(fileURLWithPath: project.media.source.absolutePath, isDirectory: false), recordID: old.id)
         let root = app.locations.root
         let closer = Dictionary(uniqueKeysWithValues: (0..<8).map { ($0, 135.0) })
         let (other, _) = try await DebugRewriteSmoke.project(DebugRewriteSmoke.Fixture(rewrites: [], ownerPitches: closer), root: root, shared: shared)

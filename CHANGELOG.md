@@ -8,6 +8,14 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - On Mac, Quit waits for running work the way Close Project does: it says what is still running and offers to stop it.
 - On Mac, quitting while a paid **Save as skill** draft is on its way waits for it, so the draft is in Settings → Skills next time.
 - On Mac, if a paid skill draft or learning can't be saved, quitting stops once and shows its text, so you can copy it or save it again without paying twice.
+- On Mac, Home and Projects stay responsive when a project is on a network drive that stops answering.
+- When a grouped project's file is missing or another project has taken its name, its group shows the copy you have open or in Recent, and remembers a moved file once you open it. A disconnected drive changes nothing.
+- Clicking a recent project opens it right away, even while its preview is still loading, and the last project you click is the one that opens.
+- On Windows, two windows can no longer open the same project twice while it is still loading.
+- On Windows, Undo after removing a project from a group no longer brings back a stale entry when you have added that project again in another window.
+- On Windows, Activity shows a grouped project as missing when a different project has taken its file name, instead of opening the wrong one.
+- On Mac, large libraries no longer use up the files VoxClip can have open, and Activity lists every missing project.
+- Locating or removing a recent project keeps its “Last opened” date with it, also through Undo.
 - After reverting a project with several recordings, you can locate a missing original right away (#145).
 - Chat offers other versions of a change only for free edits. Paid voice and music versions come later; for now use Rewrite or Music (#129).
 - Review cards and the preview comparison use opaque ink, teal, amber and coral, including in high contrast (#135).

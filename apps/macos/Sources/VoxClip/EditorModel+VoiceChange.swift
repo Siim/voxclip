@@ -93,7 +93,7 @@ extension VoiceChangeSession {
         }
         try VoiceLabRenderContract.validatePlacement(project, scope: output, window: window)
         return Snapshot(project: project, scope: scope, outputScope: output,
-            source: URL(fileURLWithPath: project.media.source.absolutePath), window: window, envelope: envelope)
+            source: URL(fileURLWithPath: project.media.source.absolutePath, isDirectory: false), window: window, envelope: envelope)
     }
 
     static func chunkRanges(_ snapshot: Snapshot) throws -> [Range<Int64>] {
@@ -224,7 +224,7 @@ extension EditorModel {
         }
         let original = project, selection = selectedWordIDs, pauses = selectedPauseIDs
         let region = ElevenLabsRegion(rawValue: app.string("transcription.elevenlabs.region", fallback: "default")) ?? .default
-        let source = URL(fileURLWithPath: original.media.source.absolutePath)
+        let source = URL(fileURLWithPath: original.media.source.absolutePath, isDirectory: false)
         do {
             let pin = try VoiceChangeSourcePin(source)
             let stillCurrent: @MainActor @Sendable () -> Bool = { [weak self] in

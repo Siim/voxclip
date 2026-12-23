@@ -13,6 +13,7 @@ public partial class App : Application
     private static AppServices? services;
     internal static AppServices Services => services ??= new();
     internal static List<MainWindow> Windows { get; } = [];
+    internal static OpeningFiles<MainWindow> Opening { get; } = new();
     internal static UpdateRestartCoordinator Restart { get; } = new(() => Windows.Cast<IUpdateRestartWindow>().ToArray());
     internal static SettingsWindow? Settings { get; private set; }
     private static VoxClip.App.ViewModels.LearningsSettingsModel? learnings;

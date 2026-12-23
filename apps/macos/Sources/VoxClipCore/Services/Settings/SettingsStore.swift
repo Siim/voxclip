@@ -117,11 +117,11 @@ public actor JSONSettingsStore: SettingsStore {
     private func damagedURL() -> URL {
         let timestamp = String(Int64(Date().timeIntervalSince1970 * 1000))
         let base = url.path + ".damaged-" + timestamp
-        var destination = URL(fileURLWithPath: base)
+        var destination = URL(fileURLWithPath: base, isDirectory: false)
         var suffix = 0
         while FileManager.default.fileExists(atPath: destination.path) {
             suffix += 1
-            destination = URL(fileURLWithPath: base + "-\(suffix)")
+            destination = URL(fileURLWithPath: base + "-\(suffix)", isDirectory: false)
         }
         return destination
     }

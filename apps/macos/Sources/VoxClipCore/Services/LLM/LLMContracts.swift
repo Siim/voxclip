@@ -409,7 +409,7 @@ public actor StubLLMConnector: LLMConnector {
         self.factory = {
             switch id {
             case .claudeCode, .codex:
-                return CLIConnector(id: id, catalog: catalog, log: log, executable: cliPath.map { URL(fileURLWithPath: $0) }, appVersion: AppVersion.current)
+                return CLIConnector(id: id, catalog: catalog, log: log, executable: cliPath.map { URL(fileURLWithPath: $0, isDirectory: false) }, appVersion: AppVersion.current)
             case .appleFoundation:
                 throw LLMError.unavailable(reason: "Use the native FoundationModelsConnector from VoxClipMedia.")
             default:

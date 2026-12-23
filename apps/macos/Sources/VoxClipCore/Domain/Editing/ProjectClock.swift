@@ -157,7 +157,7 @@ public struct ProjectClock: Sendable, Equatable {
 
     public static func label(_ reference: MediaReference) -> String {
         let path = reference.absolutePath.replacingOccurrences(of: "\\", with: "/")
-        let url = URL(fileURLWithPath: path)
+        let url = URL(fileURLWithPath: path, isDirectory: false)
         let filename = url.deletingPathExtension().lastPathComponent
         let suffix = reference.recordingHash.map { "--\($0)" } ?? ""
         let stem = !suffix.isEmpty && filename.hasSuffix(suffix) ? String(filename.dropLast(suffix.count)) : filename

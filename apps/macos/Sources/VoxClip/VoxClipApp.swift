@@ -41,7 +41,7 @@ import VoxClipCore
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
         if let index = CommandLine.arguments.firstIndex(of: "-transcriptionConsentAudit"), index + 1 < CommandLine.arguments.count {
-            let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+            let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true)
             Task {
                 do {
                     await model.start()
@@ -56,7 +56,7 @@ import VoxClipCore
             return
         }
         if let index = CommandLine.arguments.firstIndex(where: { ["-layoutAudit", "-captionGalleryAudit"].contains($0) }), index + 1 < CommandLine.arguments.count {
-            let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+            let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true)
             Task {
                 await model.start()
                 do {
@@ -94,7 +94,7 @@ import VoxClipCore
         }
         // The Rewrite smoke (doc/release.md): offscreen, scripted, run before every handed-over test build.
         if let index = CommandLine.arguments.firstIndex(of: "-rewriteSmoke"), index + 1 < CommandLine.arguments.count {
-            let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+            let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true)
             Task {
                 await model.start()
                 exit(await DebugRewriteSmoke.run(app: model, directory: directory) ? 0 : 1)
@@ -102,7 +102,7 @@ import VoxClipCore
             return
         }
         if let index = CommandLine.arguments.firstIndex(where: { ["-round4SelfTest", "-round5SelfTest", "-round6SelfTest"].contains($0) }), index + 1 < CommandLine.arguments.count {
-            let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+            let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true)
             Task { await model.start(); await DebugRound4.run(app: model, directory: directory) }
             return
         }
@@ -130,7 +130,7 @@ import VoxClipCore
         if !AppModel.isTestSession, let index = CommandLine.arguments.firstIndex(of: "-demoProject"), index + 1 < CommandLine.arguments.count {
             Task {
                 do {
-                    let document = VoxClipDocument(project: try DemoEditing.loadFixture(URL(fileURLWithPath: CommandLine.arguments[index + 1])), demo: true)
+                    let document = VoxClipDocument(project: try DemoEditing.loadFixture(URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: false)), demo: true)
                     NSDocumentController.shared.addDocument(document)
                     if !(await model.shell.replaceProject(with: document)), !model.shell.holdsForPaidWork(document) { document.close() }
                 } catch { model.shell.notice = await model.safeError(error, context: .projectOpen) }
@@ -140,21 +140,21 @@ import VoxClipCore
             Task {
                 await model.start()
                 if let position = CommandLine.arguments.firstIndex(of: "-voiceRecipeAudit"), position + 1 < CommandLine.arguments.count {
-                    await DebugVoiceRecipe.run(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1]))
+                    await DebugVoiceRecipe.run(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1], isDirectory: true))
                 } else if CommandLine.arguments.contains("-uiSelfTest") { await DebugUISuite.run(app: model) }
                 else if let position = CommandLine.arguments.firstIndex(of: "-timelineAudit"), position + 1 < CommandLine.arguments.count {
-                    await DebugTimeline.audit(app: model, directory: URL(fileURLWithPath: CommandLine.arguments[position + 1]))
+                    await DebugTimeline.audit(app: model, directory: URL(fileURLWithPath: CommandLine.arguments[position + 1], isDirectory: true))
                 }
                 else if let position = CommandLine.arguments.firstIndex(of: "-sceneAudit"), position + 1 < CommandLine.arguments.count {
-                    await DebugUISuite.sceneAudit(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1]))
+                    await DebugUISuite.sceneAudit(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1], isDirectory: true))
                 } else if let position = CommandLine.arguments.firstIndex(of: "-saveBoundaryAudit"), position + 1 < CommandLine.arguments.count {
-                    await DebugUISuite.saveBoundaryAudit(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1]))
+                    await DebugUISuite.saveBoundaryAudit(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1], isDirectory: true))
                 } else if let position = CommandLine.arguments.firstIndex(of: "-settingsAudit"), position + 1 < CommandLine.arguments.count {
-                    await DebugUISuite.settingsAudit(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1]))
+                    await DebugUISuite.settingsAudit(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1], isDirectory: true))
                 } else if let position = CommandLine.arguments.firstIndex(of: "-uiPerformanceTest"), position + 1 < CommandLine.arguments.count {
-                    await DebugUISuite.performance(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1]))
+                    await DebugUISuite.performance(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1], isDirectory: true))
                 } else if let position = CommandLine.arguments.firstIndex(of: "-demoCapture"), position + 1 < CommandLine.arguments.count {
-                    await DebugUISuite.captureDemo(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1]))
+                    await DebugUISuite.captureDemo(app: model, destination: URL(fileURLWithPath: CommandLine.arguments[position + 1], isDirectory: true))
                 }
             }
         }

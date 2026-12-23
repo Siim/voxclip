@@ -146,6 +146,66 @@ public static class ShelfRecovery
         return null;
     }
 
+    /// <summary>The outcome of a read that found no file, from that file's <see cref="Parent"/>: "notFound", or "readError" while its
+    /// drive or share can't be reached, because the file may still be there.</summary>
+    public static string NotFound(string? parent) => parent is null ? "readError" : "notFound";
+
+    /// <summary>The verified copy (open now, then Recent) that stands for a group member while nothing, or another project, is at its own
+    /// path. Null when the member's own path holds. Only an opened project saves the result (design.md §3.4).</summary>
+    public static string? VerifiedPath(ShelfReference member, string read, string? foundId, IEnumerable<ShelfReference> verified)
+    {
+        if (string.IsNullOrEmpty(member.Id)) return null;
+        if (member.Path is not null && read != "notFound" && (read != "read" || foundId is null || foundId == member.Id)) return null;
+        var copies = verified.Where(copy => copy.Id == member.Id && copy.Path is not null).ToArray();
+        return copies.Any(copy => copy.Path == member.Path) ? null : copies.FirstOrDefault()?.Path;
+    }
+
+    /// <summary>What a click does once its own read of the project file ends: "open", "repair", or "recheck" for a Recent file that
+    /// changed since its row loaded. A member never opens another project.</summary>
+    public static string Opening(string read, string? foundId, string? expectedId, bool member)
+    {
+        if (read != "read" || foundId is null) return "repair";
+        if (expectedId is null || expectedId == foundId) return "open";
+        return member ? "repair" : "recheck";
+    }
+
+    /// <summary>Takes back one Locate or removal and leaves later edits alone. Returns false, changing nothing, when the edit is out of
+    /// date: its list is gone, the located file moved on, or the list has that project again (Recent, which lists files: that file).</summary>
+    public static bool Undo(Dictionary<string, List<ShelfReference>> stores, IReadOnlyDictionary<string, List<ShelfReference>> before,
+        IReadOnlyDictionary<string, List<ShelfReference>> after)
+    {
+        static bool SameFile(ShelfReference first, ShelfReference second) => string.Equals(first.Path, second.Path, StringComparison.OrdinalIgnoreCase);
+        var restored = new Dictionary<string, List<ShelfReference>>();
+        foreach (var (key, original) in before)
+        {
+            var expected = after[key];
+            if (original.SequenceEqual(expected)) continue;
+            if (!stores.TryGetValue(key, out var records)) return false;
+            // A Recent file's project ID may still be loading, so Recent is matched by file.
+            var recent = key == "recent";
+            var current = records.ToList();
+            for (var index = 0; index < original.Count; index++)
+            {
+                var old = original[index];
+                if (expected.Exists(item => recent ? SameFile(item, old) : item == old)) continue;
+                if (original.Count > expected.Count)
+                {
+                    if (current.Exists(item => recent ? SameFile(item, old) : item.Id == old.Id)) return false;
+                    current.Insert(Math.Min(index, current.Count), old);
+                }
+                else
+                {
+                    var slot = current.FindIndex(item => recent ? SameFile(item, expected[index]) : item == expected[index]);
+                    if (slot < 0) return false;
+                    current[slot] = old;
+                }
+            }
+            restored[key] = current;
+        }
+        foreach (var (key, records) in restored) stores[key] = records;
+        return true;
+    }
+
     /// <summary>A scoped inverse that does not snapshot unrelated settings.</summary>
     public sealed record Removal(string Source, int Index, ShelfReference Target, string Label, string Notice)
     {

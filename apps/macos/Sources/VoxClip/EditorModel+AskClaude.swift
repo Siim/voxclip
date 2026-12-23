@@ -202,7 +202,7 @@ extension EditorModel {
             if committed { onCommit?() }
             return committed
         }
-        let source = URL(fileURLWithPath: project.media.source.absolutePath)
+        let source = URL(fileURLWithPath: project.media.source.absolutePath, isDirectory: false)
         var effect = current
         effect.tracking = tracking
         effect.rect = target

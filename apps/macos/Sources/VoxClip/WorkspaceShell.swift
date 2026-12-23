@@ -158,7 +158,11 @@ enum WorkspaceCanvasTab: String, CaseIterable {
 @MainActor @Observable final class WorkspaceShell {
     let app: AppModel
     let cardImport: CardImport
-    private(set) var document: VoxClipDocument?
+    private(set) var document: VoxClipDocument? {
+        didSet { groupedLocation = document?.fileURL?.standardizedFileURL }
+    }
+    /// Where the open project's file was when its groups last followed it.
+    @ObservationIgnored private var groupedLocation: URL?
     private(set) var editor: EditorModel?
     var selection: SidebarItem = .home {
         didSet {
@@ -187,6 +191,8 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     var shelfFilter = ShelfFilterSession<ShelfBookmark>()
     var shelfFocus: SidebarItem?
     var repairID: String?
+    /// The listed file the last click is opening.
+    @ObservationIgnored var openingListed: (url: URL, click: Task<Void, Never>)?
     var repairError: String?
     var recoveryUndo: ShelfUndo?
     var recoverySaving = false
@@ -318,7 +324,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         if let title = project.title, !title.isEmpty { return title }
         if let fileURL { return fileURL.deletingPathExtension().lastPathComponent }
         let path = project.media.source.absolutePath
-        return path == "/" || path.isEmpty ? "VoxClip" : URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        return path == "/" || path.isEmpty ? "VoxClip" : URL(fileURLWithPath: path, isDirectory: false).deletingPathExtension().lastPathComponent
     }
     /// The window title: "VoxClip" while Home is selected (design §7).
     var title: String { showsHome ? "VoxClip" : projectTitle }
@@ -333,7 +339,12 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     func documentRestorationChanged(_ changed: VoxClipDocument) {
         guard changed === document else { return }
         if let url = changed.fileURL {
-            repairGroupPaths { $0.updatePath(for: changed.project.id, to: url.standardizedFileURL.path) }
+            // Groups follow the file when it is saved somewhere new. Saving a copy in place moves no member that names another file.
+            let id = changed.project.id, file = url.standardizedFileURL, old = groupedLocation?.path
+            if file != groupedLocation {
+                repairGroupPaths { $0.repairMembers { $0.id == id && ($0.path == nil || $0.path == old) ? file.path : nil } }
+                groupedLocation = file
+            }
             if let folder = changed.projectImportFolder {
                 app.recordProjectImport(changed.project, at: url, folder: folder)
                 changed.projectImportFolder = nil
@@ -465,11 +476,15 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     /// Opens a project file without a window of its own and replaces the open project
     /// with it. Opening the project that is already open selects Full take.
     @discardableResult func openProject(at url: URL) async -> Bool {
-        guard canOpenCardProject(at: url) else { return false }
+        cancelOpening(except: url)
+        // An earlier click that was cancelled lets go of the window first.
+        while switchingProject, openingListed?.url == url.standardizedFileURL, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        guard !Task.isCancelled, canOpenCardProject(at: url) else { return false }
         windowController?.window?.makeKeyAndOrderFront(nil)
         if let open = document?.fileURL, open.standardizedFileURL == url.standardizedFileURL {
             app.noteRecent(url, opened: true)
             editor?.recordSummary(opened: true)
+            followOpenProject()
             selection = .fullTake
             return true
         }
@@ -480,6 +495,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
             let (opened, alreadyOpen) = try await openDocumentForSwitch(at: url)
             guard let next = opened as? VoxClipDocument else { return false }
             let refused: @MainActor () -> Void = { if !alreadyOpen { next.close() } }
+            guard !Task.isCancelled else { refused(); return false }
             let rememberLocation: @MainActor () async -> Void = { [weak self] in
                 self?.app.noteRecent(url, opened: true)
                 self?.app.updateProjectImportPath(id: next.project.id, to: url)
@@ -509,7 +525,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     func openRecent(_ url: URL, expectedProjectID: String? = nil) async {
         if let expectedProjectID {
             let id = await Task.detached(priority: .userInitiated) { try? JSONProjectStore.decode(Data(contentsOf: url)).id }.value
-            guard id == expectedProjectID else { app.recentProjects.recheckFailed(); return }
+            guard id == expectedProjectID, !Task.isCancelled else { app.recentProjects.recheckFailed(); return }
         }
         let status = app.recentProjects.status(url)
         if status == .missing || status == .unreadable { await locateMedia(for: url) } else { await openProject(at: url) }
@@ -520,7 +536,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     func locateMedia(for url: URL) async {
         guard await openProject(at: url) else { return }
         await started?.value
-        editor?.locateMedia()
+        if !Task.isCancelled { editor?.locateMedia() }
     }
 
     /// The leave boundary (design §2): the open project freezes, saves and closes, then
@@ -535,6 +551,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     @discardableResult func replaceProject(with next: VoxClipDocument, fromImport: Bool = false,
                                            attached: (@MainActor () async -> Void)? = nil,
                                            refused: (@MainActor () -> Void)? = nil) async -> Bool {
+        cancelOpening(except: next.fileURL)
         if next === document { selection = .fullTake; return true }
         guard !next.isVersion, canOpenCardProject(at: next.fileURL) else { return false }
         guard canBeginProjectSwitch() else { return false }
@@ -559,6 +576,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
 
     /// Close Project (⌘W): the same boundary, leaving the shell on Home.
     @discardableResult func closeProject() async -> Bool {
+        cancelOpening()
         guard document != nil else { return true }
         guard editor?.projectSwitchLocked != true else { notice = busyNotice; return false }
         guard await leave(waiting: PaidWorkWaiting(document: nil, refused: {}) { [weak self] in _ = await self?.closeProject() }) else { return false }
@@ -648,8 +666,9 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         return true
     }
 
+    private var switchingProject: Bool { openingProject || leaving || editor?.projectSwitchLocked == true }
     private func canBeginProjectSwitch() -> Bool {
-        if openingProject || leaving || editor?.projectSwitchLocked == true { notice = busyNotice; return false }
+        if switchingProject { notice = busyNotice; return false }
         if let blocker = projectLeaveBlocker { notice = blocker.message; return false }
         return true
     }
@@ -760,7 +779,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         }
         if selection == row, case .outline(let index) = row { scrollToOutline(index) }
         selection = row
-        if byClick { sidebarOverlay = false }
+        if byClick { sidebarOverlay = false; cancelOpening() }
     }
     func toggleViewerPane() {
         if layout.variant.timelineInCanvas {
@@ -899,12 +918,14 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         #if DEBUG
         if injectSaveFailure { injectSaveFailure = false; closes = false }
         #endif
-        guard closes, document === self.document else {
+        // A later click can cancel the switch while this project saves: it stays open, as after a refused close.
+        let cancelled = closes && Task.isCancelled
+        guard closes, !cancelled, document === self.document else {
             editor.isLeaving = false
             chat.resumePurchases()
             // A named project that cannot close failed to save. Cancelling the untitled
             // keep/delete prompt is silent.
-            if document.fileURL != nil { notice = "Couldn't save “\(projectTitle)”, so it stays open. Your video and edits are still here." }
+            if document.fileURL != nil, !cancelled { notice = "Couldn't save “\(projectTitle)”, so it stays open. Your video and edits are still here." }
             return false
         }
         detach(document, editor)
@@ -1001,6 +1022,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         }
         started = Task { await model.start() }
         if cardImport.importedThisSession(next) { suggestProjectGroup(for: next) }
+        followOpenProject()
     }
 
     private func detach(_ closing: VoxClipDocument, _ model: EditorModel) {

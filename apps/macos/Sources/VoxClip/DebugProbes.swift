@@ -41,12 +41,12 @@ import VoxClipCore
             return next < arguments.count ? arguments[next] : nil
         }
         await app.start()
-        folder = value("-probeFolder").map { URL(fileURLWithPath: $0) }
+        folder = value("-probeFolder").map { URL(fileURLWithPath: $0, isDirectory: true) }
         if let phase = value("-recoveryProbe"), let folder {
-            if phase == "prepare", let movie = value("-probeMovie") { await prepareRecovery(app: app, folder: folder, movie: URL(fileURLWithPath: movie)) }
+            if phase == "prepare", let movie = value("-probeMovie") { await prepareRecovery(app: app, folder: folder, movie: URL(fileURLWithPath: movie, isDirectory: false)) }
             else if phase == "verify" { await verifyRecovery(app: app, folder: folder) }
         } else if let folder = value("-accentProbe") {
-            await accent(app: app, folder: URL(fileURLWithPath: folder))
+            await accent(app: app, folder: URL(fileURLWithPath: folder, isDirectory: true))
         }
     }
 
@@ -109,7 +109,7 @@ import VoxClipCore
         var checks = [
             Check(name: "the relaunch after kill -9 reopens the never-saved project in the main window", passed: document != nil && window?.isVisible == true && document?.windowControllers.first === shell.windowController),
             Check(name: "it is the same project, still untitled, read from its autosave", passed: marker != nil && document?.project.id == marker?.projectID && document?.fileURL == nil
-                  && document?.autosavedContentsFileURL?.standardizedFileURL.path == marker.map { URL(fileURLWithPath: $0.autosave).standardizedFileURL.path }),
+                  && document?.autosavedContentsFileURL?.standardizedFileURL.path == marker.map { URL(fileURLWithPath: $0.autosave, isDirectory: false).standardizedFileURL.path }),
             Check(name: "the cuts made before the kill are back", passed: marker.map { Set($0.cutWordIds).isSubset(of: document?.project.edits.cutWordIds ?? []) } ?? false),
             Check(name: "it is still an edited document, so a normal quit asks to keep or delete it", passed: document?.isDocumentEdited == true && window?.isDocumentEdited == true),
             Check(name: "the window shows its editor, titled with the movie's name", passed: !shell.showsHome && window?.title == marker?.title),
@@ -219,7 +219,7 @@ import VoxClipCore
     private static func measure(_ window: NSWindow, _ table: NSTableView, name: String, folder: URL, appearance: NSAppearance.Name) -> [String: String] {
         let file = folder.appendingPathComponent("accent-\(name).png")
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture", isDirectory: false)
         process.arguments = ["-x", "-o", "-l", String(window.windowNumber), file.path]
         guard (try? process.run()) != nil else { return ["capture": name, "error": "screencapture did not start"] }
         process.waitUntilExit()
@@ -342,7 +342,7 @@ import VoxClipCore
             return ["capture": name, "error": "no enabled Export"]
         }
         let file = folder.appendingPathComponent("window-export-\(name).png")
-        let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture", isDirectory: false)
         process.arguments = ["-x", "-o", "-l", String(window.windowNumber), file.path]
         guard (try? process.run()) != nil else { return ["capture": name, "error": "capture failed"] }
         process.waitUntilExit()

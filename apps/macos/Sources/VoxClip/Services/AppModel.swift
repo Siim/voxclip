@@ -524,6 +524,8 @@ extension ProviderChoice {
             loadingSettings = false
             if !pendingSettings.isEmpty || retired { scheduleSettingsSave() }
             pendingSettings.removeAll()
+            // A project opened from Finder can be here before its groups are.
+            shell.followOpenProject()
         } catch {
             loadingSettings = false
             notice = await safeError(error, context: .settings, messageContext: "Settings could not be loaded.")
@@ -534,7 +536,7 @@ extension ProviderChoice {
             let cache = locations.cache
             let temporary = FileManager.default.temporaryDirectory
             let exports = [ExportSelection.folder(string("export.folder", fallback: "~/Movies/VoxClip"))]
-                + exportLedger.records.map { URL(fileURLWithPath: $0.outputPath).deletingLastPathComponent() }
+                + exportLedger.records.map { URL(fileURLWithPath: $0.outputPath, isDirectory: false).deletingLastPathComponent() }
             _ = await Task.detached(priority: .utility) { ScratchCleanup.sweep(registry: registry, cache: cache, temporary: temporary, exportDirectories: exports) }.value
             // The cache size limit is kept in the background, first 30 s after launch (architecture §8.2).
             cacheEviction.scheduleAfterLaunch()
@@ -810,7 +812,7 @@ extension ProviderChoice {
         if selected == .codex {
             if let codexConnector, codexConnector.path == path { return codexConnector.cli }
             let cli = CLIConnector(id: selected, catalog: catalog, log: log,
-                executable: path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath),
+                executable: path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: false),
                 onModelFallback: { [weak self] missing, replacement in
                     await self?.recordCodexFallback(from: missing, to: replacement, path: path)
                 })
