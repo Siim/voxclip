@@ -265,6 +265,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     /// <summary>A card action on one change waits only for a request that could still publish over that change's clips; another
     /// clip's running turn doesn't block it (#110 under #112). Anything else waits for every running turn.</summary>
     internal string? CardEditReason(string turnId, string changeId) => editReason() ?? PublishReason("change this proposal", turnId, changeId);
+    private string? CardEditReason((string Turn, string Change)[] changes) =>
+        changes.Select(change => CardEditReason(change.Turn, change.Change)).FirstOrDefault(reason => reason is not null);
+
+    /// <summary>The changes undoing one change edits: its own, and each later change that goes with it.</summary>
+    private static (string Turn, string Change)[] UndoneChanges(AgentTurns.UndoPlan plan) =>
+        [.. new[] { (plan.TurnId, plan.ChangeId) }.Concat(plan.Dependants.Select(item => (item.TurnId, item.ChangeId)))
+            .Where(item => item.ChangeId is not null).Select(item => (item.TurnId, item.ChangeId!))];
 
     /// <summary>A stopped answer waits behind Run on, holding its card (#112).</summary>
     internal const string AnswerHeldReason = "Your answer waits behind Run on. Run on, or remove it to answer again.";
@@ -790,11 +797,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         }
         Chips = chips;
         var resumeReason = WriteReason;
+        // Continue shows exactly while a click on it would resume something.
+        var continues = session?.OffersContinue == true ? "Continue" : null;
         AgentChatNotice? sessionNotice = session?.Status switch
         {
-            Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue", resumeReason),
-            // A Continue held because the chat couldn't write its project keeps its action (r25 E1, JJ6).
-            Status.Stopped when session?.ResumeHeldForWrite == true => new("Stopped. What's done is pending.", "Continue", resumeReason),
+            Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", continues, resumeReason),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
             // Try Again shows only while there is a request to resend; one the quote took back is resent from there (r21 A2).
             Status.Failed failure => new(failure.Message.Replace("claude-code", "Claude Code", StringComparison.Ordinal)
@@ -808,9 +815,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         // A reset of the composer's aim shows only while that aim hasn't moved since (#114 F3, YM1, ZM1).
         var posted = localNotice is { } local && (noticeGeneration is not { } generation || generation == aimGeneration) ? local : null;
         var shown = posted;
-        // One resumed turn can finish while another is still held: Continue stays for the one that is held (WRITABILITY3).
-        if (sessionNotice?.Action is null && session?.ResumeHeldForWrite == true)
-            sessionNotice = new("Stopped. What's done is pending.", "Continue", resumeReason);
+        // One turn can finish while another still waits for its Continue, such as one a write hold kept (WRITABILITY3).
+        if (sessionNotice?.Action is null && continues is not null)
+            sessionNotice = new("Stopped. What's done is pending.", continues, resumeReason);
         Notice = shown is { } line && sessionNotice is { Action: not null } acting
             ? acting with { Text = $"{line.Text}\n{acting.Text}" }
             : shown ?? sessionNotice;
@@ -1319,7 +1326,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         ClearNotice();
         ClearRestoreWarning();
         var request = failed with { Acceptance = null };
-        return DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct)));
+        return DispatchAsync(() => ShowRefusalAsync(request, active.SubmitAsync(request, ct, retries: failed)));
     }
     internal Task ContinueAsync(CancellationToken ct)
     {
@@ -1446,6 +1453,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         try
         {
             var plan = AgentTurns.PlanUndo(project(), turnId, changeId);
+            // Undo Both edits each later change too, so it waits for every one of them.
+            if (changeId is not null && CardEditReason(UndoneChanges(plan)) is { } busy) return new("Undo Both", busy);
             return new(plan.RequiresConfirmation ? "Undo Both" : label, null, plan);
         }
         catch (AgentTurnException error) { return new(label, UndoReason(error)); }
@@ -1453,10 +1462,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     /// <summary>Every proposal edit, Keep, Undo and choosing a version included, waits while a turn can still publish over it
     /// (#114, #112).</summary>
-    /// <param name="only">The one change this edit touches, which may change while other clips' turns run.</param>
-    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null, (string Turn, string Change)? only = null)
+    /// <param name="only">The changes this edit touches, which may change while other clips' turns run.</param>
+    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null, (string Turn, string Change)[]? only = null)
     {
-        if ((only is { } key ? CardEditReason(key.Turn, key.Change) : EditReason) is not null) return;
+        if ((only is not null ? CardEditReason(only) : EditReason) is not null) return;
         try
         {
             var current = project();

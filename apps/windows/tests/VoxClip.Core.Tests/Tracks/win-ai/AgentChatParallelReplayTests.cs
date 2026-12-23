@@ -1776,8 +1776,8 @@ public sealed class AgentChatParallelReplayTests
     private sealed record FullChatRig(AgentChatSession Session, ScriptedConnector Connector, List<string> Calls, string StoppedId,
         string KeptId, string Clip3, TaskCompletionSource Clip3Entered);
 
-    // 198 pending rows, then Clip 1 stops at its one-step limit (resumable) and Clip 2 finishes: the chat is full and
-    // Clip 1's stopped row is the oldest row it can evict.
+    // 198 pending rows, then Clip 1 stops at its one-step limit (resumable) and Clip 2, sent beside it, finishes: the chat is
+    // full and Clip 1's stopped row is the oldest row it can evict.
     private static async Task<FullChatRig> FullChatWithAResumableStopAsync(StatusGate gate, CancellationToken cancellation)
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
@@ -1788,21 +1788,32 @@ public sealed class AgentChatParallelReplayTests
         project = project with { AgentThread = new AgentThread($"agent-{project.Id}", AgentMode.Propose, earlier) };
         var calls = new List<string>();
         var clip3Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        var planned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip2Sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
         {
             var current = CurrentMessage(request.Instruction);
             lock (calls) calls.Add(current);
             if (current.Contains("Plan clip one", StringComparison.Ordinal))
-                return Task.FromResult(new RawCompletion(null, Reply("Planning.", false), model, new StopKind.Complete(), null, null));
+            {
+                planned.TrySetResult();
+                await clip2Sent.Task.WaitAsync(ct);
+                return new RawCompletion(null, Reply("Planning.", false), model, new StopKind.Complete(), null, null);
+            }
             if (current.Contains("Trim clip three", StringComparison.Ordinal)) clip3Entered.TrySetResult();
-            return Task.FromResult(new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null));
+            return new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null);
         })
         {
             StatusProbe = (_, ct) => gate.CheckAsync(ct)
         };
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
-        await session.SendAsync(new("Plan clip one", [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), cancellation);
-        await session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), cancellation);
+        var planning = session.SendAsync(new("Plan clip one", [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), cancellation);
+        await planned.Task.WaitAsync(Limit, cancellation);
+        await session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), cancellation).WaitAsync(Limit, cancellation);
+        clip2Sent.SetResult();
+        await planning.WaitAsync(Limit, cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(Limit, cancellation);
+        Assert.True(session.OffersContinue);
         var turns = session.Project.AgentThread!.Turns;
         Assert.Equal(200, turns.Count);
         var stopped = turns.Single(turn => turn.Request.Text == "Plan clip one");
@@ -2582,6 +2593,79 @@ public sealed class AgentChatParallelReplayTests
         await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
     }
 
+    /// <summary>Three turns wait in a row: the first for Clip 2, the second for Clip 3. When Clip 3 frees, the second moves
+    /// there, and the first takes the clip it left at once, not only when another turn ends (release review B).</summary>
+    [Fact]
+    public async Task AMoveWakesTheTurnWaitingForTheClipItLeft()
+    {
+        var ct = Cancellation;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        const string clip3 = "fq-clip-3";
+        const string first = "Speed up Clip 1.";
+        const string second = "Warm up Clip 2.";
+        const string third = "Title Clip 3.";
+        const string toTwo = "Follow onto clip two.";
+        const string toThree = "Go on with clip three.";
+        TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (firstIn, secondIn, thirdIn, firstMoved, secondMoved) = (Gate(), Gate(), Gate(), Gate(), Gate());
+        var (releaseFirst, releaseSecond, releaseThird, releaseMoved) = (Gate(), Gate(), Gate(), Gate());
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentMessage(request.Instruction);
+            var body = Reply("Done.");
+            if (message.Contains(third, StringComparison.Ordinal))
+            {
+                thirdIn.TrySetResult();
+                await releaseThird.Task.WaitAsync(token);
+            }
+            else if (message.Contains(first, StringComparison.Ordinal) && request.Instruction.Contains(toTwo, StringComparison.Ordinal))
+            {
+                firstMoved.TrySetResult();
+            }
+            else if (message.Contains(second, StringComparison.Ordinal) && request.Instruction.Contains(toThree, StringComparison.Ordinal))
+            {
+                secondMoved.TrySetResult();
+                await releaseMoved.Task.WaitAsync(token);
+            }
+            else
+            {
+                var isFirst = message.Contains(first, StringComparison.Ordinal);
+                (isFirst ? firstIn : secondIn).TrySetResult();
+                await (isFirst ? releaseFirst : releaseSecond).Task.WaitAsync(token);
+                body = Reply("Reading.", false);
+            }
+            return new RawCompletion(null, body.DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 4);
+        var one = session.SendAsync(new(first, [], AgentAim.Clip(clip1)), ct);
+        await firstIn.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Null(await session.SteerAsync(new(toTwo, [], AgentAim.Clip(clip2)), ct));
+        var two = session.SendAsync(new(second, [], AgentAim.Clip(clip2)), ct);
+        await secondIn.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Null(await session.SteerAsync(new(toThree, [], AgentAim.Clip(clip3)), ct));
+        var three = session.SendAsync(new(third, [], AgentAim.Clip(clip3)), ct);
+        await thirdIn.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        releaseFirst.TrySetResult();
+        await Task.Delay(200, ct);
+        releaseSecond.TrySetResult();
+        await Task.Delay(200, ct);
+        Assert.Equal(3, connector.Requests.Count);
+        releaseThird.TrySetResult();
+        await secondMoved.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        // The second turn's reply is still out, so only its move can have freed Clip 2.
+        await firstMoved.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        releaseMoved.TrySetResult();
+        await one.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await two.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await three.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Empty(session.TakeRefusedRequests());
+        Assert.Equal(5, connector.Requests.Count);
+    }
+
     [Fact]
     public async Task SteeredRunsDoNotWaitOnEachOther()
     {
@@ -2645,6 +2729,426 @@ public sealed class AgentChatParallelReplayTests
         var convertedIndex = Array.FindIndex(requests.ToArray(), request => CurrentMessage(request.Instruction).Contains(secondSteer, StringComparison.Ordinal));
         Assert.True(followedIndex >= 0 && convertedIndex > followedIndex);
     }
+
+    private sealed record MutualWaitRig(AgentChatSession Session, ScriptedConnector Connector, JsonNode Vector, Task Clip1, Task Clip2,
+        TaskCompletionSource[] Clip2In, TaskCompletionSource[] Clip2Release);
+
+    /// <summary>Clip 1 waits for the whole project behind Clip 2, whose turn takes three steps. A whole-project steer lands on
+    /// Clip 2 during its first step and another during its second; the rig returns with the third step in flight.</summary>
+    private static async Task<MutualWaitRig> DeferTwoSteersOnClipTwoAsync(CancellationToken ct)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/steered-turns.json"))!;
+        var vector = fixture["mutualWait"]!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1Request = vector["clip1Request"]!.GetValue<string>();
+        var clip2Request = vector["clip2Request"]!.GetValue<string>();
+        var steers = vector["deferredSteers"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray();
+        var whole = System.Text.Json.JsonSerializer.Deserialize<AgentAim>(vector["wholeAim"], System.Text.Json.JsonSerializerOptions.Web)!;
+        var clip1In = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource[] Gates() => [.. Enumerable.Range(0, 3).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))];
+        var clip2In = Gates();
+        var clip2Release = Gates();
+        var clip1Calls = 0;
+        var clip2Calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentMessage(request.Instruction);
+            var body = Reply("Done.");
+            if (message.Contains(clip1Request, StringComparison.Ordinal) && Interlocked.Increment(ref clip1Calls) == 1)
+            {
+                clip1In.TrySetResult();
+                await releaseClip1.Task.WaitAsync(token);
+                body = Reply("Reading.", false);
+            }
+            else if (message.Contains(clip2Request, StringComparison.Ordinal))
+            {
+                var step = Interlocked.Increment(ref clip2Calls) - 1;
+                clip2In[step].TrySetResult();
+                await clip2Release[step].Task.WaitAsync(token);
+                body = Reply("Looking.", step == 2);
+            }
+            return new RawCompletion(null, body, model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var first = session.SendAsync(new(clip1Request, [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), ct);
+        await clip1In.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Null(await session.SteerAsync(new(vector["clip1Steer"]!.GetValue<string>(), [], whole), ct));
+        var second = session.SendAsync(new(clip2Request, [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), ct);
+        await clip2In[0].Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        releaseClip1.TrySetResult();
+        await UntilAsync("Clip 1 to wait", () => WaitingMoves(session) == 1);
+        for (var step = 0; step < steers.Length; step++)
+        {
+            Assert.Null(await session.SteerAsync(new(steers[step], [], whole), ct));
+            clip2Release[step].TrySetResult();
+            await clip2In[step + 1].Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+        // Clip 2 went on without them: neither steer is part of any step it sent.
+        Assert.DoesNotContain(connector.Requests, request => steers.Any(steer => request.Instruction.Contains(steer, StringComparison.Ordinal)));
+        return new(session, connector, vector, first, second, clip2In, clip2Release);
+    }
+
+    /// <summary>Two turns that would wait on each other: the later one goes on for several steps without its deferred steers,
+    /// and each of them then goes out once as its own request, in the order they were accepted.</summary>
+    [Fact]
+    public async Task SteersDeferredDuringAMultiStepReplyEachGoOutOnce()
+    {
+        var ct = Cancellation;
+        var rig = await DeferTwoSteersOnClipTwoAsync(ct);
+        rig.Clip2Release[2].TrySetResult();
+        await rig.Clip1.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await rig.Clip2.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await rig.Session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var texts = rig.Vector["expectedSends"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray();
+        Assert.Equal(texts, rig.Connector.Requests.Select(request =>
+            texts.Distinct().Single(text => CurrentMessage(request.Instruction).Contains(text, StringComparison.Ordinal))));
+        Assert.Empty(rig.Session.TakeRefusedRequests());
+        Assert.Empty(rig.Session.QueuedRequests);
+    }
+
+    /// <summary>Stop during a later step hands back each deferred steer once, in the order they were accepted.</summary>
+    [Fact]
+    public async Task StopQuotesEachDeferredSteerOnce()
+    {
+        var ct = Cancellation;
+        var rig = await DeferTwoSteersOnClipTwoAsync(ct);
+        var sent = rig.Connector.Requests.Count;
+        rig.Session.Stop();
+        rig.Clip2Release[2].TrySetResult();
+        await rig.Clip1.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await rig.Clip2.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await rig.Session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var unsent = rig.Session.TakeRefusedRequests();
+        Assert.Equal(rig.Vector["expectedUnsentAfterStop"]!.AsArray().Select(item => item!.GetValue<string>()), unsent.Select(item => item.Request.Text));
+        Assert.All(unsent, item => Assert.Equal(AgentChatSession.StoppedBeforeSentReason, item.Reason));
+        Assert.Equal(sent, rig.Connector.Requests.Count);
+        Assert.Empty(rig.Session.QueuedRequests);
+    }
+
+    /// <summary>A steer that would move the turn never overtakes one the turn already deferred, even once the other turn stopped
+    /// waiting: both become requests, in the order they were accepted.</summary>
+    [Fact]
+    public async Task ALaterMoveNeverOvertakesADeferredSteer()
+    {
+        var ct = Cancellation;
+        var rig = await DeferTwoSteersOnClipTwoAsync(ct);
+        const string later = "Finish with the whole project.";
+        var clip1Text = rig.Vector["clip1Request"]!.GetValue<string>();
+        rig.Session.Stop(rig.Session.RunningTurns.Single(turn => turn.RequestText == clip1Text).Id);
+        await rig.Clip1.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Null(await rig.Session.SteerAsync(new(later, [], AgentAim.Words("tape", ["w1"])), ct));
+        rig.Clip2Release[2].TrySetResult();
+        await rig.Clip2.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await rig.Session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        string[] steers = [.. rig.Vector["deferredSteers"]!.AsArray().Select(item => item!.GetValue<string>()), later];
+        Assert.Equal(steers, rig.Connector.Requests.Skip(4).Select(request =>
+            steers.Single(steer => CurrentMessage(request.Instruction).Contains(steer, StringComparison.Ordinal))));
+    }
+
+    /// <summary>A turn steered onto Clip 2 still owns the change it made on Clip 1: a decision on that change waits until the turn
+    /// ends, while an earlier turn's change on Clip 1 stays editable.</summary>
+    [Fact]
+    public async Task ASteeredTurnsOwnChangeWaitsWhileOtherChangesOnItsOldClipStayEditable()
+    {
+        var ct = Cancellation;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/steered-turns.json"))!;
+        var vector = fixture["ownChange"]!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = AgentAim.Clip(fixture["clip1"]!.GetValue<string>());
+        var earlier = vector["earlierRequest"]!.GetValue<string>();
+        var text = vector["request"]!.GetValue<string>();
+        var steer = vector["steer"]!.GetValue<string>();
+        TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondIn = Gate();
+        var releaseSecond = Gate();
+        var steeredIn = Gate();
+        var releaseSteered = Gate();
+        var calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            JsonObject body;
+            if (CurrentMessage(request.Instruction).Contains(earlier, StringComparison.Ordinal))
+                body = Reply("Cut it.", true, [vector["earlierProposal"]]);
+            else if (request.Instruction.Contains(steer, StringComparison.Ordinal))
+            {
+                steeredIn.TrySetResult();
+                await releaseSteered.Task.WaitAsync(token);
+                body = Reply("Warmed up Clip 2.", true, [vector["steerProposal"]]);
+            }
+            else if (Interlocked.Increment(ref calls) == 1) body = Reply("Sped up Clip 1.", false, [vector["proposal"]]);
+            else
+            {
+                secondIn.TrySetResult();
+                await releaseSecond.Task.WaitAsync(token);
+                body = Reply("Looking again.", false);
+            }
+            return new RawCompletion(null, body, model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new(earlier, [], clip1), ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var running = session.SendAsync(new(text, [], clip1), ct);
+        await secondIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        AgentTurn Row(string request) => session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == request);
+        var old = Row(earlier);
+        var own = Row(text);
+        var ownChange = Assert.Single(own.Changes);
+        Assert.True(session.MayPublishOver(own.Id, ownChange.Id));
+        Assert.True(session.MayPublishOver(old.Id, old.Changes[0].Id));
+
+        Assert.Null(await session.SteerAsync(new(steer, [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), ct));
+        releaseSecond.TrySetResult();
+        await steeredIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.False(session.MayPublishOver(old.Id, old.Changes[0].Id));
+        Assert.True(session.MayPublishOver(own.Id, ownChange.Id));
+
+        releaseSteered.TrySetResult();
+        await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var ended = Row(text);
+        Assert.Equal(vector["expectedState"]!.GetValue<string>(), ended.State.ToString(), ignoreCase: true);
+        Assert.Equal(vector["expectedChanges"]!.GetValue<int>(), ended.Changes.Count);
+        Assert.False(session.MayPublishOver(own.Id, ownChange.Id));
+    }
+
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
+
+    /// <summary>Answers each message from its own list of replies. Every call waits until the test releases it.</summary>
+    private sealed class GatedReplies(IReadOnlyDictionary<string, JsonObject[]> replies)
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource> gates = new(StringComparer.Ordinal);
+        private readonly List<string> sent = [];
+        internal string[] Sent { get { lock (sent) return [.. sent]; } }
+        private TaskCompletionSource Gate(string kind, string text, int call) =>
+            gates.GetOrAdd($"{kind} {call} {text}", _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+        internal Task In(string text, int call) => Gate("in", text, call).Task.WaitAsync(Limit, Cancellation);
+        internal void Release(string text, params int[] calls) { foreach (var call in calls) Gate("out", text, call).TrySetResult(); }
+        internal ScriptedConnector Connector() => new(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentMessage(request.Instruction);
+            var text = replies.Keys.Single(key => message.Contains(key, StringComparison.Ordinal));
+            int call;
+            lock (sent)
+            {
+                sent.Add(text);
+                call = sent.Count(item => item == text);
+            }
+            Gate("in", text, call).TrySetResult();
+            await Gate("out", text, call).Task.WaitAsync(Limit, token);
+            return new RawCompletion(null, replies[text][call - 1].DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+    }
+
+    private static async Task UntilAsync(string what, Func<bool> condition)
+    {
+        var deadline = DateTimeOffset.UtcNow + Limit;
+        while (!condition() && DateTimeOffset.UtcNow < deadline) await Task.Delay(5, Cancellation);
+        Assert.True(condition(), $"Timed out waiting for {what}");
+    }
+
+    private sealed record SourceTurnRig(AgentChatSession Session, GatedReplies Script, Task Resuming, string SourceId, AgentAim ChangeAim,
+        AgentAim Clip1, AgentAim Clip2, JsonNode Own, JsonNode Revise)
+    {
+        internal string Source => Text(Own, "request");
+        internal static string Text(JsonNode node, string key) => node[key]!.GetValue<string>();
+        internal AgentTurn Row(string text) => Session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == text);
+        internal bool Ended(string text) => Session.Project.AgentThread!.Turns.Any(turn => turn.Request.Text == text
+            && turn.State is not (AgentTurnState.Queued or AgentTurnState.Running));
+        internal double? Speed => Session.Project.ClipControls.FirstOrDefault(entry => entry.ClipId == Clip1.ClipId)?.Speed;
+        internal async Task IdleAsync()
+        {
+            await Resuming.WaitAsync(Limit, Cancellation);
+            await UntilAsync("the chat to go idle", () => !Session.IsBusy);
+        }
+    }
+
+    /// <summary>The source turn changed Clip 1's speed, ran out of steps and was continued: its first resumed step is in
+    /// flight on Clip 1. <paramref name="after"/> are its replies from that step on.</summary>
+    private static async Task<SourceTurnRig> ContinuedSourceTurnAsync(int budget, Func<JsonNode, JsonNode, JsonObject[]> after,
+        Func<JsonNode, JsonNode, Dictionary<string, JsonObject[]>> others)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/steered-turns.json"))!;
+        var own = fixture["ownChange"]!;
+        var revise = fixture["queuedRevise"]!;
+        var source = SourceTurnRig.Text(own, "request");
+        var replies = others(own, revise);
+        replies[source] = [Reply("Sped up Clip 1.", false, [own["proposal"]]),
+            .. Enumerable.Range(0, budget - 1).Select(_ => Reply("Looking.", false)), .. after(own, revise)];
+        var script = new GatedReplies(replies);
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>())),
+            FixtureLoader.SharedRoot, script.Connector(), "fixture", stepBudget: budget);
+        var clip1 = AgentAim.Clip(fixture["clip1"]!.GetValue<string>());
+        script.Release(source, [.. Enumerable.Range(1, budget)]);
+        await session.SendAsync(new(source, [], clip1), Cancellation).WaitAsync(Limit, Cancellation);
+        await UntilAsync("the step limit", () => !session.IsBusy);
+        Assert.IsType<AgentChatSession.SessionStatus.Budget>(session.Status);
+        var row = Assert.Single(session.Project.AgentThread!.Turns);
+        var resuming = session.ResumeAsync(Cancellation);
+        await script.In(source, budget + 1);
+        return new(session, script, resuming, row.Id, AgentAim.Change(row.Id, Assert.Single(row.Changes).Id), clip1,
+            AgentAim.Clip(fixture["clip2"]!.GetValue<string>()), own, revise);
+    }
+
+    /// <summary>A Revise queued behind the turn that made its change stays queued when a steer moves that turn to another clip,
+    /// and goes out once the turn ended. Both edits are saved, whichever reply is ready first, and while a request on an
+    /// unrelated clip still runs.</summary>
+    [Theory, InlineData(true, false), InlineData(false, false), InlineData(false, true)]
+    public async Task AQueuedReviseWaitsForTheTurnThatMadeTheChange(bool reviseReplyFirst, bool unrelatedRuns)
+    {
+        var rig = await ContinuedSourceTurnAsync(2,
+            (own, _) => [Reply("Looking.", false), Reply("Warmed up Clip 2.", true, [own["steerProposal"]])],
+            (_, revise) => new()
+            {
+                [SourceTurnRig.Text(revise, "revise")] = [Reply("Slowed it.", true, [revise["reviseProposal"]])],
+                [SourceTurnRig.Text(revise, "unrelatedRequest")] = [Reply("Checked.")],
+            });
+        var text = SourceTurnRig.Text(rig.Revise, "revise");
+        var unrelated = SourceTurnRig.Text(rig.Revise, "unrelatedRequest");
+        Assert.Null(await rig.Session.SendAsync(new(text, [], rig.ChangeAim), Cancellation));
+        Assert.Null(await rig.Session.SteerAsync(new(SourceTurnRig.Text(rig.Own, "steer"), [], rig.Clip2), Cancellation));
+        rig.Script.Release(rig.Source, 3);
+        await rig.Script.In(rig.Source, 4);
+        if (unrelatedRuns)
+        {
+            Assert.Null(await rig.Session.SendAsync(new(unrelated, [], AgentAim.Clip(SourceTurnRig.Text(rig.Revise, "unrelatedClip"))), Cancellation));
+            await rig.Script.In(unrelated, 1);
+        }
+        if (reviseReplyFirst)
+        {
+            rig.Script.Release(text, 1);
+            // Time for the request to go out and end, if anything let it start now.
+            await Task.Delay(300, Cancellation);
+        }
+        Assert.Equal(AgentTurnState.Running, rig.Row(rig.Source).State);
+        rig.Script.Release(rig.Source, 4);
+        await UntilAsync("the source turn's end", () => rig.Ended(rig.Source));
+        rig.Script.Release(text, 1);
+        await UntilAsync("the revision's end", () => rig.Ended(text));
+        Assert.Equal(unrelatedRuns, rig.Session.IsBusy);
+        rig.Script.Release(unrelated, 1);
+        await rig.IdleAsync();
+        Assert.Equal([rig.Source, rig.Source, rig.Source, rig.Source, text], rig.Script.Sent.Where(item => item != unrelated));
+        Assert.Equal(AgentTurnState.Pending, rig.Row(rig.Source).State);
+        Assert.Equal(2, rig.Row(rig.Source).Changes.Count);
+        Assert.Contains(rig.Session.Project.ClipControls, entry => entry.ClipId == rig.Clip2.ClipId);
+        Assert.Equal(rig.Revise["expectedSpeed"]!.GetValue<double>(), rig.Speed);
+        Assert.Equal(AgentTurnState.Kept, rig.Row(text).State);
+        Assert.Empty(rig.Session.TakeRefusedRequests());
+    }
+
+    /// <summary>A Revise sent while its source turn waits for spending approval goes out only after Allow resumed that turn and
+    /// it ended, though a steer moved it to another clip meanwhile.</summary>
+    [Fact]
+    public async Task AReviseSentDuringApprovalWaitsForTheResumedTurn()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/steered-turns.json"))!;
+        var (own, revise) = (fixture["ownChange"]!, fixture["queuedRevise"]!);
+        var (source, text) = (SourceTurnRig.Text(own, "request"), SourceTurnRig.Text(revise, "revise"));
+        var script = new GatedReplies(new Dictionary<string, JsonObject[]>
+        {
+            [source] = [Reply("Sped up Clip 1.", false, [own["proposal"]]), Reply("Looking.", false), Reply("Warmed up Clip 2.", true, [own["steerProposal"]])],
+            [text] = [Reply("Slowed it.", true, [revise["reviseProposal"]])],
+        });
+        var connector = script.Connector();
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(FixtureLoader.ReadText(SourceTurnRig.Text(fixture, "project"))),
+            FixtureLoader.SharedRoot, connector, "fixture");
+        AgentTurn Row(string request) => session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == request);
+        var sending = session.SendAsync(new(source, [], AgentAim.Clip(SourceTurnRig.Text(fixture, "clip1"))), Cancellation);
+        await script.In(source, 1);
+        connector.AuthMethod = "api_key";
+        script.Release(source, 1);
+        await UntilAsync("the approval banner", () => session.ApprovalBanner is not null && !session.IsBusy);
+        await sending.WaitAsync(Limit, Cancellation);
+        var row = Row(source);
+        Assert.Null(await session.SendAsync(new(text, [], AgentAim.Change(row.Id, Assert.Single(row.Changes).Id)), Cancellation));
+        var allowing = session.RespondAsync(session.ApprovalBanner!, true, Cancellation);
+        await script.In(source, 2);
+        Assert.Null(await session.SteerAsync(new(SourceTurnRig.Text(own, "steer"), [], AgentAim.Clip(SourceTurnRig.Text(fixture, "clip2"))), Cancellation));
+        script.Release(text, 1);
+        script.Release(source, 2);
+        await script.In(source, 3);
+        // Time for the Revise to go out and end, if anything let it start now.
+        await Task.Delay(300, Cancellation);
+        script.Release(source, 3);
+        Assert.Null(await allowing.WaitAsync(Limit, Cancellation));
+        await UntilAsync("both requests", () => !session.IsBusy);
+        Assert.Equal([source, source, source, text], script.Sent);
+        Assert.Equal((AgentTurnState.Pending, 2), (Row(source).State, Row(source).Changes.Count));
+        Assert.Equal(AgentTurnState.Kept, Row(text).State);
+        Assert.Equal(revise["expectedSpeed"]!.GetValue<double>(), session.Project.ClipControls.Single(entry => entry.ClipId == SourceTurnRig.Text(fixture, "clip1")).Speed);
+        Assert.Empty(session.TakeRefusedRequests());
+    }
+
+    /// <summary>A running turn steered onto another running turn's change can't revise it early, and its next step waits for
+    /// that turn to end, though it stays on its own clip.</summary>
+    [Fact]
+    public async Task ASteerAimedAtARunningTurnsChangeWaitsForThatTurn()
+    {
+        var rig = await ContinuedSourceTurnAsync(2,
+            (own, _) => [Reply("Looking.", false), Reply("Warmed up Clip 2.", true, [own["steerProposal"]])],
+            (_, revise) => new()
+            {
+                [SourceTurnRig.Text(revise, "otherRequest")] = [Reply("Slowed it.", false, [revise["reviseProposal"]]), Reply("Slowed it.", true, [revise["reviseProposal"]])],
+            });
+        var other = SourceTurnRig.Text(rig.Revise, "otherRequest");
+        Assert.Null(await rig.Session.SteerAsync(new(SourceTurnRig.Text(rig.Own, "steer"), [], rig.Clip2), Cancellation));
+        rig.Script.Release(rig.Source, 3);
+        await rig.Script.In(rig.Source, 4);
+        Assert.Null(await rig.Session.SendAsync(new(other, [], rig.Clip1), Cancellation));
+        await rig.Script.In(other, 1);
+        Assert.Null(await rig.Session.SteerAsync(new(SourceTurnRig.Text(rig.Revise, "revise"), [], rig.ChangeAim), Cancellation));
+        rig.Script.Release(other, 1);
+        await UntilAsync("the first step's result", () => rig.Row(other).Steps.Count == 1);
+        Assert.Contains(SourceTurnRig.Text(rig.Revise, "expectedRefusal"), rig.Row(other).Steps[0].Digest, StringComparison.Ordinal);
+        await Task.Delay(300, Cancellation);
+        Assert.Equal(1, rig.Script.Sent.Count(text => text == other));
+        Assert.Equal(AgentTurnState.Running, rig.Row(rig.Source).State);
+        rig.Script.Release(rig.Source, 4);
+        await rig.Script.In(other, 2);
+        Assert.Equal((AgentTurnState.Pending, 2), (rig.Row(rig.Source).State, rig.Row(rig.Source).Changes.Count));
+        rig.Script.Release(other, 2);
+        await rig.IdleAsync();
+        Assert.Equal(rig.Revise["expectedSpeed"]!.GetValue<double>(), rig.Speed);
+        Assert.Equal((AgentTurnState.Pending, 2), (rig.Row(rig.Source).State, rig.Row(rig.Source).Changes.Count));
+        Assert.Empty(rig.Session.TakeRefusedRequests());
+    }
+
+    /// <summary>The source turn waits for the whole project behind another turn, which is steered onto the source turn's change:
+    /// neither waits on the other. The later steer becomes its own request and goes out after both ended.</summary>
+    [Fact]
+    public async Task ASteerOntoTheChangeOfATurnWaitingBackIsDeferred()
+    {
+        var rig = await ContinuedSourceTurnAsync(3,
+            (_, _) => [Reply("Looking.", false), Reply("Looking.", false), Reply("Checked.")],
+            (_, revise) => new()
+            {
+                [SourceTurnRig.Text(revise, "otherRequest")] = [Reply("Tidying.", false), Reply("Tidied.")],
+                [SourceTurnRig.Text(revise, "revise")] = [Reply("Slowed it.", true, [revise["reviseProposal"]])],
+            });
+        var other = SourceTurnRig.Text(rig.Revise, "otherRequest");
+        var text = SourceTurnRig.Text(rig.Revise, "revise");
+        Assert.Null(await rig.Session.SteerAsync(new(SourceTurnRig.Text(rig.Own, "steer"), [], rig.Clip2), Cancellation));
+        rig.Script.Release(rig.Source, 4);
+        await rig.Script.In(rig.Source, 5);
+        Assert.Null(await rig.Session.SteerAsync(new(SourceTurnRig.Text(rig.Revise, "wholeSteer"), [], AgentAim.Words("tape", ["w1"])), Cancellation));
+        Assert.Null(await rig.Session.SendAsync(new(other, [], rig.Clip1), Cancellation));
+        await rig.Script.In(other, 1);
+        rig.Script.Release(rig.Source, 5);
+        await UntilAsync("the source turn to wait", () => WaitingMoves(rig.Session) == 1);
+        Assert.Null(await rig.Session.SteerAsync(new(text, [], rig.ChangeAim), Cancellation));
+        rig.Script.Release(other, 1, 2);
+        rig.Script.Release(rig.Source, 6);
+        rig.Script.Release(text, 1);
+        await rig.IdleAsync();
+        Assert.Equal([other, other, rig.Source, text], rig.Script.Sent.Skip(5));
+        Assert.Equal(rig.Revise["expectedSpeed"]!.GetValue<double>(), rig.Speed);
+        Assert.Equal((AgentTurnState.Pending, 1), (rig.Row(rig.Source).State, rig.Row(rig.Source).Changes.Count));
+        Assert.Empty(rig.Session.TakeRefusedRequests());
+    }
+
+    /// <summary>How many running turns wait to move to another scope.</summary>
+    private static int WaitingMoves(AgentChatSession session) => ((System.Collections.ICollection)typeof(AgentChatSession)
+        .GetField("scopeWaiters", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(session)!).Count;
 
     [Fact]
     public async Task StoppingASteerThatIsWaitingQuotesIt()

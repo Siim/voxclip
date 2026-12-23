@@ -23,6 +23,7 @@ import VoxClipTestSupport
     }
 
     private actor Count { var value = 0; func next() -> Int { value += 1; return value } }
+    private actor Counts { var values: [String: Int] = [:]; func next(_ key: String) -> Int { values[key, default: 0] += 1; return values[key]! } }
 
     private func session(_ connector: ScriptedConnector, stepBudget: Int = 8) throws -> (AgentChatSession, Clips) {
         let clips = try FixtureLoader.decode(Clips.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
@@ -287,13 +288,17 @@ import VoxClipTestSupport
     /// behind it is dropped, as Stop drops one: its turn stays stopped and never reaches the connector. (On the Mac a
     /// Continue can be held only while nothing is busy, where Stop is a no-op, so this is how a held Continue ends.)
     @Test(.timeLimit(.minutes(5))) func removingTheLastRowEndsTheHoldAndDropsAHeldContinue() async throws {
-        let a = ScriptedConnector(script: [reply(Self.reading), reply(Self.done), reply(Self.done)])
+        let first = Gate()
+        let a = ScriptedConnector(script: [gated(first, Self.reading), reply(Self.done), reply(Self.done)])
         let (session, clips) = try session(a, stepBudget: 1)
-        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
-        await session.waitUntilIdle()
-        // Key billing: the next request waits for approval, and Not Now holds it behind Run on.
+        let tighten = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("the first request") { await a.requests.count == 1 }
+        // Key billing: the request queued behind it waits for approval, and Not Now holds it behind Run on.
         await a.setAuthMethod(CLISignIn.apiKey.rawValue)
         await session.send(.init(text: "Then trim clip one", aim: .clip(clips.clip1)))
+        await first.open()
+        await tighten.value
+        try await waitUntil("the approval banner") { session.approvalBanner != nil }
         let approval = try #require(session.approvalBanner)
         #expect(await session.respond(to: approval, allow: false) == nil)
         await session.resume()
@@ -310,7 +315,7 @@ import VoxClipTestSupport
     }
 
     /// G9, the second timing: Stop one tick after a turn stopped for approval, while another clip keeps the chat busy. A
-    /// later Allow revives neither, and Continue still resumes the approval-stopped turn.
+    /// later Allow revives neither, and once the creator sent something new Continue takes neither.
     @Test(.timeLimit(.minutes(5))) func aStopAfterAnApprovalStopKeepsAllowFromRevivingIt() async throws {
         let first = Gate()
         let other = Gate()
@@ -338,10 +343,10 @@ import VoxClipTestSupport
         #expect(await session.respond(to: approval, allow: true) == nil)
         await session.waitUntilIdle()
         #expect(await a.requests.count == 3)
-        // Continue is the creator's own action: it still resumes the turn.
+        // The creator moved past the stopped turn: Continue takes nothing.
         await session.resume()
         await session.waitUntilIdle()
-        #expect(await a.requests.count == 4)
+        #expect(await a.requests.count == 3)
     }
 
     /// G10: an approval hold and a Stop hold at once. A row's Allow for the held binding releases the approval only; what
@@ -399,6 +404,41 @@ import VoxClipTestSupport
         await session.waitUntilIdle()
         #expect(await a.requests.isEmpty)
         #expect(await b.requests.count == 1)
+    }
+
+    /// Continue for a write-held turn takes that turn alone: a later turn that failed after it went out, or ran out of steps,
+    /// stays where the creator left it once something else finished.
+    @Test(.timeLimit(.minutes(5)), arguments: [true, false])
+    func continueForAHeldTurnTakesNoTurnTheCreatorMovedPast(laterFails: Bool) async throws {
+        let sent = Counts()
+        let reading = Self.reading
+        let done = Self.done
+        let script: [ScriptedConnector.Reply] = (0..<8).map { _ in
+            { request, model in
+                let message = request.instruction.components(separatedBy: "CURRENT USER MESSAGE AND CONTEXT (data)\n")[1]
+                    .components(separatedBy: "\n")[0]
+                let text = try #require(["Hold clip one", "Tighten clip two", "Finish clip two"].first { message.contains($0) })
+                let call = await sent.next(text)
+                if text == "Tighten clip two", laterFails { throw LLMError.server(status: 500) }
+                return RawCompletion(object: text != "Finish clip two" && call == 1 ? reading : done, model: model, stop: .complete)
+            }
+        }
+        let (session, clips) = try session(ScriptedConnector(script: script), stepBudget: 1)
+        await session.send(.init(text: "Hold clip one", aim: .clip(clips.clip1)))
+        await session.waitUntilIdle()
+        session.writeReason = { "Missing" }
+        await session.resume()
+        await session.waitUntilIdle()
+        session.writeReason = nil
+        await session.send(.init(text: "Tighten clip two", aim: .clip(clips.clip2)))
+        await session.waitUntilIdle()
+        await session.send(.init(text: "Finish clip two", aim: .clip(clips.clip2)))
+        await session.waitUntilIdle()
+        for _ in 0..<2 {
+            await session.resume()
+            await session.waitUntilIdle()
+            #expect(await sent.values == ["Hold clip one": 2, "Tighten clip two": 1, "Finish clip two": 1])
+        }
     }
 
     /// CW14: Continue survives a Stop that lands in the terminal save of a turn that ran out of steps.
@@ -1494,15 +1534,19 @@ import VoxClipTestSupport
 
     /// A Continue held behind the last queued row does not leave Run on when a reload drops that row.
     @Test(.timeLimit(.minutes(5))) func aReloadWithoutTheLastQueuedRowDropsTheHeldContinue() async throws {
-        let connector = ScriptedConnector(script: [reply(Self.reading), reply(Self.done)])
+        let first = Gate()
+        let connector = ScriptedConnector(script: [gated(first, Self.reading), reply(Self.done)])
         let (session, clips) = try session(connector, stepBudget: 1)
-        await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1)))
-        await session.waitUntilIdle()
-        let stopped = session.project
-        #expect(stopped.agentThread?.turns.contains { $0.request.text == "Tighten clip one" && $0.state == .stopped } == true)
-        session.writeReason = { "Missing" }
+        let tighten = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(clips.clip1))) }
+        try await waitUntil("the first request") { await connector.requests.count == 1 }
         #expect(await session.send(.init(text: "Then trim the ending", aim: .clip(clips.clip1))) == nil)
-        #expect(session.needsResume)
+        session.writeReason = { "Missing" }
+        await first.open()
+        await tighten.value
+        try await waitUntil("the hold") { session.needsResume && !session.isBusy }
+        var stopped = session.project
+        stopped.agentThread?.turns.removeAll { $0.state == .queued }
+        #expect(stopped.agentThread?.turns.contains { $0.request.text == "Tighten clip one" && $0.state == .stopped } == true)
         session.writeReason = nil
         await session.resume()
         #expect(session.queuedRequests.contains { $0.request.text == "Tighten clip one" })

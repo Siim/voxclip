@@ -1340,8 +1340,8 @@ import VoxClipTestSupport
         }
     }
 
-    /// 198 pending rows, then Clip 1 stops at its one-step limit (resumable) and Clip 2 finishes: the chat is full and
-    /// Clip 1's stopped row is the oldest row it can evict.
+    /// 198 pending rows, then Clip 1 stops at its one-step limit (resumable) and Clip 2, sent beside it, finishes: the chat is
+    /// full and Clip 1's stopped row is the oldest row it can evict.
     private func fullChatWithAResumableStop(gate: StatusGate, log: CallLog, clip3Entered: AsyncGate) async throws
         -> (session: AgentChatSession, connector: ScriptedConnector, stoppedID: String, keptID: String, clip3: String) {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
@@ -1352,11 +1352,17 @@ import VoxClipTestSupport
         })
         let planning = reply("Planning.", done: false)
         let done = reply("Done.")
+        let planned = AsyncGate()
+        let clip2Sent = AsyncGate()
         let connector = ScriptedConnector(script: (0..<6).map { _ in
             { request, model in
                 let current = Self.currentMessage(in: request.instruction)
                 log.add(current)
-                if current.contains("Plan clip one") { return RawCompletion(object: planning, model: model, stop: .complete) }
+                if current.contains("Plan clip one") {
+                    planned.open()
+                    await clip2Sent.wait()
+                    return RawCompletion(object: planning, model: model, stop: .complete)
+                }
                 if current.contains("Trim clip three") { clip3Entered.open() }
                 return RawCompletion(object: done, model: model, stop: .complete)
             }
@@ -1366,8 +1372,12 @@ import VoxClipTestSupport
         })
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture",
                                            stepBudget: 1)
-        await session.send(.init(text: "Plan clip one", aim: .clip(fixture.clip1)))
+        let planningClip1 = Task { await session.send(.init(text: "Plan clip one", aim: .clip(fixture.clip1))) }
+        await planned.wait()
         await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
+        clip2Sent.open()
+        _ = await planningClip1.value
+        await session.waitUntilIdle()
         let turns = try #require(session.project.agentThread?.turns)
         #expect(turns.count == 200)
         let stopped = try #require(turns.first { $0.request.text == "Plan clip one" })
@@ -2053,6 +2063,65 @@ import VoxClipTestSupport
         await session.waitUntilIdle()
     }
 
+    /// Three turns wait in a row: the first for Clip 2, the second for Clip 3. When Clip 3 frees, the second moves there, and the
+    /// first takes the clip it left at once, not only when another turn ends (release review B).
+    @Test(.timeLimit(.minutes(2))) func aMoveWakesTheTurnWaitingForTheClipItLeft() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let first = "Speed up Clip 1.", second = "Warm up Clip 2.", third = "Title Clip 3."
+        let toTwo = "Follow onto clip two.", toThree = "Go on with clip three."
+        let reading = reply("Reading.", done: false), done = reply("Done.")
+        let firstIn = AsyncGate(), secondIn = AsyncGate(), thirdIn = AsyncGate()
+        let firstMoved = AsyncGate(), secondMoved = AsyncGate()
+        let releaseFirst = AsyncGate(), releaseSecond = AsyncGate(), releaseThird = AsyncGate(), releaseMoved = AsyncGate()
+        let connector = ScriptedConnector(script: (0..<5).map { _ in
+            { request, model in
+                let message = Self.currentMessage(in: request.instruction)
+                if message.contains(third) {
+                    thirdIn.open()
+                    await releaseThird.wait()
+                } else if message.contains(first), request.instruction.contains(toTwo) {
+                    firstMoved.open()
+                } else if message.contains(second), request.instruction.contains(toThree) {
+                    secondMoved.open()
+                    await releaseMoved.wait()
+                } else {
+                    let isFirst = message.contains(first)
+                    (isFirst ? firstIn : secondIn).open()
+                    await (isFirst ? releaseFirst : releaseSecond).wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture", stepBudget: 4)
+        defer { for gate in [releaseFirst, releaseSecond, releaseThird, releaseMoved] { gate.open() }; session.close() }
+        let one = Task { await session.send(.init(text: first, aim: .clip(fixture.clip1))) }
+        #expect(await firstIn.wait(upTo: .seconds(15)))
+        #expect(await session.steer(.init(text: toTwo, aim: .clip(fixture.clip2))) == nil)
+        let two = Task { await session.send(.init(text: second, aim: .clip(fixture.clip2))) }
+        #expect(await secondIn.wait(upTo: .seconds(15)))
+        #expect(await session.steer(.init(text: toThree, aim: .clip("fq-clip-3"))) == nil)
+        let three = Task { await session.send(.init(text: third, aim: .clip("fq-clip-3"))) }
+        #expect(await thirdIn.wait(upTo: .seconds(15)))
+        releaseFirst.open()
+        try await Task.sleep(for: .milliseconds(200))
+        releaseSecond.open()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await connector.requests.count == 3)
+        releaseThird.open()
+        #expect(await secondMoved.wait(upTo: .seconds(15)))
+        // The second turn's reply is still out, so only its move can have freed Clip 2.
+        #expect(await firstMoved.wait(upTo: .seconds(5)))
+        releaseMoved.open()
+        await one.value
+        await two.value
+        await three.value
+        await session.waitUntilIdle()
+        #expect(session.takeRefusedRequests().isEmpty)
+        #expect(await connector.requests.count == 5)
+    }
+
     /// Two steers that would wait on each other do not deadlock: the later one stays put and becomes its own request (#145).
     @Test(.timeLimit(.minutes(2))) func steeredRunsDoNotWaitOnEachOther() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
@@ -2111,6 +2180,482 @@ import VoxClipTestSupport
         let followedIndex = requests.firstIndex { Self.currentMessage(in: $0.instruction).contains(running) && $0.instruction.contains(firstSteer) }
         let convertedIndex = requests.firstIndex { Self.currentMessage(in: $0.instruction).contains(secondSteer) }
         #expect(followedIndex != nil && convertedIndex != nil && followedIndex! < convertedIndex!)
+    }
+
+    private struct SteeredTurnsFixture: Decodable {
+        struct MutualWait: Decodable {
+            let clip1Request: String
+            let clip1Steer: String
+            let clip2Request: String
+            let deferredSteers: [String]
+            let wholeAim: AgentAim
+            let expectedSends: [String]
+            let expectedUnsentAfterStop: [String]
+        }
+        struct OwnChange: Decodable {
+            let earlierRequest: String
+            let earlierProposal: JSONValue
+            let request: String
+            let proposal: JSONValue
+            let steer: String
+            let steerProposal: JSONValue
+            let expectedState: AgentTurn.State
+            let expectedChanges: Int
+        }
+        struct QueuedRevise: Decodable {
+            let revise: String
+            let reviseProposal: JSONValue
+            let wholeSteer: String
+            let otherRequest: String
+            let unrelatedClip: String
+            let unrelatedRequest: String
+            let expectedRefusal: String
+            let expectedSpeed: Double
+        }
+        let project: String
+        let clip1: String
+        let clip2: String
+        let mutualWait: MutualWait
+        let ownChange: OwnChange
+        let queuedRevise: QueuedRevise
+    }
+
+    @MainActor private struct MutualWaitRig {
+        let session: AgentChatSession
+        let connector: ScriptedConnector
+        let vector: SteeredTurnsFixture.MutualWait
+        let clip1: Task<Void, Never>
+        let clip2: Task<Void, Never>
+        let clip2Release: [AsyncGate]
+
+        func close() {
+            clip2Release.forEach { $0.open() }
+            session.close()
+        }
+        /// The message of each request sent so far, in order.
+        func sent() async -> [String] {
+            await connector.requests.map { request in
+                let message = AgentChatParallelReplayTests.currentMessage(in: request.instruction)
+                return (vector.expectedSends + ["Finish with the whole project."]).first { message.contains($0) } ?? message
+            }
+        }
+    }
+
+    /// Clip 1 waits for the whole project behind Clip 2, whose turn takes three steps. A whole-project steer lands on Clip 2
+    /// during its first step and another during its second; the rig returns with the third step in flight.
+    private func deferTwoSteersOnClipTwo() async throws -> MutualWaitRig {
+        let fixture = try FixtureLoader.decode(SteeredTurnsFixture.self, at: "fixtures/agent-chat/replays/steered-turns.json")
+        let vector = fixture.mutualWait
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let reading = reply("Reading.", done: false)
+        let done = reply("Done.")
+        let clip1In = AsyncGate()
+        let releaseClip1 = AsyncGate()
+        let clip2In = (0..<3).map { _ in AsyncGate() }
+        let clip2Release = (0..<3).map { _ in AsyncGate() }
+        let calls = Mutex((clip1: 0, clip2: 0))
+        let connector = ScriptedConnector(script: (0..<10).map { _ in
+            { request, model in
+                let message = Self.currentMessage(in: request.instruction)
+                if message.contains(vector.clip1Request), calls.withLock({ $0.clip1 += 1; return $0.clip1 }) == 1 {
+                    clip1In.open()
+                    await releaseClip1.wait()
+                    return RawCompletion(object: reading, model: model, stop: .complete)
+                }
+                if message.contains(vector.clip2Request) {
+                    let step = min(calls.withLock { $0.clip2 += 1; return $0.clip2 }, 3) - 1
+                    clip2In[step].open()
+                    await clip2Release[step].wait()
+                    return RawCompletion(object: step == 2 ? done : reading, model: model, stop: .complete)
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let first = Task { await session.send(.init(text: vector.clip1Request, aim: .clip(fixture.clip1))); return }
+        #expect(await clip1In.wait(upTo: .seconds(15)))
+        #expect(await session.steer(.init(text: vector.clip1Steer, aim: vector.wholeAim)) == nil)
+        let second = Task { await session.send(.init(text: vector.clip2Request, aim: .clip(fixture.clip2))); return }
+        #expect(await clip2In[0].wait(upTo: .seconds(15)))
+        releaseClip1.open()
+        try await Task.sleep(for: .milliseconds(200))
+        for (step, steer) in vector.deferredSteers.enumerated() {
+            #expect(await session.steer(.init(text: steer, aim: vector.wholeAim)) == nil)
+            clip2Release[step].open()
+            #expect(await clip2In[step + 1].wait(upTo: .seconds(15)))
+        }
+        // Clip 2 went on without them: neither steer is part of any step it sent.
+        let requests = await connector.requests
+        #expect(!requests.contains { request in vector.deferredSteers.contains { request.instruction.contains($0) } })
+        return MutualWaitRig(session: session, connector: connector, vector: vector, clip1: first, clip2: second, clip2Release: clip2Release)
+    }
+
+    /// Two turns that would wait on each other: the later one goes on for several steps without its deferred steers, and each
+    /// of them then goes out once as its own request, in the order they were accepted.
+    @Test(.timeLimit(.minutes(5))) func steersDeferredDuringAMultiStepReplyEachGoOutOnce() async throws {
+        let rig = try await deferTwoSteersOnClipTwo()
+        defer { rig.close() }
+        rig.clip2Release[2].open()
+        await rig.clip1.value
+        await rig.clip2.value
+        await rig.session.waitUntilIdle()
+        #expect(await rig.sent() == rig.vector.expectedSends)
+        #expect(rig.session.takeRefusedRequests().isEmpty)
+        #expect(rig.session.queuedRequests.isEmpty)
+    }
+
+    /// Stop during a later step hands back each deferred steer once, in the order they were accepted.
+    @Test(.timeLimit(.minutes(5))) func stopQuotesEachDeferredSteerOnce() async throws {
+        let rig = try await deferTwoSteersOnClipTwo()
+        defer { rig.close() }
+        let sent = await rig.connector.requests.count
+        rig.session.stop()
+        rig.clip2Release[2].open()
+        await rig.clip1.value
+        await rig.clip2.value
+        await rig.session.waitUntilIdle()
+        let unsent = rig.session.takeRefusedRequests()
+        #expect(unsent.map(\.request.text) == rig.vector.expectedUnsentAfterStop)
+        #expect(unsent.allSatisfy { $0.reason == AgentChatSession.stoppedBeforeSentReason })
+        #expect(await rig.connector.requests.count == sent)
+        #expect(rig.session.queuedRequests.isEmpty)
+    }
+
+    /// A steer that would move the turn never overtakes one the turn already deferred, even once the other turn stopped
+    /// waiting: both become requests, in the order they were accepted.
+    @Test(.timeLimit(.minutes(5))) func aLaterMoveNeverOvertakesADeferredSteer() async throws {
+        let rig = try await deferTwoSteersOnClipTwo()
+        defer { rig.close() }
+        let later = "Finish with the whole project."
+        rig.session.stop(turnID: try #require(rig.session.runningTurns.first { $0.requestText == rig.vector.clip1Request }?.id))
+        await rig.clip1.value
+        #expect(await rig.session.steer(.init(text: later, aim: rig.vector.wholeAim)) == nil)
+        rig.clip2Release[2].open()
+        await rig.clip2.value
+        await rig.session.waitUntilIdle()
+        #expect(await Array(rig.sent().dropFirst(4)) == rig.vector.deferredSteers + [later])
+    }
+
+    /// A turn steered onto Clip 2 still owns the change it made on Clip 1: a decision on that change waits until the turn ends,
+    /// while an earlier turn's change on Clip 1 stays editable.
+    @Test(.timeLimit(.minutes(5))) func aSteeredTurnsOwnChangeWaitsWhileOtherChangesOnItsOldClipStayEditable() async throws {
+        let fixture = try FixtureLoader.decode(SteeredTurnsFixture.self, at: "fixtures/agent-chat/replays/steered-turns.json")
+        let vector = fixture.ownChange
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let cut = reply("Cut it.", calls: [vector.earlierProposal])
+        let sped = reply("Sped up Clip 1.", done: false, calls: [vector.proposal])
+        let looking = reply("Looking again.", done: false)
+        let warmed = reply("Warmed up Clip 2.", calls: [vector.steerProposal])
+        let secondIn = AsyncGate()
+        let releaseSecond = AsyncGate()
+        let steeredIn = AsyncGate()
+        let releaseSteered = AsyncGate()
+        let calls = Mutex(0)
+        let connector = ScriptedConnector(script: (0..<6).map { _ in
+            { request, model in
+                if Self.currentMessage(in: request.instruction).contains(vector.earlierRequest) {
+                    return RawCompletion(object: cut, model: model, stop: .complete)
+                }
+                if request.instruction.contains(vector.steer) {
+                    steeredIn.open()
+                    await releaseSteered.wait()
+                    return RawCompletion(object: warmed, model: model, stop: .complete)
+                }
+                if calls.withLock({ $0 += 1; return $0 }) == 1 { return RawCompletion(object: sped, model: model, stop: .complete) }
+                secondIn.open()
+                await releaseSecond.wait()
+                return RawCompletion(object: looking, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        defer { releaseSecond.open(); releaseSteered.open(); session.close() }
+        await session.send(.init(text: vector.earlierRequest, aim: .clip(fixture.clip1)))
+        let running = Task { await session.send(.init(text: vector.request, aim: .clip(fixture.clip1))) }
+        #expect(await secondIn.wait(upTo: .seconds(15)))
+        func row(_ text: String) throws -> AgentTurn { try #require(session.project.agentThread?.turns.first { $0.request.text == text }) }
+        let old = try row(vector.earlierRequest)
+        let own = try row(vector.request)
+        let oldChange = try #require(old.changes.first)
+        let ownChange = try #require(own.changes.first)
+        #expect(session.mayPublishOver(turnID: own.id, changeID: ownChange.id))
+        #expect(session.mayPublishOver(turnID: old.id, changeID: oldChange.id))
+
+        #expect(await session.steer(.init(text: vector.steer, aim: .clip(fixture.clip2))) == nil)
+        releaseSecond.open()
+        #expect(await steeredIn.wait(upTo: .seconds(15)))
+        #expect(!session.mayPublishOver(turnID: old.id, changeID: oldChange.id))
+        #expect(session.mayPublishOver(turnID: own.id, changeID: ownChange.id))
+
+        releaseSteered.open()
+        _ = await running.value
+        await session.waitUntilIdle()
+        let ended = try row(vector.request)
+        #expect(ended.state == vector.expectedState)
+        #expect(ended.changes.count == vector.expectedChanges)
+        #expect(!session.mayPublishOver(turnID: own.id, changeID: ownChange.id))
+    }
+
+    /// Answers each message from its own list of replies. Every call waits until the test releases it.
+    private final class GatedReplies: Sendable {
+        private let replies: [String: [JSONValue]]
+        private let state = Mutex((sent: [String](), gates: [String: AsyncGate]()))
+        init(_ replies: [String: [JSONValue]]) { self.replies = replies }
+
+        var sent: [String] { state.withLock { $0.sent } }
+        private func gate(_ kind: String, _ text: String, _ call: Int) -> AsyncGate {
+            state.withLock { state in
+                let key = "\(kind) \(call) \(text)"
+                if let gate = state.gates[key] { return gate }
+                let gate = AsyncGate()
+                state.gates[key] = gate
+                return gate
+            }
+        }
+        func arrived(_ text: String, _ call: Int) async throws {
+            try #require(await gate("in", text, call).wait(upTo: .seconds(60)), "Timed out waiting for call \(call) of \(text)")
+        }
+        func release(_ text: String, _ calls: Int...) { for call in calls { gate("out", text, call).open() } }
+        func releaseAll() { for text in replies.keys { for call in 1...8 { gate("out", text, call).open() } } }
+
+        func connector() -> ScriptedConnector {
+            ScriptedConnector(script: (0..<12).map { _ in
+                { request, model in
+                    let message = AgentChatParallelReplayTests.currentMessage(in: request.instruction)
+                    let text = try #require(self.replies.keys.first { message.contains($0) })
+                    let call = self.state.withLock { state in
+                        state.sent.append(text)
+                        return state.sent.filter { $0 == text }.count
+                    }
+                    self.gate("in", text, call).open()
+                    await self.gate("out", text, call).wait()
+                    let list = try #require(self.replies[text])
+                    return RawCompletion(object: list[min(call, list.count) - 1], model: model, stop: .complete)
+                }
+            })
+        }
+    }
+
+    @MainActor private struct SourceTurnRig {
+        let session: AgentChatSession
+        let script: GatedReplies
+        let resuming: Task<Void, Never>
+        let changeAim: AgentAim
+        let fixture: SteeredTurnsFixture
+
+        var source: String { fixture.ownChange.request }
+        var clip1: AgentAim { .clip(fixture.clip1) }
+        var clip2: AgentAim { .clip(fixture.clip2) }
+        var speed: Double? { session.project.clipControls.first { $0.clipId == fixture.clip1 }?.speed }
+        func row(_ text: String) throws -> AgentTurn { try #require(session.project.agentThread?.turns.first { $0.request.text == text }) }
+        func until(_ what: String, _ condition: @MainActor () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(60)
+            while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(condition(), "Timed out waiting for \(what)")
+        }
+        func ends(_ text: String) async throws {
+            try await until("the end of \(text)") {
+                session.project.agentThread?.turns.contains { $0.request.text == text && $0.state != .running && $0.state != .queued } == true
+            }
+        }
+        func idle() async throws {
+            await resuming.value
+            try await until("the chat to go idle") { !session.isBusy }
+        }
+        func close() {
+            script.releaseAll()
+            session.close()
+        }
+    }
+
+    /// The source turn changed Clip 1's speed, ran out of steps and was continued: its first resumed step is in flight on
+    /// Clip 1. `after` are its replies from that step on.
+    private func continuedSourceTurn(budget: Int, after: (SteeredTurnsFixture) -> [JSONValue],
+                                     others: (SteeredTurnsFixture) -> [String: [JSONValue]]) async throws -> SourceTurnRig {
+        let fixture = try FixtureLoader.decode(SteeredTurnsFixture.self, at: "fixtures/agent-chat/replays/steered-turns.json")
+        let source = fixture.ownChange.request
+        var replies = others(fixture)
+        replies[source] = [reply("Sped up Clip 1.", done: false, calls: [fixture.ownChange.proposal])]
+            + Array(repeating: reply("Looking.", done: false), count: budget - 1) + after(fixture)
+        let script = GatedReplies(replies)
+        let session = try AgentChatSession(project: ProjectJSON.decode(FixtureLoader.data(fixture.project)), shared: SharedResources.locate(),
+                                           connector: script.connector(), model: "fixture", stepBudget: budget)
+        for call in 1...budget { script.release(source, call) }
+        await session.send(.init(text: source, aim: .clip(fixture.clip1)))
+        await session.waitUntilIdle()
+        #expect(session.status == .budget(budget))
+        let row = try #require(session.project.agentThread?.turns.first)
+        let change = try #require(row.changes.first)
+        let resuming = Task { await session.resume() }
+        try await script.arrived(source, budget + 1)
+        return .init(session: session, script: script, resuming: resuming, changeAim: .change(row.id, change: change.id), fixture: fixture)
+    }
+
+    /// A Revise queued behind the turn that made its change stays queued when a steer moves that turn to another clip, and goes
+    /// out once the turn ended. Both edits are saved, whichever reply is ready first, and while a request on an unrelated clip
+    /// still runs.
+    @Test(.timeLimit(.minutes(5)), arguments: [(true, false), (false, false), (false, true)])
+    func aQueuedReviseWaitsForTheTurnThatMadeTheChange(reviseReplyFirst: Bool, unrelatedRuns: Bool) async throws {
+        let rig = try await continuedSourceTurn(budget: 2) {
+            [reply("Looking.", done: false), reply("Warmed up Clip 2.", calls: [$0.ownChange.steerProposal])]
+        } others: {
+            [$0.queuedRevise.revise: [reply("Slowed it.", calls: [$0.queuedRevise.reviseProposal])],
+             $0.queuedRevise.unrelatedRequest: [reply("Checked.")]]
+        }
+        defer { rig.close() }
+        let text = rig.fixture.queuedRevise.revise
+        let unrelated = rig.fixture.queuedRevise.unrelatedRequest
+        #expect(await rig.session.send(.init(text: text, aim: rig.changeAim)) == nil)
+        #expect(await rig.session.steer(.init(text: rig.fixture.ownChange.steer, aim: rig.clip2)) == nil)
+        rig.script.release(rig.source, 3)
+        try await rig.script.arrived(rig.source, 4)
+        if unrelatedRuns {
+            #expect(await rig.session.send(.init(text: unrelated, aim: .clip(rig.fixture.queuedRevise.unrelatedClip))) == nil)
+            try await rig.script.arrived(unrelated, 1)
+        }
+        if reviseReplyFirst {
+            rig.script.release(text, 1)
+            // Time for the request to go out and end, if anything let it start now.
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        #expect(try rig.row(rig.source).state == .running)
+        rig.script.release(rig.source, 4)
+        try await rig.ends(rig.source)
+        rig.script.release(text, 1)
+        try await rig.ends(text)
+        #expect(rig.session.isBusy == unrelatedRuns)
+        rig.script.release(unrelated, 1)
+        try await rig.idle()
+        #expect(rig.script.sent.filter { $0 != unrelated } == [rig.source, rig.source, rig.source, rig.source, text])
+        #expect(try rig.row(rig.source).state == .pending)
+        #expect(try rig.row(rig.source).changes.count == 2)
+        #expect(rig.session.project.clipControls.contains { $0.clipId == rig.fixture.clip2 })
+        #expect(rig.speed == rig.fixture.queuedRevise.expectedSpeed)
+        #expect(try rig.row(text).state == .kept)
+        #expect(rig.session.takeRefusedRequests().isEmpty)
+    }
+
+    /// A Revise sent while its source turn waits for spending approval goes out only after Allow resumed that turn and it
+    /// ended, though a steer moved it to another clip meanwhile.
+    @Test(.timeLimit(.minutes(5))) func aReviseSentDuringApprovalWaitsForTheResumedTurn() async throws {
+        let fixture = try FixtureLoader.decode(SteeredTurnsFixture.self, at: "fixtures/agent-chat/replays/steered-turns.json")
+        let own = fixture.ownChange
+        let source = own.request
+        let text = fixture.queuedRevise.revise
+        let script = GatedReplies([
+            source: [reply("Sped up Clip 1.", done: false, calls: [own.proposal]), reply("Looking.", done: false),
+                     reply("Warmed up Clip 2.", calls: [own.steerProposal])],
+            text: [reply("Slowed it.", calls: [fixture.queuedRevise.reviseProposal])],
+        ])
+        let connector = script.connector()
+        let session = try AgentChatSession(project: ProjectJSON.decode(FixtureLoader.data(fixture.project)), shared: SharedResources.locate(),
+                                           connector: connector, model: "fixture")
+        defer {
+            script.releaseAll()
+            session.close()
+        }
+        func row(_ request: String) throws -> AgentTurn { try #require(session.project.agentThread?.turns.first { $0.request.text == request }) }
+        func until(_ what: String, _ condition: @MainActor () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(60)
+            while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(condition(), "Timed out waiting for \(what)")
+        }
+        let sending = Task { await session.send(.init(text: source, aim: .clip(fixture.clip1))) }
+        try await script.arrived(source, 1)
+        await connector.setAuthMethod(CLISignIn.apiKey.rawValue)
+        script.release(source, 1)
+        try await until("the approval banner") { session.approvalBanner != nil && !session.isBusy }
+        _ = await sending.value
+        let stopped = try row(source)
+        let change = try #require(stopped.changes.first)
+        #expect(await session.send(.init(text: text, aim: .change(stopped.id, change: change.id))) == nil)
+        let approval = try #require(session.approvalBanner)
+        let allowing = Task { await session.respond(to: approval, allow: true) }
+        try await script.arrived(source, 2)
+        #expect(await session.steer(.init(text: own.steer, aim: .clip(fixture.clip2))) == nil)
+        script.release(text, 1)
+        script.release(source, 2)
+        try await script.arrived(source, 3)
+        // Time for the Revise to go out and end, if anything let it start now.
+        try await Task.sleep(for: .milliseconds(300))
+        script.release(source, 3)
+        #expect(await allowing.value == nil)
+        try await until("both requests") { !session.isBusy }
+        #expect(script.sent == [source, source, source, text])
+        #expect(try row(source).state == .pending)
+        #expect(try row(source).changes.count == 2)
+        #expect(try row(text).state == .kept)
+        #expect(session.project.clipControls.first { $0.clipId == fixture.clip1 }?.speed == fixture.queuedRevise.expectedSpeed)
+        #expect(session.takeRefusedRequests().isEmpty)
+    }
+
+    /// A running turn steered onto another running turn's change can't revise it early, and its next step waits for that turn
+    /// to end, though it stays on its own clip.
+    @Test(.timeLimit(.minutes(5))) func aSteerAimedAtARunningTurnsChangeWaitsForThatTurn() async throws {
+        let rig = try await continuedSourceTurn(budget: 2) {
+            [reply("Looking.", done: false), reply("Warmed up Clip 2.", calls: [$0.ownChange.steerProposal])]
+        } others: {
+            [$0.queuedRevise.otherRequest: [reply("Slowed it.", done: false, calls: [$0.queuedRevise.reviseProposal]),
+                                            reply("Slowed it.", calls: [$0.queuedRevise.reviseProposal])]]
+        }
+        defer { rig.close() }
+        let other = rig.fixture.queuedRevise.otherRequest
+        #expect(await rig.session.steer(.init(text: rig.fixture.ownChange.steer, aim: rig.clip2)) == nil)
+        rig.script.release(rig.source, 3)
+        try await rig.script.arrived(rig.source, 4)
+        #expect(await rig.session.send(.init(text: other, aim: rig.clip1)) == nil)
+        try await rig.script.arrived(other, 1)
+        #expect(await rig.session.steer(.init(text: rig.fixture.queuedRevise.revise, aim: rig.changeAim)) == nil)
+        rig.script.release(other, 1)
+        try await rig.until("the first step's result") {
+            rig.session.project.agentThread?.turns.first { $0.request.text == other }?.steps.count == 1
+        }
+        #expect(try rig.row(other).steps.first?.digest.contains(rig.fixture.queuedRevise.expectedRefusal) == true)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(rig.script.sent.filter { $0 == other }.count == 1)
+        #expect(try rig.row(rig.source).state == .running)
+        rig.script.release(rig.source, 4)
+        try await rig.script.arrived(other, 2)
+        #expect(try rig.row(rig.source).state == .pending)
+        #expect(try rig.row(rig.source).changes.count == 2)
+        rig.script.release(other, 2)
+        try await rig.idle()
+        #expect(rig.speed == rig.fixture.queuedRevise.expectedSpeed)
+        #expect(try rig.row(rig.source).state == .pending)
+        #expect(try rig.row(rig.source).changes.count == 2)
+        #expect(rig.session.takeRefusedRequests().isEmpty)
+    }
+
+    /// The source turn waits for the whole project behind another turn, which is steered onto the source turn's change: neither
+    /// waits on the other. The later steer becomes its own request and goes out after both ended.
+    @Test(.timeLimit(.minutes(5))) func aSteerOntoTheChangeOfATurnWaitingBackIsDeferred() async throws {
+        let rig = try await continuedSourceTurn(budget: 3) { _ in
+            [reply("Looking.", done: false), reply("Looking.", done: false), reply("Checked.")]
+        } others: {
+            [$0.queuedRevise.otherRequest: [reply("Tidying.", done: false), reply("Tidied.")],
+             $0.queuedRevise.revise: [reply("Slowed it.", calls: [$0.queuedRevise.reviseProposal])]]
+        }
+        defer { rig.close() }
+        let other = rig.fixture.queuedRevise.otherRequest
+        let text = rig.fixture.queuedRevise.revise
+        #expect(await rig.session.steer(.init(text: rig.fixture.ownChange.steer, aim: rig.clip2)) == nil)
+        rig.script.release(rig.source, 4)
+        try await rig.script.arrived(rig.source, 5)
+        #expect(await rig.session.steer(.init(text: rig.fixture.queuedRevise.wholeSteer, aim: rig.fixture.mutualWait.wholeAim)) == nil)
+        #expect(await rig.session.send(.init(text: other, aim: rig.clip1)) == nil)
+        try await rig.script.arrived(other, 1)
+        rig.script.release(rig.source, 5)
+        // The source turn's next step finds Clip 1 taken and waits.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await rig.session.steer(.init(text: text, aim: rig.changeAim)) == nil)
+        rig.script.release(other, 1, 2)
+        rig.script.release(rig.source, 6)
+        rig.script.release(text, 1)
+        try await rig.idle()
+        #expect(Array(rig.script.sent.dropFirst(5)) == [other, other, rig.source, text])
+        #expect(rig.speed == rig.fixture.queuedRevise.expectedSpeed)
+        #expect(try rig.row(rig.source).state == .pending)
+        #expect(try rig.row(rig.source).changes.count == 1)
+        #expect(rig.session.takeRefusedRequests().isEmpty)
     }
 
     /// Stop while a steer is waiting for its clip quotes that steer and sends nothing more for the turn (#145).

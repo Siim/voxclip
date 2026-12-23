@@ -23,6 +23,9 @@ import VoxClipTestSupport
         let id: String
         let scope: ScopeWire?
         let removed: Bool?
+        let turn: String?
+        let source: String?
+        let moved: Bool?
     }
 
     private struct ExpectedQueued: Decodable {
@@ -57,7 +60,11 @@ import VoxClipTestSupport
                 for action in actions {
                     switch action.op {
                     case "enqueue":
-                        _ = scheduler.enqueue(.init(id: action.id, scope: action.scope?.scope ?? .wholeProject))
+                        _ = scheduler.enqueue(.init(id: action.id, scope: action.scope?.scope ?? .wholeProject,
+                                                    turnID: action.turn, sourceTurnID: action.source))
+                    case "retarget":
+                        let result = scheduler.retargetRunning(id: action.id, to: action.scope?.scope ?? .wholeProject, source: action.source)
+                        #expect(result.moved == action.moved, "\(testCase.name) (\(stepLabel)): retarget \(action.id)")
                     case "finish":
                         _ = scheduler.finish(id: action.id)
                     case "stop":

@@ -4,6 +4,12 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Agent chat no longer leaves a request waiting for a clip that is already free when three requests move between clips.
+- A chat steer that can't join a turn still working on another clip now goes out as its own request when that turn ends, instead of disappearing when the turn takes several steps; Stop quotes it as unsent.
+- On Windows, **Continue** in Chat shows whenever a stopped turn can go on, resumes only the turns it is offered for, and never sends an earlier request again that failed, that you moved past or that **Try Again** already finished, even after a missing recording held a turn.
+- In Chat, Keep, Undo and Revise on a change wait while the turn that made it is still working, even after you steer it to another clip, so the rest of that turn is always saved.
+- On Windows, a Revise you queue in Chat waits for the turn that made the change, even after you steer that turn to another clip, instead of being turned down; both edits are saved.
+- On Mac, **K** and **X** no longer keep or undo a change card while Chat is hidden.
 - On Mac, Home and Projects stay responsive when a project is on a network drive that stops answering.
 - When a grouped project's file is missing or another project has taken its name, its group shows the copy you have open or in Recent, and remembers a moved file once you open it. A disconnected drive changes nothing.
 - Clicking a recent project opens it right away, even while its preview is still loading, and the last project you click is the one that opens.

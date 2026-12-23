@@ -216,6 +216,77 @@
           }
         }
       ]
+    },
+    {
+      "name": "a request aimed at a running turn's change waits for that turn on any clip",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}, "turn": "t1"},
+        {"op": "enqueue", "id": "r1", "scope": {"kind": "clip", "clipId": "c1"}, "source": "t1"},
+        {"op": "retarget", "id": "q1", "scope": {"kind": "clip", "clipId": "c2"}, "moved": true},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c3"}}
+      ],
+      "expected": {
+        "running": ["q1", "q3"],
+        "queued": [
+          {"id": "r1", "placement": "upNext"},
+          {"id": "q2", "placement": "queued"}
+        ]
+      },
+      "then": [
+        {
+          "actions": [{"op": "stop", "id": "q1"}],
+          "expected": {
+            "running": ["q3", "r1"],
+            "queued": [{"id": "q2", "placement": "upNext"}]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a turn never waits for a change of its own",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}, "turn": "t1", "source": "t1"},
+        {"op": "retarget", "id": "q1", "scope": {"kind": "clip", "clipId": "c2"}, "source": "t1", "moved": true}
+      ],
+      "expected": {
+        "running": ["q1"],
+        "queued": []
+      }
+    },
+    {
+      "name": "a turn that resumes waits for a running request aimed at its change",
+      "actions": [
+        {"op": "enqueue", "id": "r1", "scope": {"kind": "clip", "clipId": "c1"}, "source": "t1"},
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c2"}, "turn": "t1"}
+      ],
+      "expected": {
+        "running": ["r1"],
+        "queued": [{"id": "q1", "placement": "upNext"}]
+      },
+      "then": [
+        {
+          "actions": [{"op": "finish", "id": "r1"}],
+          "expected": {
+            "running": ["q1"],
+            "queued": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "a running turn takes aim at another turn's change only once that turn ends",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c2"}, "turn": "t1"},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}, "turn": "t2"},
+        {"op": "retarget", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}, "source": "t1", "moved": false},
+        {"op": "finish", "id": "q1"},
+        {"op": "retarget", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}, "source": "t1", "moved": true}
+      ],
+      "expected": {
+        "running": ["q2"],
+        "queued": []
+      }
     }
   ]
 }

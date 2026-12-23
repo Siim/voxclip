@@ -80,14 +80,14 @@ internal sealed partial class AgentChatViewModel
     internal void OpenReviewRow(ReviewRow row) => OpenChangeCard(row.Entry, ChangeCardSource.Changes);
     internal void KeepSafeReviewRows() => Edit("Keep safe changes", current => AgentTurns.KeepSafe(current, pinned: PinnedTurnIds));
     internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id, pinned: PinnedTurnIds),
-        only: (row.Entry.Turn.Id, row.Change.Id));
+        only: [(row.Entry.Turn.Id, row.Change.Id)]);
 
     internal void KeepAlternateRow(ReviewRow row, string alternateId)
     {
         Edit($"Keep version {alternateId}",
             current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId, pinned: PinnedTurnIds),
             afterEdit: (_, _) => Announced?.Invoke(this, new($"You kept version {alternateId} of {row.Change.Label}.", "chat.change.keep")),
-            only: (row.Entry.Turn.Id, row.Change.Id));
+            only: [(row.Entry.Turn.Id, row.Change.Id)]);
     }
 
     internal (string Time, string Marker) ReviewRowDetails(ReviewRow row)
@@ -196,7 +196,7 @@ internal sealed partial class AgentChatViewModel
     }
 
     internal void UndoReviewed(AgentTurns.UndoPlan plan) => Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true, pinned: PinnedTurnIds),
-        only: plan.ChangeId is { } changeId ? (plan.TurnId, changeId) : null);
+        only: plan.ChangeId is null ? null : UndoneChanges(plan));
 
     internal bool IsSelectedPreview(Project? loaded) => loaded is not null && (UsesTemporaryPreview
         ? ReferenceEquals(loaded, beforeProject) && ReferenceEquals(project(), beforeSource) && previewKey == CurrentPreviewKey()

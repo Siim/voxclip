@@ -113,7 +113,20 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         public sealed record Queued : QueuePlacement;
     }
 
-    public sealed record Entry(string Id, AgentChatScope Scope, bool IsResume = false);
+    /// <summary>One request's place. <paramref name="TurnId"/> is its turn's row once the request runs or resumes;
+    /// <paramref name="SourceTurnId"/> is the turn whose change it is aimed at.</summary>
+    public sealed record Entry(string Id, AgentChatScope Scope, bool IsResume = false, string? TurnId = null, string? SourceTurnId = null)
+    {
+        internal static Entry For(string id, AgentRequest request, AgentChatScope scope, bool isResume = false, string? turnId = null) =>
+            new(id, scope, isResume, turnId, SourceOf(request));
+
+        internal static string? SourceOf(AgentRequest request) => request.Aim is { Kind: AgentAimKind.Change } aim ? aim.TurnId : null;
+
+        /// <summary>Whether the two can't run side by side: their scopes overlap, or one is aimed at a change the other's turn
+        /// made, whatever clip that turn works on now. Deciding on a running turn's change would end its row under it.</summary>
+        public bool Overlaps(Entry other) => Scope.Overlaps(other.Scope) || AimsAt(other) || other.AimsAt(this);
+        private bool AimsAt(Entry other) => SourceTurnId is not null && SourceTurnId == other.TurnId;
+    }
     public sealed record QueuedItem(Entry Entry, QueuePlacement Placement);
 
     private readonly int maxConcurrent = Math.Max(1, maxConcurrent);
@@ -261,24 +274,29 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         queued[index] = queued[index] with { Scope = scope };
     }
 
-    /// <summary>Whether a running entry can take <paramref name="scope"/> without overlapping another running entry.</summary>
-    public bool CanRetargetRunning(string id, AgentChatScope scope) =>
-        running.Any(entry => entry.Id == id) && !running.Any(entry => entry.Id != id && entry.Scope.Overlaps(scope));
-
-    /// <summary>Moves a running entry onto <paramref name="scope"/> without promoting the queue.</summary>
-    internal bool MoveRunning(string id, AgentChatScope scope)
+    /// <summary>Names the turn a running entry's request became.</summary>
+    internal void SetTurn(string id, string turnId)
     {
-        if (!CanRetargetRunning(id, scope)) return false;
         var index = running.FindIndex(entry => entry.Id == id);
-        if (index < 0) return false;
-        running[index] = running[index] with { Scope = scope };
+        if (index >= 0) running[index] = running[index] with { TurnId = turnId };
+    }
+
+    /// <summary>Moves a running entry to <paramref name="target"/>, its new scope and source, without promoting the queue. False
+    /// when that overlaps another running entry.</summary>
+    internal bool MoveRunning(Entry target)
+    {
+        var index = running.FindIndex(entry => entry.Id == target.Id);
+        if (index < 0 || running.Any(entry => entry.Id != target.Id && entry.Overlaps(target))) return false;
+        running[index] = target;
         return true;
     }
 
-    /// <summary>Moves a running entry onto <paramref name="scope"/> and promotes whatever that frees.</summary>
-    public (bool Moved, IReadOnlyList<Entry> Started) RetargetRunning(string id, AgentChatScope scope)
+    /// <summary>Moves a running entry onto <paramref name="scope"/>, aimed at a change of <paramref name="sourceTurnId"/> when it is
+    /// set, and promotes whatever that frees.</summary>
+    public (bool Moved, IReadOnlyList<Entry> Started) RetargetRunning(string id, AgentChatScope scope, string? sourceTurnId = null)
     {
-        if (!MoveRunning(id, scope)) return (false, []);
+        if (running.FirstOrDefault(entry => entry.Id == id) is not { } current ||
+            !MoveRunning(current with { Scope = scope, SourceTurnId = sourceTurnId })) return (false, []);
         return (true, Schedule());
     }
 
@@ -314,7 +332,8 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
             // A question ends its turn, so it holds no slot (#114).
             if (running.Count >= maxConcurrent) break;
             if (running.Any(entry => entry.Scope is AgentChatScope.WholeProject)) break;
-            var seenClips = new HashSet<string>(StringComparer.Ordinal);
+            // Each request waits for whatever overlaps it: the running ones, and those waiting ahead of it.
+            var ahead = new List<Entry>();
             var candidateIndex = -1;
             for (var index = 0; index < queued.Count; index++)
             {
@@ -325,17 +344,12 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
                         candidateIndex = index;
                     break;
                 }
-                if (entry.Scope is AgentChatScope.Clip clip)
+                if (!running.Any(entry.Overlaps) && !ahead.Any(entry.Overlaps))
                 {
-                    var blocked = running.Any(item => item.Scope is AgentChatScope.Clip c && c.ClipId == clip.ClipId)
-                        || seenClips.Contains(clip.ClipId);
-                    seenClips.Add(clip.ClipId);
-                    if (!blocked)
-                    {
-                        candidateIndex = index;
-                        break;
-                    }
+                    candidateIndex = index;
+                    break;
                 }
+                ahead.Add(entry);
             }
             if (candidateIndex >= 0)
             {
