@@ -42,7 +42,12 @@ public sealed class AgentChatQueueTests
                     switch (op)
                     {
                         case "enqueue":
-                            scheduler.Enqueue(new AgentChatScheduler.Entry(id, ParseScope(action["scope"])));
+                            scheduler.Enqueue(new AgentChatScheduler.Entry(id, ParseScope(action["scope"]),
+                                TurnId: action["turn"]?.GetValue<string>(), SourceTurnId: action["source"]?.GetValue<string>()));
+                            break;
+                        case "retarget":
+                            Assert.True(scheduler.RetargetRunning(id, ParseScope(action["scope"]), action["source"]?.GetValue<string>()).Moved
+                                == action["moved"]!.GetValue<bool>(), $"{name} ({label}): retarget {id}");
                             break;
                         case "finish":
                             scheduler.Finish(id);

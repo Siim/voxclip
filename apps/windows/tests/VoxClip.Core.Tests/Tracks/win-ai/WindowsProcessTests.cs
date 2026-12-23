@@ -59,13 +59,17 @@ public sealed class WindowsProcessTests(WindowsNativeProbe probe) : IClassFixtur
         var writingFile = pidFile + ".writing";
         var releaseFile = pidFile + ".release";
         using var cancellation = new CancellationTokenSource();
-        var running = new ProcessRunner().RunAsync(new(probe.Executable, new[] { "--spawn", pidFile }, probe.DirectoryPath, null, TimeSpan.FromSeconds(cancel ? 20 : 3)), null, cancellation.Token);
+        // A busy hosted runner can take seconds to start the probe and its child, so readiness gets its own long limit, and the
+        // timeout under test ends after it.
+        var readyLimit = TimeSpan.FromSeconds(10);
+        var endLimit = TimeSpan.FromSeconds(cancel ? 6 : 16);
+        var running = new ProcessRunner().RunAsync(new(probe.Executable, new[] { "--spawn", pidFile }, probe.DirectoryPath, null, TimeSpan.FromSeconds(cancel ? 30 : 12)), null, cancellation.Token);
         int? pid = null;
         Exception? primaryFailure = null;
         try
         {
             var readiness = Stopwatch.StartNew();
-            while (!File.Exists(writingFile) && readiness.Elapsed < TimeSpan.FromSeconds(2))
+            while (!File.Exists(writingFile) && readiness.Elapsed < readyLimit)
                 await Task.Delay(20, TestContext.Current.CancellationToken);
             Assert.True(File.Exists(writingFile), "The native probe did not enter its partial PID write.");
             pid = int.Parse(await File.ReadAllTextAsync(writingFile, TestContext.Current.CancellationToken), System.Globalization.CultureInfo.InvariantCulture);
@@ -73,16 +77,16 @@ public sealed class WindowsProcessTests(WindowsNativeProbe probe) : IClassFixtur
             Assert.Throws<IOException>(() => File.ReadAllText(pendingFile));
             beforeReady?.Invoke(pid.Value);
             File.WriteAllText(releaseFile, "ready");
-            while (!File.Exists(pidFile) && readiness.Elapsed < TimeSpan.FromSeconds(2))
+            while (!File.Exists(pidFile) && readiness.Elapsed < readyLimit)
                 await Task.Delay(20, TestContext.Current.CancellationToken);
             Assert.True(File.Exists(pidFile), "The native probe did not publish the completed PID.");
             Assert.Equal(pid.Value, int.Parse(await File.ReadAllTextAsync(pidFile, TestContext.Current.CancellationToken), System.Globalization.CultureInfo.InvariantCulture));
 
             var stopwatch = Stopwatch.StartNew();
             if (cancel) cancellation.Cancel();
-            if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(6), TestContext.Current.CancellationToken));
-            else await Assert.ThrowsAsync<TimeoutException>(() => running.WaitAsync(TimeSpan.FromSeconds(6), TestContext.Current.CancellationToken));
-            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(6));
+            if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(endLimit, TestContext.Current.CancellationToken));
+            else await Assert.ThrowsAsync<TimeoutException>(() => running.WaitAsync(endLimit, TestContext.Current.CancellationToken));
+            Assert.True(stopwatch.Elapsed < endLimit);
             Assert.False(IsRunning(pid.Value), "Grandchild survived Job Object closure.");
         }
         catch (Exception exception) { primaryFailure = exception; throw; }
@@ -293,7 +297,7 @@ public sealed class WindowsNativeProbe : IAsyncLifetime
             }
             Thread.Sleep(120000);
             """);
-        var result = await new ProcessRunner().RunAsync(new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe"), new[] { "build", "-c", "Release", "-o", "out", "--nologo", "--disable-build-servers" }, DirectoryPath, null, TimeSpan.FromSeconds(120)), null, CancellationToken.None);
+        var result = await new ProcessRunner().RunAsync(new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe"), new[] { "build", "-c", "Release", "-o", "out", "--nologo", "--disable-build-servers" }, DirectoryPath, null, TimeSpan.FromSeconds(300)), null, CancellationToken.None);
         Assert.True(result.ExitCode == 0, result.StandardOutput + result.StandardError);
     }
     public ValueTask DisposeAsync()

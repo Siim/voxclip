@@ -222,6 +222,8 @@ extension AgentChatViewModel {
             return isRepeat ? true : cycleChangeAlternate(row)
         }
         if isRepeat && key != "up" && key != "down" { return false }
+        // A hidden card never takes a decision.
+        if key == "k" || key == "x", !editor.app.shell.layout.chatVisible { return false }
         switch key {
         case "k": keepChangeCard(row)
         case "r": reviseChangeCard(row)

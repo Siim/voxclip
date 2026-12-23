@@ -1,0 +1,58 @@
+{
+  "project": "fixtures/projects/five-questions.voxclip",
+  "clip1": "fq-clip-1",
+  "clip2": "fq-clip-2",
+  "mutualWait": {
+    "clip1Request": "Speed up Clip 1.",
+    "clip1Steer": "Cover the whole project.",
+    "clip2Request": "Warm up Clip 2.",
+    "deferredSteers": ["Cover everything from clip two.", "Then check every opening."],
+    "wholeAim": { "kind": "words", "recordingKey": "tape", "wordIds": ["w1"] },
+    "expectedSends": [
+      "Speed up Clip 1.",
+      "Warm up Clip 2.",
+      "Warm up Clip 2.",
+      "Warm up Clip 2.",
+      "Speed up Clip 1.",
+      "Cover everything from clip two.",
+      "Then check every opening."
+    ],
+    "expectedUnsentAfterStop": ["Cover the whole project.", "Cover everything from clip two.", "Then check every opening."]
+  },
+  "ownChange": {
+    "earlierRequest": "Cut the filler on Clip 1.",
+    "earlierProposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-1",
+        "reason": "Cut filler on Clip 1.",
+        "cuts": [{ "startWord": 10, "endWord": 10, "kind": "filler", "reason": "Cut filler." }]
+      }
+    },
+    "request": "Speed up Clip 1, then look again.",
+    "proposal": {
+      "tool": "propose_timeline",
+      "args": { "clipId": "fq-clip-1", "reason": "Speed up Clip 1.", "speed": { "rate": 1.2 } }
+    },
+    "steer": "Now warm up Clip 2.",
+    "steerProposal": {
+      "tool": "propose_timeline",
+      "args": { "clipId": "fq-clip-2", "reason": "Warm up Clip 2.", "look": { "id": "softSkin", "amount": 60 } }
+    },
+    "expectedState": "pending",
+    "expectedChanges": 2
+  },
+  "queuedRevise": {
+    "revise": "Make it a little slower.",
+    "reviseProposal": {
+      "tool": "propose_timeline",
+      "args": { "clipId": "fq-clip-1", "reason": "Slow Clip 1 a little.", "speed": { "rate": 1.1 } }
+    },
+    "wholeSteer": "Then check the whole project.",
+    "otherRequest": "Tidy the opening of Clip 1.",
+    "unrelatedClip": "fq-clip-3",
+    "unrelatedRequest": "Check the ending of Clip 3.",
+    "expectedRefusal": "Another request is working on Clip 2. Ask again after it finishes.",
+    "expectedSpeed": 1.1
+  }
+}

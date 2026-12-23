@@ -220,7 +220,7 @@ public sealed class AgentChatThreadApprovalTests
         await session.ResumeAsync(Cancellation).WaitAsync(Bound, Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(Bound, Cancellation);
         Assert.Equal(4, connector.Requests.Count);
-        Assert.False(session.ResumeHeldForWrite);
+        Assert.False(session.OffersContinue);
     }
 
     /// <summary>WRITABILITY3: pausing two resumes in their checks keeps both, and Continue runs both.</summary>

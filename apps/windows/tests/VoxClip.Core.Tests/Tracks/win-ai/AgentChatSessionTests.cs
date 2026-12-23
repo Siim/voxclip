@@ -511,7 +511,7 @@ public sealed class AgentChatSessionTests
         await session.ResumeAsync(ct);
         await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
         Assert.Single(connector.Requests);
-        Assert.True(session.ResumeHeldForWrite);
+        Assert.True(session.OffersContinue);
 
         missing = false;
         var resuming = session.ResumeAsync(ct);
@@ -523,7 +523,7 @@ public sealed class AgentChatSessionTests
         finally { release.TrySetResult(); }
         await resuming.WaitAsync(TimeSpan.FromSeconds(10), ct);
         await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
-        Assert.False(session.ResumeHeldForWrite);
+        Assert.False(session.OffersContinue);
         var sent = connector.Requests.Count;
         await session.ResumeAsync(ct);
         await session.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);

@@ -437,6 +437,9 @@ public enum BillingRecency {
     /// Every Continue a write hold or a stopped check kept, in the order they were held (WRITABILITY3). One slot used to
     /// drop the other when two resumes paused together.
     private var resumableRuns: [LiveRun] = []
+    /// Moves on when the creator sends a new request to an idle chat: what stopped before it is left behind. Run on, Allow,
+    /// Continue and Try Again go on with the same work.
+    private var workPeriod: UInt64 = 0
     /// Turns a check stopped at a step boundary because the thread needed spending approval, in the order they stopped.
     /// Allow resumes them before the queue runs (#112).
     private var approvalStoppedRuns: [LiveRun] = []
@@ -507,12 +510,11 @@ public enum BillingRecency {
     private var entryWaiters: [EntryWaiter] = []
     /// A running turn waiting to move onto a steer's scope before it builds that step (#145).
     private final class ScopeWaiter {
-        let requestID: String
-        let targetScope: AgentChatScope
+        var requestID: String { target.id }
+        let target: AgentChatScheduler.Entry
         private var continuation: CheckedContinuation<Bool, Never>?
-        init(requestID: String, targetScope: AgentChatScope, continuation: CheckedContinuation<Bool, Never>) {
-            self.requestID = requestID
-            self.targetScope = targetScope
+        init(target: AgentChatScheduler.Entry, continuation: CheckedContinuation<Bool, Never>) {
+            self.target = target
             self.continuation = continuation
         }
         func resume(_ claimed: Bool) {
@@ -592,6 +594,10 @@ public enum BillingRecency {
         /// The steers taken for the next request that haven't reached the connector yet. A stop hands them back to the
         /// composer with the pending ones (#112); they count as sent only when that request goes out (#114 Y5).
         var undispatched: [Steer] = []
+        /// Steers the cycle guard kept out of this turn, because moving it would leave two turns waiting on each other (#145).
+        /// They are no part of any request the turn sends, so the gate never clears them: each becomes its own request when
+        /// the turn ends, or is handed back.
+        var deferred: [Steer] = []
         /// Steers taken for the request being built. They join `run.steering` only when that request crosses the connector
         /// gate, so a build that fails first leaves the run as it was (#145).
         var stagedSteering: [AgentTurn.Request] = []
@@ -614,6 +620,9 @@ public enum BillingRecency {
         /// Stopped because the chat couldn't write its project (r25 E1): an unsent request waits again behind Run on, and a
         /// Continue keeps its checkpoint.
         var heldForWrite = false
+        /// The work period this turn stopped in, and whether it failed: what `continueCovers` reads.
+        var stoppedIn: UInt64 = 0
+        var failed = false
         /// Started by Continue or an approval's resume.
         var resumed = false
         /// Something went out since this admission (r25 E1): only the first send of an admission asks whether the project can
@@ -784,7 +793,7 @@ public enum BillingRecency {
             rowAcceptance[turn.id] = request.acceptance
             pendingRequests[turn.id] = .init(request: request, turnID: turn.id)
             entryEpochs[turn.id] = stopEpoch
-            scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope), order: request.acceptance)
+            scheduler.enqueueWithoutScheduling(.init(id: turn.id, request: request, scope: scope), order: request.acceptance)
         }
         awaitingResume = true
     }
@@ -1165,7 +1174,7 @@ public enum BillingRecency {
             }
             entryEpochs[requestID] = stopEpoch
             let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
-            scheduler.enqueueWithoutScheduling(.init(id: requestID, scope: scope), order: pending.request.acceptance)
+            scheduler.enqueueWithoutScheduling(.init(id: requestID, request: pending.request, scope: scope), order: pending.request.acceptance)
             if pending.turnID == nil || missing.contains(requestID), !persistQueuedRequest(requestID) {
                 _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
                 removePendingRequest(forKey: requestID)
@@ -1227,10 +1236,12 @@ public enum BillingRecency {
         guard !Task.isCancelled else { return nil }
         // The idle → busy edge reads the provider; a send while the queue is held is saved without it (#112).
         if approvalNeeded == nil && !awaitingResume, let refusal = admitBinding() { return refusal }
+        // A new request to an idle chat leaves what stopped before it behind.
+        if !isBusy && approvalNeeded == nil && !awaitingResume { workPeriod &+= 1 }
         let requestID = allocateRequestID()
         pendingRequests[requestID] = .init(request: stamped, turnID: nil, answers: answers)
         entryEpochs[requestID] = stopEpoch
-        let entry = AgentChatScheduler.Entry(id: requestID, scope: scope)
+        let entry = AgentChatScheduler.Entry(id: requestID, request: stamped, scope: scope)
         let started: [AgentChatScheduler.Entry]
         if approvalNeeded != nil || awaitingResume {
             // Nothing new starts while the thread needs spending approval or the saved queue waits for Run on.
@@ -1307,11 +1318,12 @@ public enum BillingRecency {
         return await send(request, onAccepted: onAccepted)
     }
 
-    /// Whether a request that is running or checking could still publish over this change's clips: the change card acts on
-    /// any other change while other clips' turns run (#110 under #112).
+    /// Whether a request that is running or checking could still publish over this change's clips, or the change belongs to a
+    /// turn that still runs, whatever clip a steer moved that turn to: deciding on it would end the turn's row under it. The
+    /// change card acts on any other change while other clips' turns run (#110 under #112).
     public func mayPublishOver(turnID: String, changeID: String) -> Bool {
         let scope = AgentChatScope.resolve(request: .init(text: "", aim: .change(turnID, change: changeID)), in: project)
-        return scheduler.running.contains { $0.scope.overlaps(scope) }
+        return liveTurnIDs(in: .running).contains(turnID) || scheduler.running.contains { $0.scope.overlaps(scope) }
     }
 
     @discardableResult
@@ -1409,11 +1421,28 @@ public enum BillingRecency {
     /// behind Run on, with its row, rather than in the quote, and a Continue keeps its checkpoint. True when it stopped
     /// anything.
     /// Replaces the held resume for this turn, or appends it, so two pauses keep both (WRITABILITY3).
-    private func recordResumable(_ live: LiveRun) {
+    private func recordResumable(_ live: LiveRun, failed: Bool = false) {
+        // A failure is never a hold, even when the project stopped being writable as it was saved.
+        if failed { live.heldForWrite = false }
+        live.failed = failed
+        live.stoppedIn = workPeriod
         if let index = resumableRuns.firstIndex(where: { $0.run.turn.id == live.run.turn.id }) {
             resumableRuns[index] = live
         } else {
             resumableRuns.append(live)
+        }
+    }
+
+    /// The one rule for what Continue covers. A turn held because the chat couldn't write its project keeps its checkpoint and
+    /// its Continue until it resumes (r25 E1, JJ6). A turn that ran out of steps or was blocked keeps it until the creator
+    /// sends something new instead. A failed turn belongs to Try Again: it is covered only while its failure is what the chat
+    /// shows, and never because Continue is there for another turn.
+    private func continueCovers(_ live: LiveRun) -> Bool {
+        guard live.failed else { return live.heldForWrite || live.stoppedIn == workPeriod }
+        switch lastTerminalStatus {
+        case .failed, .modelUnavailable:
+            return live.stoppedIn == workPeriod && !resumableRuns.contains { !$0.failed && continueCovers($0) }
+        default: return false
         }
     }
 
@@ -1535,14 +1564,16 @@ public enum BillingRecency {
         for live in resumes.reversed() {
             resumingRuns[live.run.requestID] = live
             entryEpochs[live.run.requestID] = stopEpoch
-            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
+            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, request: live.run.turn.request, scope: live.run.scope,
+                                                           isResume: true, turnID: live.run.turn.id))
         }
     }
 
     /// Continue (#112): resumes the turn that ran out of steps or was blocked mid-run, found by its ID wherever it is in the
     /// thread (#114 Z13). A question ended its turn, so there is nothing to continue after one.
     public func resume() async {
-        guard !isRunning, !resumableRuns.isEmpty else { return }
+        let runs = resumableRuns.filter(continueCovers)
+        guard !isRunning, !runs.isEmpty else { return }
         if approvalNeeded != nil {
             // Nothing starts while the thread needs spending approval: the banner stays and every turn stays resumable.
             refreshStatusAndNotify()
@@ -1554,7 +1585,6 @@ public enum BillingRecency {
             refreshStatusAndNotify()
             return
         }
-        let runs = resumableRuns
         resumableRuns.removeAll()
         var valid: [LiveRun] = []
         for live in runs {
@@ -1572,7 +1602,8 @@ public enum BillingRecency {
         for live in valid.reversed() {
             resumingRuns[live.run.requestID] = live
             entryEpochs[live.run.requestID] = stopEpoch
-            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
+            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, request: live.run.turn.request, scope: live.run.scope,
+                                                           isResume: true, turnID: live.run.turn.id))
         }
         let started = scheduleReleased()
         launch(started)
@@ -1674,20 +1705,22 @@ public enum BillingRecency {
         return scheduleReleased()
     }
 
-    /// Moves every waiter whose target is free. Continuations resume after the queue is promoted, so a woken turn does
-    /// not promote again.
+    /// Moves every waiter whose target is free. A move frees the place the turn leaves, so the scan starts over after each one:
+    /// a turn passed earlier may be waiting for that place. Continuations resume after the queue is promoted, so a woken turn
+    /// does not promote again.
     private func claimScopeWaiters() -> [ScopeWaiter] {
         var claimed: [ScopeWaiter] = []
         var index = 0
         while index < scopeWaiters.count {
             let waiter = scopeWaiters[index]
-            guard scheduler.moveRunning(id: waiter.requestID, to: waiter.targetScope) else {
+            guard scheduler.moveRunning(to: waiter.target) else {
                 index += 1
                 continue
             }
-            if let live = activeRuns[waiter.requestID] { live.run.scope = waiter.targetScope }
+            if let live = activeRuns[waiter.requestID] { live.run.scope = waiter.target.scope }
             scopeWaiters.remove(at: index)
             claimed.append(waiter)
+            index = 0
         }
         return claimed
     }
@@ -1698,18 +1731,18 @@ public enum BillingRecency {
         for waiter in matching { waiter.resume(false) }
     }
 
-    /// True when some running entry that blocks `target` is itself waiting, directly or through another turn, on a scope
-    /// that overlaps `current`.
-    private func scopeMoveCycles(moverID: String, from current: AgentChatScope, to target: AgentChatScope) -> Bool {
-        var seen: Set<String> = [moverID]
-        var pending = scheduler.running.filter { $0.id != moverID && $0.scope.overlaps(target) }.map(\.id)
+    /// True when some running entry that blocks `target` is itself waiting, directly or through another turn, on a place that
+    /// overlaps `current`, where the mover is now.
+    private func scopeMoveCycles(from current: AgentChatScheduler.Entry, to target: AgentChatScheduler.Entry) -> Bool {
+        var seen: Set<String> = [current.id]
+        var pending = scheduler.running.filter { $0.id != current.id && $0.overlaps(target) }.map(\.id)
         var index = 0
         while index < pending.count {
             let id = pending[index]
             index += 1
             guard seen.insert(id).inserted, let waiting = scopeWaiters.first(where: { $0.requestID == id }) else { continue }
-            if waiting.targetScope.overlaps(current) { return true }
-            pending.append(contentsOf: scheduler.running.filter { $0.id != id && $0.scope.overlaps(waiting.targetScope) }.map(\.id))
+            if waiting.target.overlaps(current) { return true }
+            pending.append(contentsOf: scheduler.running.filter { $0.id != id && $0.overlaps(waiting.target) }.map(\.id))
         }
         return false
     }
@@ -1718,21 +1751,26 @@ public enum BillingRecency {
     private enum SteeredStep { case build(applySteers: Bool), finishTurn, stopped }
 
     /// After a step takes its steers: move the running entry onto the new scope, wait when another turn holds it, or stay
-    /// put when waiting would deadlock (#145).
+    /// put when waiting would deadlock (#145). A steer that stays put is deferred, and no later one moves the turn past it.
     private func adoptSteeredScope(_ live: LiveRun, continuedForSteering: Bool) async -> SteeredStep {
-        let before = live.run.scope
-        let newScope = AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: openClipID)
-        guard newScope != before else { return .build(applySteers: true) }
-        if scopeMoveCycles(moverID: live.run.requestID, from: before, to: newScope) {
+        let before = scheduler.running.first { $0.id == live.run.requestID } ?? .init(id: live.run.requestID, scope: live.run.scope)
+        // A steer onto another turn's change moves the turn even on its own clip: it waits for the turn that made the change.
+        var target = before
+        target.scope = AgentChatScope.resolve(request: live.run.turn.request, in: project, defaultClipID: openClipID)
+        target.sourceTurnID = AgentChatScheduler.Entry.source(of: live.run.turn.request)
+        guard target != before else { return .build(applySteers: true) }
+        if !live.deferred.isEmpty || scopeMoveCycles(from: before, to: target) {
             live.committed.restore(&live.run)
+            live.deferred += live.undispatched
+            live.undispatched.removeAll()
             return continuedForSteering ? .finishTurn : .build(applySteers: false)
         }
-        if scheduler.moveRunning(id: live.run.requestID, to: newScope) {
-            live.run.scope = newScope
+        if scheduler.moveRunning(to: target) {
+            live.run.scope = target.scope
             launch(scheduleReleased())
             return .build(applySteers: true)
         }
-        let claim = await waitForSteeredScope(live, target: newScope)
+        let claim = await waitForSteeredScope(live, target: target)
         guard claim != .cancelled, !live.stopping, !Task.isCancelled else {
             live.committed.restore(&live.run)
             return .stopped
@@ -1741,10 +1779,10 @@ public enum BillingRecency {
         return .build(applySteers: true)
     }
 
-    private func waitForSteeredScope(_ live: LiveRun, target: AgentChatScope) async -> ScopeClaim {
+    private func waitForSteeredScope(_ live: LiveRun, target: AgentChatScheduler.Entry) async -> ScopeClaim {
         if live.stopping || Task.isCancelled { return .cancelled }
-        if scheduler.moveRunning(id: live.run.requestID, to: target) {
-            live.run.scope = target
+        if scheduler.moveRunning(to: target) {
+            live.run.scope = target.scope
             return .immediate
         }
         var claimedImmediately = false
@@ -1753,13 +1791,13 @@ public enum BillingRecency {
                 continuation.resume(returning: false)
                 return
             }
-            if scheduler.moveRunning(id: live.run.requestID, to: target) {
-                live.run.scope = target
+            if scheduler.moveRunning(to: target) {
+                live.run.scope = target.scope
                 claimedImmediately = true
                 continuation.resume(returning: true)
                 return
             }
-            scopeWaiters.append(ScopeWaiter(requestID: live.run.requestID, targetScope: target, continuation: continuation))
+            scopeWaiters.append(ScopeWaiter(target: target, continuation: continuation))
         }
         guard claimed, !live.stopping, !Task.isCancelled else { return .cancelled }
         return claimedImmediately ? .immediate : .woken
@@ -1907,7 +1945,7 @@ public enum BillingRecency {
             project.agentThread = thread
         }
         let scope = AgentChatScope.resolve(request: request, in: project, defaultClipID: openClipID)
-        scheduler.enqueueWithoutScheduling(.init(id: id, scope: scope), order: request.acceptance)
+        scheduler.enqueueWithoutScheduling(.init(id: id, request: request, scope: scope), order: request.acceptance)
         awaitingResume = true
         guard !persistQueuedRequest(id, createdAt: preservedCreatedAt, events: preservedEvents, offers: preservedOffers) else { return }
         // A full chat must not drop a receipt that lived on the admitted row.
@@ -1919,12 +1957,11 @@ public enum BillingRecency {
         endHoldIfNoVisibleRows()
     }
 
-    /// Whether a request that passed its check must wait for an earlier-accepted request now waiting on an overlapping scope
-    /// (r21 A1).
+    /// Whether a request that passed its check must wait for an earlier-accepted request now waiting that overlaps it (r21 A1).
     private func yieldsToEarlier(_ entry: AgentChatScheduler.Entry) -> Bool {
         guard let mine = pendingRequests[entry.id]?.request.acceptance else { return false }
         return scheduler.queued.contains { other in
-            !other.isResume && other.scope.overlaps(entry.scope)
+            !other.isResume && other.overlaps(entry)
                 && (pendingRequests[other.id]?.request.acceptance).map { $0 < mine } == true
         }
     }
@@ -2181,6 +2218,7 @@ public enum BillingRecency {
         // A run carries its entry's epoch; an entry with none never passes the gate.
         live.epoch = entryEpochs.removeValue(forKey: entry.id) ?? .max
         activeRuns[entry.id] = live
+        scheduler.setTurn(id: entry.id, turnID: live.run.turn.id)
         // Notify last (#112): the admission is announced only now that the run owns it, so a Stop from this notification
         // marks it stopping and the send gate keeps it from the connector.
         onChange?()
@@ -2255,11 +2293,16 @@ public enum BillingRecency {
                 if resumable && !saveFailed {
                     // Allow never revives a turn stopped after the authorizing action; Continue stays the creator's.
                     if waitsForApproval && mayGoOn { approvalStoppedRuns.append(live) }
-                    recordResumable(live)
+                    var failed = false
+                    if case .failed = outcome { failed = true } else if case .modelUnavailable = outcome { failed = true }
+                    recordResumable(live, failed: failed)
                 }
-                let undelivered = live.undispatched + live.pendingSteering
-                live.pendingSteering.removeAll()
+                // In the order they were accepted: those the cycle guard deferred, those taken for the next request, then
+                // those still waiting.
+                let undelivered = live.deferred + live.undispatched + live.pendingSteering
+                live.deferred.removeAll()
                 live.undispatched.removeAll()
+                live.pendingSteering.removeAll()
                 // The finishing run leaves the scheduler before any steer's save can notify (#112).
                 scheduler.stopWithoutScheduling(id: live.run.requestID)
                 var droppedSteering: [AgentTurn.Request] = []
@@ -2316,7 +2359,7 @@ public enum BillingRecency {
                         pendingRequests[reqID] = .init(request: stamped, turnID: nil, steer: steer)
                         // A steer turned into a request inherits its run's epoch.
                         entryEpochs[reqID] = live.epoch
-                        scheduler.enqueueWithoutScheduling(.init(id: reqID, scope: scope), order: stamped.acceptance)
+                        scheduler.enqueueWithoutScheduling(.init(id: reqID, request: stamped, scope: scope), order: stamped.acceptance)
                         if !persistQueuedRequest(reqID) {
                             _ = scheduler.removeQueuedWithoutScheduling(id: reqID)
                             removePendingRequest(forKey: reqID)

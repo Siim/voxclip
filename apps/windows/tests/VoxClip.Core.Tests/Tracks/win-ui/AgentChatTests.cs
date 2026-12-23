@@ -3058,6 +3058,45 @@ public sealed class AgentChatTests
         Assert.Contains("Polish Clip 1", CurrentPromptMessage(connector.Requests[^1].Instruction), StringComparison.Ordinal);
     }
 
+    /// <summary>A request that failed and then worked through Try Again is done: when an unrelated request later runs out of
+    /// steps, its Continue resumes that request alone and never sends the first one again.</summary>
+    [Fact]
+    public async Task ContinueNeverResendsARequestTryAgainAlreadyFinished()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        int clip1Calls = 0, clip2Calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            if (CurrentPromptMessage(request.Instruction).Contains("Polish Clip 1", StringComparison.Ordinal))
+                return Interlocked.Increment(ref clip1Calls) == 1
+                    ? Task.FromException<RawCompletion>(new InvalidOperationException("The agent dropped the connection."))
+                    : Task.FromResult(Completion(model));
+            var working = new JsonObject { ["say"] = "Working.", ["done"] = false, ["calls"] = new JsonArray() };
+            return Task.FromResult(Interlocked.Increment(ref clip2Calls) <= 8
+                ? new RawCompletion(null, working, model, new StopKind.Complete(), null, null) : Completion(model));
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        async Task IdleAsync(Task work)
+        {
+            await work.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        }
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        await IdleAsync(chat.SendAsync("Polish Clip 1", ct));
+        Assert.Equal("Try Again", chat.Notice?.Action);
+        await IdleAsync(chat.RetryAsync(ct));
+        Assert.Equal(2, clip1Calls);
+        chat.SetAim(AgentAim.Clip("fq-clip-2"));
+        await IdleAsync(chat.SendAsync("Polish Clip 2", ct));
+        Assert.Equal("Continue", chat.Notice?.Action);
+        await IdleAsync(chat.ContinueAsync(ct));
+        Assert.Equal((2, 9), (clip1Calls, clip2Calls));
+        Assert.Null(chat.Notice?.Action);
+    }
+
     /// <summary>M8 (#112): Try Again is a new send, so it takes a fresh place in the quote. Refused by its check, it is quoted
     /// after a steer quoted since the original attempt, never before it.</summary>
     [Fact]
@@ -6586,6 +6625,66 @@ public sealed class AgentChatTests
         Assert.Equal(2, connector.Requests.Count);
     }
 
+    /// <summary>Continue is held by a missing recording and comes back with Locate. A later request then fails after it went out,
+    /// and another one works: the Continue that remains is the held turn's, and it never sends the failed request again.</summary>
+    [Fact]
+    public async Task ContinueAfterLocateNeverResendsALaterFailedRequest()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var limit = TimeSpan.FromSeconds(60);
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkedIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int held = 0, failed = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Tighten clip one", StringComparison.Ordinal))
+                return Task.FromResult(Completion(model, done: Interlocked.Increment(ref held) > 1));
+            if (!message.Contains("Tighten clip two", StringComparison.Ordinal)) return Task.FromResult(Completion(model));
+            Interlocked.Increment(ref failed);
+            return Task.FromException<RawCompletion>(new InvalidOperationException("The agent dropped the connection."));
+        })
+        {
+            StatusProbe = async (call, token) =>
+            {
+                if (call == 2)
+                {
+                    checking.TrySetResult();
+                    await checkedIn.Task.WaitAsync(limit, token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+        var (editor, chat) = OpenWired(FiveQuestions(), connector, stepBudget: 1);
+        async Task IdleAsync(Task work)
+        {
+            await work.WaitAsync(limit, ct);
+            await chat.WaitUntilIdleAsync(ct).WaitAsync(limit, ct);
+        }
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        await IdleAsync(chat.SendAsync("Tighten clip one", ct));
+        var resuming = chat.ContinueAsync(ct);
+        try
+        {
+            await checking.Task.WaitAsync(limit, ct);
+            editor.SetMediaUnavailable(true);
+        }
+        finally { checkedIn.TrySetResult(); }
+        await IdleAsync(resuming);
+        editor.SetMediaUnavailable(false);
+        Assert.Equal("Continue", chat.Notice?.Action);
+
+        chat.SetAim(AgentAim.Clip("fq-clip-2"));
+        await IdleAsync(chat.SendAsync("Tighten clip two", ct));
+        Assert.Equal("Try Again", chat.Notice?.Action);
+        chat.SetAim(AgentAim.Clip("fq-clip-3"));
+        await IdleAsync(chat.SendAsync("Tighten clip three", ct));
+        Assert.Equal("Continue", chat.Notice?.Action);
+        await IdleAsync(chat.ContinueAsync(ct));
+        Assert.Equal((2, 1), (held, failed));
+        Assert.Null(chat.Notice?.Action);
+    }
+
     /// <summary>r25 E1 (MERGE2; replaces r24 D7's receipt-row hold): an older project's waiting row can hold a receipt. Its ×
     /// works with the recording unavailable: the receipt moves into the history, and the file and a reopen count it once.</summary>
     [Fact]
@@ -9166,6 +9265,176 @@ public sealed class AgentChatTests
             Assert.NotNull(after.Changes[0].DecidedAt);
         }
         finally { release.TrySetResult(); }
+    });
+
+    /// <summary>A turn steered from Clip 1 onto Clip 2 still owns its Clip 1 change: its card waits with the running-turn reason,
+    /// and so does an Undo Both that would take that change along. Another turn's own change on Clip 1 stays editable, and the
+    /// steered turn saves everything it made.</summary>
+    [Fact]
+    public Task ASteeredTurnsOwnCardWaitsUntilTheTurnEnds() => OnUiThread(async () =>
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondIn = Gate();
+        var releaseSecond = Gate();
+        var steeredIn = Gate();
+        var releaseSteered = Gate();
+        var calls = 0;
+        static RawCompletion Step(string model, string say, bool done, JsonObject? args = null) => new(null, new JsonObject
+        {
+            ["say"] = say, ["done"] = done,
+            ["calls"] = args is null ? new JsonArray() : new JsonArray(new JsonObject { ["tool"] = "propose_timeline", ["args"] = args }),
+        }, model, new StopKind.Complete(), null, null);
+        static JsonObject Speed(string clip, double rate) => new() { ["clipId"] = clip, ["reason"] = "Speed", ["speed"] = new JsonObject { ["rate"] = rate } };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Set the pace", StringComparison.Ordinal)) return Step(model, "Set the pace.", true, Speed(clip1, 1.1));
+            if (message.Contains("Warm the look", StringComparison.Ordinal))
+                return Step(model, "Warmed.", true, new JsonObject
+                {
+                    ["clipId"] = clip1, ["reason"] = "Warm", ["look"] = new JsonObject { ["id"] = "softSkin", ["amount"] = 60 },
+                });
+            if (request.Instruction.Contains("Now Clip 2", StringComparison.Ordinal))
+            {
+                steeredIn.TrySetResult();
+                await releaseSteered.Task.WaitAsync(cancellation);
+                return Step(model, "Sped up Clip 2.", true, Speed(clip2, 1.15));
+            }
+            if (Interlocked.Increment(ref calls) == 1) return Step(model, "Sped up Clip 1.", false, Speed(clip1, 1.2));
+            secondIn.TrySetResult();
+            await releaseSecond.Task.WaitAsync(cancellation);
+            return Step(model, "Looking again.", false);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        AgentTurn Turn(string text) => editor.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == text);
+        AgentChatViewModel.ReviewRow Card(string text) => chat.ReviewRows.First(row => row.Entry.Turn.Request.Text == text);
+        try
+        {
+            chat.SetAim(AgentAim.Clip(clip1));
+            await chat.SendAsync("Set the pace", ct);
+            await chat.SendAsync("Warm the look", ct);
+            var running = chat.SendAsync("Speed it up more", ct);
+            await secondIn.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await chat.SendAsync(new AgentRequest("Now Clip 2", [], AgentAim.Clip(clip2)), steer: true, ct: ct);
+            releaseSecond.TrySetResult();
+            await steeredIn.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+            var own = Card("Speed it up more");
+            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.KeepCardReason(own));
+            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.ReviseCardReason(own));
+            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.UndoAction(own.Entry.Turn.Id, own.Change.Id).Reason);
+            chat.KeepChangeCard(own);
+            chat.UndoChangeCard(own);
+            Assert.Equal(AgentTurnState.Running, Turn("Speed it up more").State);
+
+            // Undoing the earlier pace would take the running turn's speed along, so it waits too, at the click and at the commit.
+            var pace = Card("Set the pace");
+            var both = AgentTurns.PlanUndo(editor.Project, pace.Entry.Turn.Id, pace.Change.Id);
+            Assert.Contains(both.Dependants, item => item.TurnId == own.Entry.Turn.Id);
+            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.UndoAction(pace.Entry.Turn.Id, pace.Change.Id).Reason);
+            chat.UndoReviewed(both);
+            Assert.Equal(AgentTurnState.Running, Turn("Speed it up more").State);
+            Assert.Equal(AgentChangeState.Applied, Turn("Set the pace").Changes[0].State);
+
+            // The look on Clip 1 belongs to a finished turn and overlaps nothing: it stays editable.
+            var look = Card("Warm the look");
+            Assert.Null(chat.KeepCardReason(look));
+            Assert.Null(chat.UndoAction(look.Entry.Turn.Id, look.Change.Id).Reason);
+            chat.UndoChangeCard(look);
+            Assert.Equal(AgentChangeState.Undone, Turn("Warm the look").Changes[0].State);
+
+            releaseSteered.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await WaitUntilAsync(() => !chat.IsRunning, ct);
+            Assert.Equal(AgentTurnState.Pending, Turn("Speed it up more").State);
+            Assert.Equal(2, Turn("Speed it up more").Changes.Count);
+            Assert.Null(chat.Notice?.Action);
+            Assert.Null(chat.UndoAction(own.Entry.Turn.Id, own.Change.Id).Reason);
+        }
+        finally { releaseSecond.TrySetResult(); releaseSteered.TrySetResult(); }
+    });
+
+    /// <summary>Revise on a turn that ran out of steps, then Continue before the draft is sent: the draft waits behind the turn, and
+    /// still waits once a steer moves the turn to Clip 2. The turn saves its Clip 2 edit, then the revision goes out and saves too.</summary>
+    [Theory, InlineData(true), InlineData(false)]
+    public Task ARevisedChangeWaitsForItsContinuedTurn(bool reviseReplyFirst) => OnUiThread(async () =>
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var limit = TimeSpan.FromSeconds(60);
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource resumedIn = Gate(), releaseResumed = Gate(), steeredIn = Gate(), releaseSteered = Gate(), releaseRevise = Gate();
+        int calls = 0, revises = 0;
+        static RawCompletion Step(string model, bool done, string? clip = null, double rate = 1) => new(null, new JsonObject
+        {
+            ["say"] = "Working.", ["done"] = done,
+            ["calls"] = clip is null ? new JsonArray() : new JsonArray(new JsonObject
+            {
+                ["tool"] = "propose_timeline",
+                ["args"] = new JsonObject { ["clipId"] = clip, ["reason"] = "Speed", ["speed"] = new JsonObject { ["rate"] = rate } },
+            }),
+        }, model, new StopKind.Complete(), null, null);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            if (CurrentPromptMessage(request.Instruction).Contains("A little slower", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref revises);
+                await releaseRevise.Task.WaitAsync(limit, token);
+                return Step(model, true, clip1, 1.1);
+            }
+            switch (Interlocked.Increment(ref calls))
+            {
+                case 1: return Step(model, false, clip1, 1.2);
+                case 2: return Step(model, false);
+                case 3:
+                    resumedIn.TrySetResult();
+                    await releaseResumed.Task.WaitAsync(limit, token);
+                    return Step(model, false);
+                default:
+                    steeredIn.TrySetResult();
+                    await releaseSteered.Task.WaitAsync(limit, token);
+                    return Step(model, true, clip2, 1.15);
+            }
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 2));
+        AgentTurn Turn(string text) => editor.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == text);
+        chat.SetAim(AgentAim.Clip(clip1));
+        await chat.SendAsync("Speed it up", ct).WaitAsync(limit, ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(limit, ct);
+        chat.ReviseChangeCard(Assert.Single(chat.ReviewRows));
+        Assert.Equal(AgentAimKind.Change, chat.CurrentAim.Kind);
+        var resuming = chat.ContinueAsync(ct);
+        await resumedIn.Task.WaitAsync(limit, ct);
+        await chat.SendAsync("A little slower", ct).WaitAsync(limit, ct);
+        chat.SetAim(AgentAim.Clip(clip2));
+        await chat.SendAsync(new AgentRequest("Now Clip 2", [], AgentAim.Clip(clip2)), steer: true, ct: ct).WaitAsync(limit, ct);
+        releaseResumed.SetResult();
+        await steeredIn.Task.WaitAsync(limit, ct);
+        if (reviseReplyFirst)
+        {
+            releaseRevise.SetResult();
+            await Task.Delay(300, ct);
+        }
+        Assert.Equal((0, AgentTurnState.Running), (revises, Turn("Speed it up").State));
+        releaseSteered.SetResult();
+        await WaitUntilAsync(() => Turn("Speed it up").State != AgentTurnState.Running, ct);
+        releaseRevise.TrySetResult();
+        await resuming.WaitAsync(limit, ct);
+        await WaitUntilAsync(() => !chat.IsRunning && revises == 1, ct);
+        await chat.WaitUntilIdleAsync(ct).WaitAsync(limit, ct);
+        Assert.Equal((AgentTurnState.Pending, 2), (Turn("Speed it up").State, Turn("Speed it up").Changes.Count));
+        Assert.Equal(1.1, editor.Project.ClipControls.Single(entry => entry.ClipId == clip1).Speed);
+        Assert.Equal(1.15, editor.Project.ClipControls.Single(entry => entry.ClipId == clip2).Speed);
+        Assert.Null(chat.Notice?.Action);
     });
 
     /// <summary>r18 V5 (WINFIXES2): one project-changing update brings back a failed queued message and lets the question it

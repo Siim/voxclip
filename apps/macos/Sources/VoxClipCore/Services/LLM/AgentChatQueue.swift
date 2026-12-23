@@ -89,16 +89,39 @@ public struct AgentChatScheduler {
         case queued
     }
 
+    /// One request's place.
     public struct Entry: Equatable, Sendable {
         public let id: String
-        public let scope: AgentChatScope
+        public var scope: AgentChatScope
         public var isResume: Bool
+        /// Its turn's row, once the request runs or resumes.
+        public var turnID: String?
+        /// The turn whose change it is aimed at.
+        public var sourceTurnID: String?
 
-        public init(id: String, scope: AgentChatScope, isResume: Bool = false) {
+        public init(id: String, scope: AgentChatScope, isResume: Bool = false, turnID: String? = nil, sourceTurnID: String? = nil) {
             self.id = id
             self.scope = scope
             self.isResume = isResume
+            self.turnID = turnID
+            self.sourceTurnID = sourceTurnID
         }
+
+        init(id: String, request: AgentTurn.Request, scope: AgentChatScope, isResume: Bool = false, turnID: String? = nil) {
+            self.init(id: id, scope: scope, isResume: isResume, turnID: turnID, sourceTurnID: Self.source(of: request))
+        }
+
+        static func source(of request: AgentTurn.Request) -> String? {
+            request.aim.flatMap { $0.kind == .change ? $0.turnId : nil }
+        }
+
+        /// Whether the two can't run side by side: their scopes overlap, or one is aimed at a change the other's turn made,
+        /// whatever clip that turn works on now. Deciding on a running turn's change would end its row under it.
+        public func overlaps(_ other: Entry) -> Bool {
+            scope.overlaps(other.scope) || aims(at: other) || other.aims(at: self)
+        }
+
+        private func aims(at other: Entry) -> Bool { sourceTurnID != nil && sourceTurnID == other.turnID }
     }
 
     public struct QueuedItem: Equatable, Sendable {
@@ -238,28 +261,32 @@ public struct AgentChatScheduler {
 
     public mutating func updateQueuedEntry(id: String, scope: AgentChatScope) {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
-        let existing = queued[index]
-        queued[index] = Entry(id: existing.id, scope: scope, isResume: existing.isResume)
+        queued[index].scope = scope
     }
 
-    /// Whether a running entry can take `scope` without overlapping another running entry.
-    public func canRetargetRunning(id: String, to scope: AgentChatScope) -> Bool {
-        guard running.contains(where: { $0.id == id }) else { return false }
-        return !running.contains { $0.id != id && $0.scope.overlaps(scope) }
+    /// Names the turn a running entry's request became.
+    mutating func setTurn(id: String, turnID: String) {
+        guard let index = running.firstIndex(where: { $0.id == id }) else { return }
+        running[index].turnID = turnID
     }
 
-    /// Moves a running entry onto `scope` without promoting the queue.
+    /// Moves a running entry to `target`, its new scope and source, without promoting the queue. False when that overlaps
+    /// another running entry.
     @discardableResult
-    mutating func moveRunning(id: String, to scope: AgentChatScope) -> Bool {
-        guard canRetargetRunning(id: id, to: scope), let index = running.firstIndex(where: { $0.id == id }) else { return false }
-        let existing = running[index]
-        running[index] = Entry(id: existing.id, scope: scope, isResume: existing.isResume)
+    mutating func moveRunning(to target: Entry) -> Bool {
+        guard let index = running.firstIndex(where: { $0.id == target.id }),
+              !running.contains(where: { $0.id != target.id && $0.overlaps(target) }) else { return false }
+        running[index] = target
         return true
     }
 
-    /// Moves a running entry onto `scope` and promotes whatever that frees.
-    public mutating func retargetRunning(id: String, to scope: AgentChatScope) -> (moved: Bool, started: [Entry]) {
-        guard moveRunning(id: id, to: scope) else { return (false, []) }
+    /// Moves a running entry onto `scope`, aimed at a change of the turn `source` when it is set, and promotes whatever that
+    /// frees.
+    public mutating func retargetRunning(id: String, to scope: AgentChatScope, source: String? = nil) -> (moved: Bool, started: [Entry]) {
+        guard var target = running.first(where: { $0.id == id }) else { return (false, []) }
+        target.scope = scope
+        target.sourceTurnID = source
+        guard moveRunning(to: target) else { return (false, []) }
         return (true, schedule())
     }
 
@@ -295,7 +322,8 @@ public struct AgentChatScheduler {
             // A question ends its turn, so it holds no slot (#114).
             guard running.count < maxConcurrent else { break }
             if running.contains(where: { $0.scope == .wholeProject }) { break }
-            var seenClips: Set<String> = []
+            // Each request waits for whatever overlaps it: the running ones, and those waiting ahead of it.
+            var ahead: [Entry] = []
             var candidateIndex: Int?
             for index in queued.indices {
                 let entry = queued[index]
@@ -306,10 +334,10 @@ public struct AgentChatScheduler {
                     }
                     // Whole-project is a barrier: later items must wait for it.
                     break
-                case .clip(let clipID):
-                    let blockedByClip = running.contains { $0.scope == .clip(clipID) } || seenClips.contains(clipID)
-                    seenClips.insert(clipID)
-                    if !blockedByClip {
+                case .clip:
+                    let blocked = (running + ahead).contains { $0.overlaps(entry) }
+                    ahead.append(entry)
+                    if !blocked {
                         candidateIndex = index
                         break
                     }
