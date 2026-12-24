@@ -661,6 +661,12 @@ public enum AgentTurns {
         let openClip = openClipID.flatMap { id in
             thread.turns.contains(where: \.isPending) ? before.edits.clips.first { $0.id == id } : nil
         }
+        // With no applied change to watch and no pending clip, `handFields` drops every patch: nothing is logged, so the
+        // two patch documents aren't built. A hand edit across projects is still refused, as `diff` refuses it.
+        if watched.isEmpty, openClip == nil {
+            guard before.id == after.id else { throw Refusal.wrongProject }
+            return after
+        }
         let words = before.transcript?.words ?? []
         let openWordIDs = Set((openClip?.playPartIndices(in: words) ?? []).flatMap { words[$0].map(\.id) })
         let patch = try diff(before, after).compactMap { item in
@@ -1026,6 +1032,19 @@ public enum AgentTurns {
     /// byte-limit step clearing. When the thread can't fit without touching one, it is refused as a full thread.
     public static func retainCheckpoints(_ source: AgentThread, pinned: Set<String> = []) throws -> AgentThread {
         var thread = source
+        func size(_ thread: AgentThread) throws -> Int {
+            ProjectJSONCounters.count(\.threadSizes)
+            return try AgentThreadWire.size(thread)
+        }
+        // The thread's wire size is measured (a whole-thread encode) once, and again only after a turn is cleared: the
+        // loop used to measure it before every turn, though a skipped turn leaves the thread as it was.
+        var bytes: Int?
+        func measured() throws -> Int {
+            if let bytes { return bytes }
+            let measured = try size(thread)
+            bytes = measured
+            return measured
+        }
         func retained(_ turn: AgentTurn) -> Bool {
             turn.isPending || turn.state == .running || turn.state == .queued || pinned.contains(turn.id)
         }
@@ -1040,12 +1059,13 @@ public enum AgentTurns {
         let prunable = kept.filter { !pinned.contains(thread.turns[$0].id) }
         let keepCount = max(0, AgentThreadWire.maxKeptCheckpoints - (kept.count - prunable.count))
         for index in prunable.dropLast(min(prunable.count, keepCount)) { prune(&thread.turns[index]) }
-        for index in thread.turns.indices where try AgentThreadWire.size(thread) > AgentThreadWire.maxBytes {
+        for index in thread.turns.indices where try measured() > AgentThreadWire.maxBytes {
             guard !pinned.contains(thread.turns[index].id) else { continue }
             thread.turns[index].steps = []
             if !retained(thread.turns[index]) { prune(&thread.turns[index]) }
+            bytes = nil
         }
-        guard try AgentThreadWire.size(thread) <= AgentThreadWire.maxBytes else { throw Refusal.threadFull }
+        guard try measured() <= AgentThreadWire.maxBytes else { throw Refusal.threadFull }
         return thread
     }
 
@@ -1097,6 +1117,16 @@ public enum AgentTurns {
     private static func document(_ project: Project) throws -> JSONValue {
         var project = project.schemaVersion < 4 ? try ContextDemoProject.upgradeToV4(project) : project
         project.agentThread = nil
+        // Only the patch roots are read from a patch document (here, and by `project(from:basedOn:)`), and every field of
+        // a project encodes on its own: the transcript, spoken recordings, AI results and notes (most of a long take's
+        // document) are left out rather than encoded and thrown away.
+        project.transcript = nil
+        project.media.spokenSources = nil
+        project.ai = ProjectAI()
+        project.notes = []
+        ProjectJSONCounters.count(\.patchDocuments)
+        ProjectJSONCounters.count(\.patchDocumentWords, by: (project.transcript?.words.count ?? 0)
+            + (project.media.spokenSources ?? []).reduce(0) { $0 + $1.transcript.words.count })
         let data = try ProjectJSON.encoder().encode(project)
         var wire = try ProjectValidation.map(ProjectJSON.decoder().decode(JSONValue.self, from: data), at: "/")
         for root in AgentPatchPath.optionalCollections where wire[root] == nil { wire[root] = .array([]) }

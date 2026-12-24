@@ -8,6 +8,11 @@ enum ProjectJSONCounters {
         var parses = 0
         var rawValidations = 0
         var projectDecodes = 0
+        /// `AgentThreadWire.size` calls by `AgentTurns.retainCheckpoints`, each a whole-thread encode.
+        var threadSizes = 0
+        /// Patch documents (`AgentTurns.document`) built, and the transcript and spoken-recording words they encoded.
+        var patchDocuments = 0
+        var patchDocumentWords = 0
     }
     #if DEBUG
     final class Recorder: Sendable { let counts = Mutex(Counts()) }
@@ -18,9 +23,9 @@ enum ProjectJSONCounters {
         return (value, recorder.counts.withLock { $0 })
     }
     #endif
-    @inline(__always) static func count(_ key: WritableKeyPath<Counts, Int>) {
+    @inline(__always) static func count(_ key: WritableKeyPath<Counts, Int>, by amount: @autoclosure () -> Int = 1) {
         #if DEBUG
-        recorder?.counts.withLock { $0[keyPath: key] += 1 }
+        if let recorder { let amount = amount(); recorder.counts.withLock { $0[keyPath: key] += amount } }
         #endif
     }
 }
