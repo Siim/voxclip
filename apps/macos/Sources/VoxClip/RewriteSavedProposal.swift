@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import VoxClipCore
 import VoxClipMedia
 
@@ -154,17 +155,41 @@ enum RewriteSavedProposalStore {
         remove(url(paidRoot: paidRoot, projectId: projectId, scope: scope, draft: true))
     }
 
-    /// The record at `url`; one of another schema, unreadable or older than its lifetime is removed and nil.
-    static func load(_ url: URL?, now: Date = Date()) -> RewriteSavedProposal? {
-        guard let url, let data = try? Data(contentsOf: url) else { return nil }
+    /// The record at `url`; one of another schema, unreadable or older than its lifetime is removed and nil. Only the very
+    /// file that was read goes (`removeIfStill`), so a record written to the same path meanwhile (a saved Rewrite can hold
+    /// paid work) stays. `afterReading` is a test seam between the read and the removal.
+    static func load(_ url: URL?, now: Date = Date(), afterReading: (URL) -> Void = { _ in }) -> RewriteSavedProposal? {
+        guard let url else { return nil }
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        guard let data = try? FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readToEnd() ?? Data() else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let saved = try? decoder.decode(RewriteSavedProposal.self, from: data), saved.schema == RewriteSavedProposal.schema,
               url.lastPathComponent.hasSuffix(draftSuffix) || now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime else {
-            try? FileManager.default.removeItem(at: url)
+            afterReading(url)
+            removeIfStill(url, read: descriptor)
             return nil
         }
         return saved
+    }
+
+    /// Held by `write` while it renames a record into place. A removal for age, schema or damage only tries it: while a
+    /// write holds it the removal is skipped (the next read removes the record if it is still stale), so a caller that
+    /// loads and then writes, or any nesting, can never wait on itself.
+    static let replacing = Mutex(())
+
+    /// Removes `url` only while it is still the file `descriptor` read (same device and inode; the open descriptor keeps
+    /// the inode from being reused) and no write is replacing it.
+    private static func removeIfStill(_ url: URL, read descriptor: Int32) {
+        var read = stat()
+        guard fstat(descriptor, &read) == 0 else { return }
+        _ = replacing.withLockIfAvailable { _ in
+            var current = stat()
+            guard lstat(url.path, &current) == 0, current.st_dev == read.st_dev, current.st_ino == read.st_ino else { return }
+            _ = unlink(url.path)
+        }
     }
 
     static func encode(_ saved: RewriteSavedProposal) throws -> Data {
@@ -199,7 +224,8 @@ enum RewriteSavedProposalStore {
                 offset += written
             }
         }
-        guard fsync(descriptor) == 0, rename(temporary.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        // A removal for age, schema or damage never runs between its identity check and its unlink while this renames.
+        guard fsync(descriptor) == 0, replacing.withLock({ _ in rename(temporary.path, url.path) }) == 0 else { throw CocoaError(.fileWriteUnknown) }
         renamed = true
         let directory = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         if directory >= 0 { _ = fsync(directory); close(directory) }
@@ -222,7 +248,7 @@ enum RewriteSavedProposalStore {
     /// The launch's sweep, beside the Voice Lab scratch sweep (`AppModel.loadStartup`): every project's records 60 days
     /// unused, unreadable or of another schema go (`load`), and temporary files a quit or crash left mid-write an hour ago
     /// or more. Records still in their 60 days stay. Returns how many files went; one folder's failure never stops the rest.
-    @discardableResult static func sweepStale(paidRoot: URL, now: Date = Date()) -> Int {
+    @discardableResult static func sweepStale(paidRoot: URL, now: Date = Date(), afterReading: (URL) -> Void = { _ in }) -> Int {
         let manager = FileManager.default
         guard let projects = try? manager.contentsOfDirectory(at: paidRoot, includingPropertiesForKeys: nil) else { return 0 }
         var removed = 0
@@ -238,7 +264,7 @@ enum RewriteSavedProposalStore {
                 if name.hasPrefix("."), name.hasSuffix(".partial") {
                     let modified = (try? manager.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? now
                     if now.timeIntervalSince(modified) >= 60 * 60, (try? manager.removeItem(at: file)) != nil { removed += 1 }
-                } else if name.hasSuffix(".json"), load(file, now: now) == nil, !manager.fileExists(atPath: file.path) {
+                } else if name.hasSuffix(".json"), load(file, now: now, afterReading: afterReading) == nil, !manager.fileExists(atPath: file.path) {
                     removed += 1
                 }
             }
