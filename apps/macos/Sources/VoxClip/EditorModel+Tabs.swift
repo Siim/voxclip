@@ -29,7 +29,7 @@ extension EditorModel {
         preview.pause(); isPlaying = false
         document.replaceProject(project.scoped(to: clipID))
         refresh()
-        schedulePreviewUpdate(mediaChanged: false)
+        schedulePreviewUpdate(mediaChanged: false, debounce: .zero)
         refreshPendingSendScope()
         return true
     }

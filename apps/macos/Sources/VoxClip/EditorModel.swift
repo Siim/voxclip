@@ -1645,7 +1645,14 @@ struct EditorRenderSnapshot {
                     try await recheckPreviewSource()
                 }
                 if !document.demo, recordingMedia?.inputs != recordingMediaInputs { await refreshRecordingMedia() }
-                if debounce > .zero { try await Task.sleep(for: debounce) }
+                if debounce > .zero {
+                    #if DEBUG
+                    if let sleep = previewDebounceSleepForTests { try await sleep(debounce) }
+                    else { try await Task.sleep(for: debounce) }
+                    #else
+                    try await Task.sleep(for: debounce)
+                    #endif
+                }
                 await updatePreview(load: shouldLoad)
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
@@ -1678,6 +1685,7 @@ struct EditorRenderSnapshot {
     func markMediaCheckedForAudit() { mediaChecked = true }
     /// Test seam: the file system's answer to a recording lookup, so a test can hold a real lookup (r24 D1).
     @ObservationIgnored var mediaLookupForTests: ((Project) async throws -> URL)?
+    @ObservationIgnored var previewDebounceSleepForTests: (@MainActor (Duration) async throws -> Void)?
     #endif
     func recordDocumentChange() {
         document.updateChangeCount(undoManager?.isUndoing == true ? .changeUndone : undoManager?.isRedoing == true ? .changeRedone : .changeDone)
@@ -2778,7 +2786,9 @@ struct EditorRenderSnapshot {
                 if mode == .proposed && !usingTemporaryPreview { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
                 pendingPreviewRecordings = request.recordings
                 if usingTemporaryPreview { beforePreviewTimeline = request.timeline }
-                if load { try await preview.load(request) } else { try await preview.update(request) }
+                if load { try await preview.load(request) }
+                else if let nativePreview { try await nativePreview.update(request, debounce: .zero) }
+                else { try await preview.update(request) }
                 let stale = installsStale()
                 guard isCurrent() || stale else { rescheduleIfInvalidated(); return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
