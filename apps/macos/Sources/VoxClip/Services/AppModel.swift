@@ -492,6 +492,27 @@ extension ProviderChoice {
         await startupTask?.value
     }
     private func loadStartup() async {
+        recent = Self.isTestSession ? [] : NSDocumentController.shared.recentDocumentURLs
+        let loadedSettings: Bool
+        do {
+            var loaded = try await settingsStore.load()
+            loaded.values.merge(pendingSettings) { _, new in new }
+            // The v2 shell keeps its widths under ui.layout.*; the old right-column width is retired once.
+            let retired = WorkspaceLayout.retireLegacyKeys(&loaded.values)
+            settings = loaded
+            refreshConnectorReadiness()
+            settingsLoaded = true
+            loadingSettings = false
+            if !pendingSettings.isEmpty || retired { scheduleSettingsSave() }
+            pendingSettings.removeAll()
+            // A project opened from Finder can be here before its groups are.
+            shell.followOpenProject()
+            loadedSettings = true
+        } catch {
+            loadingSettings = false
+            notice = await safeError(error, context: .settings, messageContext: "Settings could not be loaded.")
+            loadedSettings = false
+        }
         if var saved = try? await summaryFile?.load() {
             for summary in projectSummaries.projects.values { saved.recordSave(summary); if let date = summary.lastOpenedAt { saved.recordOpen(summary, at: date) } }
             projectSummaries = saved
@@ -512,25 +533,7 @@ extension ProviderChoice {
             }
         }
         catch { await log.write(LogEntry(level: .warn, category: "voice-lab", message: "Voice Lab partial-file recovery could not finish; paid assets were kept.")) }
-        recent = Self.isTestSession ? [] : NSDocumentController.shared.recentDocumentURLs
-        do {
-            var loaded = try await settingsStore.load()
-            loaded.values.merge(pendingSettings) { _, new in new }
-            // The v2 shell keeps its widths under ui.layout.*; the old right-column width is retired once.
-            let retired = WorkspaceLayout.retireLegacyKeys(&loaded.values)
-            settings = loaded
-            refreshConnectorReadiness()
-            settingsLoaded = true
-            loadingSettings = false
-            if !pendingSettings.isEmpty || retired { scheduleSettingsSave() }
-            pendingSettings.removeAll()
-            // A project opened from Finder can be here before its groups are.
-            shell.followOpenProject()
-        } catch {
-            loadingSettings = false
-            notice = await safeError(error, context: .settings, messageContext: "Settings could not be loaded.")
-            return
-        }
+        guard loadedSettings else { return }
         if !Self.isTestSession {
             let registry = locations.root.appendingPathComponent("Scratch", isDirectory: true)
             let cache = locations.cache

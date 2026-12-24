@@ -8,8 +8,18 @@ import Testing
 
 private actor SweepSettingsStore: SettingsStore {
     let values: [String: JSONValue]
-    init(exports: URL) { values = ["update.autoCheck": .bool(false), "export.folder": .string(exports.path)] }
-    func load() async throws -> SettingsDocument { SettingsDocument(values: values) }
+    let fails: Bool
+    private let onLoad: (@Sendable () async -> Void)?
+    init(exports: URL, fails: Bool = false, onLoad: (@Sendable () async -> Void)? = nil) {
+        values = ["update.autoCheck": .bool(false), "export.folder": .string(exports.path)]
+        self.fails = fails
+        self.onLoad = onLoad
+    }
+    func load() async throws -> SettingsDocument {
+        await onLoad?()
+        if fails { throw VoxClipError.projectUnreadable("settings") }
+        return SettingsDocument(values: values)
+    }
     func save(_ settings: SettingsDocument) async throws {}
     func flush() async throws {}
 }
@@ -79,6 +89,84 @@ private actor SweepSettingsStore: SettingsStore {
         #expect(!FileManager.default.fileExists(atPath: corrupt.path), "a broken record for a never-reopened scope goes")
         #expect(FileManager.default.fileExists(atPath: outside.path), "launch never sweeps a project outside its paid store")
         #expect(!FileManager.default.fileExists(atPath: crashed.path) && FileManager.default.fileExists(atPath: writing.path))
+    }
+
+    /// Startup populates `recent` and loads settings before running the four Voice Lab disk sweeps,
+    /// so Home does not stall behind housekeeping while every launch still completes all sweeps.
+    @Test func launchSetsRecentAndLoadsSettingsBeforeVoiceLabSweeps() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-startup-order-\(UUID().uuidString)", isDirectory: true)
+        let paidRoot = root.appendingPathComponent("VoiceLab", isDirectory: true)
+        let scratch = root.appendingPathComponent("VoiceLabScratch", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard case .running(let me) = VoiceLabAssetRecovery.ownerStatus(getpid()) else { Issue.record("no owner for this process"); return }
+        let parent = Darwin.open(scratch.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        try #require(parent >= 0)
+        defer { Darwin.close(parent) }
+        let left = try VoiceLabAssetRecovery.Operation(parent: parent, owner: .init(pid: me.pid, seconds: me.seconds - 3_600, microseconds: me.microseconds))
+        let leftFolder = scratch.appendingPathComponent(left.name)
+        try Data([0, 1]).write(to: leftFolder.appendingPathComponent("mixed.wav"))
+        let oldURL = try #require(RewriteSavedProposalStore.url(paidRoot: paidRoot, projectId: "p-old", scope: "full"))
+        let saved = RewriteSavedProposal(projectId: "p-old", scope: "full", inputs: "x", instruction: "", changes: [], kept: [], pricedAnyway: [],
+                                         voiceRecordID: nil, patchTakes: 1, patchUSD: 0.04, patchRequests: [], wholeClip: nil,
+                                         savedAt: Date().addingTimeInterval(-61 * 86_400))
+        try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(saved), to: oldURL)
+
+        let sentinel = root.appendingPathComponent("sentinel.voxclip")
+        final class Observation: @unchecked Sendable {
+            var sweptBeforeSettingsLoad = 0
+            var recentReplacedBeforeSettingsLoad = false
+            weak var app: AppModel?
+        }
+        let observation = Observation()
+        let store = SweepSettingsStore(exports: root.appendingPathComponent("Exports")) {
+            if !FileManager.default.fileExists(atPath: oldURL.path) { observation.sweptBeforeSettingsLoad += 1 }
+            if !FileManager.default.fileExists(atPath: leftFolder.path) { observation.sweptBeforeSettingsLoad += 1 }
+            observation.recentReplacedBeforeSettingsLoad = await MainActor.run { observation.app?.recent != [sentinel] }
+        }
+        let app = AppModel(settingsStore: store, locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        observation.app = app
+        app.recent = [sentinel]
+        app.voiceRecoveryForTests = {}
+        await app.start()
+
+        #expect(observation.recentReplacedBeforeSettingsLoad, "recent must be populated before settings load")
+        #expect(observation.sweptBeforeSettingsLoad == 0, "Voice Lab sweeps ran before settings loaded (\(observation.sweptBeforeSettingsLoad) files already gone)")
+        #expect(app.settingsLoaded)
+        #expect(!FileManager.default.fileExists(atPath: oldURL.path), "expired saved proposals must still be swept at launch")
+        #expect(!FileManager.default.fileExists(atPath: leftFolder.path), "stale scratch must still be swept at launch")
+        withExtendedLifetime(left) {}
+    }
+
+    /// Even when settings fail to load, the launch Voice Lab sweeps still run.
+    @Test func launchStillSweepsVoiceLabWhenSettingsFail() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-startup-fail-\(UUID().uuidString)", isDirectory: true)
+        let paidRoot = root.appendingPathComponent("VoiceLab", isDirectory: true)
+        let scratch = root.appendingPathComponent("VoiceLabScratch", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard case .running(let me) = VoiceLabAssetRecovery.ownerStatus(getpid()) else { Issue.record("no owner for this process"); return }
+        let parent = Darwin.open(scratch.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        try #require(parent >= 0)
+        defer { Darwin.close(parent) }
+        let left = try VoiceLabAssetRecovery.Operation(parent: parent, owner: .init(pid: me.pid, seconds: me.seconds - 3_600, microseconds: me.microseconds))
+        let leftFolder = scratch.appendingPathComponent(left.name)
+        try Data([0, 1]).write(to: leftFolder.appendingPathComponent("mixed.wav"))
+        let oldURL = try #require(RewriteSavedProposalStore.url(paidRoot: paidRoot, projectId: "p-old", scope: "full"))
+        let saved = RewriteSavedProposal(projectId: "p-old", scope: "full", inputs: "x", instruction: "", changes: [], kept: [], pricedAnyway: [],
+                                         voiceRecordID: nil, patchTakes: 1, patchUSD: 0.04, patchRequests: [], wholeClip: nil,
+                                         savedAt: Date().addingTimeInterval(-61 * 86_400))
+        try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(saved), to: oldURL)
+
+        let app = AppModel(settingsStore: SweepSettingsStore(exports: root.appendingPathComponent("Exports"), fails: true),
+                           locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        app.voiceRecoveryForTests = {}
+        await app.start()
+
+        #expect(!app.settingsLoaded)
+        #expect(!FileManager.default.fileExists(atPath: oldURL.path))
+        #expect(!FileManager.default.fileExists(atPath: leftFolder.path))
+        withExtendedLifetime(left) {}
     }
 }
 #endif
