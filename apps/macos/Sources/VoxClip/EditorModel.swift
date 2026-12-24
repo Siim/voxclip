@@ -1654,7 +1654,12 @@ enum PreviewScrub { case drag, land }
                     mediaChecked = false; mediaResolved = false
                     try await recheckPreviewSource()
                 }
-                if !document.demo, recordingMedia?.inputs != recordingMediaInputs { await refreshRecordingMedia() }
+                if !document.demo, recordingMedia?.inputs != recordingMediaInputs {
+                    await refreshRecordingMedia()
+                    #if DEBUG
+                    await previewRecordingCheckForTests?()
+                    #endif
+                }
                 if debounce > .zero {
                     #if DEBUG
                     if let sleep = previewDebounceSleepForTests { try await sleep(debounce) }
@@ -1696,6 +1701,8 @@ enum PreviewScrub { case drag, land }
     /// Test seam: the file system's answer to a recording lookup, so a test can hold a real lookup (r24 D1).
     @ObservationIgnored var mediaLookupForTests: ((Project) async throws -> URL)?
     @ObservationIgnored var previewDebounceSleepForTests: (@MainActor (Duration) async throws -> Void)?
+    /// Test seam: runs when a scheduled preview update's recording check has answered, so a test can hold that answer.
+    @ObservationIgnored var previewRecordingCheckForTests: (@MainActor () async -> Void)?
     #endif
     func recordDocumentChange() {
         document.updateChangeCount(undoManager?.isUndoing == true ? .changeUndone : undoManager?.isRedoing == true ? .changeRedone : .changeDone)
@@ -2782,7 +2789,9 @@ enum PreviewScrub { case drag, land }
 
     func reloadPreview() async { await updatePreview(load: true) }
     func updatePreview(load: Bool) async {
-        guard mediaResolved else { return }
+        // A cancelled update could never install, and bumping the revision would stop the one that replaced it from
+        // installing or rebuilding: with no wait on a clip switch, nothing else stops it before here.
+        guard mediaResolved, !Task.isCancelled else { return }
         previewRevision &+= 1
         let revision = previewRevision
         pendingPreviewRecordings = []

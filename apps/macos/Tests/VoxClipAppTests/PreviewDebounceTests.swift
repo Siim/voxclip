@@ -17,6 +17,7 @@ import Testing
         project.edits.clips = [
             ClipRange(id: "scope", startWordId: "w3", endWordId: "w9", origin: .ai),
             ClipRange(id: "other", startWordId: "w1", endWordId: "w6", origin: .ai),
+            ClipRange(id: "third", startWordId: "w2", endWordId: "w8", origin: .ai),
         ]
         project.edits.activeClipId = "scope"
         let controller = PreviewPlayerController()
@@ -127,6 +128,63 @@ import Testing
         #expect(controllerSleeps.isEmpty)
         #expect(builds == 1)
         #expect(editor.previewInstallCountForAudit == installsBefore + 1)
+    }
+
+    /// Holds each arrival until the test releases it by its arrival index.
+    @MainActor private final class HoldGate {
+        private(set) var arrivals = 0
+        private(set) var returned = 0
+        private var held: [Int: CheckedContinuation<Void, Never>] = [:]
+
+        func hold() async {
+            let index = arrivals
+            arrivals += 1
+            await withCheckedContinuation { held[index] = $0 }
+            returned += 1
+        }
+
+        func release(_ index: Int) { held.removeValue(forKey: index)?.resume() }
+
+        func releaseAll() {
+            let pending = held.values
+            held.removeAll()
+            for gate in pending { gate.resume() }
+        }
+    }
+
+    /// Review 1 of 637fc9d01: with no wait on a clip switch, a switch cancelled while its recording check ran still reached
+    /// `updatePreview` once the check answered. Bumping the preview revision there left the newer switch, whose render was
+    /// on its way, unable to install or rebuild.
+    @Test(.timeLimit(.minutes(1))) func aCancelledClipSwitchDoesNotInvalidateTheNewerSwitchsPreview() async throws {
+        let (editor, controller, _) = try await fixture()
+        defer { editor.close() }
+        await editor.waitForPendingPreviewForAudit()
+        let checks = HoldGate(), render = HoldGate()
+        defer { checks.releaseAll(); render.releaseAll() }
+        editor.previewRecordingCheckForTests = { await checks.hold() }
+        let installsBefore = editor.previewInstallCountForAudit
+
+        // B's recording check is held; C cancels B, and its own check is held too.
+        #expect(editor.setScope("other"))
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.arrivals == 1 })
+        #expect(editor.setScope("third"))
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.arrivals == 2 })
+
+        // C's check answers first, and C's render is held in the build.
+        controller.beforeBuildForTest = { _ in await render.hold() }
+        checks.release(1)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { render.arrivals == 1 })
+
+        // Then the cancelled B's check answers and B runs to its end before C's render goes on.
+        checks.release(0)
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { checks.returned == 2 })
+        render.release(0)
+        await editor.waitForPendingPreviewForAudit()
+
+        #expect(editor.project.edits.activeClipId == "third")
+        #expect(editor.previewInstallCountForAudit == installsBefore + 1, "C's render installs")
+        #expect(controller.installedTimeline == editor.renderTimeline)
+        #expect(render.arrivals == 1, "B never builds")
     }
 
     @Test(.timeLimit(.minutes(1))) func directControllerUpdatesStillDebounceAndCoalesce() async throws {
