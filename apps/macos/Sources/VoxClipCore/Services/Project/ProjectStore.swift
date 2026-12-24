@@ -72,9 +72,12 @@ public actor JSONProjectStore: ProjectStore {
     public static func decodeReportingWarnings(_ data: Data) throws -> (Project, [String]) {
         do {
             let raw = try JSONDecoder().decode(JSONValue.self, from: data)
+            ProjectJSONCounters.count(\.parses)
             try ProjectMigrations.checkVersion(raw)
             try ProjectValidation.validate(raw)
-            var project = try ProjectJSON.decode(data)
+            ProjectJSONCounters.count(\.rawValidations)
+            // The same bytes, already checked: no second parse (JSONDecoder's date setting never reaches a JSONValue).
+            var project = try ProjectJSON.decode(data, checked: raw)
             if project.transcript != nil {
                 for index in project.transcript!.words.indices {
                     project.transcript!.words[index].text = EditingPrimitives.nfc(project.transcript!.words[index].text)
@@ -135,12 +138,12 @@ public actor JSONProjectStore: ProjectStore {
         let cutWords = Set(snapshot.edits.cutWordIds), cutPauses = Set(snapshot.edits.cutPauseIds)
         snapshot.edits.cutWordIds = words.map(\.id).filter { cutWords.contains($0) }
         snapshot.edits.cutPauseIds = pauses.map(\.id).filter { cutPauses.contains($0) }
+        // `encodePrepared` (also behind `encode`) has validated these very bytes as a document.
         var encoded = try minimumVersion == 1 ? ProjectJSON.encode(snapshot) : ProjectJSON.encodePrepared(snapshot)
-        let raw = try JSONDecoder().decode(JSONValue.self, from: encoded)
-        try ProjectValidation.validate(raw)
         try ProjectValidation.validateModel(snapshot)
         encoded.append(10)
-        return try orderCorrections(encoded, ids: words.map(\.id))
+        // The corrections written are the snapshot's: no migration on the way to the encoder touches them.
+        return try orderCorrections(encoded, corrections: snapshot.edits.corrections, ids: words.map(\.id))
     }
 
     public static func pruneAIResults(_ project: Project) -> Project {
@@ -154,11 +157,11 @@ public actor JSONProjectStore: ProjectStore {
         return snapshot
     }
 
-    static func orderCorrections(_ data: Data, ids: [String]) throws -> Data {
+    /// `data` with its `edits.corrections` (which are `corrections`) in transcript order, the rest sorted after them.
+    static func orderCorrections(_ data: Data, corrections: [String: String], ids: [String]) throws -> Data {
+        if corrections.isEmpty { return data }
         guard let text = String(data: data, encoding: .utf8), let edits = text.range(of: "\n  \"edits\" : {"),
               let key = text[edits.upperBound...].range(of: "\n    \"corrections\" : {") else { return data }
-        let corrections = try ProjectJSON.decoder().decode(Project.self, from: data).edits.corrections
-        if corrections.isEmpty { return data }
         let end = text[key.upperBound...].range(of: "\n    }")
         guard let end else { return data }
         let encoder = JSONEncoder()
