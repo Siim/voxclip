@@ -8,15 +8,11 @@ import VoxClipCore
 private final class ShelfFileWatch: @unchecked Sendable {
     private let source: DispatchSourceFileSystemObject
 
-    init?(_ path: URL, changed: @escaping @Sendable (Bool) -> Void) {
+    init?(_ path: URL, changed: @escaping @Sendable () -> Void) {
         let descriptor = open(path.path, O_EVTONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete, .attrib, .revoke], queue: .global(qos: .utility))
-        self.source = source
-        source.setEventHandler { [weak self] in
-            guard let self else { return }
-            changed(self.source.data.contains(.write))
-        }
+        source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete, .attrib, .revoke], queue: .global(qos: .utility))
+        source.setEventHandler(handler: changed)
         source.setCancelHandler { close(descriptor) }
         source.resume()
     }
@@ -32,9 +28,9 @@ private final class ShelfFileWatch: @unchecked Sendable {
     /// The open project and 20 Recent files, with two paths each, and the four projects being read, whose old watches stay until
     /// the new ones are open.
     private static let reserved = 42 + 8
-    private var watches: [URL: (id: UUID, watch: ShelfFileWatch, projects: Set<URL>)] = [:]
+    private var watches: [URL: (watch: ShelfFileWatch, projects: Set<URL>)] = [:]
     private var opening = 0
-    var changed: (URL, Bool) -> Void = { _, _ in }
+    var changed: (URL) -> Void = { _ in }
     /// The projects that always have room; one that stops being one gives its watches up until its next read.
     var priority: Set<URL> = [] {
         didSet { for project in oldValue.subtracting(priority) { release(project) } }
@@ -43,7 +39,7 @@ private final class ShelfFileWatch: @unchecked Sendable {
     func release(_ project: URL) {
         for (path, entry) in watches where entry.projects.contains(project) {
             let others = entry.projects.subtracting([project])
-            watches[path] = others.isEmpty ? nil : (entry.id, entry.watch, others)
+            watches[path] = others.isEmpty ? nil : (entry.watch, others)
         }
     }
 
@@ -63,50 +59,18 @@ private final class ShelfFileWatch: @unchecked Sendable {
         }
         opening += paths.count
         let opened = await Task.detached(priority: .utility) { [weak self] in
-            paths.compactMap { path -> (URL, UUID, ShelfFileWatch)? in
-                let watchID = UUID()
-                return ShelfFileWatch(path) { wrote in
-                    Task { @MainActor in self?.fired(path, id: watchID, wrote: wrote) }
-                }.map { (path, watchID, $0) }
+            paths.compactMap { path in
+                ShelfFileWatch(path) { Task { @MainActor in self?.fired(path) } }.map { (path, $0) }
             }
         }.value
         opening -= paths.count
         guard isCurrent() else { return }
         release(project)
         // A fresh descriptor replaces a shared one too: the file at the path may be a new one.
-        for (path, watchID, watch) in opened { watches[path] = (watchID, watch, (watches[path]?.projects ?? []).union([project])) }
+        for (path, watch) in opened { watches[path] = (watch, (watches[path]?.projects ?? []).union([project])) }
     }
 
-    private func fired(_ path: URL, id: UUID, wrote: Bool) {
-        guard let entry = watches[path], entry.id == id else { return }
-        for project in entry.projects { changed(project, wrote && path == project) }
-    }
-}
-
-/// File identity and modification metadata used to skip re-decoding unchanged projects and media.
-private struct FileStamp: Equatable, Sendable {
-    let device: dev_t
-    let inode: ino_t
-    let size: off_t
-    let mtimeSec: Int
-    let mtimeNsec: Int
-    let mode: mode_t
-
-    var modificationDate: Date {
-        Date(timeIntervalSince1970: TimeInterval(mtimeSec) + TimeInterval(mtimeNsec) / 1_000_000_000)
-    }
-
-    nonisolated static func read(_ url: URL) -> FileStamp? {
-        var info = stat()
-        guard stat(url.path, &info) == 0 else { return nil }
-        return FileStamp(device: info.st_dev, inode: info.st_ino, size: info.st_size,
-                         mtimeSec: info.st_mtimespec.tv_sec, mtimeNsec: info.st_mtimespec.tv_nsec, mode: info.st_mode)
-    }
-}
-
-private struct MediaStampSnapshot: Equatable, Sendable {
-    let urls: [URL]
-    let stamps: [FileStamp?]
+    private func fired(_ path: URL) { watches[path]?.projects.forEach(changed) }
 }
 
 /// One read of a project file, in the words of the shared rules (`ShelfRecovery`): its outcome, and the project ID it found.
@@ -166,7 +130,6 @@ struct RecentProject: Equatable, Sendable {
     @ObservationIgnored private var queue: [URL] = []
     @ObservationIgnored private var generations: [URL: UUID] = [:]
     @ObservationIgnored private var active = 0
-    @ObservationIgnored private(set) var decodeCount = 0
 
     var libraryState: String {
         let members = app.projectGroups.entries.flatMap(\.projects) + app.projectImports.map(\.reference)
@@ -194,9 +157,6 @@ struct RecentProject: Equatable, Sendable {
     @ObservationIgnored private let watches = ShelfWatches()
     @ObservationIgnored private var invalidations: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored private var cardKeys: [URL: CardKey] = [:]
-    @ObservationIgnored private var fileStamps: [URL: FileStamp] = [:]
-    @ObservationIgnored private var mediaStamps: [URL: MediaStampSnapshot] = [:]
-    @ObservationIgnored private var forced = Set<URL>()
     @ObservationIgnored private var tasks: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored private unowned let app: AppModel
 
@@ -204,7 +164,7 @@ struct RecentProject: Equatable, Sendable {
 
     init(app: AppModel) {
         self.app = app
-        watches.changed = { [weak self] url, force in self?.invalidate(url, force: force) }
+        watches.changed = { [weak self] in self?.invalidate($0) }
     }
 
     /// A click's own read of a project file (design.md §3.4). It has a dispatch thread to itself, so neither the thumbnail workers
@@ -276,7 +236,6 @@ struct RecentProject: Equatable, Sendable {
             forget(url)
             failed[url] = nil
             knownIDs[url] = nil
-            forced.remove(url)
         }
         var scheduled = Set(queue).union(tasks.keys)
         for url in urls where scheduled.insert(url).inserted { queue.append(url) }
@@ -290,15 +249,6 @@ struct RecentProject: Equatable, Sendable {
             generations[url] = token
             active += 1
             let wordsVisible = app.bool("general.showPlaceholderWords", fallback: true)
-            let wasForced = forced.remove(url) != nil
-            let existing = failed[url] == nil ? items[url] : nil
-            let cachedProjectStamp = existing != nil ? fileStamps[url] : nil
-            let cachedMedia = existing != nil ? mediaStamps[url] : nil
-            let defaultStyle = app.string("captions.defaultStyleId", fallback: "vox-highlight")
-            let styles = app.styles
-            let styleMatches = existing.map {
-                (AppModel.cardStyle($0.projectStyleId, default: defaultStyle, in: styles)?.id ?? "") == $0.styleId
-            } ?? false
             tasks[url] = Task { [weak self, app] in
                 guard let self else { return }
                 defer {
@@ -308,31 +258,12 @@ struct RecentProject: Equatable, Sendable {
                     drain()
                 }
                 let resolve = resolveParent
-                let check = await Task.detached(priority: .utility) { () -> (stamp: FileStamp?, unchanged: Bool, parent: String?) in
-                    let projectStamp = FileStamp.read(url)
-                    let unchanged: Bool
-                    if !wasForced, styleMatches, let cachedProjectStamp, projectStamp == cachedProjectStamp, let cachedMedia {
-                        unchanged = cachedMedia.urls.map(FileStamp.read) == cachedMedia.stamps
-                    } else {
-                        unchanged = false
-                    }
-                    let parent = unchanged ? nil : resolve(url)
-                    return (projectStamp, unchanged, parent)
+                let info = await Task.detached(priority: .utility) {
+                    ((try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate, resolve(url))
                 }.value
                 guard !Task.isCancelled, generations[url] == token else { return }
-                if check.unchanged, let current = items[url], failed[url] == nil {
-                    let key = cardKey(current, wordsVisible: wordsVisible)
-                    if cards[url] == nil || rowCards[url] == nil || cardKeys[url] != key {
-                        await drawCard(current, wordsVisible: wordsVisible)
-                    }
-                    guard !Task.isCancelled, generations[url] == token else { return }
-                    if frames[url] == nil, current.media != nil, current.hasVideo, !unreadable.contains(url) {
-                        await loadFrame(current)
-                    }
-                    return
-                }
-                parents[url] = check.parent
-                await load(url, wordsVisible: wordsVisible)
+                parents[url] = info.1
+                await load(url, date: info.0, wordsVisible: wordsVisible)
             }
         }
     }
@@ -340,7 +271,7 @@ struct RecentProject: Equatable, Sendable {
     /// Drops everything cached for a project; the failure state is the caller's to set or clear.
     private func forget(_ url: URL) {
         items[url] = nil; frames[url] = nil; cards[url] = nil; rowCards[url] = nil; drawn[url] = nil; unreadable.remove(url)
-        cardKeys[url] = nil; fileStamps[url] = nil; mediaStamps[url] = nil
+        cardKeys[url] = nil
     }
 
     /// Reads failed rows again (the app became active or the panel appeared), so a restored file clears its warning.
@@ -357,7 +288,6 @@ struct RecentProject: Equatable, Sendable {
         invalidations.removeAll()
         queue.removeAll()
         generations.removeAll()
-        forced.removeAll()
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
     }
@@ -367,9 +297,8 @@ struct RecentProject: Equatable, Sendable {
         await watches.watch(url, files: [url, media].compactMap { $0 }) { generations[url] == generation && !Task.isCancelled }
     }
 
-    private func invalidate(_ url: URL, force: Bool) {
+    private func invalidate(_ url: URL) {
         guard let generation = generations[url] else { return }
-        if force { forced.insert(url) }
         invalidations[url]?.cancel()
         invalidations[url] = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
@@ -381,23 +310,9 @@ struct RecentProject: Equatable, Sendable {
         }
     }
 
-    nonisolated private static func mediaCandidates(for source: MediaReference, projectURL: URL, resolved: URL?) -> [URL] {
-        var urls = [URL(fileURLWithPath: source.absolutePath, isDirectory: false).standardizedFileURL]
-        if let relative = source.relativePath {
-            let relativeURL = projectURL.deletingLastPathComponent().appendingPathComponent(relative, isDirectory: false).standardizedFileURL
-            if !urls.contains(relativeURL) { urls.append(relativeURL) }
-        }
-        if let resolved {
-            let standard = resolved.standardizedFileURL
-            if !urls.contains(standard) { urls.append(standard) }
-        }
-        return urls
-    }
-
-    private func load(_ url: URL, wordsVisible: Bool) async {
+    private func load(_ url: URL, date: Date?, wordsVisible: Bool) async {
         let styles = app.styles, defaultStyle = app.string("captions.defaultStyleId", fallback: "vox-highlight"), resources = app.captionResources
-        let result = await Task.detached(priority: .utility) { () throws -> (stamp: FileStamp?, project: Project, title: String, words: CaptionCardText, titleWords: CaptionCardText, styleId: String, frameTime: Double, editedDuration: Double?) in
-            let stamp = FileStamp.read(url)
+        let result = await Task.detached(priority: .utility) { () throws -> (project: Project, title: String, words: CaptionCardText, titleWords: CaptionCardText, styleId: String, frameTime: Double, editedDuration: Double?) in
             let data = try Data(contentsOf: url)
             let project = try JSONProjectStore.decode(data)
             let title = WorkspaceShell.projectTitle(project, fileURL: url)
@@ -416,7 +331,7 @@ struct RecentProject: Equatable, Sendable {
                                                      duration: project.media.source.durationSeconds, sampleRate: rate) else { return nil }
                 return Double(plan.outputSamples) / plan.sampleRate
             }()
-            return (stamp, project, title, card(true), card(false), style?.id ?? "", first?.start ?? 0, editedDuration)
+            return (project, title, card(true), card(false), style?.id ?? "", first?.start ?? 0, editedDuration)
         }.result
         guard !Task.isCancelled else { return }
         guard case .success(let decoded) = result else {
@@ -426,50 +341,23 @@ struct RecentProject: Equatable, Sendable {
             fail(url, read: Self.outcome(of: error, parent: parents[url]))
             return
         }
-        decodeCount += 1
         failed[url] = nil
         let project = decoded.project
         let media = try? await app.projectStore.resolveSource(for: project, projectURL: url)
-        let candidateURLs = Self.mediaCandidates(for: project.media.source, projectURL: url, resolved: media)
-        let newMediaStamps = await Task.detached(priority: .utility) {
-            MediaStampSnapshot(urls: candidateURLs, stamps: candidateURLs.map(FileStamp.read))
-        }.value
         await watch(url, media: media ?? URL(fileURLWithPath: project.media.source.absolutePath, isDirectory: false))
         guard !Task.isCancelled else { return }
-        let previousItem = items[url]
-        let previousMediaStamps = mediaStamps[url]
-        let wasUnreadable = unreadable.contains(url)
         let item = RecentProject(url: url, title: decoded.title, duration: project.media.source.durationSeconds,
-            keptClips: project.edits.clips.filter { $0.origin == .manual || $0.selected }.count, modified: decoded.stamp?.modificationDate ?? project.modifiedAt,
+            keptClips: project.edits.clips.filter { $0.origin == .manual || $0.selected }.count, modified: date ?? project.modifiedAt,
             contentKey: project.media.source.contentKey, media: media, hasVideo: project.media.source.video != nil,
             frameTime: decoded.frameTime, words: decoded.words, titleWords: decoded.titleWords, styleId: decoded.styleId,
             projectStyleId: project.captions.styleId, overrides: project.captions.overrides, language: project.transcript?.language,
             importedProject: .init(project: project, url: url), editedDuration: decoded.editedDuration)
         items[url] = item
-        if let stamp = decoded.stamp { fileStamps[url] = stamp } else { fileStamps[url] = nil }
-        mediaStamps[url] = newMediaStamps
         diagnoses[url] = ShelfDiagnosis(read: "read", decode: "valid", media: media == nil ? "notFound" : "ready")
         knownIDs[url] = project.id
-        let key = cardKey(item, wordsVisible: wordsVisible)
-        if cards[url] == nil || rowCards[url] == nil || cardKeys[url] != key {
-            await drawCard(item, wordsVisible: wordsVisible)
-        }
-        guard !Task.isCancelled else { return }
-        guard item.media != nil, item.hasVideo else {
-            frames[url] = nil
-            unreadable.remove(url)
-            return
-        }
-        let frameUnchanged = previousItem != nil
-            && previousItem?.media == item.media
-            && previousItem?.contentKey == item.contentKey
-            && previousItem?.frameTime == item.frameTime
-            && previousItem?.duration == item.duration
-            && previousMediaStamps == newMediaStamps
-            && !wasUnreadable
-            && frames[url] != nil
-        if frameUnchanged { return }
+        frames[url] = nil
         unreadable.remove(url)
+        await drawCard(item, wordsVisible: wordsVisible)
         await loadFrame(item)
     }
 
@@ -506,12 +394,9 @@ struct RecentProject: Equatable, Sendable {
         switch result {
         case .frame(let image)?: frames[item.url] = image
         case .unreadable?:
-            frames[item.url] = nil
             unreadable.insert(item.url)
             diagnoses[item.url] = ShelfDiagnosis(read: "read", decode: "valid", media: "unreadable")
-        case .black?:
-            frames[item.url] = nil
-        case nil: break
+        case .black?, nil: break
         }
     }
 
