@@ -1,5 +1,73 @@
+import Darwin
 import Foundation
 import VoxClipCore
+
+/// POSIX stat snapshot for detecting additions, removals, renames, or in-place updates in a saved-proposal folder.
+private struct SavedPaidRewriteStat: Equatable {
+    let dev: dev_t
+    let ino: ino_t
+    let mtimeSec: Int
+    let mtimeNsec: Int
+    let ctimeSec: Int
+    let ctimeNsec: Int
+    let size: off_t
+    let nlink: nlink_t
+
+    enum Result: Equatable {
+        case missing
+        case present(SavedPaidRewriteStat)
+        case failed
+    }
+
+    static func read(_ path: String) -> Result {
+        var info = stat()
+        guard stat(path, &info) == 0 else {
+            return errno == ENOENT || errno == ENOTDIR ? .missing : .failed
+        }
+        return .present(SavedPaidRewriteStat(
+            dev: info.st_dev,
+            ino: info.st_ino,
+            mtimeSec: info.st_mtimespec.tv_sec,
+            mtimeNsec: info.st_mtimespec.tv_nsec,
+            ctimeSec: info.st_ctimespec.tv_sec,
+            ctimeNsec: info.st_ctimespec.tv_nsec,
+            size: info.st_size,
+            nlink: info.st_nlink
+        ))
+    }
+}
+
+/// Stat-validated cache of saved paid-rewrite scopes per open editor so cuts do not re-scan disk while changes on disk
+/// (saving, updating, deleting, or expiring a proposal while the project stays open) take effect immediately.
+@MainActor private final class SavedPaidRewriteScopesCache {
+    struct Entry {
+        weak var owner: EditorModel?
+        let projectID: String
+        let folderPath: String
+        let folderStat: SavedPaidRewriteStat.Result
+        let fileStats: [(name: String, stat: SavedPaidRewriteStat.Result)]
+        let earliestExpiry: Date?
+        let scopes: [String]
+
+        func isFresh(owner: EditorModel, projectID: String, folderPath: String, now: Date) -> Bool {
+            guard self.owner === owner, self.projectID == projectID, self.folderPath == folderPath else { return false }
+            if let earliestExpiry, now >= earliestExpiry { return false }
+            guard folderStat != .failed, SavedPaidRewriteStat.read(folderPath) == folderStat else { return false }
+            for (name, expected) in fileStats {
+                guard expected != .failed else { return false }
+                let path = (folderPath as NSString).appendingPathComponent(name)
+                if SavedPaidRewriteStat.read(path) != expected { return false }
+            }
+            return true
+        }
+    }
+
+    static var entries: [ObjectIdentifier: Entry] = [:]
+
+    static func prune() {
+        entries = entries.filter { $0.value.owner != nil }
+    }
+}
 
 /// The inline offer as last counted (`EditorModel.cutEdgeOffer`), with what it was counted over.
 struct CutEdgeOfferMemo {
@@ -124,25 +192,67 @@ extension EditorModel {
     /// or loses paid takes.
     var openRewritePaysCutEdgeScope: Bool { openRewrite.map { $0.isOpen && $0.hasPaidWork } ?? false }
 
+    #if DEBUG
+    /// Counts disk directory scans performed by `savedPaidRewriteScopes`, for deterministic caching tests.
+    static var savedPaidRewriteScopeScansForTests = 0
+    #endif
+
     /// The scopes of the Rewrite proposals saved beside this project with paid work in them (`RewriteSavedProposal`):
-    /// read without changing anything, once per project change.
+    /// cached across edits and validated with `stat` so saving, updating, deleting, or expiring a proposal while the
+    /// project stays open is picked up immediately without rescanning the directory on every cut.
     func savedPaidRewriteScopes(_ project: Project) -> [String] {
-        if let memo = savedPaidRewriteScopesMemo { return memo }
-        var scopes: [String] = []
+        let now = Date()
         let paidRoot = app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true)
-        if let anyRecord = RewriteSavedProposalStore.url(paidRoot: paidRoot, projectId: project.id, scope: "full") {
-            let folder = anyRecord.deletingLastPathComponent()
+        let folder = RewriteSavedProposalStore.url(paidRoot: paidRoot, projectId: project.id, scope: "full")?.deletingLastPathComponent()
+        let folderPath = folder?.path ?? ""
+        let cacheKey = ObjectIdentifier(self)
+        let previousEntry = SavedPaidRewriteScopesCache.entries[cacheKey]
+        if savedPaidRewriteScopesMemo != nil,
+           let entry = previousEntry,
+           entry.isFresh(owner: self, projectID: project.id, folderPath: folderPath, now: now) {
+            return entry.scopes
+        }
+        #if DEBUG
+        Self.savedPaidRewriteScopeScansForTests += 1
+        #endif
+        var scopes: [String] = []
+        var fileStats: [(name: String, stat: SavedPaidRewriteStat.Result)] = []
+        var earliestExpiry: Date?
+        let folderStat: SavedPaidRewriteStat.Result
+        if let folder {
+            // Stat before reading directory entries so any concurrent write invalidates the next check.
+            folderStat = SavedPaidRewriteStat.read(folder.path)
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             for name in names.sorted() where name.hasSuffix(".json") && !name.hasPrefix(".") {
-                guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
+                let fileURL = folder.appendingPathComponent(name)
+                fileStats.append((name: name, stat: SavedPaidRewriteStat.read(fileURL.path)))
+                guard let data = try? Data(contentsOf: fileURL),
                       let saved = try? decoder.decode(RewriteSavedProposal.self, from: data), saved.schema == RewriteSavedProposal.schema,
-                      saved.projectId == project.id, Date().timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime,
+                      saved.projectId == project.id, now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime,
                       saved.patchTakes > 0 || saved.wholeClip != nil else { continue }
+                let expiry = saved.savedAt.addingTimeInterval(RewriteSavedProposal.lifetime)
+                if let current = earliestExpiry { earliestExpiry = min(current, expiry) } else { earliestExpiry = expiry }
                 scopes.append(saved.scope)
             }
+        } else {
+            folderStat = .missing
         }
+        if let previous = previousEntry, previous.owner === self, previous.scopes != scopes {
+            cutEdgeOfferMemo = nil
+            cutEdgeChoiceMemo = nil
+        }
+        SavedPaidRewriteScopesCache.entries[cacheKey] = SavedPaidRewriteScopesCache.Entry(
+            owner: self,
+            projectID: project.id,
+            folderPath: folderPath,
+            folderStat: folderStat,
+            fileStats: fileStats,
+            earliestExpiry: earliestExpiry,
+            scopes: scopes
+        )
+        SavedPaidRewriteScopesCache.prune()
         savedPaidRewriteScopesMemo = scopes
         return scopes
     }
@@ -171,6 +281,7 @@ extension EditorModel {
         _ = openRewrite
         let waveforms = [waveform?.identity] + recordingWaveforms.keys.sorted().map { recordingWaveforms[$0]?.identity }
         let paidRewrite = openRewritePaysCutEdgeScope
+        if cutEdgeOfferMemo != nil, savedPaidRewriteScopesMemo != nil { _ = savedPaidRewriteScopes(project) }
         if let memo = cutEdgeOfferMemo, memo.edits == project.edits, memo.waveforms == waveforms, memo.paidRewrite == paidRewrite { return memo.offer }
         // With no kept/cut boundary left without a key there is nothing to count, and no levels to analyse.
         let cut = Set(project.edits.cutWordIds), edges = project.edits.cutEdges
@@ -236,6 +347,7 @@ extension EditorModel {
         let waveforms = [waveform?.identity] + recordingWaveforms.keys.sorted().map { recordingWaveforms[$0]?.identity }
         let paidRewrite = openRewritePaysCutEdgeScope
         let unreadable = unreadableWaveformKeys
+        if cutEdgeChoiceMemo != nil, savedPaidRewriteScopesMemo != nil { _ = savedPaidRewriteScopes(project) }
         if let memo = cutEdgeChoiceMemo, memo.selected == selected, memo.edits == project.edits, memo.waveforms == waveforms,
            memo.unreadable == unreadable, memo.paidRewrite == paidRewrite {
             return memo.choice

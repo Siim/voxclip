@@ -1193,6 +1193,7 @@ struct EditorRenderSnapshot {
         claudeMode.armed = false
         claudeMode.cancelFindContinuation()
         workTask?.cancel(); exportTask?.cancel(); findTask?.cancel(); eventTask?.cancel(); updateTask?.cancel(); waveformTask?.cancel(); preview.close()
+        cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil; savedPaidRewriteScopesMemo = nil
         app.openProjectKeys[project.id] = nil
         cacheLeaseEnded = true
         cacheLease?.release(); cacheLease = nil
@@ -1262,7 +1263,7 @@ struct EditorRenderSnapshot {
         dropRestoredSpokenRetakeCuts(keeping: project.edits.cutWordIds)
         agentChat.syncProject()
         if (agentPreviewChoice == .before || agentPreviewNote != nil), !hasAgentPreviewComparison { resetAgentPreviewMode() }
-        cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil; savedPaidRewriteScopesMemo = nil
+        cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil
         if let route = timelineEditor, route.projectID != project.id || route.clipID != project.edits.activeClipId {
             resetTimelineEditor()
         }

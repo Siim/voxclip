@@ -629,5 +629,92 @@ private actor CutEdgeTestSettings: SettingsStore {
         let restore = try #require(edit.item(withTitle: "Restore All Cuts"))
         #expect(edit.index(of: item) == edit.index(of: restore) + 1)
     }
+
+    /// Saved paid-rewrite scopes are read from disk once rather than twice per cut, while saving, updating or deleting a
+    /// paid proposal on disk while the project stays open updates edge freezing, `cutEdgeOffer` and `selectedCutEdge`
+    /// immediately (F5).
+    @Test func savedPaidRewriteScopesReadOnceAcrossCutsAndTrackDiskChanges() throws {
+        let app = try app()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+
+        // 1. Multiple consecutive cuts + offer/selection reads scan disk once total when nothing on disk changes.
+        var multi = try Self.project()
+        multi.transcript?.words = (0..<12).map { index in
+            let start = 0.30 + Double(index) * 0.50
+            return TimedWord(id: "w\(index)", text: "w\(index)", kind: .word, start: start, end: start + 0.50)
+        }
+        multi.transcript?.durationSeconds = 7.0
+        multi.media.source.durationSeconds = 7.0
+        multi.edits.clips = [ClipRange(id: "tail", startWordId: "w10", endWordId: "w11")]
+        var levels = [Float](repeating: 0x1p-9, count: 700)
+        for frame in 30..<630 { levels[frame] = 0.5 }
+        for index in 1..<11 {
+            let boundary = 30 + index * 50
+            for frame in (boundary - 11)...(boundary - 9) { levels[frame] = 0.0625 }
+        }
+        let (tailURL, _) = try savePaidProposal(app, multi, scope: "clip:tail", rewriteScope: .clip("tail"), clip: "tail")
+        defer { RewriteSavedProposalStore.remove(tailURL) }
+
+        let (model, undo) = editor(app, project: multi, levels: levels)
+        defer { model.close() }
+        EditorModel.savedPaidRewriteScopeScansForTests = 0
+        for id in ["w1", "w3", "w5", "w7"] {
+            model.selectedWordIDs = [id]
+            step(undo) { model.cutSelection() }
+            _ = model.cutEdgeOffer
+            _ = model.selectedCutEdge
+        }
+        #expect(EditorModel.savedPaidRewriteScopeScansForTests == 1)
+
+        // 2. Saving and deleting a paid proposal while a project stays open updates freezing, offer and choice immediately.
+        let liveProject = try Self.projectWithClip()
+        let (live, liveUndo) = editor(app, project: liveProject, levels: Self.lateBoundary)
+        defer { live.close() }
+        EditorModel.savedPaidRewriteScopeScansForTests = 0
+
+        // Unfrozen initially: cutting w1+w2 leaves w2|w3 as the only kept/cut boundary and moves w3 into the quiet.
+        live.selectedWordIDs = ["w1", "w2"]
+        step(liveUndo) { live.cutSelection() }
+        #expect(live.project.edits.cutEdges == ["w3": 1.205])
+        _ = live.cutEdgeOffer
+        _ = live.selectedCutEdge
+        #expect(EditorModel.savedPaidRewriteScopeScansForTests == 1)
+        step(liveUndo) { live.cutSelection(restore: true) }
+        #expect(live.project.edits.cutEdges.isEmpty)
+        #expect(EditorModel.savedPaidRewriteScopeScansForTests == 1)
+
+        // Save a paid proposal for clip c3 while the project stays open: next cut freezes w3.
+        let (liveURL, _) = try savePaidProposal(app, live.project, scope: "clip:c3", rewriteScope: .clip("c3"), clip: "c3")
+        defer { RewriteSavedProposalStore.remove(liveURL) }
+        live.selectedWordIDs = ["w1", "w2"]
+        step(liveUndo) { live.cutSelection() }
+        #expect(live.project.edits.cutEdges.isEmpty, "Saving a paid proposal while open must freeze the next cut")
+        #expect(live.cutEdgeOffer == CutEdges.Offer(count: 0, frozen: 1, unloaded: []))
+        #expect(live.selectedCutEdge?.reason == "Kept beside a voice patch")
+        #expect(EditorModel.savedPaidRewriteScopeScansForTests == 2)
+
+        // Overwrite the saved proposal in place with 0 paid takes while open: offer and choice unfreeze immediately.
+        let unpaid = RewriteSavedProposal(projectId: live.project.id, scope: "clip:c3", inputs: "x", instruction: "", changes: [], kept: [],
+                                          pricedAnyway: [], voiceRecordID: nil, patchTakes: 0, patchUSD: 0, patchRequests: [], wholeClip: nil, savedAt: Date())
+        try RewriteSavedProposalStore.encode(unpaid).write(to: liveURL)
+        #expect(live.cutEdgeOffer == CutEdges.Offer(count: 1, frozen: 0, unloaded: []))
+        #expect(live.selectedCutEdge?.reason == nil && live.selectedCutEdge?.writes == ["w3": 1.205])
+        #expect(EditorModel.savedPaidRewriteScopeScansForTests == 3)
+
+        // Re-save the paid proposal, then delete it while open: freezes again, then unfreezes immediately without editing.
+        _ = try savePaidProposal(app, live.project, scope: "clip:c3", rewriteScope: .clip("c3"), clip: "c3")
+        #expect(live.cutEdgeOffer == CutEdges.Offer(count: 0, frozen: 1, unloaded: []))
+        #expect(live.selectedCutEdge?.reason == "Kept beside a voice patch")
+        #expect(EditorModel.savedPaidRewriteScopeScansForTests == 4)
+
+        RewriteSavedProposalStore.remove(liveURL)
+        #expect(live.cutEdgeOffer == CutEdges.Offer(count: 1, frozen: 0, unloaded: []))
+        #expect(live.selectedCutEdge?.reason == nil && live.selectedCutEdge?.writes == ["w3": 1.205])
+        #expect(EditorModel.savedPaidRewriteScopeScansForTests == 5)
+        // Re-reading without further disk changes does not rescan.
+        _ = live.cutEdgeOffer
+        _ = live.selectedCutEdge
+        #expect(EditorModel.savedPaidRewriteScopeScansForTests == 5)
+    }
 }
 #endif
