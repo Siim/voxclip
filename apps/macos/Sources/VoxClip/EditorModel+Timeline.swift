@@ -189,8 +189,9 @@ extension EditorModel {
     /// exact Edited seek goes to that output time itself; the take time only names what plays there. Mapped back from
     /// the take, the end of a story part that ends where another, played earlier, starts would land in that other part.
     /// A story's Edited time has no word clamp, so every seek there is exact, and a time on its Source axis, with the
-    /// parts in play order, plays in the part shown there, so the axis ends where the output ends.
-    func seekTimeline(_ time: Double, on axis: TimelineAxis, exact: Bool = false) {
+    /// parts in play order, plays in the part shown there, so the axis ends where the output ends. `scrub` makes it a
+    /// step of a ruler or overview scrub (`scrubPreview`).
+    func seekTimeline(_ time: Double, on axis: TimelineAxis, exact: Bool = false, scrub: PreviewScrub? = nil) {
         let exact = exact || storyTimeline != nil
         let sourceEdited = axis == .source ? storyTimeline.flatMap { storyEditedTime(time, layout: $0) } : nil
         let source = exact ? timelineExactSourceTime(time, on: axis) : timelineSourceTime(time, on: axis)
@@ -199,8 +200,8 @@ extension EditorModel {
             let word = words.first { $0.end > source && clock.region(of: $0.id)?.key == local.key }
             chooseRecordingTranscript(.recording(local.key), scrollTo: word?.id)
         }
-        if renderTimeline != nil, exact && axis == .edited || sourceEdited != nil { seek(edited: sourceEdited ?? time, source: source) }
-        else { seek(source: source) }
+        if renderTimeline != nil, exact && axis == .edited || sourceEdited != nil { seek(edited: sourceEdited ?? time, source: source, scrub: scrub) }
+        else { seek(source: source, scrub: scrub) }
     }
 
     /// Where `time` on a story's Source axis plays on the output: in the part shown there (the last one at or past the
@@ -234,8 +235,9 @@ extension EditorModel {
     }
 
     /// Seeks the preview to `edited` on the output clock (clamped to it), where the take time `source` plays.
-    private func seek(edited: Double, source: Double) {
-        seekPreview(edited: edited.clamped(to: 0...max(0, duration)), source: source)
+    private func seek(edited: Double, source: Double, scrub: PreviewScrub?) {
+        let edited = edited.clamped(to: 0...max(0, duration))
+        if let scrub { scrubPreview(edited: edited, source: source, scrub) } else { seekPreview(edited: edited, source: source) }
     }
 
     /// Shared word selection with the transcript. Edited endpoints map through the render

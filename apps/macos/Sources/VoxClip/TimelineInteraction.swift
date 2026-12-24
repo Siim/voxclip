@@ -67,6 +67,8 @@ import VoxClipCore
     init(canvas: TimelineCanvasView) { self.canvas = canvas }
 
     func cancel(keepingAudioSelection: Bool = false) {
+        // A scrub cut short gives the needle back to the player's clock; mouse-up lands one instead.
+        switch drag { case .scrub?, .overview?: model.endScrub(); default: break }
         drag = nil; context = nil; selection = nil; itemCommand = nil; pointer = nil; heldSnapKey = false
         markerPress = nil
         selectionBeforeDrag = nil
@@ -194,14 +196,14 @@ import VoxClipCore
         } else if point.y < canvas.overview.frame.maxY {
             rememberDragSelection()
             drag = .overview
-            seekOverview(point)
+            seekOverview(point, .drag)
         } else if point.y < canvas.rulerRow.maxY, let target = trimTarget(point) {
             model.selectTimelineItems([])
             drag = .trim(clip: target.0, start: target.1, point: point, index: nil, time: nil)
         } else if point.y < canvas.rulerRow.maxY {
             // The ruler scrubs: the playhead goes exactly where the pointer is, and nothing is selected.
             drag = .scrub
-            model.seekTimeline(time(point).clamped(to: canvas.content.displayRange), on: model.timelineAxis, exact: true)
+            scrub(point, .drag)
         } else if event.clickCount == 2, point.y >= canvas.rulerRow.maxY {
             // Only an open V1 or A1 row restores, and only the cut drawn there (G18, K2, L1).
             canvas.restoreCut(at: point)
@@ -260,8 +262,8 @@ import VoxClipCore
             model.selectTimelineItems(additive ? original.union(ids) : ids)
             canvas.itemOverlay.preview = .init(rectangles: [rect], readout: nil, point: point, guide: nil, marquee: true)
             canvas.apply()
-        case .overview?: seekOverview(point)
-        case .scrub?: model.seekTimeline(time(point).clamped(to: canvas.content.displayRange), on: model.timelineAxis, exact: true)
+        case .overview?: seekOverview(point, .drag)
+        case .scrub?: scrub(point, .drag)
         case .extend(_, let start, _)?:
             // Moved 3 pt: not a click but the ⇧-drag, which selects words from the press (⇧ snaps it).
             guard hypot(point.x - start.x, point.y - start.y) >= 3 else { return }
@@ -307,8 +309,13 @@ import VoxClipCore
             canvas.apply()
             return
         }
-        // Take the final position too, even if AppKit coalesced the last drag event.
-        if active { mouseDragged(event) }
+        // Take the final position too, even if AppKit coalesced the last drag event. A scrub lands exactly there.
+        switch drag {
+        case .scrub?: scrub(point, .land); drag = nil
+        case .overview?: seekOverview(point, .land); drag = nil
+        case .some: mouseDragged(event)
+        case nil: break
+        }
         let ended = drag
         let command = itemCommand
         if case .extend(let anchor, _, let exact)? = ended {
@@ -530,9 +537,16 @@ import VoxClipCore
         guard min(left, right) <= TimelineMetrics.trimReach else { return nil }
         return (clip, left <= right)
     }
-    private func seekOverview(_ point: NSPoint) {
+    /// The overview scrubs the take; the needle follows the hand at once (`EditorModel.scrubPreview`).
+    private func seekOverview(_ point: NSPoint, _ step: PreviewScrub) {
         guard canvas.content.takeLength > 0 else { return }
-        model.seek(source: canvas.overview.time(atX: point.x).clamped(to: 0...canvas.content.takeLength))
+        model.seek(source: canvas.overview.time(atX: point.x).clamped(to: 0...canvas.content.takeLength), scrub: step)
+        canvas.followPlayhead()
+    }
+    /// The ruler scrubs: the playhead goes exactly where the pointer is, and follows the hand at once.
+    private func scrub(_ point: NSPoint, _ step: PreviewScrub) {
+        model.seekTimeline(time(point).clamped(to: canvas.content.displayRange), on: model.timelineAxis, exact: true, scrub: step)
+        canvas.followPlayhead()
     }
 
     /// Menu equivalents handle transport first. These fallbacks also work when a canvas
