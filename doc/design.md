@@ -950,6 +950,8 @@ This ladder applies to every frame-backed surface.
 3. **After 300 ms, words ready, frame pending:** the card, with no chip.
 4. **Frame decoded:** a 150 ms crossfade over the card (`motion.standard`, ease-out).
 
+A Home tile or Recent row whose project is read again (a save seen by its file watch, a refresh) keeps its frame until the new one is decoded, so it never drops back to the card in between. The frame goes when the project has no video, its media is missing or unreadable, or the new frame is black.
+
 Home's metadata cache (§7) keeps, for each project, the card inputs or both cards (the transcript card and the title card), whether it has video and whether it is missing. It records the `general.showPlaceholderWords` value and the resolved style id the cards were made with, and re-derives them when either changes, for example when `captions.defaultStyleId` changes while captions are off. Step 2 therefore happens only the first time Home sees a project. Rendered cards stay in memory only, in an LRU capped at 8 MB and keyed by project path, modification date, scope, style id, overrides hash, pixel size and the switch. They are never written to disk.
 
 **Stage.** The caption at the playhead is drawn at once, at its real position. A 20 px ring (a white 20% track and a white 80% arc) appears only after 500 ms. When the video arrives it fades in under the caption, and the caption does not move.
