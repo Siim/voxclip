@@ -350,6 +350,33 @@ private actor CutEdgeTestSettings: SettingsStore {
         return (url, digest)
     }
 
+    /// A cut reads the Rewrite proposals saved beside the project once: the read its commit makes serves the refresh of
+    /// that same commit. A later refresh still reads them again, so a proposal saved meanwhile freezes the next cut.
+    @Test func aCutReadsSavedPaidScopesOnceAndALaterRefreshReadsThemAgain() throws {
+        let app = try app()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        let (model, undo) = editor(app, project: try Self.projectWithClip(), levels: Self.lateBoundary)
+        defer { model.close() }
+        let before = model.savedPaidRewriteScopeReadsForAudit
+
+        model.selectedWordIDs = ["w1", "w2"]
+        step(undo) { model.cutSelection() }
+        #expect(model.project.edits.cutEdges == ["w3": 1.205])
+        #expect(model.cutEdgeOffer == CutEdges.Offer(count: 0, frozen: 0, unloaded: []))
+        _ = model.selectedCutEdge
+        #expect(model.savedPaidRewriteScopeReadsForAudit == before + 1, "one cut, one read")
+
+        step(undo) { model.cutSelection(restore: true) }
+        #expect(model.project.edits.cutEdges.isEmpty)
+        let (url, _) = try savePaidProposal(app, model.project, scope: "clip:c3", rewriteScope: .clip("c3"), clip: "c3")
+        defer { RewriteSavedProposalStore.remove(url) }
+        model.selectedWordIDs = ["w1", "w2"]
+        step(undo) { model.cutSelection() }
+        #expect(model.project.edits.cutEdges.isEmpty, "the proposal saved since the last refresh freezes the edge")
+        #expect(model.cutEdgeOffer == CutEdges.Offer(count: 0, frozen: 1, unloaded: []))
+        #expect(model.savedPaidRewriteScopeReadsForAudit == before + 2)
+    }
+
     /// An old cut inside paid work (both words of the edge in a clip with paid takes saved, or anywhere under a full-take
     /// proposal): Fix cut edges and the selected cut's action leave it alone, so the saved proposal still restores.
     @Test func oldCutsInsidePaidWorkKeepTheirEdges() throws {
