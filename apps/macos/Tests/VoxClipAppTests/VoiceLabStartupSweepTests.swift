@@ -1,6 +1,7 @@
 #if DEBUG
 import Darwin
 import Foundation
+import Observation
 import Testing
 @testable import VoxClip
 @testable import VoxClipCore
@@ -136,6 +137,61 @@ private actor SweepSettingsStore: SettingsStore {
         #expect(!FileManager.default.fileExists(atPath: oldURL.path), "expired saved proposals must still be swept at launch")
         #expect(!FileManager.default.fileExists(atPath: leftFolder.path), "stale scratch must still be swept at launch")
         withExtendedLifetime(left) {}
+    }
+
+    /// Opening a project the moment Home lists it keeps its saved failed export, in memory and on disk: the saved summaries
+    /// are merged before `recent` is published. Opened before they were in, it recorded no failure over the saved one.
+    @Test func launchMergesSavedSummariesBeforeHomeListsProjects() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-startup-summaries-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = try JSONProjectStore.decode(Data(contentsOf: SharedResources.locate().root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        let file = root.appendingPathComponent("failed-export.voxclip")
+        try ProjectJSON.encoder().encode(project).write(to: file)
+        let earlier = Date(timeIntervalSince1970: 1_700_000_000)
+        let failed = ProjectSummary(projectID: project.id, title: "Failed export", editedDurationSeconds: 30, sourceDurationSeconds: 30,
+                                    clipCount: 0, pendingDecisionCount: 0, lastOpenedAt: earlier, lastModifiedAt: project.modifiedAt,
+                                    lastExportState: .failed, lastTranscriptionState: .succeeded, hasAIVoice: false)
+        try await ProjectSummaryFile(dataDirectory: root).update { $0.recordSave(failed); $0.recordOpen(failed, at: earlier) }
+
+        final class Observation: @unchecked Sendable {
+            var listed = false
+            var listedWith: ProjectJobState?
+            var opening: Task<Void, Never>?
+            weak var app: AppModel?
+        }
+        let observation = Observation()
+        // Settings load right after Home lists its projects; they wait here until the project is open.
+        let store = SweepSettingsStore(exports: root.appendingPathComponent("Exports")) {
+            _ = await TestDeadline.until(timeout: .seconds(50)) { await MainActor.run { observation.app?.shell.editor != nil } }
+        }
+        let app = AppModel(settingsStore: store, locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        observation.app = app
+        app.voiceRecoveryForTests = {}
+        app.recent = [root.appendingPathComponent("sentinel.voxclip")]
+        withObservationTracking { _ = app.recent } onChange: {
+            MainActor.assumeIsolated {
+                observation.listed = true
+                observation.listedWith = app.projectSummaries.projects[project.id]?.lastExportState
+                // Opened as soon as Home could open it.
+                observation.opening = Task { @MainActor in
+                    let document = VoxClipDocument(project: project, demo: false)
+                    document.fileURL = file
+                    await app.shell.attachForTesting(document, selection: .fullTake, preview: nil)
+                }
+            }
+        }
+        await app.start()
+        try await TestDeadline.value(observation.opening, "open the listed project", timeout: .seconds(50))
+        defer { app.shell.editor?.close() }
+
+        #expect(observation.listed)
+        #expect(observation.listedWith == .failed, "the saved summaries are in before Home lists a project")
+        #expect(app.projectSummaries.projects[project.id]?.lastExportState == .failed)
+        #expect((app.projectSummaries.projects[project.id]?.lastOpenedAt ?? .distantPast) > earlier, "the open is recorded")
+        await app.summaryWrite?.value
+        let persisted = try await ProjectSummaryFile(dataDirectory: root).load()
+        #expect(persisted.projects[project.id]?.lastExportState == .failed, "the failed export survives on disk")
     }
 
     /// Even when settings fail to load, the launch Voice Lab sweeps still run.

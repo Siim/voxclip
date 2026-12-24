@@ -492,6 +492,12 @@ extension ProviderChoice {
         await startupTask?.value
     }
     private func loadStartup() async {
+        // The saved job states (a failed export, a failed transcription) are in before Home lists a project to open:
+        // opening one records its summary, and without them it would record no failure over the saved one.
+        if var saved = try? await summaryFile?.load() {
+            for summary in projectSummaries.projects.values { saved.recordSave(summary); if let date = summary.lastOpenedAt { saved.recordOpen(summary, at: date) } }
+            projectSummaries = saved
+        }
         recent = Self.isTestSession ? [] : NSDocumentController.shared.recentDocumentURLs
         let loadedSettings: Bool
         do {
@@ -512,10 +518,6 @@ extension ProviderChoice {
             loadingSettings = false
             notice = await safeError(error, context: .settings, messageContext: "Settings could not be loaded.")
             loadedSettings = false
-        }
-        if var saved = try? await summaryFile?.load() {
-            for summary in projectSummaries.projects.values { saved.recordSave(summary); if let date = summary.lastOpenedAt { saved.recordOpen(summary, at: date) } }
-            projectSummaries = saved
         }
         let paidRoot = locations.root.appendingPathComponent("VoiceLab", isDirectory: true)
         let scratchRoot = locations.root.appendingPathComponent("VoiceLabScratch", isDirectory: true)
