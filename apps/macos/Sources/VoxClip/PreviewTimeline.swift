@@ -102,8 +102,9 @@ enum ViewerTag: Equatable {
     /// …and focus inside the viewer, which that ancestor does not see.
     @FocusState private var focus: Focus?
     #if DEBUG
-    /// Counts `ViewerSection.body` evaluations for deterministic playhead-tick isolation checks.
-    static var bodyEvaluationsForTests = 0
+    /// Counts `ViewerSection.body` evaluations by editor, for deterministic playhead-tick isolation checks that other
+    /// suites' viewers can't disturb.
+    static var bodyEvaluationsForTests: [ObjectIdentifier: Int] = [:]
     /// Harnesses put keyboard focus inside the viewer when it appears.
     private var initialFocus: Focus?
     func focusing(_ focus: Focus) -> ViewerSection { var copy = self; copy.initialFocus = focus; return copy }
@@ -166,7 +167,7 @@ enum ViewerTag: Equatable {
 
     var body: some View {
         #if DEBUG
-        let _ = { Self.bodyEvaluationsForTests += 1 }()
+        let _ = { Self.bodyEvaluationsForTests[ObjectIdentifier(model), default: 0] += 1 }()
         #endif
         // The frame, the scope and the AI segments come from the project, which only projectRevision makes observable.
         let _ = model.projectRevision

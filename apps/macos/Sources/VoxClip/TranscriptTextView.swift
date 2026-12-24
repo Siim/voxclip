@@ -4,9 +4,6 @@ import CoreText
 import VoxClipCore
 
 @MainActor struct TranscriptTextView: NSViewRepresentable {
-    #if DEBUG
-    static var updateNSViewCountForTests = 0
-    #endif
     let model: EditorModel
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
     func makeNSView(context: Context) -> TranscriptScrollView {
@@ -58,11 +55,11 @@ import VoxClipCore
         return scroll
     }
     func updateNSView(_ scroll: TranscriptScrollView, context: Context) {
-        #if DEBUG
-        Self.updateNSViewCountForTests += 1
-        #endif
         guard let text = scroll.documentView as? TranscriptNSTextView else { return }
         let coordinator = context.coordinator
+        #if DEBUG
+        coordinator.updatesForTests += 1
+        #endif
         coordinator.updating = true
         Self.render(model, coordinator: coordinator, force: false, playhead: coordinator.latestPlayhead)
         scroll.overviewRuler.marks = TranscriptOverviewRuler.marks(model: model)
@@ -168,6 +165,10 @@ import VoxClipCore
         var content: Content?, updating = false
         var scopeScrollRevision = 0, revealRevision = 0
         var latestPlayhead = 0.0
+        #if DEBUG
+        /// `updateNSView` calls for this view.
+        var updatesForTests = 0
+        #endif
         private var playheadObservation: ShellObservation?
         private var dismantled = false
         let renderer = TranscriptRenderer()
@@ -1024,42 +1025,19 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
     private var liveScrolling = false
     private var selectionDismissed = false
     private var barFocusRequest = 0
-    private struct SelectionBarSignature: Equatable {
-        let selectedWords: Set<String>
-        let selectedPauses: Set<String>
-        let findVisible: Bool
-        let correctionID: String?
-        let cutWords: Set<String>
-        let cutPauses: Set<String>
-        let capabilities: EditorCapabilities
-        let rewriteAsksFirst: Bool
-        let proposalFocused: Int?
-        let proposalActions: [TranscriptChangeAction]
-    }
-    private var barSignature: SelectionBarSignature?
+    /// The selection bar's inputs as last placed: it is placed again only when they change.
+    private(set) var barSignature: SelectionBarSignature?
     #if DEBUG
-    static var selectionBarRefreshCountForTests = 0
-    static var selectionBarSignatureStringFormatsForTests = 0
+    /// `refreshSelectionBar` calls for this view.
+    private(set) var selectionBarRefreshesForTests = 0
     #endif
     var selectionBarVisible: Bool { selectionBar?.isHidden == false }
     func refreshSelectionBar() {
         #if DEBUG
-        Self.selectionBarRefreshCountForTests += 1
+        selectionBarRefreshesForTests += 1
         #endif
         guard let model else { return }
-        let display = model.proposalDisplay
-        let signature = SelectionBarSignature(
-            selectedWords: model.selectedWordIDs,
-            selectedPauses: model.selectedPauseIDs,
-            findVisible: model.findVisible,
-            correctionID: model.correctionID,
-            cutWords: model.cutWordIDs,
-            cutPauses: model.transcriptCutPauseIDs,
-            capabilities: model.capabilities,
-            rewriteAsksFirst: model.rewriteAsksFirst,
-            proposalFocused: display?.focused,
-            proposalActions: display?.actions ?? []
-        )
+        let signature = SelectionBarSignature(model: model)
         guard signature != barSignature else { return }
         barSignature = signature
         configureAccessibilityActions()
@@ -1633,5 +1611,34 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
     override func invalidateIntrinsicContentSize() {
         super.invalidateIntrinsicContentSize()
         onResize?()
+    }
+}
+
+/// What the transcript's selection bar shows depends on: the selection, Find, the open correction, the cuts, what the editor
+/// can do and the focused proposal. The playhead is not in it, so playback never places the bar again.
+struct SelectionBarSignature: Equatable {
+    let selectedWords: Set<String>
+    let selectedPauses: Set<String>
+    let findVisible: Bool
+    let correctionID: String?
+    let cutWords: Set<String>
+    let cutPauses: Set<String>
+    let capabilities: EditorCapabilities
+    let rewriteAsksFirst: Bool
+    let proposalFocused: Int?
+    let proposalActions: [TranscriptChangeAction]
+
+    @MainActor init(model: EditorModel) {
+        let display = model.proposalDisplay
+        selectedWords = model.selectedWordIDs
+        selectedPauses = model.selectedPauseIDs
+        findVisible = model.findVisible
+        correctionID = model.correctionID
+        cutWords = model.cutWordIDs
+        cutPauses = model.transcriptCutPauseIDs
+        capabilities = model.capabilities
+        rewriteAsksFirst = model.rewriteAsksFirst
+        proposalFocused = display?.focused
+        proposalActions = display?.actions ?? []
     }
 }

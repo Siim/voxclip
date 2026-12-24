@@ -6,9 +6,9 @@ import Testing
 @testable import VoxClipCore
 @testable import VoxClip
 
-/// Deterministic checks for F3: playhead ticks must not trigger `TranscriptTextView.updateNSView`,
-/// `ViewerSection.body`, selection-bar string formatting, or cut-set symmetric differences, while keeping
-/// the caret, current-paragraph gutter marker, selection bar, and AI voice tag working as before.
+/// Checks for F3: playhead ticks must not trigger `TranscriptTextView.updateNSView`, `ViewerSection.body`, a new
+/// selection-bar signature, or cut-set symmetric differences, while keeping the caret, current-paragraph gutter marker,
+/// selection bar, and AI voice tag working as before. Each change waits, under a deadline, for its observed effect.
 @Suite("Playhead tick isolation", .serialized, .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR"), .offlineFixtures)
 @MainActor struct PlayheadTickIsolationTests {
     private func makeApp() -> AppModel {
@@ -52,13 +52,21 @@ import Testing
         return (window, host)
     }
 
-    private func flush(_ host: NSView) async {
-        for _ in 0..<8 {
+    /// Lays the host out until `condition` holds, failing the test after a bounded deadline.
+    @discardableResult
+    private func until(_ host: NSView, sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool) async -> Bool {
+        await TestDeadline.until(timeout: .seconds(30), sourceLocation: sourceLocation) {
+            host.layoutSubtreeIfNeeded()
+            return condition()
+        }
+    }
+
+    /// Lets work queued by the last change run, so a stray update it would cause lands before a count is read.
+    private func drain(_ host: NSView) async {
+        for _ in 0..<4 {
             await Task.yield()
             host.layoutSubtreeIfNeeded()
         }
-        try? await Task.sleep(for: .milliseconds(5))
-        host.layoutSubtreeIfNeeded()
     }
 
     private func findTranscriptView(in root: NSView) -> TranscriptNSTextView? {
@@ -67,6 +75,35 @@ import Testing
             if let found = findTranscriptView(in: child) { return found }
         }
         return nil
+    }
+
+    /// The selection bar is placed again only when its inputs change: the playhead is not one of them, and real selection
+    /// and cut changes are.
+    @Test func selectionBarSignatureIgnoresThePlayheadAndFollowsSelectionAndCuts() throws {
+        let app = makeApp()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        let model = EditorModel(document: VoxClipDocument(project: try multiParagraphProject(), demo: true),
+                                app: app, preview: DemoPreviewEngine())
+        defer { model.close() }
+        model.mediaResolved = true
+        model.refresh()
+
+        let start = SelectionBarSignature(model: model)
+        for word in model.words { model.sourceTime = word.start + 0.05 }
+        #expect(SelectionBarSignature(model: model) == start, "playback leaves the signature as it was")
+
+        let word = model.words[1].id
+        model.selectedWordIDs = [word]
+        let selected = SelectionBarSignature(model: model)
+        #expect(selected != start)
+        #expect(selected.selectedWords == [word])
+
+        model.apply(.cutSelection(ids: [word]), name: "Cut selection")
+        let cut = SelectionBarSignature(model: model)
+        #expect(cut != selected)
+        #expect(cut.cutWords.contains(word))
+        model.sourceTime = model.words[5].start
+        #expect(SelectionBarSignature(model: model) == cut)
     }
 
     @Test(.timeLimit(.minutes(1))) func playheadTicksDoNotTriggerTranscriptUpdateNSViewAndStillMoveCaretAndParagraph() async throws {
@@ -81,51 +118,51 @@ import Testing
 
         let (window, host) = hostWindow(TranscriptTextView(model: model), size: CGSize(width: 640, height: 480))
         defer { window.contentView = nil; window.close() }
-        await flush(host)
-
+        try #require(await until(host) { findTranscriptView(in: host)?.renderer?.paragraphs.count ?? 0 >= 3 })
         let text = try #require(findTranscriptView(in: host))
         let renderer = try #require(text.renderer)
-        try #require(renderer.paragraphs.count >= 3, "Expected at least 3 paragraphs, got \(renderer.paragraphs.count)")
+        let coordinator = try #require(text.delegate as? TranscriptTextView.Coordinator)
+        // The playhead observer starts from a task queued when the view was made.
+        try #require(await until(host) { renderer.caretOffset == renderer.caretOffset(atTime: model.sourceTime) })
         let initialParagraph = renderer.currentParagraph
         let initialCaretOffset = renderer.caretOffset
+        await drain(host)
 
-        TranscriptTextView.updateNSViewCountForTests = 0
-        TranscriptNSTextView.selectionBarRefreshCountForTests = 0
-        TranscriptNSTextView.selectionBarSignatureStringFormatsForTests = 0
+        let updatesBefore = coordinator.updatesForTests
+        let barRefreshesBefore = text.selectionBarRefreshesForTests
         renderer.cutSetDiffCountForTests = 0
         let caretMovesBefore = renderer.caretMoves
 
-        // Advance playhead across words spanning all three paragraphs.
+        // Advance the playhead across words spanning all three paragraphs; each tick waits for the caret to follow.
         for word in model.words.dropFirst() {
             model.sourceTime = word.start + 0.05
-            await flush(host)
+            #expect(await until(host) { renderer.caretOffset == renderer.caretOffset(atTime: model.sourceTime) })
         }
+        await drain(host)
 
-        #expect(TranscriptTextView.updateNSViewCountForTests == 0)
-        #expect(TranscriptNSTextView.selectionBarRefreshCountForTests == 0)
-        #expect(TranscriptNSTextView.selectionBarSignatureStringFormatsForTests == 0)
+        #expect(coordinator.updatesForTests == updatesBefore, "playback never runs updateNSView")
+        #expect(text.selectionBarRefreshesForTests == barRefreshesBefore)
         #expect(renderer.cutSetDiffCountForTests == 0)
         #expect(renderer.caretMoves > caretMovesBefore)
-        #expect(renderer.caretOffset == renderer.caretOffset(atTime: model.sourceTime))
         #expect(renderer.caretOffset != initialCaretOffset)
         #expect(renderer.currentParagraph == renderer.paragraph(atTime: model.sourceTime))
         #expect(renderer.currentParagraph != initialParagraph)
 
-        // Selection and cut changes still drive updateNSView and refresh the selection bar without string-formatting sets.
+        // A selection change still runs updateNSView and places the bar from the current signature.
         model.selectedWordIDs = [model.words[1].id]
-        await flush(host)
-        #expect(TranscriptTextView.updateNSViewCountForTests > 0)
-        #expect(TranscriptNSTextView.selectionBarRefreshCountForTests > 0)
-        #expect(TranscriptNSTextView.selectionBarSignatureStringFormatsForTests == 0)
+        #expect(await until(host) { text.barSignature == SelectionBarSignature(model: model) })
+        #expect(coordinator.updatesForTests > updatesBefore)
+        #expect(text.selectionBarRefreshesForTests > barRefreshesBefore)
         #expect(renderer.cutSetDiffCountForTests == 0)
 
-        let updatesBeforeCut = TranscriptTextView.updateNSViewCountForTests
-        let barRefreshesBeforeCut = TranscriptNSTextView.selectionBarRefreshCountForTests
+        // So does a cut, which diffs the cut sets once.
+        let updatesBeforeCut = coordinator.updatesForTests
+        let barRefreshesBeforeCut = text.selectionBarRefreshesForTests
         model.apply(.cutSelection(ids: [model.words[1].id]), name: "Cut selection")
-        await flush(host)
-        #expect(TranscriptTextView.updateNSViewCountForTests > updatesBeforeCut)
-        #expect(TranscriptNSTextView.selectionBarRefreshCountForTests > barRefreshesBeforeCut)
-        #expect(TranscriptNSTextView.selectionBarSignatureStringFormatsForTests == 0)
+        #expect(await until(host) { text.barSignature == SelectionBarSignature(model: model) && renderer.cutSetDiffCountForTests == 1 })
+        #expect(coordinator.updatesForTests > updatesBeforeCut)
+        #expect(text.selectionBarRefreshesForTests > barRefreshesBeforeCut)
+        await drain(host)
         #expect(renderer.cutSetDiffCountForTests == 1)
     }
 
@@ -139,19 +176,25 @@ import Testing
         defer { plain.close() }
         plain.mediaResolved = true
         plain.refresh()
+        let plainKey = ObjectIdentifier(plain)
+        defer { ViewerSection.bodyEvaluationsForTests[plainKey] = nil }
 
         let (plainWindow, plainHost) = hostWindow(ViewerSection(model: plain, columnWidth: 404), size: CGSize(width: 404, height: 227))
         defer { plainWindow.contentView = nil; plainWindow.close() }
-        await flush(plainHost)
+        try #require(await until(plainHost) { ViewerSection.bodyEvaluationsForTests[plainKey, default: 0] > 0 })
+        await drain(plainHost)
 
-        ViewerSection.bodyEvaluationsForTests = 0
+        let bodiesBefore = ViewerSection.bodyEvaluationsForTests[plainKey, default: 0]
         for tick in 1...15 {
             plain.sourceTime = Double(tick) * 0.25
-            await flush(plainHost)
+            await drain(plainHost)
         }
-        #expect(ViewerSection.bodyEvaluationsForTests == 0)
+        #expect(ViewerSection.bodyEvaluationsForTests[plainKey, default: 0] == bodiesBefore, "playback never evaluates the viewer's body")
+        // A project change still does, so the count above was live.
+        plain.apply(.cutSelection(ids: [plain.words[5].id]), name: "Cut selection")
+        #expect(await until(plainHost) { ViewerSection.bodyEvaluationsForTests[plainKey, default: 0] > bodiesBefore })
 
-        // 2. Project with an enabled Voice Lab segment: ViewerSection.body stays at 0 while the AI voice tag flips live.
+        // 2. Project with an enabled Voice Lab segment: ViewerSection.body stays put while the AI voice tag flips live.
         let shared = try SharedResources.locate()
         let voicedProject = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/voice-lab/passage-render-v3.voxclip")))
         let segment = try #require(voicedProject.voiceLab.segments.first { $0.enabled })
@@ -161,22 +204,21 @@ import Testing
         voiced.mediaResolved = true
         voiced.refresh()
         voiced.sourceTime = max(0, segment.replace.start - 0.5)
+        let voicedKey = ObjectIdentifier(voiced)
+        defer { ViewerSection.bodyEvaluationsForTests[voicedKey] = nil }
 
         let (voicedWindow, voicedHost) = hostWindow(ViewerSection(model: voiced, columnWidth: 404), size: CGSize(width: 404, height: 227))
         defer { voicedWindow.contentView = nil; voicedWindow.close() }
-        await flush(voicedHost)
-        #expect(DebugRightColumn.texts(in: voicedHost)["viewer.tag"] == "AI modified")
+        #expect(await until(voicedHost) { DebugRightColumn.texts(in: voicedHost)["viewer.tag"] == "AI modified" })
+        await drain(voicedHost)
 
-        ViewerSection.bodyEvaluationsForTests = 0
+        let voicedBodies = ViewerSection.bodyEvaluationsForTests[voicedKey, default: 0]
         voiced.sourceTime = segment.replace.start + 0.01
-        await flush(voicedHost)
-        #expect(DebugRightColumn.texts(in: voicedHost)["viewer.tag"] == "AI voice")
-        #expect(ViewerSection.bodyEvaluationsForTests == 0)
-
+        #expect(await until(voicedHost) { DebugRightColumn.texts(in: voicedHost)["viewer.tag"] == "AI voice" })
         voiced.sourceTime = max(0, segment.replace.start - 0.5)
-        await flush(voicedHost)
-        #expect(DebugRightColumn.texts(in: voicedHost)["viewer.tag"] == "AI modified")
-        #expect(ViewerSection.bodyEvaluationsForTests == 0)
+        #expect(await until(voicedHost) { DebugRightColumn.texts(in: voicedHost)["viewer.tag"] == "AI modified" })
+        await drain(voicedHost)
+        #expect(ViewerSection.bodyEvaluationsForTests[voicedKey, default: 0] == voicedBodies, "the tag changes without the viewer's body")
     }
 }
 #endif
