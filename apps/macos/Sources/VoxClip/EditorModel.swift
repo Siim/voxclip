@@ -1202,7 +1202,6 @@ enum PreviewScrub { case drag, land }
         claudeMode.armed = false
         claudeMode.cancelFindContinuation()
         workTask?.cancel(); exportTask?.cancel(); findTask?.cancel(); eventTask?.cancel(); updateTask?.cancel(); waveformTask?.cancel(); preview.close()
-        cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil; savedPaidRewriteScopesMemo = nil
         app.openProjectKeys[project.id] = nil
         cacheLeaseEnded = true
         cacheLease?.release(); cacheLease = nil
@@ -1272,7 +1271,7 @@ enum PreviewScrub { case drag, land }
         dropRestoredSpokenRetakeCuts(keeping: project.edits.cutWordIds)
         agentChat.syncProject()
         if (agentPreviewChoice == .before || agentPreviewNote != nil), !hasAgentPreviewComparison { resetAgentPreviewMode() }
-        cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil
+        cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil; savedPaidRewriteScopesMemo = nil
         if let route = timelineEditor, route.projectID != project.id || route.clipID != project.edits.activeClipId {
             resetTimelineEditor()
         }
