@@ -270,8 +270,9 @@ project. The six built-in sounds are recipes with their tests only; a project ca
 
 `MusicFactsReader` (Media) decodes the asset's file at 48 kHz stereo Float32, as `MusicBedRenderer` reads tracks, and
 streams it into `MusicFeatureAccumulator` (Core): six RBJ bands and the whole signal in 10 ms frames. `MusicFactsAnalyzer`
-(Core) turns the frames into `MusicFacts` (method `music-facts-3`): the decoded frames, the sound gate and the audible
-range, the silences inside the sound (30 ms or more of frames at or under the gate), level lanes, the beat (tempo
+(Core) turns the frames into `MusicFacts` (method `music-facts-4`): the decoded frames, the sound gate and the audible
+range, every 10 ms frame at or under the gate (`silentFrames`, one bit each, base64), the longest 400 silences inside
+the sound (30 ms or more of those frames) as a short list for reading, level lanes, the beat (tempo
 sections, beats, bars with their source and confidence), moments (drop, build-up, break, hard stop, first loud, ending)
 and quiet spots. `MusicFacts.summary` is the text Claude reads, at most 1 500 characters, made from the numbers each
 time. The file's SHA-256 is checked before decoding and again after; a PCM file holding less than its header promises
@@ -288,9 +289,10 @@ most two files are measured at the same time (`MusicFactsSlots`); a file keeps i
 ### 9.3 Kept facts
 
 `MusicFactsReader.facts(for:in:)` keeps facts beside the asset's file under `DataLocations.root`/Music/<project>/, named
-`<file>.<sha256>.music-facts-3.json`. Kept facts are used only when they decode, are of that digest and method, and their
-numbers make sense (`MusicFacts.problem`: lengths, sections, bars and their section numbers, beats, silences,
-moments); otherwise the track is measured again.
+`<file>.<sha256>.music-facts-4.json`. Kept facts are used only when they decode, are of that digest and method, and their
+numbers make sense (`MusicFacts.problem`: lengths, sections, bars and their section numbers, beats, silent frames that
+fit the track and a silence list that is exactly theirs, moments); otherwise the track is measured again. Facts kept by
+`music-facts-3` (a list cut to 400 silences, no silent frames) are never used.
 
 ### 9.4 Placing a moment
 
@@ -298,8 +300,11 @@ moments); otherwise the track is measured again.
 the two times and the rules — and are checked at the door: finite, inside half-open ranges, before any conversion. The
 rest is what the app already holds: the project, the clip and the track's entry. The clip's clock is `MusicBedClock.of`:
 its timeline (`RenderCallerInputs.timeline`), its speed and its timed speeds, as a render carries them. Clips with a
-retimed Voice Lab voice are declined with a sentence. The point must be heard: never outside the track's sound or in a
-measured silence.
+retimed Voice Lab voice are declined with a sentence. The point must be heard: inside the track's sound, outside every
+gap, listed or not: both the time and the frame it rounds to must fall in a 10 ms frame above the sound gate
+(`MusicFacts.sounds(atFrame:)`). That is as fine as the facts know sound: where a gap starts or ends inside a frame, a
+moment there may land up to 10 ms from the first or last sound, and a gap shorter than two frames may fill none and is
+not measured.
 
 First the clip's present music is asked: when it is this track and already plays T at C, the answer is `alreadyThere`
 and nothing changes. Otherwise a new entry is made — one bed from an offset, or up to eight segments cut on whole bars

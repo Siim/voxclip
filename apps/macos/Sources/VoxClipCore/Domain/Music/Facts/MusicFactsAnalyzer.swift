@@ -15,11 +15,12 @@ package enum MusicFactsAnalyzer {
         let context = AnalysisContext(features)
         let duration = Levels.ms(features.durationSeconds)
         let peak = features.peak > 0 ? Levels.tenth(20 * log10(Double(features.peak))) : nil
+        let silentFrames = MusicFrameBits(count: context.count) { context.wholeDb[$0] <= context.threshold }
         guard let audible = context.audible else {
             return MusicFacts(method: MusicFactsMethod.identifier, sha256: sha256, durationSeconds: duration, frames: features.sampleFrames,
                               sampleRate: features.sampleRate, silent: true, soundGateDb: Levels.tenth(context.threshold), cutOff: cutOff, audibleStartSeconds: nil,
                               audibleEndSeconds: nil, averageDb: nil, loudDb: nil, peakDbfs: peak, levels: lanes(context),
-                              beat: .none(.silent), moments: [], quietSpots: [], silences: [])
+                              beat: .none(.silent), moments: [], quietSpots: [], silences: [], silentFrames: silentFrames)
         }
         let fs = context.frameSeconds
         try Task.checkCancellation()
@@ -41,7 +42,8 @@ package enum MusicFactsAnalyzer {
             audibleStartSeconds: Levels.ms(Double(audible.lowerBound) * fs),
             audibleEndSeconds: Levels.ms(min(features.durationSeconds, Double(audible.upperBound) * fs)),
             averageDb: average.map(Levels.tenth), loudDb: Levels.tenth(context.loudDb), peakDbfs: peak,
-            levels: lanes(context), beat: beatResult.facts, moments: moments, quietSpots: quiet, silences: silences(context))
+            levels: lanes(context), beat: beatResult.facts, moments: moments, quietSpots: quiet,
+            silences: silences(silentFrames, frameSeconds: fs), silentFrames: silentFrames)
     }
 
     static func powerMeanDb(_ levels: [Double]) -> Double? {
@@ -68,19 +70,11 @@ package enum MusicFactsAnalyzer {
                           high: lane(context.high))
     }
 
-    /// Silence inside the sound: runs of at least `minimumSilenceFrames` frames at or under the gate, the longest
-    /// `maximumSilences` in time order.
-    static func silences(_ context: AnalysisContext) -> [MusicSilence] {
-        guard let audible = context.audible else { return [] }
-        let fs = context.frameSeconds
-        var runs: [Range<Int>] = []
-        var index = audible.lowerBound
-        while index < audible.upperBound {
-            guard context.wholeDb[index] <= context.threshold else { index += 1; continue }
-            var end = index + 1
-            while end < audible.upperBound && context.wholeDb[end] <= context.threshold { end += 1 }
-            if end - index >= MusicFactsMethod.minimumSilenceFrames { runs.append(index..<end) }
-            index = end
+    /// Silence inside the sound: runs of at least `minimumSilenceFrames` frames at or under the gate with sound on both
+    /// sides, the longest `maximumSilences` in time order. `silentFrames` keeps all of them.
+    static func silences(_ silentFrames: MusicFrameBits, frameSeconds fs: Double) -> [MusicSilence] {
+        var runs = silentFrames.runs.filter {
+            $0.lowerBound > 0 && $0.upperBound < silentFrames.count && $0.count >= MusicFactsMethod.minimumSilenceFrames
         }
         if runs.count > MusicFactsMethod.maximumSilences {
             let kept = Set(runs.indices.sorted { runs[$0].count != runs[$1].count ? runs[$0].count > runs[$1].count : $0 < $1 }

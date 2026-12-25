@@ -199,6 +199,11 @@ package enum MusicPlacer {
         if let silence = facts.silences.first(where: { point >= $0.startSeconds && point < $0.endSeconds }) {
             return failed(["Track time \(Levels.threeDecimals(point)) s is in the track's silence from \(Levels.threeDecimals(silence.startSeconds)) to \(Levels.threeDecimals(silence.endSeconds)) s."])
         }
+        // Every gap counts, not only the listed ones, and both the time and the frame it rounds to: each must be in a 10 ms
+        // frame above the sound gate.
+        for frame in [Int((point * rate).rounded(.down)), pointFrame] where !facts.sounds(atFrame: frame) {
+            return failed(["Track time \(Levels.threeDecimals(point)) s (frame \(frame)) is in a 10 ms frame at or under the track's sound gate (\(Levels.oneDecimal(facts.soundGateDb)) dBFS), where it is not heard."])
+        }
         let check = MusicMomentCheck(project: project, clipId: clipId, clock: clock, trackFrames: facts.frames, outputFrame: targetFrame,
                                      trackFrame: pointFrame)
 

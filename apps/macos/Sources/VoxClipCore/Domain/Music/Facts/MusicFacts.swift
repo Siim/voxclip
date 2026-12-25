@@ -4,7 +4,7 @@ import Foundation
 /// Bump `version` whenever any number below or any step of the analysis changes what it answers.
 package enum MusicFactsMethod {
     package static let name = "music-facts"
-    package static let version = 3
+    package static let version = 4
     package static var identifier: String { "\(name)-\(version)" }
 
     /// Analysis frames: 10 ms (round(rate × 0.01) samples).
@@ -94,8 +94,11 @@ package struct MusicFacts: Codable, Sendable, Equatable {
     /// Places to cut when there are no bars: short dips well below their surroundings, in time order.
     package var quietSpots: [QuietSpot]
     /// Silence inside the sound: runs of `MusicFactsMethod.minimumSilenceFrames` or more 10 ms frames at or under
-    /// `soundGateDb`, in time order (the longest `maximumSilences`). A moment there is never heard.
+    /// `soundGateDb`, in time order: the longest `maximumSilences`, a short list for reading.
     package var silences: [MusicSilence]
+    /// Every 10 ms frame at or under `soundGateDb`, over the whole track, one bit each: what a placement checks, so no
+    /// gap is ever left out of it (`sounds(atFrame:)`).
+    package var silentFrames: MusicFrameBits
 
     package struct CutOff: Codable, Sendable, Equatable {
         package var promisedSeconds: Double
@@ -267,6 +270,60 @@ package struct MusicMoment: Codable, Sendable, Equatable {
     package var ending: Ending?
 }
 
+/// One bit per 10 ms frame, eight to a byte, the first frame in the lowest bit of the first byte. JSON keeps the count and
+/// the bytes in base64: 22.5 kB for the longest track (30 minutes).
+package struct MusicFrameBits: Codable, Sendable, Equatable {
+    package static let maximumCount = Int(ProjectMusic.maximumDuration / MusicFactsMethod.frameSeconds) + 1
+    package let count: Int
+    package let bytes: [UInt8]
+
+    package init(count: Int, isSet: (Int) -> Bool) {
+        let count = max(0, count)
+        var bytes = [UInt8](repeating: 0, count: (count + 7) / 8)
+        for index in 0..<count where isSet(index) { bytes[index >> 3] |= 1 << UInt8(index & 7) }
+        self.count = count
+        self.bytes = bytes
+    }
+
+    package subscript(index: Int) -> Bool {
+        index >= 0 && index < count && bytes[index >> 3] & (1 << UInt8(index & 7)) != 0
+    }
+
+    /// The runs of set frames, in order.
+    package var runs: [Range<Int>] {
+        var runs: [Range<Int>] = []
+        var index = 0
+        while index < count {
+            guard self[index] else { index += 1; continue }
+            var end = index + 1
+            while end < count && self[end] { end += 1 }
+            runs.append(index..<end)
+            index = end
+        }
+        return runs
+    }
+
+    private enum CodingKeys: String, CodingKey { case count, bits }
+
+    package init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let count = try container.decode(Int.self, forKey: .count)
+        let text = try container.decode(String.self, forKey: .bits)
+        guard count >= 0, count <= Self.maximumCount, let data = Data(base64Encoded: text), data.count == (count + 7) / 8,
+              count % 8 == 0 || (data.last ?? 0) >> UInt8(count % 8) == 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .bits, in: container, debugDescription: "not the bits of \(count) frames")
+        }
+        self.count = count
+        bytes = [UInt8](data)
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(count, forKey: .count)
+        try container.encode(Data(bytes).base64EncodedString(), forKey: .bits)
+    }
+}
+
 package struct MusicSilence: Codable, Sendable, Equatable {
     package var startSeconds: Double
     /// The first sound after it (the run is half-open).
@@ -330,15 +387,22 @@ extension MusicFacts {
         for spot in facts.quietSpots where !(inside(spot.seconds) && level(spot.levelDb) && spot.depthDb.isFinite) {
             return "A quiet spot in the facts does not fit the track." + again
         }
-        var silenceEnd = 0.0
-        for silence in facts.silences {
-            guard inside(silence.startSeconds), inside(silence.endSeconds), silence.startSeconds >= silenceEnd,
-                  silence.endSeconds > silence.startSeconds else { return "A silence in the facts does not fit the track." + again }
-            silenceEnd = silence.endSeconds
+        guard let hop = MusicFeatures.hop(rate: facts.sampleRate), facts.silentFrames.count == (facts.frames + hop - 1) / hop else {
+            return "The facts' silent frames do not fit the track." + again
         }
+        let measured = facts.silent ? [] : MusicFactsAnalyzer.silences(facts.silentFrames, frameSeconds: Double(hop) / facts.sampleRate)
+        guard facts.silences == measured else { return "The facts' silences are not the silent frames' (a list cut short or edited)." + again }
         for moment in facts.moments where !(inside(moment.seconds) && moment.strengthDb.isFinite && inside(moment.endSeconds)) {
             return "A moment in the facts does not fit the track." + again
         }
         return nil
+    }
+
+    /// Whether decoded track frame `frame` (at `sampleRate`) is in a 10 ms frame above the sound gate. That is as fine
+    /// as the facts know sound: where a gap starts or ends inside a frame, a sounding frame holds some of its silence.
+    package func sounds(atFrame frame: Int) -> Bool {
+        guard frame >= 0, let hop = MusicFeatures.hop(rate: sampleRate) else { return false }
+        let index = frame / hop
+        return index < silentFrames.count && !silentFrames[index]
     }
 }

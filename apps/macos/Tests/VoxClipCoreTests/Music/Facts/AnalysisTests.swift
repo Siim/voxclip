@@ -95,6 +95,34 @@ struct FeatureTests {
         for moment in facts.moments { #expect(moment.seconds >= 100 - 0.01, "\(moment.kind) at \(moment.seconds) is inside the quiet bed") }
         #expect(facts.summary.count <= MusicFactsMethod.summaryLimit)
     }
+
+    /// Review 3, finding 2: every silent 10 ms frame is kept, past the 400 runs the list holds, and the list is made from
+    /// them; a frame in an unlisted gap is not heard; a list cut short or frames that do not fit the track mean "measure
+    /// again".
+    @Test func everySilentFrameIsKeptPastTheList() throws {
+        let loud = level(-20), silent = level(-120)
+        var parts: [(seconds: Double, whole: Float, bands: [Float])] = []
+        for _ in 0..<450 { parts += [(0.02, loud.whole, loud.bands), (0.04, silent.whole, silent.bands)] }
+        parts.append((3, loud.whole, loud.bands))
+        let facts = try MusicFactsAnalyzer.analyze(try runs(parts), sha256: laneDigest)
+        let inner = facts.silentFrames.runs.filter { $0.lowerBound > 0 && $0.upperBound < facts.silentFrames.count }
+        #expect(inner.count == 450 && inner.allSatisfy { $0.count == 4 })
+        #expect(facts.silences.count == MusicFactsMethod.maximumSilences)
+        #expect(facts.silences.last == MusicSilence(startSeconds: 23.96, endSeconds: 24))
+        #expect(facts.problem == nil)
+        #expect(try JSONDecoder().decode(MusicFacts.self, from: facts.json()) == facts)
+        let lastGap = (449 * 6 + 2) * 480
+        #expect(!facts.sounds(atFrame: lastGap) && !facts.sounds(atFrame: lastGap + 4 * 480 - 1), "the last gap, which the list leaves out")
+        #expect(facts.sounds(atFrame: lastGap - 1) && facts.sounds(atFrame: lastGap + 4 * 480), "the sound either side of it")
+        #expect(facts.sounds(atFrame: 0) && facts.sounds(atFrame: facts.frames - 1))
+        #expect(!facts.sounds(atFrame: -1) && !facts.sounds(atFrame: facts.frames), "outside the track")
+        var cut = facts
+        cut.silences.removeLast()
+        #expect(cut.problem?.contains("cut short") == true)
+        var short = facts
+        short.silentFrames = MusicFrameBits(count: facts.silentFrames.count - 1) { facts.silentFrames[$0] }
+        #expect(short.problem?.contains("silent frames do not fit") == true)
+    }
 }
 
 @Suite("Tempo, beats and bars")
@@ -289,7 +317,7 @@ struct MomentTests {
         #expect(first == second)
         #expect(!String(decoding: first, as: UTF8.self).contains("summary"), "no prose is stored")
         let facts = try JSONDecoder().decode(MusicFacts.self, from: first)
-        #expect(facts.method == "music-facts-3")
+        #expect(facts.method == "music-facts-4")
         #expect(facts.isCurrent(for: track.digest))
         #expect(!facts.isCurrent(for: laneDigest))
         var stale = facts
