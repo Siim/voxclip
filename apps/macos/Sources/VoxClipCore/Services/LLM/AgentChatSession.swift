@@ -3080,8 +3080,10 @@ public enum BillingRecency {
             let targets = Set(timelines.compactMap { $0[ai: "clipId"].aiString })
             target = targets.count == 1 ? targets.first : nil
         }
+        // A look at the finished picture has its own label (scene plan, package 2): "Checking the finished picture".
+        let labelKey = kind == .readFrames && call.args[ai: "picture"] == .string("finished") ? "read_frames.finished" : call.tool
         live.activeStep = .init(ordinal: live.finishedSteps.count + 1, kind: kind,
-                                labelKey: call.tool, targetClipID: target, startedAt: now())
+                                labelKey: labelKey, targetClipID: target, startedAt: now())
         refreshStatusAndNotify()
     }
 

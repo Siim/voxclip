@@ -5,6 +5,7 @@
   "read_takes": "Reading the takes",
   "read_decisions": "Reading editing decisions",
   "read_frames": "Looking at frames",
+  "read_frames.finished": "Checking the finished picture",
   "propose_timeline": "Proposing {target}",
   "check": "Checking the edit",
   "find_music": "Looking for music",

@@ -1,0 +1,33 @@
+{
+  "about": "Scene plan package 2, item 4: the chat proposes two titles, looks once at the finished picture where they start and in the middle, and check notes that the first covers the face and the second doesn't. One correction proposes the two titles again with the first at the bottom (a proposal's effects take the ids of the turn's earlier ones in order, so it replaces them), and only then does the chat answer; it never looks again. The model replies are scripted; the instructions they answer come from shared/prompts/agent-chat.json, whose look rule the replay checks. The face is made-up geometry: high in the frame while the first title shows, lower while the second does, so the second title at the top clears it.",
+  "project": "projects/clip-from-long-take.voxclip",
+  "clipId": "clip-2f1c",
+  "message": "Add a title for the main point and one for what comes next.",
+  "promptRule": "After a proposal that puts text or pictures on the video, look once with read_frames, picture finished and the change id as proposal, at the start and the middle of each new text or picture",
+  "label": "Checking the finished picture",
+  "propose": {
+    "clipId": "clip-2f1c",
+    "reason": "Name the point and what follows.",
+    "effects": [
+      {"kind": "motionTitle", "startWord": 9, "endWord": 11, "text": "The main point", "reason": "Name the point."},
+      {"kind": "motionTitle", "startWord": 13, "endWord": 16, "text": "What comes next", "reason": "Name what follows."}
+    ]
+  },
+  "lookTimes": [5.95, 6.1, 7.0, 7.75],
+  "lookProposal": "t1-c1",
+  "correction": {
+    "clipId": "clip-2f1c",
+    "reason": "Keep the face clear.",
+    "effects": [
+      {"kind": "motionTitle", "startWord": 9, "endWord": 11, "text": "The main point", "reason": "Keep the face clear.",
+       "region": {"x": 0.3, "y": 0.8, "width": 0.4, "height": 0.1}},
+      {"kind": "motionTitle", "startWord": 13, "endWord": 16, "text": "What comes next", "reason": "Name what follows."}
+    ]
+  },
+  "say": "Two titles are on screen now. The first sat over your face, so it moved to the bottom.",
+  "faces": {"The main point": {"x": 0.42, "y": 0.08, "width": 0.16, "height": 0.2}, "What comes next": {"x": 0.42, "y": 0.4, "width": 0.16, "height": 0.2}},
+  "boxes": {"top": {"x": 0.2, "y": 0.07, "width": 0.6, "height": 0.136}, "center": {"x": 0.2, "y": 0.432, "width": 0.6, "height": 0.136},
+            "bottom": {"x": 0.2, "y": 0.69, "width": 0.6, "height": 0.136}},
+  "firstCheck": [{"rule": "text_over_face", "severity": "note", "text": "The title “The main point” covers the face at 0:00.", "fix": "Move the title down"}],
+  "finalCheck": []
+}

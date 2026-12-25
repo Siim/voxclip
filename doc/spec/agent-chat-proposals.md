@@ -184,6 +184,10 @@ A link never deletes a finished recording or cuts into a capture: while Context 
 
 A link's `url`, `start`, `end` and `source` are written only in project schema v10 (ADR-R61); older builds refuse such a file as made with a newer VoxClip, and both readers refuse them on another panel, with half a range, or as an address on a picture. Windows has no recorder: there `point_to` for `contextDemo` returns no link, only `needsMac` (“This step needs VoxClip for Mac: recording a web page or an app window, or adding a picture over the video, isn't available on Windows.”), which the chat passes on in one sentence. Windows keeps a Mac's link fields unchanged, and in the chat it shows that same sentence in place of the link instead of a button that does nothing. Both readers count an address in Unicode scalars, at most 2,048, as the schema does, and refuse an explicit `null` for `url`, `start`, `end` or `source`. Shared vectors: `fixtures/agent-chat/tool-cases.json` (`pointToContextDemo`), `v10-cases.json` (`contextDemoLink`, `longestAddress` and the malformed links: half a range, another panel, a picture with an address, explicit nulls, and addresses of 2,049 scalars) and the owner's beta requests in `replays/context-demo.json`.
 
+## Look at the finished picture (scene plan, package 2)
+
+After a proposal that puts text or pictures on the video, the chat looks once at the finished picture (prompt version 14): `read_frames` with picture `finished` and the change id as `proposal`, at the start and the middle of each new text or picture. If the frames or `check` show something wrong, such as text over a face or off the edge, it corrects it with one more proposal and then answers. It doesn't look for a plain cut and never looks again after the correction (`replays/finished-look.json`). The step reads **Checking the finished picture**. See [harness](../harness.md#the-finished-picture).
+
 ## Proposal bar
 
 The Make it postable planner uses prompt version 21 for its story-part join instructions and reply schemas.

@@ -3790,7 +3790,10 @@ public sealed partial class AgentChatSession : IDisposable
             var targets = timelines.OfType<JsonObject>().Select(ClipTarget).OfType<string>().Distinct(StringComparer.Ordinal).Take(2).ToArray();
             target = targets.Length == 1 ? targets[0] : null;
         }
-        lock (gate) live.ActiveStep = new(live.FinishedSteps.Length + 1, kind, call.Tool, target, now());
+        // A look at the finished picture has its own label (scene plan, package 2): "Checking the finished picture".
+        var labelKey = kind == HarnessTool.ReadFrames && call.Args["picture"]?.GetValueKind() == System.Text.Json.JsonValueKind.String
+            && call.Args["picture"]!.GetValue<string>() == "finished" ? "read_frames.finished" : call.Tool;
+        lock (gate) live.ActiveStep = new(live.FinishedSteps.Length + 1, kind, labelKey, target, now());
         RefreshStatusAndNotify();
     }
 
