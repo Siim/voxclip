@@ -66,6 +66,24 @@ import VoxClipCore
         }
     }
 
+    /// The bed's clock gives the length the pipeline's CMTime of the rendered samples held: the same Double.
+    @Test func bedClockSecondsAreThePipelinesCMTimeSeconds() {
+        var mismatches = 0
+        for rate in [8_000, 22_050, 44_100, 48_000, 96_000] {
+            for samples in stride(from: Int64(1), through: 90_000_000, by: 104_729) {
+                if CMTime(value: samples, timescale: Int32(rate)).seconds != Double(samples) / Double(Int32(rate)) { mismatches += 1 }
+            }
+        }
+        #expect(mismatches == 0)
+        let plan = EditPlan(sampleRate: 44_100, totalSamples: 44_103, kept: [.init(startSample: 0, endSample: 44_103)])
+        var request = RenderRequest(sourceURL: URL(fileURLWithPath: "/dev/null"), plan: plan,
+                                    output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 1_000_000))
+        request.clipControls = ProjectClipControls(clipId: "c", speed: 1.25)
+        let clock = request.musicBedClock
+        #expect(clock.renderedSamples == 35_282 && clock.seconds == CMTime(value: request.renderedSamples, timescale: 44_100).seconds)
+        #expect(clock.outputFrames == 38_402 && clock.time(0.5) == request.speedTiming.rendered(request.timeline.mapTime(0.5)))
+    }
+
     /// The bed the shared pipeline stages for a sped-up, reordered clip with edited segments, and the edited audio with it.
     @Test(.timeLimit(.minutes(2))) func pipelineBedFingerprint() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-music-pin-" + UUID().uuidString, isDirectory: true)

@@ -266,10 +266,11 @@ public struct CompositionBuilder: Sendable {
         var musicTrack: AVMutableCompositionTrack?
         var musicLease: MusicBedLease?
         if let music = request.music, music.entry.segments?.isEmpty != true {
-            // The bed is fitted to the rendered length, never sped up, and ducks under the voice as it plays.
+            // The bed is fitted to the rendered length, never sped up, and ducks under the voice as it plays; its clock is
+            // the one a music placement checks against (doc/spec/music.md §4).
+            let clock = request.musicBedClock
             let bed = try await MusicBedRenderer.stage(music, composition: composition, voiceTrack: voiceTrack,
-                                                       durationSeconds: rendered.seconds, scratchRoot: scratchRoot,
-                                                       mapTime: { timing.rendered(request.timeline.mapTime($0)) })
+                                                       durationSeconds: clock.seconds, scratchRoot: scratchRoot, mapTime: clock.time)
             let bedAsset = AVURLAsset(url: bed.url) // Held while its track is inserted.
             guard let bedTrack = try await MediaSupport.audioTrack(in: bedAsset),
                   let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
