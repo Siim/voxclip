@@ -223,6 +223,8 @@ import VoxClipMedia
     var draft = "" {
         didSet {
             guard draft != oldValue else { return }
+            // Emptied once, whatever the creator writes next is theirs (review 3c).
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draftIsNotCreators = false }
             let previous = highlightedStyleKit(in: oldValue)?.id
             skillIndex = 0
             styleKitIndex = 0
@@ -247,7 +249,12 @@ import VoxClipMedia
     private(set) var chosenStyleKit: StyleKit?
     private(set) var attachments: [AgentTurn.Context] = []
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
-    @ObservationIgnored private var pendingDraft: (sequence: UInt64, text: String, selection: NSRange?, selected: [AgentTurn.Context])?
+    @ObservationIgnored private var pendingDraft: (sequence: UInt64, text: String, selection: NSRange?, selected: [AgentTurn.Context],
+                                                   notCreators: Bool)?
+    /// The composer holds words the creator didn't write (review 3c): a request an answer button, a chip or the app sent that
+    /// came back here, refused or by Edit. A send from it isn't the creator's (`writtenByCreator`) until the composer has been
+    /// emptied once; text added to it doesn't change that. Memory only.
+    private(set) var draftIsNotCreators = false
     private(set) var focusRevision = 0
     private(set) var modeMenuRevision = 0
     @ObservationIgnored private var consumedModeMenuRevision = 0
@@ -1295,13 +1302,14 @@ import VoxClipMedia
         syncProject()
         sending += 1
         defer { sending -= 1 }
-        // Only the composer's own text is the creator's: an answer button or a chip sends the model's or the app's words.
+        // Only the composer's own text is the creator's: an answer button or a chip sends the model's or the app's words, also
+        // when they came back into the composer.
         var request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit,
-                                        writtenByCreator: fromComposer)
+                                        writtenByCreator: fromComposer && !draftIsNotCreators)
         if fromComposer, !busy, openQuestions.isEmpty {
             let sequence = session.nextSequence()
             request.acceptance = sequence
-            pendingDraft = (sequence, draft, draftSelection, selectionAttachments)
+            pendingDraft = (sequence, draft, draftSelection, selectionAttachments, draftIsNotCreators)
         }
         defer { if let sequence = request.acceptance, pendingDraft?.sequence == sequence { pendingDraft = nil } }
         let refusal: AgentChatSession.Refusal?
@@ -1381,6 +1389,7 @@ import VoxClipMedia
             if let pendingDraft, pendingDraft.sequence == item.sequence, item.sourceTurnID == nil,
                item.reason == AgentChatSession.checkFailedReason, composerTakes(item.request) {
                 draft = pendingDraft.text
+                draftIsNotCreators = pendingDraft.notCreators
                 draftSelection = pendingDraft.selection
                 attachments = item.request.context
                 selectionAttachments = pendingDraft.selected
@@ -1403,10 +1412,12 @@ import VoxClipMedia
         quote.sort { ($0.sequence, $0.key) < ($1.sequence, $1.key) }
     }
 
-    /// Puts a request back into the composer whole: text, attachments, aim, skill or kit.
+    /// Puts a request back into the composer whole: text, attachments, aim, skill or kit, and whether its words are the
+    /// creator's.
     private func putInComposer(_ request: AgentTurn.Request) {
         let generated = request.skill.map { "/\($0.name)" } ?? request.styleKit.map { "Apply @\($0.mentionName)." }
         draft = request.text == generated ? "" : request.text
+        draftIsNotCreators = !request.writtenByCreator && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         draftSelection = nil
         attachments = request.context
         selectionAttachments = []
