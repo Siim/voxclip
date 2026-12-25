@@ -10,8 +10,6 @@ When macOS asks for removable-volume access, VoxClip explains that it reads reco
 
 Without a connector, **Make one project from these** does the local work only and opens the combined project with no clip.
 
-Dismissing the card, a new card offer or a new import first saves again any of the card's projects whose last save failed. While one still can't be saved, the card stays with its projects open and says "Couldn't save this card's projects. Your edits are still open. Check the folder and free space, then try again." Dismissing closes the card's idle, saved projects; a window showing one of them keeps its own.
-
 ## Companion video
 
 `media.source` is still the primary picture and audio. Schema v4 adds `media.additionalSources`, identified by `recordingHash` or `contentKey`, and optional `media.footage` placements. Clip-plan entries `bRoll`, `screenshot`, and `videoStack` use the same kept-word anchors as the other plan effects, with a companion key and a source start in seconds. A moving placement must fit its source; a still needs only the start frame. Placements on the same clip cannot overlap. A vertical video stack fills both halves; B-roll and screenshots replace the underlying picture in their interval. A companion **placement** is silent. A companion can also be a [spoken recording](../adr/R54-spoken-recordings-on-one-project-clock.md) with its own transcript and audio. Removing it from the spoken clock does not remove its picture or change how it is relinked.

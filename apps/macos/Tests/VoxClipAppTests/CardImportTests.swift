@@ -579,100 +579,6 @@ private actor CardPreviewTranscriber: Transcriber {
         #expect(importer.files.count == 2 && importer.newFiles.isEmpty)
     }
 
-    /// Dismissing a finished card closes its saved, idle editors and its combined editor, each removing only its own
-    /// open-project entry, and lets go of them (memory Finding 5, review 2b B5): an editor still held elsewhere has let go
-    /// of its cache lease. A window's editor on one of the same projects keeps its entry and its lease.
-    @Test(.timeLimit(.minutes(3))) func dismissingTheCardClosesItsEditorsAndNotTheWindows() async throws {
-        let (app, importer, _) = try await openThreeRecordings(connector: false)
-        defer { cleanUp(app, importer) }
-        importer.start(app, mode: .combinedProject)
-        try await waitUntil { !importer.running }
-        try #require(importer.rows.count == 3 && importer.rows.allSatisfy { $0.model != nil && $0.url != nil && !$0.saveFailed })
-        let first = try #require(importer.rows[0].model), second = try #require(importer.rows[1].model)
-        let combined = try #require(importer.combinedEditor)
-        for editor in [first, second, combined] {
-            #expect(editor.cacheLeaseKey != nil && app.openProjectKeys[editor.project.id] != nil, "a resolved card editor holds its media")
-        }
-        // The second recording's project, opened in the window: its own editor, started there.
-        await app.shell.attachForTesting(try nativeDocument(at: try #require(importer.rows[1].url)), preview: DemoPreviewEngine())
-        let window = try #require(app.shell.editor)
-        try #require(window !== second && window.project.id == second.project.id)
-        defer { window.close() }
-
-        importer.dismiss()
-        #expect(importer.combinedEditor == nil && importer.rows.isEmpty)
-        for (name, editor) in [("first", first), ("second", second), ("combined", combined)] {
-            #expect(editor.cacheLeaseKey == nil, "the card's \(name) editor was closed")
-        }
-        #expect(app.openProjectKeys[first.project.id] == nil && app.openProjectKeys[combined.project.id] == nil)
-        #expect(app.openProjectKeys[second.project.id] == window.project.media.source.contentKey, "the window's entry stays")
-        #expect(window.cacheLeaseKey != nil, "the window's editor is untouched")
-    }
-
-    /// Closing one editor of a project removes only that editor's entry in `openProjectKeys`; another editor of the same
-    /// project keeps its own.
-    @Test(.timeLimit(.minutes(3))) func closingOneEditorKeepsAnotherEditorsEntry() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-card-close-\(UUID())", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
-        app.voiceRecoveryForTests = { }
-        let project = try JSONProjectStore.decode(Data(contentsOf: SharedResources.locate().root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
-        await app.shell.attachForTesting(VoxClipDocument(project: project, demo: true), preview: DemoPreviewEngine())
-        let window = try #require(app.shell.editor)
-        defer { window.close() }
-        let card = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
-        await card.start()
-        #expect(app.openProjectKeys[project.id] == project.media.source.contentKey)
-        #expect(CardImport.canLetGo(card, saved: true), "another editor of the project no longer keeps the card's")
-        #expect(!CardImport.canLetGo(card, saved: false), "a project whose last save failed keeps its editor")
-        card.exporting = true
-        #expect(!CardImport.canLetGo(card, saved: true), "running work keeps it")
-        card.exporting = false
-        card.close()
-        #expect(app.openProjectKeys[project.id] == project.media.source.contentKey, "the window's entry stays")
-        window.close()
-        #expect(app.openProjectKeys[project.id] == nil)
-    }
-
-    /// Dismissing, a new offer and a new import first save again what failed to save; while it still can't be saved the
-    /// card stays, with its editors, and says why. Once the folder takes writes again, dismissing saves and lets go.
-    @Test(.timeLimit(.minutes(3))) func aFailedSaveKeepsTheCardUntilItSaves() async throws {
-        let (app, importer, _) = try await openThreeRecordings(connector: false)
-        defer { cleanUp(app, importer) }
-        importer.start(app, mode: .combinedProject)
-        try await waitUntil { !importer.running }
-        let combined = try #require(importer.combinedEditor), url = try #require(importer.combinedURL)
-        let row = try #require(importer.rows.first), rowModel = try #require(row.model), rowURL = try #require(row.url)
-        let folder = url.deletingLastPathComponent()
-        try #require(rowURL.deletingLastPathComponent() == folder)
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
-        func restyled(_ project: Project) -> Project {
-            var project = project
-            project.captions.styleId = project.captions.styleId == "off" ? "vox-bold" : "off"
-            return project
-        }
-        let decision = restyled(combined.project), rowEdit = restyled(rowModel.project)
-        combined.replace(decision, name: "Style")
-        rowModel.replace(rowEdit, name: "Style")
-        #expect(importer.notice == "Couldn't save the combined project." && row.saveFailed)
-
-        let unsaved = "Couldn't save this card's projects. Your edits are still open. Check the folder and free space, then try again."
-        importer.dismiss()
-        #expect(importer.combinedEditor === combined && importer.rows.first === row && importer.rows.count == 3, "the card stays")
-        #expect(importer.notice == unsaved)
-        #expect(combined.cacheLeaseKey != nil && rowModel.cacheLeaseKey != nil, "nothing was closed")
-        importer.offer(folder)
-        #expect(importer.combinedEditor === combined && importer.notice == unsaved, "a new offer waits too")
-
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
-        importer.dismiss()
-        #expect(importer.combinedEditor == nil && importer.rows.isEmpty)
-        #expect(try JSONProjectStore.decode(Data(contentsOf: url)).captions.styleId == decision.captions.styleId, "the decision was saved")
-        #expect(try JSONProjectStore.decode(Data(contentsOf: rowURL)).captions.styleId == rowEdit.captions.styleId)
-        #expect(combined.cacheLeaseKey == nil && rowModel.cacheLeaseKey == nil)
-    }
-
     @Test func previewsTranscribeOneAtATimeOnMacsWith16GBOrLess() {
         #expect(CardImport.previewLanes(physicalMemory: 8 << 30) == 1)
         #expect(CardImport.previewLanes(physicalMemory: 16 << 30) == 1)
@@ -698,12 +604,16 @@ private actor CardPreviewTranscriber: Transcriber {
         let jobs: [(@MainActor @Sendable () async -> Transcript?)?] = [job(true), nil, job(false), job(false), nil, job(false), job(false)]
         let tasks = CardImport.schedulePreviews(jobs, physicalMemory: memory)
         #expect(tasks.keys.sorted() == [0, 2, 3, 5, 6])
-        try await waitUntil { counts.held }
-        for _ in 0..<50 { await Task.yield() }
+        // Every preview task was queued on the main actor before the first job ran, so before the test sees that job held
+        // each of them has run up to its wait. With two lanes the other lane's two previews finish meanwhile.
+        try #require(await TestDeadline.until(timeout: .seconds(50)) { counts.held })
+        if lanes == 2 { try #require(await TestDeadline.until(timeout: .seconds(50)) { counts.finished == 2 }) }
         #expect(counts.peak == lanes, "\(counts.peak) previews at once with \(lanes) lane(s)")
         #expect(counts.started == (lanes == 1 ? 1 : 3), "while the first is held only the other lane moves: \(counts.started) started")
         counts.hold?.resume()
-        for task in tasks.values { _ = await task.value }
+        for (index, task) in tasks.sorted(by: { $0.key < $1.key }) {
+            _ = try await TestDeadline.value(task, "preview \(index)", timeout: .seconds(50))
+        }
         #expect(counts.finished == 5 && counts.peak == lanes)
     }
 }

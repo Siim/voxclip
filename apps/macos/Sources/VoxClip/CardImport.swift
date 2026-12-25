@@ -86,8 +86,6 @@ private extension URL {
     private(set) var mode = Mode.batch
     private(set) var combinedURL: URL?
     private(set) var combinedEditor: EditorModel?
-    /// The combined project's last save failed: its editor is kept open when the card lets go.
-    @ObservationIgnored private var combinedSaveFailed = false
     private(set) var folder: URL?
     private(set) var files: [FolderRecording] = []
     private(set) var rows: [Recording] = []
@@ -211,11 +209,10 @@ private extension URL {
     }
 
     func offer(_ url: URL, mounted: Bool = false) {
-        guard !running, !exporting, savedEverything() else { return }
+        guard !running, !exporting else { return }
         scan?.cancel()
         mountedSelection = mounted; folder = url; files = []; chosen = []; stage = .offer; notice = nil; exports = nil; importName = nil
-        letGo([], combined: combinedEditor)
-        combinedURL = nil; combinedEditor = nil; combinedSaveFailed = false
+        combinedURL = nil; combinedEditor = nil
         picking = false; scanRunning = true
         let library = self.library
         let onListing: @Sendable ([FolderRecording]) async -> Void = { [weak self] records in
@@ -245,10 +242,8 @@ private extension URL {
     }
 
     func dismiss() {
-        guard !running, !exporting, savedEverything() else { return }
-        letGo(rows, combined: combinedEditor)
+        guard !running, !exporting else { return }
         scan?.cancel(); scanRunning = false; folder = nil; files = []; rows = []; moments = []; retakes = []; chosen = []; stage = .offer
-        combinedEditor = nil; combinedSaveFailed = false
     }
 
     func toggle(_ id: String) { if !chosen.insert(id).inserted { chosen.remove(id) } }
@@ -296,16 +291,15 @@ private extension URL {
         let combined = mode == .bestVersions || mode == .combinedProject
         guard stage == .offer, !running, !exporting,
               blocked(app, copyOnly: mode != .batch) == nil,
-              !combined || combinedBlock(app, findClip: mode == .bestVersions) == nil, savedEverything() else { return }
+              !combined || combinedBlock(app, findClip: mode == .bestVersions) == nil else { return }
         self.mode = mode
         batch = UUID()
         importName = destinationName
         let destination = library.appendingPathComponent(destinationName, isDirectory: true)
         let provider = mode == .batch || mode == .bestVersions ? provider(app) : nil
         let route = provider.map { CardPlanConnector.Route(app: app, provider: $0) }
-        letGo(rows, combined: combinedEditor)
         rows = selected.map(Recording.init)
-        combinedURL = nil; combinedEditor = nil; combinedSaveFailed = false
+        combinedURL = nil; combinedEditor = nil
         moments = []; retakes = []; copied = 0; transcribed = 0; notice = nil; stage = .copying
         let started = Date()
         elapsed = nil
@@ -349,43 +343,6 @@ private extension URL {
     /// How many card previews transcribe at once: one on a Mac with 16 GB or less, so two speech models are never loaded
     /// together there (memory Finding 5); two on larger Macs.
     nonisolated static func previewLanes(physicalMemory: UInt64) -> Int { physicalMemory <= 16 << 30 ? 1 : 2 }
-
-    /// Saves again each card project whose last save failed, rows and the combined project, each through its own save;
-    /// false, with a notice saying why, while one still fails, so the card and its editors stay and nothing unsaved is
-    /// dropped (no alert: the card shows it).
-    private func savedEverything() -> Bool {
-        for model in rows.filter(\.saveFailed).compactMap(\.model) { model.onCardProjectChange?(model.project) }
-        if combinedSaveFailed, let combined = combinedEditor { combined.onCardProjectChange?(combined.project) }
-        guard rows.contains(where: \.saveFailed) || (combinedSaveFailed && combinedEditor != nil) else { return true }
-        notice = "Couldn't save this card's projects. Your edits are still open. Check the folder and free space, then try again."
-        return false
-    }
-
-    /// Whether letting go of the card may close `model`: its project is saved and nothing of its work runs. A window
-    /// showing the same project has its own editor, and `close` removes only this editor's entry in `openProjectKeys`.
-    /// The work checked is the window's leave check (`WorkspaceShell.projectLeaveBlocker`), plus finding clips and
-    /// transcribing.
-    static func canLetGo(_ model: EditorModel, saved: Bool) -> Bool {
-        guard saved else { return false }
-        if let chat = model.existingAgentChat {
-            if chat.isRunning { return false }
-            if case .approvalRequired = chat.status { return false }
-        }
-        if model.claudeMode.running || model.makeIt.active != nil || !model.makeIt.queue.isEmpty { return false }
-        if model.pendingVideoVoiceMatches > 0 || model.openRewrite?.workInProgress == true { return false }
-        if model.exporting || model.finding || model.transcription.isRunning || model.musicPanel.isUsing { return false }
-        if let voice = model.voiceChange, voice.busy || !voice.canClose { return false }
-        return true
-    }
-
-    /// Closes each of the card's editors that `canLetGo` allows; the card drops its references to all of them after.
-    private func letGo(_ recordings: [Recording], combined: EditorModel?) {
-        for recording in recordings {
-            guard let model = recording.model, Self.canLetGo(model, saved: recording.url != nil && !recording.saveFailed) else { continue }
-            model.close()
-        }
-        if let combined, Self.canLetGo(combined, saved: !combinedSaveFailed) { combined.close() }
-    }
 
     private func previewTasks(app: AppModel) -> [String: Task<Transcript?, Never>] {
         let jobs = rows.map { recording -> (@MainActor @Sendable () async -> Transcript?)? in
@@ -705,9 +662,8 @@ private extension URL {
                 let bytes = try JSONProjectStore.encodeForSave(project)
                 try bytes.write(to: url, options: .atomic)
                 receipt.didSave(bytes)
-                self?.combinedSaveFailed = false
             }
-            catch { self?.combinedSaveFailed = true; self?.notice = "Couldn't save the combined project." }
+            catch { self?.notice = "Couldn't save the combined project." }
         }
         document.editorModel = editor
         _ = try await editor.resolveMediaIdentity()

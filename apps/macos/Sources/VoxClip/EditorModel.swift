@@ -1126,7 +1126,7 @@ struct EditorRenderSnapshot {
         guard !initialised else { return }
         initialised = true
         await document.reportWarnings(to: app.log)
-        app.setOpenProject(self, id: project.id, key: project.media.source.contentKey)
+        app.openProjectKeys[project.id] = project.media.source.contentKey
         holdCacheEntry()
         eventTask = Task { [weak self, preview] in
             for await event in preview.events {
@@ -1193,7 +1193,7 @@ struct EditorRenderSnapshot {
         claudeMode.armed = false
         claudeMode.cancelFindContinuation()
         workTask?.cancel(); exportTask?.cancel(); findTask?.cancel(); eventTask?.cancel(); updateTask?.cancel(); waveformTask?.cancel(); preview.close()
-        app.setOpenProject(self, id: project.id, key: nil)
+        app.openProjectKeys[project.id] = nil
         cacheLeaseEnded = true
         cacheLease?.release(); cacheLease = nil
     }
@@ -1216,7 +1216,7 @@ struct EditorRenderSnapshot {
         // The document was read again (a revert, a change on disk): the session's project is gone with it. A Rewrite with
         // unused paid work asked first (`VoxClipDocument.revert`), so this discards only what the creator let go.
         discardRewrite(returnFocus: false)
-        app.setOpenProject(self, id: previousProjectID, key: nil)
+        app.openProjectKeys[previousProjectID] = nil
         // The project stays open while its video is checked again, even if it is missing (architecture §8.2).
         holdCacheEntry()
         claudeMode.reset()
@@ -1780,7 +1780,7 @@ struct EditorRenderSnapshot {
             document.markEdited()
         }
         mediaResolved = true
-        app.setOpenProject(self, id: project.id, key: reference.contentKey)
+        app.openProjectKeys[project.id] = reference.contentKey
         holdCacheEntry()
         return resolved
     }
