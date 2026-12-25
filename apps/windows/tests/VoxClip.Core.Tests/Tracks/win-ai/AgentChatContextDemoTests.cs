@@ -148,4 +148,38 @@ public sealed class AgentChatContextDemoTests
         // The Mac's link stays in the file as it was.
         Assert.Equal(links[1], ProjectSerialization.Deserialize(ProjectSerialization.Serialize(project)).AgentThread!.Turns[0].Links![1]);
     }
+
+    [Fact]
+    public async Task AStillFromARecordingInTheProjectStaysAScreenshotOnWindowsToo()
+    {
+        // Review 2c, finding 12: the Context demo rule covers only pages, windows and the creator's own image files.
+        using var replay = FixtureLoader.ReadJson("fixtures/agent-chat/replays/context-demo.json");
+        var root = replay.RootElement;
+        var still = root.GetProperty("still");
+        var placed = JsonNode.Parse(FixtureLoader.ReadText("fixtures/" + still.GetProperty("companionFrom").GetString()))!["placed"]!;
+        var connector = new ScriptedConnector([Reply("Adding the still.", false, JsonNode.Parse(still.GetProperty("call").GetRawText())!),
+            Reply(still.GetProperty("say").GetString()!, true)]);
+        var project = ContextDemoProject.UpgradeToV4(ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip")));
+        project = project with
+        {
+            Edits = project.Edits with { Clips = [.. project.Edits.Clips.Select(clip => clip with { Selected = clip.Id == root.GetProperty("shortClipId").GetString() })] },
+            Media = project.Media with
+            {
+                Source = project.Media.Source with { RecordingHash = placed["recordingHash"]!.GetValue<string>() },
+                AdditionalSources = [placed["companion"].Deserialize<MediaReference>(JsonSerializerOptions.Web)!],
+            },
+        };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new(still.GetProperty("message").GetString()!, []), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains(root.GetProperty("stillRule").GetString()!, connector.Requests[0].System);
+        Assert.DoesNotContain(root.GetProperty("oldRule").GetString()!, connector.Requests[0].System);
+        var turn = session.Project.AgentThread!.Turns[^1];
+        Assert.Null(turn.Links);
+        Assert.Equal(still.GetProperty("say").GetString(), turn.Summary);
+        var entry = Assert.Single(session.Project.Media.Footage ?? []);
+        Assert.Equal("screenshot", entry.Kind);
+        Assert.Equal(placed["companion"]!["recordingHash"]!.GetValue<string>(), entry.Footage.SourceKey);
+        Assert.Equal(still.GetProperty("footageStart").GetDouble(), entry.Footage.Start);
+    }
 }

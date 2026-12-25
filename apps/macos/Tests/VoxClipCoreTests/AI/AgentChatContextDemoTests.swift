@@ -24,7 +24,16 @@ import VoxClipTestSupport
             let addressLeftOut: Bool?
         }
         struct Conversation: Decodable { let name: String; let turns: [Turn] }
+        struct Placement: Decodable { let start: Double; let end: Double; let length: Double }
+        struct Still: Decodable { let companionFrom: String; let message: String; let call: JSONValue; let say: String; let footageStart: Double }
+        let project: String
         let clipId: String
+        let placement: Placement
+        let shortProject: String
+        let shortClipId: String
+        let stillRule: String
+        let oldRule: String
+        let still: Still
         let promptRule: String
         let forbidden: [String]
         let cases: [Case]
@@ -43,8 +52,8 @@ import VoxClipTestSupport
         let history: History
     }
 
-    private func project(selecting clipID: String? = nil) throws -> Project {
-        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+    private func project(selecting clipID: String? = nil, from path: String = "projects/clip-from-long-take.voxclip") throws -> Project {
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/\(path)"))
         for index in project.edits.clips.indices { project.edits.clips[index].selected = project.edits.clips[index].id == clipID }
         return project
     }
@@ -64,7 +73,7 @@ import VoxClipTestSupport
                 .object(["say": .string("Opening Context demo."), "done": .bool(false), "calls": .array([call])]),
                 .object(["say": .string(item.say), "done": .bool(true), "calls": .array([])])
             ])
-            let session = try AgentChatSession(project: project(selecting: replay.clipId), shared: SharedResources.locate(),
+            let session = try AgentChatSession(project: project(selecting: replay.clipId, from: replay.project), shared: SharedResources.locate(),
                 connector: connector, model: "fixture")
             await session.send(.init(text: item.message, writtenByCreator: true))
             let requests = await connector.requests
@@ -82,7 +91,46 @@ import VoxClipTestSupport
             let saved = try JSONProjectStore.decode(JSONProjectStore.encode(session.project))
             #expect(saved.schemaVersion == 10, "\(item.name)")
             #expect(saved.agentThread?.turns.last?.links == [item.link], "\(item.name)")
+            // Following the link: 0:08–0:13 on the open clip's clock lands where the panel maps the playhead, for 5 seconds.
+            guard let start = item.link.start, let end = item.link.end else { continue }
+            #expect(start == replay.placement.start && end == replay.placement.end, "\(item.name)")
+            let scoped = try RenderCallerInputs.timeline(project: session.project, clipID: item.link.target)
+            let full = try RenderCallerInputs.timeline(project: session.project)
+            let mapped = try usable(ContextDemoChatLink.placement(project: session.project, clipID: item.link.target, start: start, end: end))
+            #expect(abs(mapped.position - full.mapTime(scoped.sourceTime(start))) < 0.000_001, "\(item.name)")
+            #expect(abs((mapped.length ?? 0) - replay.placement.length) < 0.000_001, "\(item.name)")
+            // On a 3-second clip the same times are past its end: a reason, never the playhead.
+            let short = reason(ContextDemoChatLink.placement(project: try project(from: replay.shortProject), clipID: replay.shortClipId,
+                                                             start: start, end: end))
+            #expect(short?.contains("past the end of this clip") == true, "\(item.name)")
         }
+    }
+
+    /// Review 2c, finding 12: a still from a recording that is already in the project stays a screenshot on the timeline;
+    /// the Context demo rule covers only pages, windows and the creator's own image files.
+    @Test func aStillFromARecordingInTheProjectStaysAScreenshot() async throws {
+        struct Placed: Decodable { let recordingHash: String; let companion: MediaReference }
+        struct Mark: Decodable { let placed: Placed }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/context-demo.json")
+        let mark = try FixtureLoader.decode(Mark.self, at: "fixtures/\(replay.still.companionFrom)")
+        let connector = ScriptedConnector(replies: [
+            .object(["say": .string("Adding the still."), "done": .bool(false), "calls": .array([replay.still.call])]),
+            .object(["say": .string(replay.still.say), "done": .bool(true), "calls": .array([])]),
+        ])
+        var project = try ContextDemoProject.upgradeToV4(project(selecting: replay.shortClipId, from: replay.shortProject))
+        project.media.source.recordingHash = mark.placed.recordingHash
+        project.media.additionalSources = [mark.placed.companion]
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: replay.still.message, writtenByCreator: true))
+        let requests = await connector.requests
+        try #require(requests.count == 2, "\(session.status)")
+        #expect(requests[0].system.contains(replay.stillRule) && requests[0].system.contains(replay.promptRule))
+        #expect(!requests[0].system.contains(replay.oldRule))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.links == nil && turn.summary == replay.still.say && Self.isOneSentence(turn.summary))
+        let still = try #require(session.project.media.footage.first, "\(String(describing: turn.check))")
+        #expect(still.kind == .screenshot && still.footage.sourceKey == mark.placed.companion.recordingHash && still.footage.start == replay.still.footageStart)
+        #expect(session.project.contextDemo == nil)
     }
 
     /// The owner pasted the address in one message and asked for it in later ones; an address only the agent wrote stays out.
@@ -99,7 +147,7 @@ import VoxClipTestSupport
                 replies.append(.object(["say": .string(turn.say), "done": .bool(true), "calls": .array([])]))
             }
             let connector = ScriptedConnector(replies: replies)
-            let session = try AgentChatSession(project: project(selecting: replay.clipId), shared: SharedResources.locate(),
+            let session = try AgentChatSession(project: project(selecting: replay.clipId, from: replay.project), shared: SharedResources.locate(),
                 connector: connector, model: "fixture")
             for (index, turn) in conversation.turns.enumerated() {
                 let sent = await connector.requests.count
