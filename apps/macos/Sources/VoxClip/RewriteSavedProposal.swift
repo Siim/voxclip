@@ -12,7 +12,7 @@ import VoxClipMedia
 /// data goes.
 struct RewriteSavedProposal: Codable, Equatable {
     static let schema = "voxclip-rewrite-proposal/1"
-    /// Unused records go with the journal's unused takes (`VoiceLabTakeJournal.unusedLifetime`).
+    /// Unused records are ignored once the journal's unused takes go (`VoiceLabTakeJournal.unusedLifetime`); their files stay.
     static let lifetime = VoiceLabTakeJournal.unusedLifetime
 
     struct Hunk: Codable, Equatable {

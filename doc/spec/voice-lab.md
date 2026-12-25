@@ -651,7 +651,7 @@ Until 2026-11-21 a Rewrite's proposal, and a whole clip's voice, ledger and plan
      - On Mac, Undo with Rewrite closed brings back the proposal and its paid takes in review without asking the AI again, or saves a draft if Rewrite is open on another scope. Redo puts the edit back and drops that draft, closing only the restored proposal; the paid files stay in the paid store through both.
    - on an explicit discard: Discard in a paid-work question (§8.16), Discard Takes and Discard Changes (the takes saved before a relaunch go with them, `letGoOfRestoredTakes`), and Undo on a whole clip's Review, Start Over or the patch, which let its voice go;
    - on a new run of the Rewrite that restored or wrote it. Over unused paid work that run asks first (§8.16), and restored takes that wait for Make Takes count as unused paid work (`restoredTakesPending`, item 8);
-   - after 60 days (item 7).
+   - not after 60 days: it is then ignored, and its file stays until a new record replaces it (item 7).
 
    The journal keeps the takes for their own 60 days (§3.4 items 6 and 7).
    - A record whose inputs don't match is left alone: an Undo that makes the scope read as it did restores it. A Rewrite of the same scope that saves its own paid work replaces it.
