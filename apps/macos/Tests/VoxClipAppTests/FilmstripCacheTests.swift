@@ -78,6 +78,11 @@ struct FilmstripCacheTests {
         let cached = await FilmstripCache.decodeFrame(.init(url: URL(fileURLWithPath: "/unused"), contentKey: source.contentKey, cache: root), 0, 0.5)
         #expect(cached != nil)
     }
+    /// `waitUntilIdle`, failing the test after a bounded wait instead of hanging on a completion that never comes.
+    private func idle(_ cache: FilmstripCache, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        _ = try await TestDeadline.value(Task { await cache.waitUntilIdle() }, "filmstrip idle", timeout: .seconds(30), sourceLocation: sourceLocation)
+    }
+
     private func image(red: CGFloat, blue: CGFloat) throws -> CGImage {
         let context = try #require(CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -173,7 +178,7 @@ struct FilmstripCacheTests {
             decode: { _, _, _ in red })
         let frames = (0..<20).map { Int64($0 * 30) }
         await cache.want(frames, tolerance: 0.1, generation: 1) { _, _ in }
-        await cache.waitUntilIdle()
+        try await idle(cache)
         #expect(await cache.started == 20)
         let hops = await cache.deliveryHops
         var delivered: [Int64] = []
@@ -201,7 +206,7 @@ struct FilmstripCacheTests {
         lane.requestFrames()
         // The request reaches the cache from a task: wait for its decodes to start before waiting for them to end.
         try #require(await TestDeadline.until { await cache.started > 0 })
-        await cache.waitUntilIdle()
+        try await idle(cache)
         _ = try DebugTimeline.sRGBBitmap(of: lane)
         let shown = lane.tiles
         try #require(shown > 0)
@@ -214,7 +219,7 @@ struct FilmstripCacheTests {
         lane.state.viewport = .init(axis: .source, ptPerSecond: 15, origin: 0, width: 388)
         lane.requestFrames()
         try #require(await TestDeadline.until { await cache.started > started })
-        await cache.waitUntilIdle()
+        try await idle(cache)
         _ = try DebugTimeline.sRGBBitmap(of: lane)
         #expect(lane.tiles > 0, "frames still shown stay until a new decode replaces them")
 
@@ -236,7 +241,7 @@ struct FilmstripCacheTests {
         lane.setSource(.init(url: URL(fileURLWithPath: "/unused"), contentKey: "zoom-in", cache: nil))
         lane.requestFrames()
         try #require(await TestDeadline.until { await cache.started > 0 })
-        await cache.waitUntilIdle()
+        try await idle(cache)
         _ = try DebugTimeline.sRGBBitmap(of: lane)
         try #require(lane.tiles > 0)
         let started = await cache.started
@@ -244,7 +249,7 @@ struct FilmstripCacheTests {
         lane.state.viewport = .init(axis: .source, ptPerSecond: 20, origin: 0, width: 388)
         lane.requestFrames()
         try #require(await TestDeadline.until { await cache.started > started })
-        await cache.waitUntilIdle()
+        try await idle(cache)
         _ = try DebugTimeline.sRGBBitmap(of: lane)
         #expect(lane.tiles == 0, "nothing decoded at 1.5 s stands in for a 1 s request")
     }

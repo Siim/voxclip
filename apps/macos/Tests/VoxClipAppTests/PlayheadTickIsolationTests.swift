@@ -61,12 +61,32 @@ import Testing
         }
     }
 
-    /// Lets work queued by the last change run, so a stray update it would cause lands before a count is read.
-    private func drain(_ host: NSView) async {
-        for _ in 0..<4 {
-            await Task.yield()
-            host.layoutSubtreeIfNeeded()
+    /// The view under test with a sibling that shows the playhead, in one host: once the sibling shows a tick, SwiftUI has
+    /// run the update that tick caused, so a count read then includes anything the tick did to the view under test.
+    private struct Probed<Content: View>: View {
+        let model: EditorModel
+        let content: Content
+        let height: CGFloat
+        var body: some View {
+            VStack(spacing: 0) {
+                content.frame(height: height)
+                TickProbe(model: model)
+            }
         }
+    }
+    private struct TickProbe: View {
+        let model: EditorModel
+        var body: some View {
+            let shown = Self.text(model.sourceTime)
+            Text(shown).columnLayoutEvidence("probe.time", text: shown).frame(height: 20)
+        }
+        static func text(_ time: Double) -> String { String(format: "%.3f", time) }
+    }
+
+    /// Waits until the probe shows `model`'s playhead.
+    @discardableResult
+    private func ticked(_ host: NSView, _ model: EditorModel, sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
+        await until(host, sourceLocation: sourceLocation) { DebugRightColumn.texts(in: host)["probe.time"] == TickProbe.text(model.sourceTime) }
     }
 
     private func findTranscriptView(in root: NSView) -> TranscriptNSTextView? {
@@ -116,7 +136,7 @@ import Testing
         model.refresh()
         model.sourceTime = model.words[0].start + 0.05
 
-        let (window, host) = hostWindow(TranscriptTextView(model: model), size: CGSize(width: 640, height: 480))
+        let (window, host) = hostWindow(Probed(model: model, content: TranscriptTextView(model: model), height: 460), size: CGSize(width: 640, height: 480))
         defer { window.contentView = nil; window.close() }
         try #require(await until(host) { findTranscriptView(in: host)?.renderer?.paragraphs.count ?? 0 >= 3 })
         let text = try #require(findTranscriptView(in: host))
@@ -126,19 +146,20 @@ import Testing
         try #require(await until(host) { renderer.caretOffset == renderer.caretOffset(atTime: model.sourceTime) })
         let initialParagraph = renderer.currentParagraph
         let initialCaretOffset = renderer.caretOffset
-        await drain(host)
+        try #require(await ticked(host, model))
 
         let updatesBefore = coordinator.updatesForTests
         let barRefreshesBefore = text.selectionBarRefreshesForTests
         renderer.cutSetDiffCountForTests = 0
         let caretMovesBefore = renderer.caretMoves
 
-        // Advance the playhead across words spanning all three paragraphs; each tick waits for the caret to follow.
+        // Advance the playhead across words spanning all three paragraphs; each tick waits for the caret to follow and for
+        // the update it caused to have run.
         for word in model.words.dropFirst() {
             model.sourceTime = word.start + 0.05
             #expect(await until(host) { renderer.caretOffset == renderer.caretOffset(atTime: model.sourceTime) })
+            #expect(await ticked(host, model))
         }
-        await drain(host)
 
         #expect(coordinator.updatesForTests == updatesBefore, "playback never runs updateNSView")
         #expect(text.selectionBarRefreshesForTests == barRefreshesBefore)
@@ -162,8 +183,9 @@ import Testing
         #expect(await until(host) { text.barSignature == SelectionBarSignature(model: model) && renderer.cutSetDiffCountForTests == 1 })
         #expect(coordinator.updatesForTests > updatesBeforeCut)
         #expect(text.selectionBarRefreshesForTests > barRefreshesBeforeCut)
-        await drain(host)
-        #expect(renderer.cutSetDiffCountForTests == 1)
+        model.sourceTime = model.words[2].start + 0.05
+        #expect(await ticked(host, model))
+        #expect(renderer.cutSetDiffCountForTests == 1, "the next update diffs no cut set again")
     }
 
     @Test(.timeLimit(.minutes(1))) func playheadTicksDoNotReevaluateViewerSectionBodyAndKeepAIVoiceTagLive() async throws {
@@ -179,15 +201,16 @@ import Testing
         let plainKey = ObjectIdentifier(plain)
         defer { ViewerSection.bodyEvaluationsForTests[plainKey] = nil }
 
-        let (plainWindow, plainHost) = hostWindow(ViewerSection(model: plain, columnWidth: 404), size: CGSize(width: 404, height: 227))
+        let (plainWindow, plainHost) = hostWindow(Probed(model: plain, content: ViewerSection(model: plain, columnWidth: 404), height: 227),
+                                                  size: CGSize(width: 404, height: 247))
         defer { plainWindow.contentView = nil; plainWindow.close() }
         try #require(await until(plainHost) { ViewerSection.bodyEvaluationsForTests[plainKey, default: 0] > 0 })
-        await drain(plainHost)
+        try #require(await ticked(plainHost, plain))
 
         let bodiesBefore = ViewerSection.bodyEvaluationsForTests[plainKey, default: 0]
         for tick in 1...15 {
             plain.sourceTime = Double(tick) * 0.25
-            await drain(plainHost)
+            #expect(await ticked(plainHost, plain))
         }
         #expect(ViewerSection.bodyEvaluationsForTests[plainKey, default: 0] == bodiesBefore, "playback never evaluates the viewer's body")
         // A project change still does, so the count above was live.
@@ -207,17 +230,18 @@ import Testing
         let voicedKey = ObjectIdentifier(voiced)
         defer { ViewerSection.bodyEvaluationsForTests[voicedKey] = nil }
 
-        let (voicedWindow, voicedHost) = hostWindow(ViewerSection(model: voiced, columnWidth: 404), size: CGSize(width: 404, height: 227))
+        let (voicedWindow, voicedHost) = hostWindow(Probed(model: voiced, content: ViewerSection(model: voiced, columnWidth: 404), height: 227),
+                                                    size: CGSize(width: 404, height: 247))
         defer { voicedWindow.contentView = nil; voicedWindow.close() }
         #expect(await until(voicedHost) { DebugRightColumn.texts(in: voicedHost)["viewer.tag"] == "AI modified" })
-        await drain(voicedHost)
+        try #require(await ticked(voicedHost, voiced))
 
         let voicedBodies = ViewerSection.bodyEvaluationsForTests[voicedKey, default: 0]
         voiced.sourceTime = segment.replace.start + 0.01
         #expect(await until(voicedHost) { DebugRightColumn.texts(in: voicedHost)["viewer.tag"] == "AI voice" })
         voiced.sourceTime = max(0, segment.replace.start - 0.5)
         #expect(await until(voicedHost) { DebugRightColumn.texts(in: voicedHost)["viewer.tag"] == "AI modified" })
-        await drain(voicedHost)
+        #expect(await ticked(voicedHost, voiced))
         #expect(ViewerSection.bodyEvaluationsForTests[voicedKey, default: 0] == voicedBodies, "the tag changes without the viewer's body")
     }
 }

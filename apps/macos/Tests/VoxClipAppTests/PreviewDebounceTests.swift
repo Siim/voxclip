@@ -26,37 +26,41 @@ import Testing
         return (editor, controller, source)
     }
 
+    /// Holds each sleep until released. A cancelled sleep throws on its own: cancelling one never wakes another.
     @MainActor private final class SleepGate {
         var sleeps: [Duration] = []
         var cancelled = 0
-        private var waiters: [CheckedContinuation<Void, any Error>] = []
+        private var waiters: [Int: CheckedContinuation<Void, any Error>] = [:]
+        private var nextToken = 0
 
         var waitingCount: Int { waiters.count }
 
         func sleep(_ duration: Duration) async throws {
             sleeps.append(duration)
+            let token = nextToken
+            nextToken += 1
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                     if Task.isCancelled {
                         self.cancelled += 1
                         continuation.resume(throwing: CancellationError())
                     } else {
-                        self.waiters.append(continuation)
+                        self.waiters[token] = continuation
                     }
                 }
             } onCancel: {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.cancelled += 1
-                    let pending = self.waiters
-                    self.waiters.removeAll()
-                    for waiter in pending { waiter.resume(throwing: CancellationError()) }
-                }
+                Task { @MainActor [weak self] in self?.cancel(token) }
             }
         }
 
+        private func cancel(_ token: Int) {
+            guard let waiter = waiters.removeValue(forKey: token) else { return }
+            cancelled += 1
+            waiter.resume(throwing: CancellationError())
+        }
+
         func releaseAll() {
-            let pending = waiters
+            let pending = waiters.values
             waiters.removeAll()
             for waiter in pending { waiter.resume() }
         }

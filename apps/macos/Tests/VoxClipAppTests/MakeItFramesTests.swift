@@ -142,23 +142,29 @@ final class SentFrames: Sendable {
     func close(_ fixture: Fixture) { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
 
     /// Memory audit Finding 6: closing the project stops its whole-video frame pass, so no decode or Vision work outlives
-    /// it.
+    /// it. Every sentence ends a sentence here, so the pass has more frames than lanes; each lane holds at its first read.
     @Test(.timeLimit(.minutes(1))) func closingTheProjectStopsItsFramePass() async throws {
         let decoder = HeldDecoder()
-        let fixture = try fixture(decoder: decoder)
+        let fixture = try fixture(decoder: decoder, transcript: { words in
+            for index in words.indices where words[index].kind == .word && !words[index].text.hasSuffix(".") { words[index].text += "." }
+        })
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let editor = fixture.editor
         let pass = try #require(editor.startFramePass())
-        try #require(await TestDeadline.until(timeout: .seconds(30)) { decoder.starts.withLock { $0 } > 0 })
+        try #require(pass.frameCount > FrameAnalyzer.lanes, "more frames than lanes (\(pass.frameCount))")
+        // The analyzer gives each lane a contiguous run of frames: this many runs start, each held at its first read.
+        let size = (pass.frameCount + FrameAnalyzer.lanes - 1) / FrameAnalyzer.lanes
+        let lanes = (pass.frameCount + size - 1) / size
+        try #require(await TestDeadline.until(timeout: .seconds(30)) { decoder.starts.withLock { $0 } == lanes },
+                     "every lane holds at a read")
 
         editor.close()
+        let atClose = decoder.starts.withLock { $0 }
         #expect(editor.makeIt.framePass == nil && editor.makeIt.framePassKey == nil)
-        #expect(await TestDeadline.until(timeout: .seconds(30)) {
-            decoder.cancellations.withLock { $0 } == decoder.starts.withLock { $0 }
-        }, "every read in flight is cancelled")
-        let starts = decoder.starts.withLock { $0 }
+        #expect(await TestDeadline.until(timeout: .seconds(30)) { decoder.cancellations.withLock { $0 } == atClose },
+                "every read in flight is cancelled")
         #expect(await pass.finish() == false, "the pass ends without frames")
-        #expect(decoder.starts.withLock { $0 } == starts, "no read starts after the close")
+        #expect(decoder.starts.withLock { $0 } == atClose, "no read starts after the close")
     }
 
     @Test func theFourRowsApplyInTheMockupsOrderAndTheSendLineSaysWhatWent() async throws {
