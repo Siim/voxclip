@@ -2019,11 +2019,13 @@ import VoxClipTestSupport
         let queuedIn = AsyncGate()
         let releaseStep1 = AsyncGate()
         let releaseOwner = AsyncGate()
+        let releaseStep2 = AsyncGate()
         let connector = ScriptedConnector(script: (0..<6).map { _ in
             { request, model in
                 let message = Self.currentMessage(in: request.instruction)
                 if message.contains(running), request.instruction.contains(steer) {
                     step2.open()
+                    await releaseStep2.wait() // Held until the test has looked: its end starts the queued request.
                     return RawCompletion(object: followedReply, model: model, stop: .complete)
                 }
                 if message.contains(running) {
@@ -2041,7 +2043,7 @@ import VoxClipTestSupport
             }
         })
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture", stepBudget: 4)
-        defer { releaseStep1.open(); releaseOwner.open(); session.close() }
+        defer { releaseStep1.open(); releaseOwner.open(); releaseStep2.open(); session.close() }
         let first = Task { await session.send(.init(text: running, aim: .clip(fixture.clip1))) }
         #expect(await step1.wait(upTo: .seconds(15)))
         #expect(await session.steer(.init(text: steer, aim: .clip(fixture.clip2))) == nil)
@@ -2056,6 +2058,7 @@ import VoxClipTestSupport
         let followed = await connector.requests.last { Self.currentMessage(in: $0.instruction).contains(running) }
         #expect(followed?.instruction.contains(fixture.twoClips.clip2Say) == true)
         #expect(await connector.requests.contains { Self.currentMessage(in: $0.instruction).contains(queued) } == false)
+        releaseStep2.open()
         await first.value
         await second.value
         #expect(await queuedIn.wait(upTo: .seconds(15)))
