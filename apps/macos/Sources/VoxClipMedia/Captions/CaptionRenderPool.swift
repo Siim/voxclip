@@ -81,6 +81,8 @@ struct CaptionRenderStatistics: Sendable {
     var cacheBytes = 0
     var fullFrameRasters = 0
     var largestBandBytes = 0
+    /// Cached layouts compared with a frame's layout to find its entry.
+    var layoutComparisons = 0
 }
 
 final class CaptionRenderPool: @unchecked Sendable {
@@ -191,7 +193,10 @@ final class CaptionRenderPool: @unchecked Sendable {
     private func layoutID(_ layout: CaptionLayoutResult) -> UInt64 {
         lock.withLock {
             let identifier: UInt64
-            if let index = layouts.firstIndex(where: { $0.layout == layout }) {
+            // Newest first: a frame's own layout is the most recently used entry, so a frame compares one layout, not every
+            // older one first (an older layout with as many words, left by a correction, was compared word by word on every
+            // frame). Entries are unique, so the match is the same entry either way.
+            if let index = layouts.lastIndex(where: { counters.layoutComparisons += 1; return $0.layout == layout }) {
                 let entry = layouts.remove(at: index); layouts.append(entry); identifier = entry.id
             } else {
                 serial &+= 1; identifier = serial
