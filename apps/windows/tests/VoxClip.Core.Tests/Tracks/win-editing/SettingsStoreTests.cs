@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -177,39 +176,30 @@ public sealed class SettingsStoreTests
     [Fact]
     public async Task DebounceIsTrailingAndSerializesAnImmutableSnapshot()
     {
-        // The debounce is 500 ms of real time. An attempt whose own 200 ms wait outlasted it proves nothing: try again.
-        for (var attempt = 0; attempt < 5; attempt++)
-            if (await LooksWithinTheDebounce()) return;
-        Assert.Skip("This machine never looked within the 500 ms debounce.");
-    }
-
-    private static async Task<bool> LooksWithinTheDebounce()
-    {
-        var debounce = TimeSpan.FromMilliseconds(500);
         using var storage = new TestStorage();
         var path = storage.PathFor("settings.json");
-        var store = new SettingsStore(path);
+        var clock = new HeldDelays();
+        var store = new SettingsStore(path, null, clock);
+        // Loading looks for the missing file a few times, with short waits of its own.
         var settings = await store.LoadAsync(TestContext.Current.CancellationToken);
+        clock.Holding = true;
         settings.Values["llm.model.anthropic"] = Element("\"custom-one\"");
         settings.Values["llm.model.openai"] = Element("\"custom-two\"");
         settings.Values["org.example.future"] = Element("{\"nested\":[1,true,null,\"õ\"]}");
-        var first = Stopwatch.StartNew();
-        await store.SaveAsync(settings, TestContext.Current.CancellationToken);
-        var written = File.Exists(path);
-        if (first.Elapsed >= debounce) return false;
-        Assert.False(written);
-        await Task.Delay(200, TestContext.Current.CancellationToken);
+        // Saving returns without waiting for its write.
+        await store.SaveAsync(settings, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         settings.Values["general.appearance"] = Element("\"dark\"");
-        var second = Stopwatch.StartNew();
-        await store.SaveAsync(settings, TestContext.Current.CancellationToken);
-        if (first.Elapsed >= debounce) return false;
+        await store.SaveAsync(settings, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         settings.Values["general.appearance"] = Element("\"light\"");
-        await Task.Delay(200, TestContext.Current.CancellationToken);
-        written = File.Exists(path);
-        if (second.Elapsed >= debounce) return false;
-        Assert.False(written);
+        // The second save starts the wait again: the first wait is over, and only the end of the second one writes.
+        Assert.Equal([500, 500], clock.Waits.Select(wait => wait.Milliseconds));
+        Assert.True(clock.Waits[0].Token.IsCancellationRequested);
+        Assert.False(clock.Waits[1].Token.IsCancellationRequested);
+        Assert.False(File.Exists(path));
+        clock.Holding = false;
+        clock.Waits[1].Done.SetResult();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
         while (!File.Exists(path)) await Task.Delay(25, timeout.Token);
         var persisted = await new SettingsStore(path).LoadAsync(TestContext.Current.CancellationToken);
         Assert.Equal("dark", persisted.Values["general.appearance"].GetString());
@@ -218,7 +208,22 @@ public sealed class SettingsStoreTests
         Assert.True(JsonElement.DeepEquals(settings.Values["org.example.future"], persisted.Values["org.example.future"]));
         await store.FlushAsync(TestContext.Current.CancellationToken);
         Assert.Empty(Directory.GetFiles(storage.Root, "*.tmp"));
-        return true;
+    }
+
+    /// <summary>While <see cref="Holding"/>, waits end only when the test says so or when they are cancelled.</summary>
+    private sealed class HeldDelays : AtomicFileOperations
+    {
+        internal sealed record Wait(int Milliseconds, CancellationToken Token, TaskCompletionSource Done);
+        internal List<Wait> Waits { get; } = [];
+        internal volatile bool Holding;
+        internal override Task DelayAsync(int milliseconds, CancellationToken ct)
+        {
+            if (!Holding) return base.DelayAsync(milliseconds, ct);
+            var wait = new Wait(milliseconds, ct, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            ct.Register(() => wait.Done.TrySetCanceled(ct));
+            lock (Waits) Waits.Add(wait);
+            return wait.Done.Task;
+        }
     }
 
     [Fact]
