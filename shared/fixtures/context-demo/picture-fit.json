@@ -1,0 +1,47 @@
+{
+  "rule": "The creator's own picture (target locator com.voxclip.picture) shows whole: the largest rectangle with its shape that fits the output, centred. Rectangles are output pixels, top-left origin. Compare within 1e-6.",
+  "locator": "com.voxclip.picture",
+  "outputs": {
+    "16:9": {"width": 1920, "height": 1080},
+    "9:16": {"width": 1080, "height": 1920},
+    "1:1": {"width": 1080, "height": 1080}
+  },
+  "cases": [
+    {
+      "name": "A 16:9 Retina screenshot of a chart, scaled to 1920 x 1080",
+      "picture": {"width": 1920, "height": 1080},
+      "expected": {
+        "16:9": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+        "9:16": {"x": 0, "y": 656.25, "width": 1080, "height": 607.5},
+        "1:1": {"x": 0, "y": 236.25, "width": 1080, "height": 607.5}
+      }
+    },
+    {
+      "name": "A 2:1 chart, 3000 x 1500 scaled to 1920 x 960",
+      "picture": {"width": 1920, "height": 960},
+      "expected": {
+        "16:9": {"x": 0, "y": 60, "width": 1920, "height": 960},
+        "9:16": {"x": 0, "y": 690, "width": 1080, "height": 540},
+        "1:1": {"x": 0, "y": 270, "width": 1080, "height": 540}
+      }
+    },
+    {
+      "name": "A portrait phone screenshot, 1170 x 2532 scaled to 498 x 1080",
+      "picture": {"width": 498, "height": 1080},
+      "expected": {
+        "16:9": {"x": 711, "y": 0, "width": 498, "height": 1080},
+        "9:16": {"x": 97.333333333333, "y": 0, "width": 885.333333333333, "height": 1920},
+        "1:1": {"x": 291, "y": 0, "width": 498, "height": 1080}
+      }
+    },
+    {
+      "name": "A square picture, 1024 x 1024",
+      "picture": {"width": 1024, "height": 1024},
+      "expected": {
+        "16:9": {"x": 420, "y": 0, "width": 1080, "height": 1080},
+        "9:16": {"x": 0, "y": 420, "width": 1080, "height": 1080},
+        "1:1": {"x": 0, "y": 0, "width": 1080, "height": 1080}
+      }
+    }
+  ]
+}

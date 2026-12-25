@@ -280,6 +280,23 @@ public sealed class EditingProjectTests
 
     /// <summary>Malformed v10 version sets (#114 S7): both readers refuse each one, as the project schema does.</summary>
     [Fact]
+    public void TheLongestAddressCountsUnicodeScalars()
+    {
+        // 2,048 scalars ending in an emoji, so 2,049 UTF-16 units: the Mac and the schema keep it, so Windows opens it too.
+        var folder = Path.Combine(FixtureLoader.SharedRoot, "fixtures");
+        var cases = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "agent-chat", "v10-cases.json")))!;
+        var longest = cases["longestAddress"]!;
+        var address = longest["value"]!.GetValue<string>();
+        Assert.Equal(2048, address.EnumerateRunes().Count());
+        Assert.Equal(2049, address.Length);
+        var document = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, cases["malformed"]!["project"]!.GetValue<string>())))!;
+        document["agentThread"]!["turns"]![0]!["links"]![1]!["url"] = address;
+        var project = ProjectSerialization.Deserialize(document.ToJsonString());
+        Assert.Equal(address, project.AgentThread!.Turns[0].Links![1].Url);
+        Assert.Equal(address, ProjectSerialization.Deserialize(ProjectSerialization.Serialize(project)).AgentThread!.Turns[0].Links![1].Url);
+    }
+
+    [Fact]
     public void MalformedV10VersionSetsAreRefused()
     {
         var folder = Path.Combine(FixtureLoader.SharedRoot, "fixtures");
@@ -302,8 +319,9 @@ public sealed class EditingProjectTests
             {
                 var keys = pointer.Split('/')[1..];
                 var parent = Parent(keys);
-                if (parent is JsonArray items) items[int.Parse(keys[^1], System.Globalization.CultureInfo.InvariantCulture)] = value!.DeepClone();
-                else parent[keys[^1]] = value!.DeepClone();
+                // A vector's null sets an explicit JSON null.
+                if (parent is JsonArray items) items[int.Parse(keys[^1], System.Globalization.CultureInfo.InvariantCulture)] = value?.DeepClone();
+                else parent[keys[^1]] = value?.DeepClone();
             }
             var json = document.ToJsonString();
             Assert.True(Record.Exception(() => ProjectSerialization.Deserialize(json)) is VoxClipException, vector["name"]!.GetValue<string>());

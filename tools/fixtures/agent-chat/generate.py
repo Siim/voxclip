@@ -106,6 +106,13 @@ v10["agentThread"]["turns"][0]["changes"].append(dict(
 ))
 v10["notes"] = [dict(id="note-mark", recordingKey=v10_key, seconds=0.3, text="Try the marked corner closer.", spoken=False,
                      createdAt="2026-10-25T09:14:00Z")]
+# Open Context Demo (fix round 1, package C): a link carrying the address the creator wrote, a range on its clip's clock and
+# its starting point, beside a plain link that stays at any version.
+v10["agentThread"]["turns"][0]["links"] = [
+    dict(panel="captions", label="Open Captions"),
+    dict(panel="contextDemo", label="Open Context Demo", target="clip-main", url="https://example.com/chart", start=0.2, end=0.6,
+         source="webPage"),
+]
 # A request the creator sent while the first turn was still waiting for review (#112): saved as queued, not yet started.
 v10["agentThread"]["turns"].append(dict(
     id="t2", kind="agent", createdAt="2026-11-27T14:13:00Z", request=dict(text="Then tighten the intro", context=[]),
@@ -122,6 +129,7 @@ del noncanonical["agentThread"]["turns"][0]["changes"][0]["clipId"]
 del noncanonical["agentThread"]["turns"][0]["changes"][0]["alternates"]
 del noncanonical["agentThread"]["turns"][0]["changes"][0]["chosenAlternate"]
 del noncanonical["agentThread"]["turns"][0]["changes"][0]["decidedAt"]
+del noncanonical["agentThread"]["turns"][0]["links"][1]
 noncanonical["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="clip", clipId="clip-main", shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25), sourceSeconds=0.3)
 write(ROOT / "agent-chat/v10-noncanonical.json", noncanonical)
@@ -132,7 +140,15 @@ v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/me
                   changeDecided="/agentThread/turns/0/changes/0/decidedAt",
                   paidChange="/agentThread/turns/0/changes/1",
                   offerMusicShape="/agentThread/turns/0/offers/0/musicShape",
-                  queuedTurn="/agentThread/turns/1", notes="/notes")
+                  queuedTurn="/agentThread/turns/1", contextDemoLink="/agentThread/turns/0/links/1", notes="/notes")
+# Address lengths count Unicode scalars in both readers and in the schema: the longest address ends in an emoji, so it is 2,048
+# scalars but 2,049 UTF-16 units; one more letter is too long.
+longest_address = "https://example.org/" + "a" * 2027 + "\U0001F4C8"
+too_long_address = "https://example.org/" + "a" * 2029
+# 2,049 scalars that read as 2,048 characters: the last letter carries a combining accent.
+too_long_accented = "https://example.org/" + "a" * 2027 + "e" + chr(0x301)
+assert len(longest_address) == 2048 and len(longest_address.encode("utf-16-le")) // 2 == 2049 and len(too_long_address) == 2049
+assert len(too_long_accented) == 2049
 write(ROOT / "agent-chat/v10-cases.json", dict(
     project="agent-chat/v10-project.voxclip", version=10, previous=9, fields=v10_fields,
     cases=[dict(name=name, keep=keep, writes=10 if set(keep) - {"notes"} else 9 if keep else 8) for name, keep in [
@@ -148,6 +164,7 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         ("a paid alternate row", ["paidChange"]),
         ("an offer's musicShape", ["offerMusicShape"]),
         ("a queued turn only", ["queuedTurn"]),
+        ("an Open Context Demo link's address and range", ["contextDemoLink"]),
         ("no v10 field", []),
     ]],
     # A file another producer wrote: a clip aim left with a mark's source time or shape, and no other v10 field. Either one
@@ -175,7 +192,20 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         dict(name="an empty offerId", remove=[], set={"/agentThread/turns/0/changes/1/alternates/1/offerId": ""}),
         dict(name="an offerId absent from turn offers", remove=[],
              set={"/agentThread/turns/0/changes/1/alternates/1/offerId": "t1-missing"}, schema=False),
+        # Open Context Demo's fields belong to that link alone, with both ends of a range, and a picture has no address.
+        dict(name="a link range without its end", remove=["/agentThread/turns/0/links/1/end"], set={}),
+        dict(name="a link address on another panel", remove=[], set={"/agentThread/turns/0/links/1/panel": "captions"}),
+        dict(name="a picture link with an address", remove=[], set={"/agentThread/turns/0/links/1/source": "picture"}),
+        # An explicit null is not an absent field: optional decoding would drop it and the next save lose it in silence.
+        dict(name="an explicit null range start on another link", remove=[], set={"/agentThread/turns/0/links/0/start": None}),
+        dict(name="an explicit null address", remove=[], set={"/agentThread/turns/0/links/1/url": None}),
+        dict(name="an explicit null starting point", remove=[], set={"/agentThread/turns/0/links/1/source": None}),
+        dict(name="an address of 2,049 Unicode scalars", remove=[], set={"/agentThread/turns/0/links/1/url": too_long_address}),
+        dict(name="an address of 2,049 Unicode scalars in 2,048 characters", remove=[],
+             set={"/agentThread/turns/0/links/1/url": too_long_accented}),
     ]),
+    # The longest address both readers keep: 2,048 Unicode scalars, though 2,049 UTF-16 units.
+    longestAddress=dict(pointer="/agentThread/turns/0/links/1/url", value=longest_address),
 ))
 
 write(ROOT / "agent-chat/review-wire-cases.json", [

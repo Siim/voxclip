@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 import VoxClipCore
 import VoxClipMedia
 
@@ -81,9 +82,41 @@ enum ContextDemoUIError: Error {
         let editor: ContextDemoEditorSnapshot
     }
 
+    /// The panel's starting points: the three recorded kinds, and the creator's own picture, which is stored as a still under
+    /// `ContextDemoOwnPicture.target` rather than as a fourth target kind (schema v4 has three).
+    enum StartingPoint: String, CaseIterable {
+        case webPage, picture, codeProject, desktopApp
+    }
+
+    static let pictureTypes: [UTType] = [.png, .jpeg, .heic, .heif]
+    /// What a chat link says while it waits (review 3c, `refusesChatLink`).
+    static let placeOrDiscardFirst = "Place the finished recording or discard it with New Capture first, then follow the chat’s link again."
+    static let busyForChatLink = "Context demo is still preparing or recording. Follow the chat’s link again when it’s done."
+    /// What a saved chat link says in place of its address: the file doesn’t show who wrote it (review 3c).
+    static let pasteTheAddress = "Paste the page’s address into Webpage URL. A chat link from a saved project doesn’t fill it in."
+
+    struct ChatRange: Equatable {
+        let clipID: String?
+        let start: Double
+        var end: Double?
+        /// False for times on a clock nobody knows (review 3c): they show with the reason, never placed.
+        var clockKnown = true
+    }
+
     private(set) var phase = Phase.choosing
     var illustrationReviewRequest: IllustrativeCutawayReviewRequest?
     private(set) var targetKind = ContextDemoTargetKind.webPage
+    /// The Image file starting point is chosen: no recording, review or permission, only a local still of the chosen file.
+    private(set) var usesPicture = false
+    private(set) var pictureName: String?
+    /// The range the chat's Open Context Demo link filled in, on its clip's clock: where the capture or picture goes in the
+    /// narration, and, until the creator changes the duration, how long it shows.
+    private(set) var chatRange: ChatRange?
+    /// The web address the chat's link filled in. While it is still the address in the field, the panel says beside the page
+    /// JavaScript control that charts often need it; the control itself stays off until the creator turns it on.
+    private(set) var chatAddress: String?
+    /// Counts the times the chat's link filled the panel, so the panel can bring that control into view each time.
+    private(set) var chatFills = 0
     private(set) var urlText = ""
     private(set) var projectURL: URL?
     let projectLaunch: ContextDemoProjectLaunchSession
@@ -106,6 +139,7 @@ enum ContextDemoUIError: Error {
     private var pendingPermission: PendingPermission?
     @ObservationIgnored private weak var model: EditorModel?
     @ObservationIgnored private let backend: any ContextDemoRecording
+    @ObservationIgnored private let pictures: IllustrativeCutawayAssets
     @ObservationIgnored private let permissions: any ContextDemoPermissions
     @ObservationIgnored private var operation: Task<Void, Never>?
     @ObservationIgnored private var windowOperation: Task<Void, Never>?
@@ -116,6 +150,8 @@ enum ContextDemoUIError: Error {
     @ObservationIgnored private var replacingPlacementID: String?
     @ObservationIgnored private var securityScopedProjectURL: URL?
     @ObservationIgnored private var draftPlacementID = UUID().uuidString
+    @ObservationIgnored private var timelineCache: (revision: Int, clip: String, selected: RenderTimeline, full: RenderTimeline)?
+    @ObservationIgnored private var chatCache: (revision: Int, range: ChatRange, result: ContextDemoChatLink.Placement)?
 
     convenience init(model: EditorModel) {
         let desktopReview = ContextDemoDesktopReviewSession()
@@ -126,11 +162,12 @@ enum ContextDemoUIError: Error {
 
     init(model: EditorModel, backend: any ContextDemoRecording, permissions: any ContextDemoPermissions,
          projectLaunch: ContextDemoProjectLaunchSession? = nil,
-         desktopReview: ContextDemoDesktopReviewSession? = nil) {
+         desktopReview: ContextDemoDesktopReviewSession? = nil, pictures: IllustrativeCutawayAssets? = nil) {
         self.model = model
         self.projectLaunch = projectLaunch ?? ContextDemoProjectLaunchSession()
         self.desktopReview = desktopReview ?? ContextDemoDesktopReviewSession()
         self.backend = backend
+        self.pictures = pictures ?? IllustrativeCutawayAssets(root: model.app.locations.root)
         self.permissions = permissions
         self.document = model.contextDemoDocument
     }
@@ -141,9 +178,15 @@ enum ContextDemoUIError: Error {
         guard let model else { return "The source project is no longer open." }
         return model.contextDemoUnavailableReason ?? backend.unavailableReason(for: targetKind)
     }
-    var showsReview: Bool { phase == .choosing || phase == .stale || phase == .failed }
+    var showsReview: Bool { !usesPicture && (phase == .choosing || phase == .stale || phase == .failed) }
+    var startingPoint: StartingPoint { usesPicture ? .picture : StartingPoint(rawValue: targetKind.rawValue) ?? .webPage }
+    /// The result or placement on show is the creator's own picture.
+    var showsPicture: Bool { selectedAsset.map { ContextDemoOwnPicture.isPicture($0.target) } ?? usesPicture }
+    var canChoosePicture: Bool { usesPicture && !busy && phase != .closed && unavailableReason == nil && chatProblem == nil }
+    /// The chat filled in this page's address: charts on it are often drawn by its JavaScript.
+    var suggestsPageScripts: Bool { !usesPicture && targetKind == .webPage && chatAddress != nil && chatAddress == urlText }
     var canReview: Bool {
-        showsReview && pendingPermission?.step != .review && !projectLaunch.busy && !desktopReview.isDraining && unavailableReason == nil && captureSeconds.isFinite
+        chatProblem == nil && showsReview && pendingPermission?.step != .review && !projectLaunch.busy && !desktopReview.isDraining && unavailableReason == nil && captureSeconds.isFinite
             && (1...30).contains(captureSeconds) && (try? target()) != nil
     }
     var inputReason: String? {
@@ -188,9 +231,52 @@ enum ContextDemoUIError: Error {
             return "Choose a capture in/out range within the recorded file and a nonnegative narration position."
         }
         do {
-            _ = try document.placing(asset: asset, placement: placement, expectedRevision: document.revision)
-            return nil
+            let candidate = recordedAsset != nil || selectedPlacement == nil
+                ? try document.placing(asset: asset, placement: placement, expectedRevision: document.revision)
+                : try document.replacingPlacement(placement, expectedRevision: document.revision)
+            return renderReason(candidate)
         } catch { return Self.message(for: error) }
+    }
+
+    /// Why preview and export couldn't draw `candidate` over the clip on show or the chat's clip: Place asks the renderer's
+    /// own check first (`RenderCallerInputs.contextDemoScope`, review 2c), so it never commits what can't render.
+    private func renderReason(_ candidate: ContextDemoDocument) -> String? {
+        guard let model else { return nil }
+        var clips: [String] = []
+        for clip in [model.renderedActiveClipID, chatRange?.clipID].compactMap({ $0 }) where !clips.contains(clip) { clips.append(clip) }
+        for clip in clips where model.project.edits.clips.contains(where: { $0.id == clip }) {
+            do {
+                let (selected, full) = try renderTimelines(clip)
+                let scope = try RenderCallerInputs.contextDemoScope(document: candidate, clipID: clip, selected: selected, full: full)
+                let prepared = try ContextDemoPlanner.prepare(document: candidate, project: model.project, timeline: full, scope: scope,
+                                                              expectedRevision: candidate.revision)
+                try prepared.verifyRenderedTimeline(selected)
+            } catch { return ContextDemoChatLink.unrenderable }
+        }
+        return nil
+    }
+
+    /// A clip's timeline and the full take's, kept for the project revision they were built for: the panel asks on every redraw.
+    private func renderTimelines(_ clip: String) throws -> (selected: RenderTimeline, full: RenderTimeline) {
+        guard let model else { throw ContextDemoError.invalidNarration }
+        if let cached = timelineCache, cached.revision == model.projectRevision, cached.clip == clip { return (cached.selected, cached.full) }
+        let full = try RenderCallerInputs.timeline(project: model.project)
+        let selected = try RenderCallerInputs.timeline(project: model.project, clipID: clip)
+        timelineCache = (model.projectRevision, clip, selected, full)
+        return (selected, full)
+    }
+
+    /// Why the chat's range can't place anything (a removed clip, a start past the clip's end, a clip preview can't draw
+    /// over), shown in the panel with **Use the playhead**. Review and Choose Image wait until the creator uses it.
+    var chatProblem: String? {
+        if case .unusable(let reason)? = chatResult() { return reason }
+        return nil
+    }
+
+    /// Drops the chat's range: the next review or picture goes at the playhead.
+    func useThePlayhead() {
+        guard !busy, phase != .closed else { return }
+        chatRange = nil
     }
     private var draftPlacement: ContextDemoPlacement? {
         guard let asset = selectedAsset else { return nil }
@@ -199,10 +285,81 @@ enum ContextDemoUIError: Error {
     }
 
     func chooseKind(_ kind: ContextDemoTargetKind) {
-        guard kind != targetKind, !busy, phase != .closed else { return }
+        guard kind != targetKind || usesPicture, !busy, phase != .closed else { return }
         projectLaunch.stop()
         invalidateReview()
+        usesPicture = false
+        pictureName = nil
         targetKind = kind
+    }
+    func chooseStartingPoint(_ point: StartingPoint) {
+        guard point != startingPoint, !busy, phase != .closed else { return }
+        guard point == .picture else {
+            if let kind = ContextDemoTargetKind(rawValue: point.rawValue) { chooseKind(kind) }
+            return
+        }
+        projectLaunch.stop()
+        invalidateReview()
+        usesPicture = true
+    }
+
+    /// Makes the chosen PNG, JPEG or HEIF file a draft still at the narration position, ready to trim and place like a
+    /// recording. Nothing is recorded and no permission is asked; the draft file is removed unless it is placed.
+    func choosePicture(_ url: URL) {
+        guard !busy, phase != .closed, let model else { return }
+        if let chatProblem { message = chatProblem; return }
+        if !usesPicture { chooseStartingPoint(.picture) }
+        guard usesPicture else { return }
+        invalidateReview()
+        pictureName = url.lastPathComponent
+        if let reason = unavailableReason { message = reason; return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let bytes = try IllustrativeCutawayAssets.readImage(at: url)
+            let document = try model.contextDemoDraftDocument()
+            let position = try replacingPlacementID.flatMap { id in document.placements.first { $0.id == id }?.editedStartSeconds }
+                ?? chatPlacement()?.position ?? model.contextDemoPlayheadPosition()
+            let token = generation
+            snapshot = model.contextDemoSnapshot()
+            self.document = document
+            editedStart = (position * document.narration.sampleRate).rounded() / document.narration.sampleRate
+            phase = .preparing
+            let pictures = self.pictures
+            operation = Task { [weak self] in
+                do {
+                    // The still runs the longest a placement may, so a longer length never needs the file chosen again.
+                    let draft = try await pictures.preparePicture(bytes, projectID: document.projectId, reviewID: UUID(),
+                        duration: IllustrativeCutawayAssets.pictureMaximumSeconds)
+                    guard let self, self.generation == token, !Task.isCancelled else {
+                        try? pictures.discard(draft.asset)
+                        return
+                    }
+                    guard self.isCurrent else {
+                        try? pictures.discard(draft.asset)
+                        self.followEditor()
+                        return
+                    }
+                    do { _ = try document.addingAsset(draft.asset, expectedRevision: document.revision) }
+                    catch { try? pictures.discard(draft.asset); throw error }
+                    self.recordedAsset = draft.asset
+                    self.previewURL = draft.url
+                    self.trimStart = 0
+                    self.trimEnd = self.pictureLength(self.chatPlacement()?.length ?? self.captureSeconds, asset: draft.asset, document: document)
+                    self.phase = .result
+                    self.operation = nil
+                } catch {
+                    guard let self, self.generation == token, !Task.isCancelled else { return }
+                    self.fail(error)
+                }
+            }
+        } catch { fail(error) }
+    }
+
+    /// How long a picture shows: the chosen seconds, within its still and the narration after its position, on the sample grid.
+    private func pictureLength(_ seconds: Double, asset: ContextDemoAsset, document: ContextDemoDocument) -> Double {
+        let available = min(seconds, asset.durationSeconds, max(0, document.narration.durationSeconds - editedStart))
+        return floor(available * document.narration.sampleRate) / document.narration.sampleRate
     }
     func setURL(_ text: String) {
         guard text != urlText, !busy, phase != .closed else { return }
@@ -257,8 +414,71 @@ enum ContextDemoUIError: Error {
         invalidateReview()
         selectedWindowID = id
     }
+    /// Why a chat link can't start the draft afresh now, said in the panel's message line, or nil when it can (review 3c):
+    /// not while a capture or picture is being prepared or recorded, and not while a finished recording waits unplaced, as
+    /// it has no other copy and only the creator places or discards it. An unplaced copy of an imported picture is cleared
+    /// by the link as before. The caller then changes nothing else: not the clip, the playhead or the draft.
+    func refusesChatLink() -> String? {
+        let reason: String
+        if busy { reason = Self.busyForChatLink }
+        else if let recordedAsset, !ContextDemoOwnPicture.isPicture(recordedAsset.target) { reason = Self.placeOrDiscardFirst }
+        else { return nil }
+        message = reason
+        return reason
+    }
+
+    /// Fills in what the chat's link carries, from a fresh start (`clearDraft`): its starting point (Image file for a
+    /// picture, Webpage URL for a page or an address; a link with neither keeps the one shown), its address and its range.
+    /// Like typing into the panel, it only changes the draft: nothing loads or records. With `asksForAddress` (a saved link
+    /// whose address nobody in this session gave) it opens Webpage URL empty and says in one line to paste the address.
+    func fillFromChat(address: String?, clipID: String?, start: Double?, end: Double?, source: StartingPoint? = nil,
+                      asksForAddress: Bool = false, clockKnown: Bool = true) {
+        guard !busy, phase != .closed else { return }
+        clearDraft()
+        chatFills += 1
+        if let point = source ?? (address == nil && !asksForAddress ? nil : .webPage) { chooseStartingPoint(point) }
+        if let address, startingPoint == .webPage {
+            urlText = address
+            chatAddress = address
+        }
+        if let start, let end {
+            let range = ChatRange(clipID: clipID, start: start, end: end, clockKnown: clockKnown)
+            // An unusable range stays, so the panel says why beside Use the playhead.
+            if case .usable(_, let length?)? = chatResult(range) { setCaptureSeconds(min(30, max(1, length.rounded(.up)))) }
+            chatRange = range
+        }
+        // Last, as a new duration starts the review afresh; shown until the creator types or pastes into the field (`setURL`).
+        if address == nil, asksForAddress, startingPoint == .webPage { message = Self.pasteTheAddress }
+    }
+
+    /// The chat range through `ContextDemoChatLink.placement`, the one way from the clip's clock to the narration, kept for
+    /// the project revision it was worked out for.
+    private func chatResult(_ range: ChatRange? = nil) -> ContextDemoChatLink.Placement? {
+        guard let range = range ?? chatRange, let model else { return nil }
+        guard range.clockKnown else { return .unusable(ContextDemoChatLink.unknownClock) }
+        if let cached = chatCache, cached.revision == model.projectRevision, cached.range == range { return cached.result }
+        let result = ContextDemoChatLink.placement(project: model.project, clipID: range.clipID, start: range.start, end: range.end)
+        chatCache = (model.projectRevision, range, result)
+        return result
+    }
+
+    /// The chat range's position and length when it can place something.
+    private func chatPlacement() -> (position: Double, length: Double?)? {
+        guard case .usable(let position, let length)? = chatResult() else { return nil }
+        return (position, length)
+    }
+
     func setCaptureSeconds(_ value: Double) {
         guard value.isFinite, (1...30).contains(value), value != captureSeconds, !busy, phase != .closed else { return }
+        // A duration the creator picks replaces the chat's length; its position stays.
+        chatRange?.end = nil
+        if phase == .result, let asset = recordedAsset, ContextDemoOwnPicture.isPicture(asset.target), let document {
+            // A chosen picture keeps its draft: only how long it shows changes.
+            captureSeconds = value
+            trimStart = 0
+            trimEnd = pictureLength(value, asset: asset, document: document)
+            return
+        }
         invalidateReview(preservingDesktopInspection: true)
         captureSeconds = value
     }
@@ -385,7 +605,7 @@ enum ContextDemoUIError: Error {
             snapshot = expected
             self.document = document
             let position = try replacingPlacementID.flatMap { id in document.placements.first { $0.id == id }?.editedStartSeconds }
-                ?? model.contextDemoPlayheadPosition()
+                ?? chatPlacement()?.position ?? model.contextDemoPlayheadPosition()
             editedStart = (position * document.narration.sampleRate).rounded() / document.narration.sampleRate
             phase = .preparing
             let window = selectedWindow
@@ -473,7 +693,8 @@ enum ContextDemoUIError: Error {
                 self.recordedAsset = result.asset
                 self.previewURL = result.url
                 self.trimStart = 0
-                let available = min(result.asset.durationSeconds, max(0, document.narration.durationSeconds - self.editedStart))
+                let wanted = self.chatPlacement()?.length ?? .infinity
+                let available = min(result.asset.durationSeconds, wanted, max(0, document.narration.durationSeconds - self.editedStart))
                 self.trimEnd = floor(available * document.narration.sampleRate) / document.narration.sampleRate
                 self.phase = .result
                 self.operation = nil
@@ -518,14 +739,20 @@ enum ContextDemoUIError: Error {
             backend.cancel()
         }
         if let snapshot, !model.contextDemoIsCurrent(snapshot) {
-            generation = UUID()
-            operation?.cancel()
-            operation = nil
-            backend.cancel()
-            request = nil
-            self.snapshot = nil
-            phase = .stale
-            message = "The source narration, selection or project changed. Review a new capture before placing this result. Your media and edits are safe."
+            if let recordedAsset, ContextDemoOwnPicture.isPicture(recordedAsset.target) {
+                // An unplaced picture that no longer fits goes, file and all, the way a new link clears it.
+                clearDraft()
+                message = "The source narration, selection or project changed, so the picture you chose was removed. Choose it again to place it. Your media and edits are safe."
+            } else {
+                generation = UUID()
+                operation?.cancel()
+                operation = nil
+                backend.cancel()
+                request = nil
+                self.snapshot = nil
+                phase = .stale
+                message = "The source narration, selection or project changed. Review a new capture before placing this result. Your media and edits are safe."
+            }
         }
         document = model.contextDemoDocument
     }
@@ -538,7 +765,7 @@ enum ContextDemoUIError: Error {
         guard let document, let placement = document.placements.first(where: { $0.id == id }),
               let asset = document.assets.first(where: { $0.id == placement.assetId }) else { return }
         do {
-            previewURL = try backend.verifiedURL(for: asset)
+            previewURL = try verifiedURL(for: asset)
             selectedPlacementID = id
             trimStart = placement.source.start
             trimEnd = placement.source.end
@@ -553,17 +780,21 @@ enum ContextDemoUIError: Error {
         do {
             if let recordedAsset { next = try next.placing(asset: recordedAsset, placement: placement, expectedRevision: next.revision) }
             else { next = try next.replacingPlacement(placement, expectedRevision: next.revision) }
-            let name = selectedPlacementID == nil ? "Place context demonstration" : recordedAsset == nil
-                ? "Trim context demonstration" : "Replace context demonstration"
+            let picture = (recordedAsset ?? selectedAsset).map { ContextDemoOwnPicture.isPicture($0.target) } ?? false
+            let name = selectedPlacementID == nil ? (picture ? "Place picture" : "Place context demonstration") : recordedAsset == nil
+                ? (picture ? "Trim picture" : "Trim context demonstration") : (picture ? "Replace with picture" : "Replace context demonstration")
             guard try model.commitContextDemoDocument(next, expected: snapshot, name: name) else { return false }
             document = model.contextDemoDocument
             recordedAsset = nil
             selectedPlacementID = placement.id
             replacingPlacementID = nil
+            // The chat's range is used up: the next capture or picture goes at the playhead.
+            chatRange = nil
             self.snapshot = model.contextDemoSnapshot()
             request = nil
             phase = .placed
-            message = "Demonstration placed. Your source narration continues underneath; capture audio is muted."
+            message = picture ? "Picture placed. Your narration continues underneath. Undo removes it."
+                : "Demonstration placed. Your source narration continues underneath; capture audio is muted."
             return true
         } catch {
             if !isCurrent { followEditor() }
@@ -625,6 +856,7 @@ enum ContextDemoUIError: Error {
     }
 
     private func target() throws -> ContextDemoTarget {
+        if usesPicture { throw ContextDemoUIError.unavailable("Choose a PNG, JPEG or HEIF picture, or drop one on this panel.") }
         switch targetKind {
         case .webPage:
             let url = try ContextDemoURLPolicy.validate(urlText)
@@ -660,10 +892,30 @@ enum ContextDemoUIError: Error {
         phase = .choosing
         message = nil
     }
+    /// Everything a previous link, page or picture left in the draft goes (review 2c): the address and its page JavaScript
+    /// choice and page actions, any review or permission wait, an unplaced picture and its file, a replacement target and the
+    /// chat's range. The starting point stays. A placed picture is the project's and is never touched, through Undo and Redo
+    /// too: only the unplaced draft (`recordedAsset`) is discarded.
+    private func clearDraft() {
+        replacingPlacementID = nil
+        invalidateReview()
+        pictureName = nil
+        urlText = ""
+        chatAddress = nil
+        allowsPageScripts = false
+        webActions = []
+        chatRange = nil
+    }
     private func discardDraft() {
         previewURL = nil
-        if let recordedAsset { backend.discard(recordedAsset) }
+        if let recordedAsset {
+            if ContextDemoOwnPicture.isPicture(recordedAsset.target) { try? pictures.discard(recordedAsset) }
+            else { backend.discard(recordedAsset) }
+        }
         recordedAsset = nil
+    }
+    private func verifiedURL(for asset: ContextDemoAsset) throws -> URL {
+        ContextDemoOwnPicture.isPicture(asset.target) ? try pictures.verifiedURL(for: asset) : try backend.verifiedURL(for: asset)
     }
     private func fail(_ error: Error) {
         operation = nil
@@ -702,6 +954,10 @@ enum ContextDemoUIError: Error {
             case .startTimedOut, .finalizationTimedOut, .failedToStart, .interrupted, .invalidRequest:
                 "The local recording did not complete safely. Review a shorter capture and try again. Your source media and edits are safe."
             }
+        case IllustrativeCutawayAssetError.invalidImage:
+            "Couldn’t use this picture. Choose a PNG, JPEG or HEIF file of up to 16 MB, at least 64 pixels on each side. Your media and edits are safe."
+        case IllustrativeCutawayAssetError.invalidVideo:
+            "Couldn’t prepare this picture. Nothing was placed. Your media and edits are safe."
         case ContextDemoUIError.unavailable(let reason): reason
         case ContextDemoUIError.staleReview, ContextDemoError.staleRevision, ContextDemoError.staleNarration:
             "The reviewed capture or source narration changed. Review it again before continuing. Your media and edits are safe."

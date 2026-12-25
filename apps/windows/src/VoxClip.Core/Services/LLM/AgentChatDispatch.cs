@@ -503,7 +503,7 @@ public sealed partial class AgentChatSession
                     run.Checked = (live with { AgentThread = null }, arguments.GetProperty("clipId").GetString()!,
                         HarnessChatTools.Strings(arguments, "targets", 8, 32));
                 }
-                if (tool == HarnessTool.PointTo)
+                if (tool == HarnessTool.PointTo && output["label"] is not null)
                 {
                     var link = new AgentLink(output["panel"]!.GetValue<string>(), output["label"]!.GetValue<string>(), AgentChatPrompt.String(output["target"]));
                     turn = turn with { Links = [.. turn.Links ?? [], link] };
@@ -1059,13 +1059,19 @@ public sealed partial class AgentChatSession
 
     // The thread the agent sees: every turn but the current one and queued rows. A turn whose request never went out (NeverSent)
     // gives no text: with no events it is left out, and with events it is only {id, events}, so a hand edit logged on it still
-    // reaches the agent (r17 R1, r18 V1). Its events never decide that its text goes out. Both prompt builders read it.
+    // reaches the agent (r17 R1, r18 V1). Its events never decide that its text goes out. Both prompt builders read it. Only the
+    // last 30 turns go; before them, {creatorAddresses} carries the web addresses the creator wrote in the turns left out.
     internal JsonArray History(string currentId)
     {
         var turns = (Project.AgentThread?.Turns ?? [])
             .Where(turn => turn.Id != currentId && turn.State != AgentTurnState.Queued && (!NeverSent(turn) || turn.Events.Count > 0))
-            .TakeLast(30).ToArray();
-        return new(turns.Select((turn, index) =>
+            .ToArray();
+        // The creator's own addresses outlive the window: the turns it leaves out pass on only the addresses they wrote.
+        var earlier = turns.SkipLast(30).Where(turn => turn.Kind == AgentTurnKind.Agent && !NeverSent(turn) && turn.Request.WrittenByCreator);
+        var addresses = ContextDemoChatLink.Addresses(string.Join("\n", earlier.Select(turn => turn.Request.Text))).TakeLast(20).ToArray();
+        var carried = addresses.Length == 0 ? [] : new JsonNode[] { new JsonObject { ["creatorAddresses"] = new JsonArray([.. addresses.Select(address => (JsonNode)address)]) } };
+        turns = turns.TakeLast(30).ToArray();
+        return new([.. carried, .. turns.Select((turn, index) =>
         {
             if (NeverSent(turn)) return (JsonNode)new JsonObject { ["id"] = turn.Id, ["events"] = HistoryEvents(turn) };
             var fields = new JsonObject { ["id"] = turn.Id, ["user"] = turn.Request.Text, ["summary"] = turn.Summary };
@@ -1078,7 +1084,7 @@ public sealed partial class AgentChatSession
                 fields["events"] = HistoryEvents(turn);
             }
             return (JsonNode)fields;
-        }).ToArray());
+        })]);
     }
 
     private static JsonArray HistoryEvents(AgentTurn turn) => new([.. turn.Events.Select(item => new JsonObject

@@ -87,13 +87,51 @@ enum HarnessChatTools {
         return checks
     }
 
-    static func pointTo(_ fields: [String: JSONValue]) throws -> HarnessResult {
+    /// A link to a panel. Open Context Demo may also carry a web address and a time range on the open clip's clock (or the
+    /// target clip's); the chat dispatch keeps the address only when the creator wrote it (spec/agent-chat-proposals.md,
+    /// "Open Context Demo"). Nothing opens, loads or records here.
+    static func pointTo(_ fields: [String: JSONValue], project: Project) throws -> HarnessResult {
         let panel = try text(fields["panel"], max: 32)
         let labels = ["captions": "Open Captions", "music": "Open Music", "rewrite": "Open Rewrite", "export": "Open Export",
-                      "settingsAI": "Open AI Settings", "outline": "Open Outline"]
+                      "settingsAI": "Open AI Settings", "outline": "Open Outline", "contextDemo": "Open Context Demo"]
         guard let label = labels[panel] else { throw HarnessError.invalid("Choose a supported panel.") }
         var result: [String: JSONValue] = ["panel": .string(panel), "label": .string(label)]
         if let target = fields["target"] { result["target"] = .string(try text(target, max: 200)) }
+        guard panel == "contextDemo" else {
+            if ["url", "start", "end", "source"].contains(where: { fields[$0] != nil }) {
+                throw HarnessError.invalid("Use url, start, end and source only with panel contextDemo.")
+            }
+            return .init(result)
+        }
+        if let target = result["target"]?.aiString, !project.edits.clips.contains(where: { $0.id == target }) {
+            throw HarnessError.invalid("Choose a clip id from read_clips, or leave out target for the open clip.")
+        }
+        if let raw = fields["url"] {
+            let address = try text(raw, max: 2048)
+            guard (try? ContextDemoURLPolicy.validate(address)) != nil else {
+                throw HarnessError.invalid("Use the https address the creator wrote, without sign-in details, or leave out url.")
+            }
+            result["url"] = .string(address)
+        }
+        if let raw = fields["source"] {
+            let source = try text(raw, max: 16)
+            guard ["webPage", "picture"].contains(source) else { throw HarnessError.invalid("Use source webPage or picture.") }
+            guard source == "webPage" || result["url"] == nil else {
+                throw HarnessError.invalid("A picture has no web address: leave out url, or use source webPage.")
+            }
+            result["source"] = .string(source)
+        }
+        switch (fields["start"], fields["end"]) {
+        case (nil, nil): break
+        case (.number(let start)?, .number(let end)?):
+            guard start.isFinite, end.isFinite, start >= 0, end > start, end - start <= ContextDemoChatLink.maximumSeconds else {
+                throw HarnessError.invalid("Give start and end in seconds on the open clip's clock, at most 30 seconds apart.")
+            }
+            result["start"] = .number(start)
+            result["end"] = .number(end)
+        default:
+            throw HarnessError.invalid("Give both start and end in seconds, or neither.")
+        }
         return .init(result)
     }
 

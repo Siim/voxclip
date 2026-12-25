@@ -79,6 +79,11 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         /// The order the live chat accepted this request in (#112), stamped by the session so whatever it hands back is
         /// shown in that order. Memory only: it is never saved and never makes two requests differ.
         public var acceptance: UInt64? = nil
+        /// True only when the creator typed or pasted this text in the composer, as a request or a steer: an answer button,
+        /// a chip or Notes sends text that is not, and the session never sets it. Memory only, like `acceptance`: never
+        /// saved, so a request read back from the file or the saved queue is false, and it never makes two requests differ.
+        /// Only addresses in such text can fill in Open Context Demo (`ContextDemoChatLink.creatorMessages`).
+        public var writtenByCreator = false
 
         private enum CodingKeys: String, CodingKey { case text, context, aim, skill, styleKit }
 
@@ -87,12 +92,14 @@ public struct AgentTurn: Codable, Sendable, Equatable {
                 && left.styleKit == right.styleKit
         }
 
-        public init(text: String, context: [Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil, styleKit: StyleKit? = nil) {
+        public init(text: String, context: [Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil, styleKit: StyleKit? = nil,
+                    writtenByCreator: Bool = false) {
             self.text = text
             self.context = context
             self.aim = aim
             self.skill = skill
             self.styleKit = styleKit
+            self.writtenByCreator = writtenByCreator
         }
     }
 
@@ -132,6 +139,47 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public let panel: String
         public let label: String
         public let target: String?
+        /// Open Context Demo only, written in schema v10: the web address the creator wrote, a range in seconds on the
+        /// target clip's edited clock (the full take's with no target), and the starting point it opens on.
+        public let url: String?
+        public let start: Double?
+        public let end: Double?
+        /// `webPage` or `picture` (Image file).
+        public let source: String?
+        /// True only when the dispatch made this link in this session and its `url` passed `ContextDemoChatLink.isCreators`
+        /// (review 3c). Memory only, like `Request.writtenByCreator`: never saved and never makes two links differ, so a link
+        /// read back from the file is false and opens the panel without its address.
+        public var addressFromCreator = false
+        /// A range the reply gave on a clock nobody knows (review 3c): its request was reopened from the saved queue or was a
+        /// steer turned into a request. Memory only: the file keeps the link without a range, and the panel shows these
+        /// times with the reason beside Use the playhead, never on a guessed clip or Full Take.
+        public var unknownClockRange: ClosedRange<Double>? = nil
+
+        private enum CodingKeys: String, CodingKey { case panel, label, target, url, start, end, source }
+
+        public static func == (left: Link, right: Link) -> Bool {
+            left.panel == right.panel && left.label == right.label && left.target == right.target && left.url == right.url
+                && left.start == right.start && left.end == right.end && left.source == right.source
+        }
+
+        public init(panel: String, label: String, target: String?, url: String? = nil, start: Double? = nil, end: Double? = nil,
+                    source: String? = nil, addressFromCreator: Bool = false, unknownClockRange: ClosedRange<Double>? = nil) {
+            self.panel = panel; self.label = label; self.target = target; self.url = url; self.start = start; self.end = end
+            self.source = source; self.addressFromCreator = addressFromCreator; self.unknownClockRange = unknownClockRange
+        }
+
+        var hasContextDemoFields: Bool { url != nil || start != nil || end != nil || source != nil }
+
+        /// Context demo fields only on contextDemo: an address of 1 to 2,048 Unicode scalars, as Windows and the schema count
+        /// them (never with a picture), both ends of a range of at most 30 seconds from 0 or neither, and a webPage or picture
+        /// starting point.
+        var isValid: Bool {
+            guard hasContextDemoFields else { return true }
+            guard panel == "contextDemo", url.map({ (1...2048).contains($0.unicodeScalars.count) }) ?? true, (start == nil) == (end == nil),
+                  source.map({ ["webPage", "picture"].contains($0) }) ?? true, source != "picture" || url == nil else { return false }
+            guard let start, let end else { return true }
+            return start.isFinite && end.isFinite && start >= 0 && end > start && end - start <= ContextDemoChatLink.maximumSeconds
+        }
     }
 
     mutating func addLink(_ link: Link) {

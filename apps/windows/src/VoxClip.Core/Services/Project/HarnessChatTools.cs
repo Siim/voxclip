@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
@@ -122,6 +123,10 @@ internal static class HarnessChatTools
     internal static HarnessResult PointTo(JsonElement fields)
     {
         var panel = Text(fields, "panel", 32);
+        var seeded = fields.TryGetProperty("url", out _) || fields.TryGetProperty("start", out _) || fields.TryGetProperty("end", out _) ||
+            fields.TryGetProperty("source", out _);
+        if (panel == "contextDemo") return new(new JsonObject { ["panel"] = panel, ["needsMac"] = ContextDemoChatLink.NeedsMacText });
+        if (seeded) throw new HarnessException("Use url, start, end and source only with panel contextDemo.");
         var label = panel switch
         {
             "captions" => "Open Captions", "music" => "Open Music", "rewrite" => "Open Rewrite", "export" => "Open Export",

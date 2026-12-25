@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Media.Animation;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Services.LLM;
@@ -537,6 +538,12 @@ public sealed partial class AgentChatView : UserControl
         if (row.Learning is { } learning) body.Children.Add(LearningLine(turn, learning));
         foreach (var link in turn.Links ?? [])
         {
+            // A Mac's Open Context Demo link: the existing words say why, in place of a button that would do nothing here.
+            if (ContextDemoChatLink.NeedsMac(link) is { } needsMac)
+            {
+                body.Children.Add(Line(needsMac, small: true));
+                continue;
+            }
             var button = new HyperlinkButton { Content = link.Label, Padding = new(0) };
             button.Click += (_, _) => follow(link);
             body.Children.Add(button);

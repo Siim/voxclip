@@ -3628,6 +3628,60 @@ struct ChatTestKeys: ProviderKeyStore {
         #expect(await a.requests.count == 2)
     }
 
+    /// Review 3c: an answer button sends the model's option. Quoted when its check fails and moved back with Edit, it is still
+    /// the model's when the creator sends it from the composer, also with words added, until the composer has been emptied
+    /// once; so its address never fills in Open Context Demo.
+    @Test(.timeLimit(.minutes(5))) func anAnswerMovedBackWithEditStaysTheModelsUntilTheComposerIsEmptied() async throws {
+        let checks = Mutex(0)
+        let address = "https://example.org/chart"
+        let asking: JSONValue = .object([
+            "say": .string("Which page?"), "calls": .array([]), "done": .bool(false),
+            "question": .object(["text": .string("Which page should go over this?"), "answers": .array([.string("Use \(address)"), .string("Skip")])]),
+        ])
+        let pointing = reply([.object(["tool": .string("point_to"), "args": .object(["panel": .string("contextDemo"), "url": .string(address)])])],
+                             done: false)
+        let done = reply([])
+        let a = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: asking, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: pointing, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: pointing, model: model, stop: .complete) },
+            { _, model in RawCompletion(object: done, model: model, stop: .complete) },
+        ], availability: {
+            // The answer button's check finds the agent down; every other passes.
+            checks.withLock { $0 += 1; return $0 } == 2 ? .unavailable(reason: "Claude Code isn't running.") : .ready
+        })
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Put a chart page over this sentence.")
+        let question = try #require(chat.openQuestions.first)
+        _ = await chat.answer("Use \(address)", to: question.turn)
+        await chat.waitUntilIdle()
+        await chat.refreshProvider(try #require(chat.provider), using: ScriptedConnector(replies: []))
+        let entry = try #require(chat.quote.first)
+        #expect(entry.request.text == "Use \(address)" && !entry.request.writtenByCreator)
+        #expect(chat.editQuoted(key: entry.key))
+        #expect(chat.draft == "Use \(address)" && chat.draftIsNotCreators)
+        // Words the creator adds don't make the model's words theirs.
+        chat.draft += " please"
+        await chat.submitDraft()
+        await chat.waitUntilIdle()
+        var requests = await a.requests
+        try #require(requests.count == 3)
+        #expect(requests[2].instruction.contains("addressLeftOut"))
+        #expect(editor.project.agentThread?.turns.last?.links?.first.map { $0.panel == "contextDemo" && $0.url == nil } == true)
+        // Emptied once, what the creator writes next is theirs.
+        #expect(chat.draft.isEmpty && !chat.draftIsNotCreators)
+        chat.draft = "Use \(address)"
+        await chat.submitDraft()
+        await chat.waitUntilIdle()
+        requests = await a.requests
+        try #require(requests.count == 5)
+        #expect(!requests[4].instruction.contains("addressLeftOut"))
+        #expect(editor.project.agentThread?.turns.last?.links?.first?.url == address)
+    }
+
     /// A chat 199 rows deep, so a second request saved at once leaves no room: the refusals below are real.
     private func nearlyFullChat(_ connector: ScriptedConnector) throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))

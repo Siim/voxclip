@@ -426,7 +426,22 @@
             "Caption style is installed"
           ]
         },
-        "events": []
+        "events": [],
+        "links": [
+          {
+            "panel": "captions",
+            "label": "Open Captions"
+          },
+          {
+            "panel": "contextDemo",
+            "label": "Open Context Demo",
+            "target": "clip-main",
+            "url": "https://example.com/chart",
+            "start": 0.2,
+            "end": 0.6,
+            "source": "webPage"
+          }
+        ]
       },
       {
         "id": "t2",

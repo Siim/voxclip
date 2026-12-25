@@ -9,6 +9,7 @@ import VoxClipMedia
     @Bindable var session: ContextDemoSession
     let model: EditorModel
     @State private var choosingFolder = false
+    @State private var choosingPicture = false
 
     var body: some View {
         panelContent
@@ -19,6 +20,14 @@ import VoxClipMedia
         .modifier(EditorPaneFocus(model: model, pane: .panel))
         .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
             if case .success(let urls) = result, let url = urls.first { session.chooseProject(url) }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            // A picture dropped on the panel becomes the Image file starting point (spec/context-demo.md, "Your own picture").
+            guard let url = urls.first, urls.count == 1, url.isFileURL, !session.busy,
+                  let type = UTType(filenameExtension: url.pathExtension),
+                  ContextDemoSession.pictureTypes.contains(where: { type.conforms(to: $0) }) else { return false }
+            session.choosePicture(url)
+            return true
         }
         .onChange(of: model.projectRevision) { _, _ in session.followEditor() }
         .onChange(of: model.selectedWordIDs) { _, _ in session.followEditor() }
@@ -35,8 +44,12 @@ import VoxClipMedia
         .onDisappear { if session.busy { session.cancel() } }
     }
 
+    static let pageScriptsID = "voxclip.demo.pageScripts"
+    static let pageScriptsHintID = "voxclip.demo.pageScripts.hint"
+
     private var panelContent: some View {
         VStack(spacing: 0) {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -47,7 +60,7 @@ import VoxClipMedia
                             .labelStyle(.iconOnly).buttonStyle(.plain)
                             .accessibilityIdentifier("voxclip.demo.close")
                     }
-                    Text("Record a webpage or one app window beside your narration. Your source voice continues underneath. Nothing is recorded or run until you review and start.")
+                    Text("Record a webpage or one app window, or add your own picture, beside your narration. Your source voice continues underneath. Nothing is recorded or run until you review and start.")
                         .foregroundStyle(DesignValues.color("text.secondary"))
                     if !session.busy {
                         IllustrativeCutawaySection(model: model)
@@ -59,11 +72,13 @@ import VoxClipMedia
                     if session.busy {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text(session.phase == .recording ? "Recording the reviewed window…" : "Preparing a local capture review…")
+                            Text(session.phase == .recording ? "Recording the reviewed window…"
+                            : session.usesPicture ? "Preparing your picture…" : "Preparing a local capture review…")
                         }.accessibilityElement(children: .combine)
                     }
                     if let asset = session.selectedAsset, let url = session.previewURL {
-                        ContextDemoResultPreview(url: url, trim: TimeRange(start: session.trimStart, end: session.trimEnd))
+                        ContextDemoResultPreview(url: url, trim: TimeRange(start: session.trimStart, end: session.trimEnd),
+                                                 picture: session.showsPicture)
                             .id(asset.id)
                         ContextDemoTrimFields(session: session, asset: asset)
                     }
@@ -85,43 +100,81 @@ import VoxClipMedia
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .columnLayoutEvidence("demo.scroll")
+            .onChange(of: session.chatFills, initial: true) { _, _ in
+                // Opened from the chat with a web address: the page JavaScript control and its chart line are in view.
+                guard session.suggestsPageScripts else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    proxy.scrollTo(Self.pageScriptsHintID, anchor: .bottom)
+                }
+            }
+            }
             footer
         }
     }
 
     private var sourceFields: some View {
         VStack(alignment: .leading, spacing: VCTokens.spacingGroupGap) {
-            Picker("Starting point", selection: Binding(get: { session.targetKind.rawValue }, set: {
-                if let kind = ContextDemoTargetKind(rawValue: $0) { session.chooseKind(kind) }
-            })) {
-                Text("Webpage URL").tag(ContextDemoTargetKind.webPage.rawValue)
-                Text("Code project folder").tag(ContextDemoTargetKind.codeProject.rawValue)
-                Text("Running app window").tag(ContextDemoTargetKind.desktopApp.rawValue)
+            Picker("Starting point", selection: Binding(get: { session.startingPoint }, set: { session.chooseStartingPoint($0) })) {
+                Text("Webpage URL").tag(ContextDemoSession.StartingPoint.webPage)
+                Text("Image file").tag(ContextDemoSession.StartingPoint.picture)
+                Text("Code project folder").tag(ContextDemoSession.StartingPoint.codeProject)
+                Text("Running app window").tag(ContextDemoSession.StartingPoint.desktopApp)
             }
             .accessibilityIdentifier("voxclip.demo.targetKind")
-            if session.targetKind == .webPage {
+            if session.usesPicture {
+                Button(session.pictureName == nil ? "Choose Image…" : "Choose Another Image…") { choosingPicture = true }
+                    .disabled(!session.canChoosePicture)
+                    .accessibilityIdentifier("voxclip.demo.choosePicture")
+                    .fileImporter(isPresented: $choosingPicture, allowedContentTypes: ContextDemoSession.pictureTypes,
+                                  allowsMultipleSelection: false) { result in
+                        if case .success(let urls) = result, let url = urls.first { session.choosePicture(url) }
+                    }
+                if let name = session.pictureName { Text(name).textSelection(.enabled) }
+                Text("PNG, JPEG or HEIF, or drop a picture on this panel. The whole picture shows over your narration.")
+                    .foregroundStyle(DesignValues.color("text.secondary"))
+            }
+            if !session.usesPicture, session.targetKind == .webPage {
                 TextField("https://example.com", text: Binding(get: { session.urlText }, set: { session.setURL($0) }))
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("Demonstration webpage URL")
                     .accessibilityIdentifier("voxclip.demo.url")
                 ContextDemoWebActionSetupView(session: session)
             }
-            if session.targetKind == .codeProject {
+            // Only on Code project folder: a folder chosen earlier never shows beside Image file.
+            if session.startingPoint == .codeProject {
                 Button(session.projectURL == nil ? "Choose Project Folder…" : "Change Project Folder…") { choosingFolder = true }
                     .accessibilityIdentifier("voxclip.demo.chooseProject")
+                    .columnLayoutEvidence("demo.project")
                 if let url = session.projectURL { Text(url.path).textSelection(.enabled) }
                 if session.projectURL != nil {
                     ContextDemoProjectSetupView(launch: session.projectLaunch, usePreviewURL: { session.useProjectPreviewURL($0) })
                 }
             }
-            if session.targetKind != .webPage {
+            if !session.usesPicture, session.targetKind != .webPage {
                 windowPicker
                 ContextDemoDesktopReviewView(session: session)
             }
             Stepper(value: Binding(get: { session.captureSeconds }, set: { session.setCaptureSeconds($0) }), in: 1...30, step: 1) {
-                Text("Capture up to \(Int(session.captureSeconds)) seconds")
+                Text(session.usesPicture ? "Show for \(Int(session.captureSeconds)) seconds" : "Capture up to \(Int(session.captureSeconds)) seconds")
             }
             .accessibilityIdentifier("voxclip.demo.duration")
+            if let range = session.chatRange {
+                let clock = ContextDemoChatLink.clock
+                Text(range.end.map { "From the chat: \(clock(range.start))–\(clock($0))." } ?? "From the chat: starts at \(clock(range.start)).")
+                    .foregroundStyle(DesignValues.color("text.secondary"))
+                    .accessibilityIdentifier("voxclip.demo.chatRange")
+                if let problem = session.chatProblem {
+                    // Never a silent fallback: the creator chooses the playhead instead.
+                    Text(problem)
+                        .foregroundStyle(DesignValues.color("text.secondary"))
+                        .columnLayoutEvidence("demo.chatProblem", text: problem)
+                    Button("Use the playhead") { session.useThePlayhead() }
+                        .disabled(session.busy)
+                        .accessibilityIdentifier("voxclip.demo.usePlayhead")
+                }
+            }
         }
     }
 
@@ -190,7 +243,8 @@ import VoxClipMedia
                             .disabled(!session.canStart)
                             .accessibilityIdentifier("voxclip.demo.start")
                     } else if session.canApply {
-                        Button(session.recordedAsset == nil ? "Apply Trim" : session.selectedPlacementID == nil ? "Place Beside Narration" : "Replace Demonstration") {
+                        Button(session.recordedAsset == nil ? (session.showsPicture ? "Apply Changes" : "Apply Trim")
+                               : session.selectedPlacementID == nil ? "Place Beside Narration" : "Replace Demonstration") {
                             session.apply()
                         }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.return, modifiers: [.command])
@@ -253,11 +307,19 @@ private struct ContextDemoReviewView: View {
     let asset: ContextDemoAsset
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Review and trim recorded result").font(VCType.body.font(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            Text("\(asset.pixelWidth) × \(asset.pixelHeight) · \(asset.durationSeconds.formatted(.number.precision(.fractionLength(2)))) seconds · capture audio muted")
-            field("Capture in (seconds)", value: session.trimStart) { session.setTrim(start: $0, end: session.trimEnd, editedStart: session.editedStart) }
-            field("Capture out (seconds)", value: session.trimEnd) { session.setTrim(start: session.trimStart, end: $0, editedStart: session.editedStart) }
+            if ContextDemoOwnPicture.isPicture(asset.target) {
+                // The creator's own picture: one still, so only how long it shows and where.
+                Text("Review and place your picture").font(VCType.body.font(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("\(asset.pixelWidth) × \(asset.pixelHeight) · shown whole")
+                field("Length (seconds)", value: session.trimEnd) { session.setTrim(start: 0, end: $0, editedStart: session.editedStart) }
+            } else {
+                Text("Review and trim recorded result").font(VCType.body.font(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("\(asset.pixelWidth) × \(asset.pixelHeight) · \(asset.durationSeconds.formatted(.number.precision(.fractionLength(2)))) seconds · capture audio muted")
+                field("Capture in (seconds)", value: session.trimStart) { session.setTrim(start: $0, end: session.trimEnd, editedStart: session.editedStart) }
+                field("Capture out (seconds)", value: session.trimEnd) { session.setTrim(start: session.trimStart, end: $0, editedStart: session.editedStart) }
+            }
             field("Narration position (edited seconds)", value: session.editedStart) { session.setTrim(start: session.trimStart, end: session.trimEnd, editedStart: $0) }
             Text("Trim changes are a draft until Apply and snap to the narration sample grid. Placement never cuts or replaces your source narration. Undo restores the entire change.")
                 .foregroundStyle(DesignValues.color("text.secondary"))
@@ -293,11 +355,12 @@ private struct ContextDemoPlacementList: View {
 @MainActor private struct ContextDemoResultPreview: View {
     let url: URL
     let trim: TimeRange
+    var picture = false
     @State private var player = AVPlayer()
     var body: some View {
         VideoPlayer(player: player)
             .aspectRatio(16 / 9, contentMode: .fit)
-            .accessibilityLabel("Recorded demonstration preview, capture audio muted")
+            .accessibilityLabel(picture ? "Your picture" : "Recorded demonstration preview, capture audio muted")
             .onAppear {
                 player.isMuted = true
                 player.replaceCurrentItem(with: AVPlayerItem(url: url))

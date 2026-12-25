@@ -824,6 +824,34 @@
                           ]
                         }
                       }
+                    },
+                    "links": {
+                      "items": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "url"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "start"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "end"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "source"
+                              ]
+                            }
+                          ]
+                        }
+                      }
                     }
                   }
                 }
@@ -5972,6 +6000,75 @@
               },
               "target": {
                 "type": "string"
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "start": {
+                "type": "number",
+                "minimum": 0
+              },
+              "end": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "source": {
+                "enum": [
+                  "webPage",
+                  "picture"
+                ]
+              }
+            },
+            "dependentRequired": {
+              "start": [
+                "end"
+              ],
+              "end": [
+                "start"
+              ]
+            },
+            "if": {
+              "anyOf": [
+                {
+                  "required": [
+                    "url"
+                  ]
+                },
+                {
+                  "required": [
+                    "start"
+                  ]
+                },
+                {
+                  "required": [
+                    "end"
+                  ]
+                },
+                {
+                  "required": [
+                    "source"
+                  ]
+                }
+              ]
+            },
+            "then": {
+              "properties": {
+                "panel": {
+                  "const": "contextDemo"
+                }
+              }
+            },
+            "not": {
+              "required": [
+                "url",
+                "source"
+              ],
+              "properties": {
+                "source": {
+                  "const": "picture"
+                }
               }
             }
           },

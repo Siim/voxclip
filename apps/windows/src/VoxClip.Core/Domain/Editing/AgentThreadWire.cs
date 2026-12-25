@@ -16,6 +16,16 @@ internal static class AgentThreadWire
 
     internal static int Size(AgentThread thread) => JsonSerializer.SerializeToUtf8Bytes(thread, Compact.AgentThread).Length;
 
+    /// <summary>A link's Context demo fields (Mac AgentTurn.Link.isValid): only on contextDemo, an address of 1 to 2,048 Unicode scalars,
+    /// as the Mac and the schema count them (never with a picture), a range of at most 30 seconds from 0 with both ends or neither, and a webPage or picture source.</summary>
+    internal static bool ValidLink(AgentLink link) =>
+        !link.HasContextDemoFields || (link.Panel == "contextDemo" &&
+            (link.Url is null || link.Url.EnumerateRunes().Count() is > 0 and <= 2048) &&
+            (link.Source is null or "webPage" or "picture") && (link.Source != "picture" || link.Url is null) &&
+            (link.Start is null) == (link.End is null) &&
+            (link.Start is not { } start || link.End is not { } end ||
+                (double.IsFinite(start) && double.IsFinite(end) && start >= 0 && end > start && end - start <= 30)));
+
     internal static void Validate(AgentThread thread)
     {
         static void Require(bool valid, string reason)
@@ -35,6 +45,7 @@ internal static class AgentThreadWire
             turn.Request.StyleKit?.Validate();
             Require(turn.Changes.All(change => (change.Version ?? 1) > 0 && (change.Check is null || AgentChange.IsValidCheck(change.Check))),
                 "Invalid change review metadata.");
+            Require(turn.Links?.All(link => link is not null && ValidLink(link)) ?? true, "Invalid link.");
             var offerIds = turn.Offers.Select(offer => offer.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var change in turn.Changes)
             {

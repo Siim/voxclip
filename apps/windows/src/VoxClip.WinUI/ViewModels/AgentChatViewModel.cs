@@ -709,12 +709,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return said.Count == 0 ? null : string.Join(" ", said);
     }
 
-    // Puts a request back into the composer whole: text, attachments, aim, skill or kit.
+    // Puts a request back into the composer whole: text, attachments, aim, skill or kit, and whether its words are the creator's.
     private void PutInComposer(AgentRequest request)
     {
         var generated = request.Skill is { } skill ? $"/{skill.Name}"
             : request.StyleKit is { } kit ? $"Apply @{kit.MentionName()}." : null;
         Draft = request.Text == generated ? "" : request.Text;
+        DraftIsNotCreators = !request.WrittenByCreator && !string.IsNullOrWhiteSpace(Draft);
         attachments.Clear();
         attachments.AddRange(request.Context);
         Aim = request.Aim;

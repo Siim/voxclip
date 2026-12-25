@@ -99,11 +99,21 @@ import VoxClipCore
     @State private var milliseconds = 500
     @State private var linkID = ""
     @State private var destination = ""
+    static let chartHint = "Charts are often drawn by the page’s JavaScript. Turn this on if the chart comes out blank."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Allow this page’s standard JavaScript", isOn: Binding(get: { session.allowsPageScripts }, set: { session.setAllowsPageScripts($0) }))
                 .accessibilityIdentifier("voxclip.demo.web.pageScripts")
+                .columnLayoutEvidence("demo.pageScripts")
+                .id(ContextDemoPanel.pageScriptsID)
+            if session.suggestsPageScripts {
+                // Opened from the chat with this address: most chart pages draw the chart with their own JavaScript.
+                Text(Self.chartHint)
+                    .foregroundStyle(DesignValues.color("text.secondary"))
+                    .columnLayoutEvidence("demo.pageScripts.hint", text: Self.chartHint)
+                    .id(ContextDemoPanel.pageScriptsHintID)
+            }
             Text(ContextDemoBrowserSession.pageScriptNotice(allowsPageScripts: session.allowsPageScripts))
                 .foregroundStyle(DesignValues.color("text.tertiary"))
             Text("After recording starts: open the exact URL, then perform these reviewed actions in order.")

@@ -84,6 +84,17 @@ public sealed class ContextDemoRenderTests
 
     private static Project Fixture() => ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/context-demo/v4-project.voxclip"));
 
+    /// <summary>The same project with its asset marked as the creator's own picture (Mac <c>ContextDemoOwnPicture.target</c>).</summary>
+    private static Project PictureFixture()
+    {
+        var document = System.Text.Json.Nodes.JsonNode.Parse(FixtureLoader.ReadText("fixtures/context-demo/v4-project.voxclip"))!.AsObject();
+        document["contextDemo"]!["assets"]![0]!["target"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["kind"] = "desktopApp", ["displayName"] = "Picture", ["locator"] = ContextDemoOwnPicture.Locator
+        };
+        return ProjectSerialization.Deserialize(document.ToJsonString());
+    }
+
     [Fact]
     public async Task AReopenedPlacementEndsWhenTheCompanionRunsOut()
     {
@@ -153,22 +164,22 @@ public sealed class ContextDemoRenderTests
         return new(pixels, width, height, width * 4);
     }
 
-    private sealed class Frames(int rotation = 0) : IVideoLayerFrames
+    private sealed class Frames(int rotation = 0, Func<PixelBuffer>? picture = null) : IVideoLayerFrames
     {
         internal List<(string AssetId, double SourceTime)> Reads { get; } = [];
         internal int Disposed { get; private set; }
         public (PixelBuffer Frame, int Rotation) Read(string assetId, double sourceTime, CancellationToken ct)
         {
             Reads.Add((assetId, sourceTime));
-            var frame = Recording(sourceTime);
+            var frame = picture?.Invoke() ?? Recording(sourceTime);
             return (rotation == 90 ? StoredTurned(frame) : frame, rotation);
         }
         public void Dispose() => Disposed++;
     }
 
-    private static ComposeSnapshot Snapshot(ProjectClipControls? controls = null, PixelSize? size = null)
+    private static ComposeSnapshot Snapshot(ProjectClipControls? controls = null, PixelSize? size = null, bool picture = false)
     {
-        var project = Fixture();
+        var project = picture ? PictureFixture() : Fixture();
         var plan = TestPlan.FromKept(Rate, 336_000, [new(0, 336_000)]);
         var output = size ?? new PixelSize(640, 360);
         var layers = ContextDemoRendering.Resolve(project, null, new RenderTimeline.Legacy(plan), "/data");
@@ -229,6 +240,64 @@ public sealed class ContextDemoRenderTests
         var portrait = Draw(Snapshot(size: new(360, 640)), 1.5, frames);
         Assert.Equal((0, 50, 200), Pixel(portrait, 0.3, 0.6));
         Assert.Equal((200, 50, 0), Pixel(portrait, 0.7, 0.6));
+    }
+
+    [Fact]
+    public void TheCreatorsOwnPictureShowsWholeInEveryShape()
+    {
+        // The 320 × 180 frame stands for the picture: red left half, blue right half, a white band along the top 30 rows.
+        var frames = new Frames();
+        foreach (var size in new PixelSize[] { new(640, 360), new(360, 640), new(480, 480) })
+        {
+            var shown = Draw(Snapshot(size: size, picture: true), 1.25, frames);
+            var fit = ContextDemoOwnPicture.Fit(320, 180, size.Width, size.Height);
+            double Across(double x) => (fit.X + fit.Width * x) / (size.Width - 1);
+            double Down(double y) => (fit.Y + fit.Height * y) / (size.Height - 1);
+            // Both outer edges and the top band show: nothing of the picture is cropped.
+            Assert.Equal((0, 25, 200), Pixel(shown, Across(0.02), Down(0.6)));
+            Assert.Equal((200, 25, 0), Pixel(shown, Across(0.98), Down(0.6)));
+            Assert.Equal((255, 255, 255), Pixel(shown, Across(0.5), Down(0.05)));
+            // Bars fill the sides the picture does not reach.
+            if (fit.Y >= 2) Assert.Equal((0, 0, 0), Pixel(shown, 0.5, fit.Y / 2 / (size.Height - 1)));
+            if (fit.X >= 2) Assert.Equal((0, 0, 0), Pixel(shown, fit.X / 2 / (size.Width - 1), 0.5));
+        }
+        // An ordinary recording in the same portrait frame still fills it, cropping its sides and covering the bars.
+        var recording = Draw(Snapshot(size: new(360, 640)), 1.25, frames);
+        Assert.Equal((255, 255, 255), Pixel(recording, 0.5, 0.02));
+    }
+
+    /// <summary>A chart for the zoom test: 320 × 180, red, with an 8-pixel green band down the left edge and a white one down the right.</summary>
+    private static PixelBuffer EdgeChart()
+    {
+        const int width = 320, height = 180;
+        var pixels = new byte[width * height * 4];
+        for (var row = 0; row < height; row++)
+            for (var column = 0; column < width; column++)
+            {
+                var offset = (row * width + column) * 4;
+                (byte blue, byte green, byte red) = column < 8 ? ((byte)0, (byte)200, (byte)0) : column >= width - 8 ? ((byte)255, (byte)255, (byte)255) : ((byte)0, (byte)25, (byte)200);
+                (pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3]) = (blue, green, red, 255);
+            }
+        return new(pixels, width, height, width * 4);
+    }
+
+    [Fact]
+    public void TheCreatorsOwnPictureSitsOverTheClipsLookAndItsZoom()
+    {
+        // Review 2c, finding 5: a black-and-white look and a centred 1.25x zoom over the whole placement. The zoom would cut 10% off
+        // each side and the look would take the colours: the picture goes over both, so its edge bands and colours show.
+        var controls = new ProjectClipControls("clip-main", 1, ClipShape.Landscape, ClipLook.Bw, 0, 0, 0, false, false, 0);
+        var zoom = new MotionCue("zoom", "clip-main", 0, 7, [new(0, 1.25, 0.5, 0.5), new(1, 1.25, 0.5, 0.5)]);
+        var plain = Snapshot(controls, new(640, 360), picture: true);
+        var zoomed = plain with { Clip = plain.Clip! with { Motion = [zoom] } };
+        var shown = Draw(zoomed, 1.25, new Frames(picture: EdgeChart));
+        Assert.Equal((0, 200, 0), Pixel(shown, 0.005, 0.5));
+        Assert.Equal((255, 255, 255), Pixel(shown, 0.995, 0.5));
+        Assert.Equal((0, 25, 200), Pixel(shown, 0.5, 0.5));
+        // Outside the placement the clip's own picture still takes the look and the zoom: grey stays grey, as the look leaves it.
+        var source = Draw(zoomed, 0.5, new Frames(picture: EdgeChart));
+        var (blue, green, red) = Pixel(source, 0.5, 0.5);
+        Assert.True(blue == green && green == red, $"{blue} {green} {red}");
     }
 
     [Fact]

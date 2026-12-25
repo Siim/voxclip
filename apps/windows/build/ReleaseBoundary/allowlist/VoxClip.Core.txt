@@ -475,7 +475,12 @@ attribute VoxClip.Core.Domain.Editing.AgentEvent :: property Patch @ System.Text
 attribute VoxClip.Core.Domain.Editing.AgentEventKind @ System.Text.Json.Serialization.JsonConverterAttribute("VoxClip.Core.Domain.Editing.AgentEnumConverter`1[VoxClip.Core.Domain.Editing.AgentEventKind]")
 attribute VoxClip.Core.Domain.Editing.AgentJsonStringContext @ System.Text.Json.Serialization.JsonSerializableAttribute("System.String, System.Runtime")
 attribute VoxClip.Core.Domain.Editing.AgentLearning :: method private MemberSelector() @ System.Text.RegularExpressions.GeneratedRegexAttribute("\\[[^\\]]*\\]")
+attribute VoxClip.Core.Domain.Editing.AgentLink :: property End @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentLink :: property HasContextDemoFields @ System.Text.Json.Serialization.JsonIgnoreAttribute()
+attribute VoxClip.Core.Domain.Editing.AgentLink :: property Source @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentLink :: property Start @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentLink :: property Target @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentLink :: property Url @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentMode @ System.Text.Json.Serialization.JsonConverterAttribute("VoxClip.Core.Domain.Editing.AgentEnumConverter`1[VoxClip.Core.Domain.Editing.AgentMode]")
 attribute VoxClip.Core.Domain.Editing.AgentOffer :: property AssetId @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentOffer :: property Brief @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -495,6 +500,7 @@ attribute VoxClip.Core.Domain.Editing.AgentRequest :: property Acceptance @ Syst
 attribute VoxClip.Core.Domain.Editing.AgentRequest :: property Aim @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentRequest :: property Skill @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentRequest :: property StyleKit @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentRequest :: property WrittenByCreator @ System.Text.Json.Serialization.JsonIgnoreAttribute()
 attribute VoxClip.Core.Domain.Editing.AgentReviewState @ System.Text.Json.Serialization.JsonConverterAttribute("VoxClip.Core.Domain.Editing.AgentEnumConverter`1[VoxClip.Core.Domain.Editing.AgentReviewState]")
 attribute VoxClip.Core.Domain.Editing.AgentSuggestions+Chip :: property Skill @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property Check @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -6541,6 +6547,20 @@ member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method publi
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method public set_Revision(int)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method public set_Target(VoxClip.Core.Domain.ContextDemo.ContextDemoTarget)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest :: method public set_Window(VoxClip.Core.Domain.ContextDemo.ContextDemoWindowBinding)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Closers
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Leading
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Openers
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Trailing
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field public NeedsMacText
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private Count(System.ReadOnlySpan`1<char>,char)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsAddress(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsLabel(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsOctet(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsPort(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private Scheme(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private Trimmed(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method public Addresses(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method public NeedsMac(VoxClip.Core.Domain.Editing.AgentLink)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method private WriteSorted(System.Text.Json.Utf8JsonWriter,System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method public Decode(System.ReadOnlySpan`1<byte>)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method public Encode(VoxClip.Core.Domain.ContextDemo.ContextDemoDocument)
@@ -6664,6 +6684,26 @@ member VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationSnapshot :: method pu
 member VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationSnapshot :: method public set_OutputSamples(long)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationSnapshot :: method public set_Pieces(System.Collections.Immutable.ImmutableArray`1<VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationPiece>)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationSnapshot :: method public set_SampleRate(double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPicture :: field public Locator
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPicture :: method public Fit(double,double,double,double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPicture :: method public IsPicture(VoxClip.Core.Domain.ContextDemo.ContextDemoTarget)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public .ctor(double,double,double,double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public Deconstruct(double&,double&,double&,double&)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public Equals(VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public Equals(object)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public GetHashCode()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public ToString()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public get_Height()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public get_Width()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public get_X()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public get_Y()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public op_Equality(VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame,VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public op_Inequality(VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame,VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public set_Height(double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public set_Width(double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public set_X(double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public set_Y(double)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoPlacement :: method private .ctor(VoxClip.Core.Domain.ContextDemo.ContextDemoPlacement)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoPlacement :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoPlacement :: method private get_EqualityContract()
@@ -7324,20 +7364,29 @@ member VoxClip.Core.Domain.Editing.AgentLearning+Offer :: method public set_Skil
 member VoxClip.Core.Domain.Editing.AgentLink :: method private .ctor(VoxClip.Core.Domain.Editing.AgentLink)
 member VoxClip.Core.Domain.Editing.AgentLink :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.AgentLink :: method private get_EqualityContract()
-member VoxClip.Core.Domain.Editing.AgentLink :: method public .ctor(string,string,string)
-member VoxClip.Core.Domain.Editing.AgentLink :: method public Deconstruct(string&,string&,string&)
+member VoxClip.Core.Domain.Editing.AgentLink :: method public .ctor(string,string,string,string,System.Nullable`1<double>,System.Nullable`1<double>,string)
+member VoxClip.Core.Domain.Editing.AgentLink :: method public Deconstruct(string&,string&,string&,string&,System.Nullable`1<double>&,System.Nullable`1<double>&,string&)
 member VoxClip.Core.Domain.Editing.AgentLink :: method public Equals(VoxClip.Core.Domain.Editing.AgentLink)
 member VoxClip.Core.Domain.Editing.AgentLink :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.AgentLink :: method public GetHashCode()
 member VoxClip.Core.Domain.Editing.AgentLink :: method public ToString()
+member VoxClip.Core.Domain.Editing.AgentLink :: method public get_End()
+member VoxClip.Core.Domain.Editing.AgentLink :: method public get_HasContextDemoFields()
 member VoxClip.Core.Domain.Editing.AgentLink :: method public get_Label()
 member VoxClip.Core.Domain.Editing.AgentLink :: method public get_Panel()
+member VoxClip.Core.Domain.Editing.AgentLink :: method public get_Source()
+member VoxClip.Core.Domain.Editing.AgentLink :: method public get_Start()
 member VoxClip.Core.Domain.Editing.AgentLink :: method public get_Target()
+member VoxClip.Core.Domain.Editing.AgentLink :: method public get_Url()
 member VoxClip.Core.Domain.Editing.AgentLink :: method public op_Equality(VoxClip.Core.Domain.Editing.AgentLink,VoxClip.Core.Domain.Editing.AgentLink)
 member VoxClip.Core.Domain.Editing.AgentLink :: method public op_Inequality(VoxClip.Core.Domain.Editing.AgentLink,VoxClip.Core.Domain.Editing.AgentLink)
+member VoxClip.Core.Domain.Editing.AgentLink :: method public set_End(System.Nullable`1<double>)
 member VoxClip.Core.Domain.Editing.AgentLink :: method public set_Label(string)
 member VoxClip.Core.Domain.Editing.AgentLink :: method public set_Panel(string)
+member VoxClip.Core.Domain.Editing.AgentLink :: method public set_Source(string)
+member VoxClip.Core.Domain.Editing.AgentLink :: method public set_Start(System.Nullable`1<double>)
 member VoxClip.Core.Domain.Editing.AgentLink :: method public set_Target(string)
+member VoxClip.Core.Domain.Editing.AgentLink :: method public set_Url(string)
 member VoxClip.Core.Domain.Editing.AgentMode :: field public AskFirst
 member VoxClip.Core.Domain.Editing.AgentMode :: field public Claude
 member VoxClip.Core.Domain.Editing.AgentMode :: field public Propose
@@ -7465,6 +7514,7 @@ member VoxClip.Core.Domain.Editing.AgentRequest :: method public get_Context()
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public get_Skill()
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public get_StyleKit()
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public get_Text()
+member VoxClip.Core.Domain.Editing.AgentRequest :: method public get_WrittenByCreator()
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public op_Equality(VoxClip.Core.Domain.Editing.AgentRequest,VoxClip.Core.Domain.Editing.AgentRequest)
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public op_Inequality(VoxClip.Core.Domain.Editing.AgentRequest,VoxClip.Core.Domain.Editing.AgentRequest)
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_Acceptance(System.Nullable`1<long>)
@@ -7473,6 +7523,7 @@ member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_Context(Sys
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_Skill(VoxClip.Core.Domain.Editing.ResolvedSkill)
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_StyleKit(VoxClip.Core.Domain.Clips.StyleKit)
 member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_Text(string)
+member VoxClip.Core.Domain.Editing.AgentRequest :: method public set_WrittenByCreator(bool)
 member VoxClip.Core.Domain.Editing.AgentReviewLevel :: field public Balanced
 member VoxClip.Core.Domain.Editing.AgentReviewLevel :: field public Less
 member VoxClip.Core.Domain.Editing.AgentReviewLevel :: field public More
@@ -7621,6 +7672,7 @@ member VoxClip.Core.Domain.Editing.AgentThreadWire :: field internal MaxKeptChec
 member VoxClip.Core.Domain.Editing.AgentThreadWire :: field internal MaxTurns
 member VoxClip.Core.Domain.Editing.AgentThreadWire :: field private Compact
 member VoxClip.Core.Domain.Editing.AgentThreadWire :: method internal Size(VoxClip.Core.Domain.Editing.AgentThread)
+member VoxClip.Core.Domain.Editing.AgentThreadWire :: method internal ValidLink(VoxClip.Core.Domain.Editing.AgentLink)
 member VoxClip.Core.Domain.Editing.AgentThreadWire :: method internal Validate(VoxClip.Core.Domain.Editing.AgentThread)
 member VoxClip.Core.Domain.Editing.AgentThreadWire :: method private .cctor()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method internal IsIndividuallyKept(VoxClip.Core.Domain.Editing.AgentPatch)
@@ -25348,6 +25400,7 @@ member VoxClip.Core.Services.Project.ProjectValidation :: method private Positio
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Problem(string,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private RejectAgentFields(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private RejectDuplicateKeys(System.Text.Json.JsonElement)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private RejectNullLinkFields(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private RenderRecipe(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Require(bool)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Require(bool,string)
@@ -27274,6 +27327,7 @@ type VoxClip.Core.Domain.Clips.TightenVerifier
 type VoxClip.Core.Domain.Clips.TranscriptLine
 type VoxClip.Core.Domain.ContextDemo.ContextDemoAsset
 type VoxClip.Core.Domain.ContextDemo.ContextDemoCaptureRequest
+type VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink
 type VoxClip.Core.Domain.ContextDemo.ContextDemoCodec
 type VoxClip.Core.Domain.ContextDemo.ContextDemoDocument
 type VoxClip.Core.Domain.ContextDemo.ContextDemoError
@@ -27283,6 +27337,8 @@ type VoxClip.Core.Domain.ContextDemo.ContextDemoLayerFrame
 type VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationMapping
 type VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationPiece
 type VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationSnapshot
+type VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPicture
+type VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame
 type VoxClip.Core.Domain.ContextDemo.ContextDemoPlacement
 type VoxClip.Core.Domain.ContextDemo.ContextDemoPlanner
 type VoxClip.Core.Domain.ContextDemo.ContextDemoPreparedPlacement

@@ -243,7 +243,7 @@ public static class HarnessTools
                 HarnessTimeline.RequireObject(arguments, ["kind", "target", "brief", "words"]);
                 return HarnessChatTools.Offer(arguments, project, sharedRoot ?? SharedResources.ResolveRoot(), postableCap);
             case HarnessTool.PointTo:
-                HarnessTimeline.RequireObject(arguments, ["panel", "target"]);
+                HarnessTimeline.RequireObject(arguments, ["panel", "target", "url", "start", "end", "source"]);
                 return HarnessChatTools.PointTo(arguments);
             default: throw new ArgumentOutOfRangeException(nameof(tool));
         }

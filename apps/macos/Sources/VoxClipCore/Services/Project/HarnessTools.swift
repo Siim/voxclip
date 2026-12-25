@@ -22,7 +22,7 @@ public enum HarnessTool: String, CaseIterable, Sendable {
         case .check: ["clipId", "targets"]
         case .findMusic: ["mood", "lengthSeconds"]
         case .offer: ["kind", "target", "brief", "words"]
-        case .pointTo: ["panel", "target"]
+        case .pointTo: ["panel", "target", "url", "start", "end", "source"]
         }
     }
 
@@ -232,7 +232,7 @@ public enum HarnessTools {
         case .offer:
             return try HarnessChatTools.offer(fields, project: project, shared: shared ?? SharedResources.locate(), postableCap: postableCap)
         case .pointTo:
-            return try HarnessChatTools.pointTo(fields)
+            return try HarnessChatTools.pointTo(fields, project: project)
         }
     }
 
