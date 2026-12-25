@@ -290,7 +290,7 @@ public sealed class SettingsStore : ISettingsStore
     {
         try
         {
-            await Task.Delay(500, source.Token).ConfigureAwait(false);
+            await fileOperations.DelayAsync(500, source.Token).ConfigureAwait(false);
             await WritePendingAsync(source.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (source.IsCancellationRequested) { }
