@@ -19,6 +19,7 @@ import Testing
             let arrived = Atomic(0)
             DispatchQueue.concurrentPerform(iterations: 8) { _ in
                 let root = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+                guard root >= 0 else { Issue.record("could not open the folder: \(errno)"); return }
                 // Start together, but never wait for a thread that a small machine has not started yet.
                 arrived.add(1, ordering: .relaxed)
                 let start = ContinuousClock.now
@@ -35,6 +36,7 @@ import Testing
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-lock-gone-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         let root = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        try #require(root >= 0)
         defer { Darwin.close(root) }
         try FileManager.default.removeItem(at: folder)
         #expect(VoiceLabPaidRoot.openLock(".asset-write.lock", in: root) == -1)
@@ -46,6 +48,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("lock"), withDestinationURL: folder.appendingPathComponent("other"))
         let root = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        try #require(root >= 0)
         defer { Darwin.close(root) }
         #expect(VoiceLabPaidRoot.openLock("lock", in: root) == -1)
         #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("other").path))

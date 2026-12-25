@@ -7,10 +7,12 @@ public final class VoiceLabAssetActivity: Sendable {
     public init(paidRoot: URL) throws {
         let root = try VoiceLabPaidRoot.open(paidRoot)
         defer { close(root) }
-        descriptor = try Self.open(root)
-        guard flock(descriptor, LOCK_SH) == 0 else {
-            close(descriptor); throw VoiceLabAssetStoreError.unwritable("asset activity")
+        // Kept only once it is locked: `deinit` closes the property, also after a throw, and must not close it a second time.
+        let opened = try Self.open(root)
+        while flock(opened, LOCK_SH) != 0 {
+            guard errno == EINTR else { close(opened); throw VoiceLabAssetStoreError.unwritable("asset activity") }
         }
+        descriptor = opened
     }
     deinit { close(descriptor) }
     static func exclusive(_ root: Int32) throws -> Int32? {
