@@ -5,6 +5,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## Unreleased
 
 - Home keeps each project's picture while the project is read again, instead of flashing back to its caption card.
+- A memory card whose projects could not be saved stays open when dismissed and says so, instead of dropping the unsaved edits.
 
 ## 0.1.0-beta.1 - 2026-12-23
 

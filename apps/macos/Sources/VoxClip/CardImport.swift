@@ -211,7 +211,7 @@ private extension URL {
     }
 
     func offer(_ url: URL, mounted: Bool = false) {
-        guard !running, !exporting else { return }
+        guard !running, !exporting, savedEverything() else { return }
         scan?.cancel()
         mountedSelection = mounted; folder = url; files = []; chosen = []; stage = .offer; notice = nil; exports = nil; importName = nil
         letGo([], combined: combinedEditor)
@@ -245,7 +245,7 @@ private extension URL {
     }
 
     func dismiss() {
-        guard !running, !exporting else { return }
+        guard !running, !exporting, savedEverything() else { return }
         letGo(rows, combined: combinedEditor)
         scan?.cancel(); scanRunning = false; folder = nil; files = []; rows = []; moments = []; retakes = []; chosen = []; stage = .offer
         combinedEditor = nil; combinedSaveFailed = false
@@ -296,7 +296,7 @@ private extension URL {
         let combined = mode == .bestVersions || mode == .combinedProject
         guard stage == .offer, !running, !exporting,
               blocked(app, copyOnly: mode != .batch) == nil,
-              !combined || combinedBlock(app, findClip: mode == .bestVersions) == nil else { return }
+              !combined || combinedBlock(app, findClip: mode == .bestVersions) == nil, savedEverything() else { return }
         self.mode = mode
         batch = UUID()
         importName = destinationName
@@ -350,12 +350,23 @@ private extension URL {
     /// together there (memory Finding 5); two on larger Macs.
     nonisolated static func previewLanes(physicalMemory: UInt64) -> Int { physicalMemory <= 16 << 30 ? 1 : 2 }
 
-    /// Whether letting go of the card may close `model`: its project is saved, nothing of its work runs, and no started
-    /// editor shows its project. Card editors are never started, so a key in `openProjectKeys` is a window's editor, and
-    /// `close` would clear that key. The work checked is the window's leave check (`WorkspaceShell.projectLeaveBlocker`),
-    /// plus finding clips and transcribing.
+    /// Saves again each card project whose last save failed, rows and the combined project, each through its own save;
+    /// false, with a notice saying why, while one still fails, so the card and its editors stay and nothing unsaved is
+    /// dropped (no alert: the card shows it).
+    private func savedEverything() -> Bool {
+        for model in rows.filter(\.saveFailed).compactMap(\.model) { model.onCardProjectChange?(model.project) }
+        if combinedSaveFailed, let combined = combinedEditor { combined.onCardProjectChange?(combined.project) }
+        guard rows.contains(where: \.saveFailed) || (combinedSaveFailed && combinedEditor != nil) else { return true }
+        notice = "Couldn't save this card's projects. Your edits are still open. Check the folder and free space, then try again."
+        return false
+    }
+
+    /// Whether letting go of the card may close `model`: its project is saved and nothing of its work runs. A window
+    /// showing the same project has its own editor, and `close` removes only this editor's entry in `openProjectKeys`.
+    /// The work checked is the window's leave check (`WorkspaceShell.projectLeaveBlocker`), plus finding clips and
+    /// transcribing.
     static func canLetGo(_ model: EditorModel, saved: Bool) -> Bool {
-        guard saved, model.app.openProjectKeys[model.project.id] == nil else { return false }
+        guard saved else { return false }
         if let chat = model.existingAgentChat {
             if chat.isRunning { return false }
             if case .approvalRequired = chat.status { return false }

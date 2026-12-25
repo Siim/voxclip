@@ -372,9 +372,19 @@ extension ProviderChoice {
         codexLiveModels = isLive ? models : nil
         codexModelListWarning = warning
     }
-    /// Each open project's content key by project id. The cache leases of open projects are held per editor
-    /// (`EditorModel.holdCacheEntry`), not here, because two windows can show the same project id.
-    var openProjectKeys: [String: String] = [:]
+    /// Each open project's content key by project id, read from the editors' own entries (`setOpenProject`), the latest
+    /// set winning. The cache leases of open projects are held per editor (`EditorModel.holdCacheEntry`), not here,
+    /// because two windows, or a window and a card, can show the same project id.
+    var openProjectKeys: [String: String] {
+        openProjects.reduce(into: [:]) { keys, entry in if entry.editor != nil { keys[entry.id] = entry.key } }
+    }
+    private struct OpenProject { weak var editor: EditorModel?; let id: String; let key: String }
+    private var openProjects: [OpenProject] = []
+    /// Sets `editor`'s own entry, or removes it (`key` nil); an editor never changes another's, and a freed editor's goes.
+    func setOpenProject(_ editor: EditorModel, id: String, key: String?) {
+        openProjects.removeAll { $0.editor == nil || $0.editor === editor }
+        if let key { openProjects.append(OpenProject(editor: editor, id: id, key: key)) }
+    }
     /// The last `lastAccessAt` update for a project that opened; each waits for the one before it.
     @ObservationIgnored private(set) var cacheTouches: Task<Void, Never>?
     /// Leases an open project's content key at once, so eviction never strips or removes its cache entry, and marks the
