@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import VoxClipCore
 import VoxClipMedia
 
@@ -158,7 +157,7 @@ enum RewriteSavedProposalStore {
     /// The record at `url`; one of another schema, unreadable or older than its lifetime is removed and nil. Only the very
     /// file that was read goes (`removeIfStill`), so a record written to the same path meanwhile (a saved Rewrite can hold
     /// paid work) stays. `afterReading` is a test seam between the read and the removal.
-    static func load(_ url: URL?, now: Date = Date(), afterReading: (URL) -> Void = { _ in }) -> RewriteSavedProposal? {
+    static func load(_ url: URL?, now: Date = Date(), afterReading: (URL) -> Void = { _ in }, whileRemoving: (URL) -> Void = { _ in }) -> RewriteSavedProposal? {
         guard let url else { return nil }
         let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
@@ -169,27 +168,45 @@ enum RewriteSavedProposalStore {
         guard let saved = try? decoder.decode(RewriteSavedProposal.self, from: data), saved.schema == RewriteSavedProposal.schema,
               url.lastPathComponent.hasSuffix(draftSuffix) || now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime else {
             afterReading(url)
-            removeIfStill(url, read: descriptor)
+            removeIfStill(url, read: descriptor, whileRemoving: whileRemoving)
             return nil
         }
         return saved
     }
 
-    /// Held by `write` while it renames a record into place. A removal for age, schema or damage only tries it: while a
-    /// write holds it the removal is skipped (the next read removes the record if it is still stale), so a caller that
-    /// loads and then writes, or any nesting, can never wait on itself.
-    static let replacing = Mutex(())
+    /// One lock for every copy of the app on the data folder, a file in the Voice Lab folder (three levels above a record),
+    /// as `VoiceLabAssetActivity` keeps its own: a write holds it while it renames a record into place; a removal for age,
+    /// schema or damage only tries it, so a caller that loads and then writes, or any nesting, never waits on itself.
+    static let lockName = ".rewrite-records.lock"
+
+    /// A descriptor holding the records lock for `url` (closing it lets go), or nil when the lock can't be made or opened
+    /// safely, or, without `wait`, while another descriptor holds it.
+    private static func lockRecords(for url: URL, wait: Bool) -> Int32? {
+        let paidRoot = url.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard let root = try? VoiceLabPaidRoot.open(paidRoot) else { return nil }
+        defer { close(root) }
+        let descriptor = openat(root, lockName, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return nil }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else { close(descriptor); return nil }
+        while flock(descriptor, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
+            guard wait, errno == EINTR else { close(descriptor); return nil }
+        }
+        return descriptor
+    }
 
     /// Removes `url` only while it is still the file `descriptor` read (same device and inode; the open descriptor keeps
-    /// the inode from being reused) and no write is replacing it.
-    private static func removeIfStill(_ url: URL, read descriptor: Int32) {
+    /// the inode from being reused), holding the records lock from that check to the unlink. While another write or
+    /// removal, in this copy of the app or another, holds the lock, or when it can't be made, nothing is removed; the
+    /// next read removes the record if it is still stale. `whileRemoving` is a test seam inside the lock.
+    private static func removeIfStill(_ url: URL, read descriptor: Int32, whileRemoving: (URL) -> Void) {
         var read = stat()
-        guard fstat(descriptor, &read) == 0 else { return }
-        _ = replacing.withLockIfAvailable { _ in
-            var current = stat()
-            guard lstat(url.path, &current) == 0, current.st_dev == read.st_dev, current.st_ino == read.st_ino else { return }
-            _ = unlink(url.path)
-        }
+        guard fstat(descriptor, &read) == 0, let lock = lockRecords(for: url, wait: false) else { return }
+        defer { close(lock) }
+        var current = stat()
+        guard lstat(url.path, &current) == 0, current.st_dev == read.st_dev, current.st_ino == read.st_ino else { return }
+        whileRemoving(url)
+        _ = unlink(url.path)
     }
 
     static func encode(_ saved: RewriteSavedProposal) throws -> Data {
@@ -202,7 +219,7 @@ enum RewriteSavedProposalStore {
     /// Writes `data` at `url` atomically: a temporary file created 0600 in the record's folder (forced to 0700, also when
     /// it already exists), written and fsynced, then renamed over the record and the folder fsynced. No moment shows the
     /// record with other permissions, half written, or under its name before it is complete.
-    static func write(_ data: Data, to url: URL) throws {
+    static func write(_ data: Data, to url: URL, whileRenaming: () -> Void = {}) throws {
         let folder = url.deletingLastPathComponent()
         try ownerOnlyFolder(folder)
         let temporary = folder.appendingPathComponent("." + url.lastPathComponent + "." + UUID().uuidString.lowercased() + ".partial")
@@ -224,8 +241,14 @@ enum RewriteSavedProposalStore {
                 offset += written
             }
         }
-        // A removal for age, schema or damage never runs between its identity check and its unlink while this renames.
-        guard fsync(descriptor) == 0, replacing.withLock({ _ in rename(temporary.path, url.path) }) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        guard fsync(descriptor) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        // No removal, in this copy of the app or another, runs between its identity check and its unlink while this
+        // renames. A lock that can't be made never stops the write (`whileRenaming` is a test seam inside the lock).
+        let lock = lockRecords(for: url, wait: true)
+        whileRenaming()
+        let renamedResult = rename(temporary.path, url.path)
+        if let lock { close(lock) }
+        guard renamedResult == 0 else { throw CocoaError(.fileWriteUnknown) }
         renamed = true
         let directory = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         if directory >= 0 { _ = fsync(directory); close(directory) }

@@ -45,19 +45,75 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
-    /// A removal never runs while a write is renaming a record into place (it holds `replacing`): the removal is skipped,
-    /// not waited for, so a reader inside a writer's critical section can't deadlock, and the next read removes it.
-    @Test func aRemovalSkipsWhileAWriteIsReplacingTheRecord() throws {
+    /// The lock every copy of the app on this data folder shares, opened as another copy would open it.
+    private func otherCopysLock(_ root: URL) throws -> Int32 {
+        let descriptor = open(root.appendingPathComponent(".rewrite-records.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        try #require(descriptor >= 0)
+        return descriptor
+    }
+
+    /// Whether another copy of the app could take the records lock right now.
+    private func anotherCopyCouldLock(_ root: URL) -> Bool {
+        let descriptor = open(root.appendingPathComponent(".rewrite-records.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { Issue.record("the lock file can't be opened"); return true }
+        defer { close(descriptor) }
+        return flock(descriptor, LOCK_EX | LOCK_NB) == 0
+    }
+
+    /// A removal never runs while a write is renaming a record into place, in this copy of the app or another: both take
+    /// one lock file in the Voice Lab folder. While another copy holds it the removal is skipped, not waited for, so a
+    /// reader inside a writer's critical section can't deadlock, and the next read removes the record.
+    @Test func aRemovalSkipsWhileAnotherCopyHoldsTheLock() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-replacing-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let url = try #require(RewriteSavedProposalStore.url(paidRoot: root, projectId: "p1", scope: "clip:c1"))
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(record(savedAt: now.addingTimeInterval(-61 * 86_400))), to: url)
-        let duringWrite = RewriteSavedProposalStore.replacing.withLock { _ in RewriteSavedProposalStore.load(url, now: now) }
-        #expect(duringWrite == nil)
-        #expect(FileManager.default.fileExists(atPath: url.path), "nothing is removed while a write is replacing the record")
+        let other = try otherCopysLock(root)
+        try #require(flock(other, LOCK_EX) == 0)
+        #expect(RewriteSavedProposalStore.load(url, now: now) == nil)
+        #expect(FileManager.default.fileExists(atPath: url.path), "nothing is removed while another copy holds the lock")
+        close(other)
         #expect(RewriteSavedProposalStore.load(url, now: now) == nil)
         #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    /// From its identity check to its unlink a removal holds the shared lock, so another copy's write can't rename a new
+    /// record into place in between; a write holds it around its rename.
+    @Test func aRemovalAndAWriteHoldTheSharedLock() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-records-lock-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try #require(RewriteSavedProposalStore.url(paidRoot: root, projectId: "p1", scope: "clip:c1"))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var renames = 0
+        try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(record(savedAt: now.addingTimeInterval(-61 * 86_400))), to: url,
+                                            whileRenaming: { renames += 1; #expect(!anotherCopyCouldLock(root), "a write renames under the lock") })
+        #expect(renames == 1)
+        var removals = 0, lockedWhileRemoving = false
+        let loaded = RewriteSavedProposalStore.load(url, now: now, whileRemoving: { _ in
+            removals += 1
+            lockedWhileRemoving = !anotherCopyCouldLock(root)
+        })
+        #expect(loaded == nil)
+        #expect(lockedWhileRemoving, "a removal holds the lock from its check to its unlink")
+        #expect(removals == 1 && !FileManager.default.fileExists(atPath: url.path))
+        #expect(anotherCopyCouldLock(root), "both let go")
+    }
+
+    /// When the lock can't be made (here a folder stands in its place), a write still goes ahead, as before the lock, and
+    /// nothing is removed: a write is never lost over a lock.
+    @Test func withoutTheLockAWriteGoesAheadAndNothingIsRemoved() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-no-lock-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try #require(RewriteSavedProposalStore.url(paidRoot: root, projectId: "p1", scope: "clip:c1"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".rewrite-records.lock"), withIntermediateDirectories: true)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let fresh = record(savedAt: now, usd: 0.42)
+        try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(fresh), to: url)
+        #expect(RewriteSavedProposalStore.load(url, now: now) == fresh)
+        try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(record(savedAt: now.addingTimeInterval(-61 * 86_400))), to: url)
+        #expect(RewriteSavedProposalStore.load(url, now: now) == nil)
+        #expect(FileManager.default.fileExists(atPath: url.path), "a removal without the lock is skipped")
     }
 
     /// The launch sweep removes through the same check, so a Rewrite saved while it runs survives it.
