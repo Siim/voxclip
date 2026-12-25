@@ -110,6 +110,14 @@ import VoxClipCore
         #expect(bed.count == 2 * lease.frames && lease.frames == Int((request.renderedDuration * 48_000).rounded()))
         print("music-bed-pin pipeline bed frames \(lease.frames) \(Self.fingerprint(bed))")
         withExtendedLifetime(graph) {}
+        // With the voice muted the bed does not depend on the sped-up voice, whose staging can come out two ways from
+        // run to run; this one is the same in every run.
+        var muted = request
+        muted.clipControls = ProjectClipControls(clipId: "c", speed: 1.25, muteSource: true)
+        let quiet = try await CompositionBuilder().build(muted)
+        let quietBed = try MusicBedTests.readBed(try #require(quiet.musicLease).url)
+        print("music-bed-pin pipeline muted bed frames \(quietBed.count / 2) \(Self.fingerprint(quietBed))")
+        withExtendedLifetime(quiet) {}
         let exporter = AVExporter(cleanupRegistry: directory.appendingPathComponent("Scratch"))
         for take in 0..<2 {
             let wetURL = try await exporter.stageEditedAudio(request, to: directory.appendingPathComponent("wet-\(take).wav"), includeMusic: true)
