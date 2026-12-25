@@ -371,6 +371,9 @@ struct TranscriptAppearance: Equatable {
     private(set) var attributeUpdates = 0
     /// Spans whose style a scope change recomputed: only those whose in-clip state changed.
     private(set) var scopeRestyles = 0
+    #if DEBUG
+    var cutSetDiffCountForTests = 0
+    #endif
     private var gutterRevision = 0
     /// A fold's width and its dot's diameter at the built text size (`TranscriptFold`).
     private(set) var foldGap = TranscriptFold.gap(textSize: DesignValues.transcriptTextSize)
@@ -888,8 +891,19 @@ struct TranscriptAppearance: Equatable {
             // validator applies them as it lays the new fragments out.
             changed = []
         } else if let previous, previous.query == state.query, previous.lowConfidence == state.lowConfidence {
-            var ids = previous.cutWords.symmetricDifference(state.cutWords)
-            ids.formUnion(previous.cutPauses.symmetricDifference(state.cutPauses))
+            var ids: Set<String> = []
+            if previous.cutWords != state.cutWords {
+                #if DEBUG
+                cutSetDiffCountForTests += 1
+                #endif
+                ids.formUnion(previous.cutWords.symmetricDifference(state.cutWords))
+            }
+            if previous.cutPauses != state.cutPauses {
+                #if DEBUG
+                cutSetDiffCountForTests += 1
+                #endif
+                ids.formUnion(previous.cutPauses.symmetricDifference(state.cutPauses))
+            }
             if previous.changesPending != state.changesPending { ids.formUnion(aiWordIDs) }
             changed = ids
             // A tab switch or a trim restyles only the words whose in-clip state changed (impl-plan §3.1).
@@ -901,25 +915,32 @@ struct TranscriptAppearance: Equatable {
             attributes[span.id] = style(span, state: state)
             apply(span)
         }
+        updatePlayhead(state.playhead)
+        if previous == nil || previous?.scope != state.scope || previous?.activeClipID != state.activeClipID { text.updateBackdrop() }
+        if !changed.isEmpty || !scopeRuns.isEmpty { text.needsDisplay = true }
+    }
+
+    /// Moves the caret and current-paragraph gutter marker for `playhead` without restyling any spans.
+    func updatePlayhead(_ playhead: Double) {
+        guard let text else { return }
+        appearance?.playhead = playhead
         // The caret follows the playhead (item 19) with no span restyled: only its view moves.
         // It goes first: finding its line may lay out a fragment, whose validator would drop
         // the gutter redraw below.
-        let caret = caretOffset(atTime: state.playhead)
+        let caret = caretOffset(atTime: playhead)
         if caret != caretOffset || caretRevision != storageRevision {
             caretOffset = caret
             caretRevision = storageRevision
             caretMoves += 1
             text.updateCaret()
         }
-        let current = paragraph(atTime: state.playhead)
+        let current = paragraph(atTime: playhead)
         if current != currentParagraph {
             let old = currentParagraph
             currentParagraph = current
             // The current timecode changes colour; restyled words already redraw their paragraphs.
             for index in [old, current].compactMap({ $0 }) { redisplay(paragraph: index) }
         }
-        if previous == nil || previous?.scope != state.scope || previous?.activeClipID != state.activeClipID { text.updateBackdrop() }
-        if !changed.isEmpty || !scopeRuns.isEmpty { text.needsDisplay = true }
     }
 
     /// The caret's place for take time `seconds`: the start of the first word that ends after

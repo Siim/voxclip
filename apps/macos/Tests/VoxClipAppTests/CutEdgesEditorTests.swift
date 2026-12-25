@@ -350,6 +350,37 @@ private actor CutEdgeTestSettings: SettingsStore {
         return (url, digest)
     }
 
+    /// Review 2 of 08820e1a8: a first cut on a cold memo whose one read of the saved proposals fails must not leave the
+    /// next cut without them. Every refresh reads them again, so the adjacent cut keeps the paid clip's edge and its saved
+    /// inputs stay as they were.
+    @Test func aFailedReadAtTheFirstCutDoesNotReachTheNextCut() throws {
+        let app = try app()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        let project = try Self.projectWithClip()
+        let (url, digest) = try savePaidProposal(app, project, scope: "clip:c3", rewriteScope: .clip("c3"), clip: "c3")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+            RewriteSavedProposalStore.remove(url)
+        }
+        let saved = digest(project)
+        let (model, undo) = editor(app, project: project, levels: Self.lateBoundary)
+        defer { model.close() }
+
+        // The first cut, outside the paid clip, can't read the proposal.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        try #require((try? Data(contentsOf: url)) == nil, "the proposal is unreadable for the first cut")
+        model.selectedWordIDs = ["w1"]
+        step(undo) { model.cutSelection() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+
+        // At once, the cut next to the paid clip.
+        model.selectedWordIDs = ["w2"]
+        step(undo) { model.cutSelection() }
+        #expect(model.project.edits.cutWordIds.sorted() == ["w1", "w2"])
+        #expect(model.project.edits.cutEdges["w3"] == nil, "the paid clip's edge stays where it was")
+        #expect(digest(model.project) == saved, "the saved Rewrite's inputs are unchanged")
+    }
+
     /// An old cut inside paid work (both words of the edge in a clip with paid takes saved, or anywhere under a full-take
     /// proposal): Fix cut edges and the selected cut's action leave it alone, so the saved proposal still restores.
     @Test func oldCutsInsidePaidWorkKeepTheirEdges() throws {

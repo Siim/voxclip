@@ -51,6 +51,7 @@ final class LeasedPlayerItem: AVPlayerItem {
     #if DEBUG
     var beforeBuildForTest: (@MainActor (RenderRequest) async -> Void)?
     var seekPlayerForTest: (@MainActor (AVPlayer, CMTime, CMTime) async -> Bool)?
+    var sleepForTest: (@MainActor (Duration) async throws -> Void)?
     #endif
 
     public convenience init() { self.init(builder: CompositionBuilder()) }
@@ -126,6 +127,10 @@ final class LeasedPlayerItem: AVPlayerItem {
     }
 
     public func update(_ request: RenderRequest) async throws {
+        try await update(request, debounce: .milliseconds(150))
+    }
+
+    public func update(_ request: RenderRequest, debounce: Duration) async throws {
         try VoiceLabRenderPreflight.validate(request)
         guard let old = self.request else { try await load(request); return }
         revision &+= 1
@@ -148,9 +153,18 @@ final class LeasedPlayerItem: AVPlayerItem {
             lastCaptionUpdate = .now
             return
         }
-        try await Task.sleep(for: .milliseconds(150))
-        guard current == revision else { return }
+        if debounce > .zero {
+            try await sleepForUpdate(debounce)
+            guard current == revision else { return }
+        }
         try await apply(request, revision: current, carryingPosition: true)
+    }
+
+    private func sleepForUpdate(_ duration: Duration) async throws {
+        #if DEBUG
+        if let sleepForTest { try await sleepForTest(duration); return }
+        #endif
+        try await Task.sleep(for: duration)
     }
 
     /// Caption-only updates may reuse an ordinary source composition. Layered and
