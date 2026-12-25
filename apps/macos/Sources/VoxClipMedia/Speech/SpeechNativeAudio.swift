@@ -16,7 +16,10 @@ enum SpeechNativeAudio {
         }
         return samples
     }
-    static func normalized(_ samples: [Float]) throws -> [Float] {
+    /// `samples` levelled for Whisper, in the buffer it was given: the transcriber passes the array `samples(_:)` returned
+    /// and keeps no other reference, so a 60-minute take (230 MB at 16 kHz) is levelled with no copy. A caller that keeps
+    /// its own array gets a levelled copy, as before.
+    static func normalized(_ samples: consuming [Float]) throws -> [Float] {
         var power = 0.0, activeCount = 0
         for start in stride(from: 0, to: samples.count, by: 160) {
             try Task.checkCancellation()
@@ -26,12 +29,13 @@ enum SpeechNativeAudio {
         }
         let db = activeCount == 0 ? 0 : min(30, max(-20, -20 - 10 * log10(power / Double(activeCount))))
         let gain = Float(pow(10, db / 20))
-        var result = samples
-        for index in result.indices {
+        // Moved, not copied: a mutated consuming parameter is still copied in a debug build.
+        var levelled = consume samples
+        for index in levelled.indices {
             if index % 65536 == 0 { try Task.checkCancellation() }
-            result[index] = min(1, max(-1, result[index] * gain))
+            levelled[index] = min(1, max(-1, levelled[index] * gain))
         }
-        return result
+        return levelled
     }
 }
 

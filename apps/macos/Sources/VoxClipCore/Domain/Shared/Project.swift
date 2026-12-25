@@ -1132,6 +1132,7 @@ public struct Project: Codable, Sendable, Equatable {
     }
 
     public init(from decoder: any Decoder) throws {
+        ProjectJSONCounters.count(\.projectDecodes)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.format = try values.decode(String.self, forKey: .format)
         self.schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)

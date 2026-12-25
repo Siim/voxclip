@@ -72,9 +72,11 @@ public actor JSONProjectStore: ProjectStore {
     public static func decodeReportingWarnings(_ data: Data) throws -> (Project, [String]) {
         do {
             let raw = try JSONDecoder().decode(JSONValue.self, from: data)
+            ProjectJSONCounters.count(\.parses)
             try ProjectMigrations.checkVersion(raw)
             try ProjectValidation.validate(raw)
-            var project = try ProjectJSON.decode(data)
+            // The same bytes, already checked: no second parse (JSONDecoder's date setting never reaches a JSONValue).
+            var project = try ProjectJSON.decode(data, checked: raw)
             if project.transcript != nil {
                 for index in project.transcript!.words.indices {
                     project.transcript!.words[index].text = EditingPrimitives.nfc(project.transcript!.words[index].text)
@@ -135,9 +137,8 @@ public actor JSONProjectStore: ProjectStore {
         let cutWords = Set(snapshot.edits.cutWordIds), cutPauses = Set(snapshot.edits.cutPauseIds)
         snapshot.edits.cutWordIds = words.map(\.id).filter { cutWords.contains($0) }
         snapshot.edits.cutPauseIds = pauses.map(\.id).filter { cutPauses.contains($0) }
+        // `encodePrepared` (also behind `encode`) has validated these very bytes as a document.
         var encoded = try minimumVersion == 1 ? ProjectJSON.encode(snapshot) : ProjectJSON.encodePrepared(snapshot)
-        let raw = try JSONDecoder().decode(JSONValue.self, from: encoded)
-        try ProjectValidation.validate(raw)
         try ProjectValidation.validateModel(snapshot)
         encoded.append(10)
         return try orderCorrections(encoded, ids: words.map(\.id))
@@ -154,6 +155,9 @@ public actor JSONProjectStore: ProjectStore {
         return snapshot
     }
 
+    /// `data` with its `edits.corrections` in transcript order, the rest sorted after them. The corrections are read back
+    /// from `data` as a whole project: on every save (the encoder always writes the key), that typed decode of the very
+    /// bytes refuses a project the app could not open again before anything is written.
     static func orderCorrections(_ data: Data, ids: [String]) throws -> Data {
         guard let text = String(data: data, encoding: .utf8), let edits = text.range(of: "\n  \"edits\" : {"),
               let key = text[edits.upperBound...].range(of: "\n    \"corrections\" : {") else { return data }

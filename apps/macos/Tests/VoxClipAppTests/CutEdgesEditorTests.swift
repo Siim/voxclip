@@ -196,6 +196,31 @@ private actor CutEdgeTestSettings: SettingsStore {
         }
     }
 
+    /// A saved proposal with paid takes that is 60 days unused, damaged or of another schema holds no edges: it is ignored,
+    /// and its file stays as it was (review 3b). The same record in its 60 days holds them.
+    @Test func anUnusableSavedProposalHoldsNoEdges() throws {
+        let app = try app()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        let project = try Self.projectWithClip()
+        let url = try #require(RewriteSavedProposalStore.url(paidRoot: app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true),
+                                                             projectId: project.id, scope: "clip:c3"))
+        let fresh = RewriteSavedProposal(projectId: project.id, scope: "clip:c3", inputs: "x", instruction: "", changes: [], kept: [], pricedAnyway: [],
+                                         voiceRecordID: nil, patchTakes: 1, patchUSD: 0, patchRequests: [], wholeClip: nil, savedAt: Date())
+        var expired = fresh, otherSchema = fresh
+        expired.savedAt = Date().addingTimeInterval(-61 * 86_400)
+        otherSchema.schema = "voxclip-rewrite-proposal/0"
+        let kinds = [("expired", try RewriteSavedProposalStore.encode(expired)), ("damaged", Data("{".utf8)),
+                     ("another schema", try RewriteSavedProposalStore.encode(otherSchema))]
+        for (kind, data) in kinds {
+            try RewriteSavedProposalStore.write(data, to: url)
+            #expect(try cutW2(app, project) == ["w3": 1.205], "\(kind): no paid work holds the edge")
+            #expect((try? Data(contentsOf: url)) == data, "\(kind): its file stays")
+        }
+        try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(fresh), to: url)
+        #expect(try cutW2(app, project).isEmpty, "in its 60 days it holds them")
+        RewriteSavedProposalStore.remove(url)
+    }
+
     /// Restoring cut w2 beside a whole-clip revoice of the clip over w3, through the editor's commit: a w3 key on w2's side
     /// of the clip's edge 1.30 stays and the revoice stays current; one inside w3 moved the clip's edge, so it goes and the
     /// revoice is stale. Undo brings the key back either way.

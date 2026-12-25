@@ -537,7 +537,7 @@ struct RewriteChange: Equatable, Sendable {
         let runs = editor.llmRuns
         // A new run replaces this Rewrite's own saved proposal (closing over paid work asked first); the journal keeps its
         // takes. A record this Rewrite neither restored nor wrote (its scope read differently when it opened) stays for an
-        // Undo that makes it match again, or until its 60 days are up.
+        // Undo that makes it match again; after its 60 days it is ignored, its file left until a new record replaces it.
         if restoredProposal != nil || savedProposalData != nil { forgetSavedProposal() }
         replaced = hasRun ? Replaced(shown: task.shown, changes: changes, review: review, setAside: setAside, proposal: ownProposal,
                                      proposalID: proposalID, replyParts: replyParts, leftOutUnavailable: leftOutUnavailable) : nil

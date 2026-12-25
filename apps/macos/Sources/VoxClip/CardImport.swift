@@ -340,21 +340,37 @@ private extension URL {
         }
     }
 
+    /// How many card previews transcribe at once: one on a Mac with 16 GB or less, so two speech models are never loaded
+    /// together there (memory Finding 5); two on larger Macs.
+    nonisolated static func previewLanes(physicalMemory: UInt64) -> Int { physicalMemory <= 16 << 30 ? 1 : 2 }
+
     private func previewTasks(app: AppModel) -> [String: Task<Transcript?, Never>] {
-        var tasks: [String: Task<Transcript?, Never>] = [:]
-        var lanes: [Task<Transcript?, Never>?] = [nil, nil]
-        for (index, recording) in rows.enumerated() {
-            let file = recording.file
-            guard let sidecar = file.sidecar else { continue }
+        let jobs = rows.map { recording -> (@MainActor @Sendable () async -> Transcript?)? in
+            guard let sidecar = recording.file.sidecar else { return nil }
+            let duration = recording.file.duration
+            return { try? await self.transcribePreview(sidecar, duration: duration, app: app) }
+        }
+        return Self.schedulePreviews(jobs, physicalMemory: ProcessInfo.processInfo.physicalMemory)
+            .reduce(into: [:]) { $0[rows[$1.key].file.id] = $1.value }
+    }
+
+    /// One preview task for each job (a recording with a proxy; nil for one without), keyed by its index, in
+    /// `previewLanes(physicalMemory:)` lanes taken in turn by index: a preview starts once the one before it in its lane
+    /// has finished, and not at all when cancelled before.
+    static func schedulePreviews(_ jobs: [(@MainActor @Sendable () async -> Transcript?)?], physicalMemory: UInt64) -> [Int: Task<Transcript?, Never>] {
+        var tasks: [Int: Task<Transcript?, Never>] = [:]
+        var lanes = [Task<Transcript?, Never>?](repeating: nil, count: previewLanes(physicalMemory: physicalMemory))
+        for (index, job) in jobs.enumerated() {
+            guard let job else { continue }
             let lane = index % lanes.count
             let previous = lanes[lane]
             let preview = Task {
                 _ = await previous?.value
                 guard !Task.isCancelled else { return nil as Transcript? }
-                return try? await transcribePreview(sidecar, duration: file.duration, app: app)
+                return await job()
             }
             lanes[lane] = preview
-            tasks[file.id] = preview
+            tasks[index] = preview
         }
         return tasks
     }

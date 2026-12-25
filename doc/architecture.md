@@ -625,6 +625,7 @@ Topic specs may add files inside a cache entry (for example the transcription sp
 - "Clear cache" runs the first pass with a cap of 0, so every entry not in use keeps its envelope and raw transcripts. "Clear everything" runs both passes and removes everything not in use.
 - Models are not cache: only the user removes them (Settings → Transcription).
 - A missing or corrupt cache entry is never an error: it is recomputed.
+- In memory, macOS keeps decoded poster frames up to 64 MiB (the newest frame always; a full Recent list of portrait videos fits) and waveforms up to 24 MiB. One memory-pressure source empties both and lets go of the loaded speaker model, keeping only a weak reference: a check or voice guard still holding the model shares it with the next check instead of a second load. Each is read again from its cache entry, media or model file when next needed.
 
 ---
 

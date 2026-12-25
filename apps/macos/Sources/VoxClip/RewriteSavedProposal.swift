@@ -7,11 +7,12 @@ import VoxClipMedia
 /// shows the proposal again with no AI call, and offers its paid work back. The patch's takes and the whole clip's voice
 /// parts come back through the take journal (synthesis free, only each part's word check priced); the whole clip's lip
 /// sync through the lip sync's imported index (free). What fal.ai charged for failed lip syncs stays counted. A record
-/// goes when its paid work is used, discarded on the user's word, or replaced by a new run, and after 60 days unused, as
-/// the journal's takes do.
+/// goes when its paid work is used, discarded on the user's word, or replaced by a new run. After 60 days unused, as
+/// the journal's takes go, it is ignored: its file stays until a new record replaces it or the project's Voice Lab
+/// data goes.
 struct RewriteSavedProposal: Codable, Equatable {
     static let schema = "voxclip-rewrite-proposal/1"
-    /// Unused records go with the journal's unused takes (`VoiceLabTakeJournal.unusedLifetime`).
+    /// Unused records are ignored once the journal's unused takes go (`VoiceLabTakeJournal.unusedLifetime`); their files stay.
     static let lifetime = VoiceLabTakeJournal.unusedLifetime
 
     struct Hunk: Codable, Equatable {
@@ -120,7 +121,8 @@ extension RewriteSavedProposal.Change {
 
 /// Where saved proposals live: `<data>/VoiceLab/<projectId>/rewrite/<sha256 of the scope>.json`, owner-only from the
 /// moment it exists (0600 in a 0700 folder), written atomically and fsynced. The Voice Lab's asset retention reads only
-/// audio and video files there, so it never takes one. A launch sweeps the records 60 days unused (`sweepStale`).
+/// audio and video files there, so it never takes one. Nothing removes a record on its own; a launch sweeps only the
+/// temporary files a quit or crash left mid-write (`sweepStale`).
 enum RewriteSavedProposalStore {
     struct DraftNotice: Equatable {
         let scope: String
@@ -154,16 +156,16 @@ enum RewriteSavedProposalStore {
         remove(url(paidRoot: paidRoot, projectId: projectId, scope: scope, draft: true))
     }
 
-    /// The record at `url`; one of another schema, unreadable or older than its lifetime is removed and nil.
+    /// The record at `url`; nil for one of another schema, one that can't be read and one older than its lifetime
+    /// (a draft has none). Its file is left as it is, so no read, here or in another copy of the app, can take a record
+    /// written meanwhile: what the person does removes a record (`remove`, `forgetDraft`), or a new one replaces it.
     static func load(_ url: URL?, now: Date = Date()) -> RewriteSavedProposal? {
         guard let url, let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let saved = try? decoder.decode(RewriteSavedProposal.self, from: data), saved.schema == RewriteSavedProposal.schema,
-              url.lastPathComponent.hasSuffix(draftSuffix) || now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime else {
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
+              url.lastPathComponent.hasSuffix(draftSuffix) || now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime
+        else { return nil }
         return saved
     }
 
@@ -219,9 +221,9 @@ enum RewriteSavedProposalStore {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// The launch's sweep, beside the Voice Lab scratch sweep (`AppModel.loadStartup`): every project's records 60 days
-    /// unused, unreadable or of another schema go (`load`), and temporary files a quit or crash left mid-write an hour ago
-    /// or more. Records still in their 60 days stay. Returns how many files went; one folder's failure never stops the rest.
+    /// The launch's sweep, beside the Voice Lab scratch sweep (`AppModel.loadStartup`): every project's temporary
+    /// files a quit or crash left mid-write an hour ago or more. Records stay, whatever their age or state (`load`
+    /// ignores those it can't use). Returns how many files went; one folder's failure never stops the rest.
     @discardableResult static func sweepStale(paidRoot: URL, now: Date = Date()) -> Int {
         let manager = FileManager.default
         guard let projects = try? manager.contentsOfDirectory(at: paidRoot, includingPropertiesForKeys: nil) else { return 0 }
@@ -234,13 +236,10 @@ enum RewriteSavedProposalStore {
                   let names = try? manager.contentsOfDirectory(atPath: folder.path) else { continue }
             for name in names {
                 let file = folder.appendingPathComponent(name)
-                guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else { continue }
-                if name.hasPrefix("."), name.hasSuffix(".partial") {
-                    let modified = (try? manager.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? now
-                    if now.timeIntervalSince(modified) >= 60 * 60, (try? manager.removeItem(at: file)) != nil { removed += 1 }
-                } else if name.hasSuffix(".json"), load(file, now: now) == nil, !manager.fileExists(atPath: file.path) {
-                    removed += 1
-                }
+                guard name.hasPrefix("."), name.hasSuffix(".partial"), lstat(file.path, &info) == 0,
+                      info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else { continue }
+                let modified = (try? manager.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? now
+                if now.timeIntervalSince(modified) >= 60 * 60, (try? manager.removeItem(at: file)) != nil { removed += 1 }
             }
         }
         return removed
@@ -419,8 +418,9 @@ extension RewriteSession {
     /// at the moment: a plan only priced, or still adopting the takes saved before a relaunch, keeps those takes in it. It
     /// goes on Use (Use Takes, Use Whole Clip, Use the Voice Without Lip Sync), on an explicit discard (the paid-work
     /// question's Discard, Discard Takes, Discard Changes, Undo on a whole clip's Review or the patch over it), on a new
-    /// run of the Rewrite that restored or wrote it (which asks first over unused paid work), and after 60 days unused. The
-    /// editor's Undo of Use Whole Clip, with Rewrite open, makes the work unused again, and it is written again.
+    /// run of the Rewrite that restored or wrote it (which asks first over unused paid work); after 60 days unused it
+    /// is ignored. The editor's Undo of Use Whole Clip, with Rewrite open, makes the work unused again, and it is
+    /// written again.
     func persistPaidWork() {
         guard isOpen else { return }
         // Use Whole Clip, or Use the Voice Without Lip Sync, put the whole clip's paid work into the project as one undo
