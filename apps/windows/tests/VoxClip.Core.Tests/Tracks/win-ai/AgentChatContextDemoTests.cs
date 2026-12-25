@@ -1,5 +1,8 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
@@ -143,10 +146,34 @@ public sealed class AgentChatContextDemoTests
         // Review 2c, finding 8: Windows can't follow Open Context Demo, so the chat shows the existing words in its place.
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/v10-project.voxclip"));
         var links = project.AgentThread!.Turns[0].Links!;
-        Assert.Equal(HarnessChatTools.ContextDemoNeedsMac, HarnessChatTools.NeedsMac(links[1]));
-        Assert.Null(HarnessChatTools.NeedsMac(links[0]));
+        Assert.Equal(ContextDemoChatLink.NeedsMacText, ContextDemoChatLink.NeedsMac(links[1]));
+        Assert.Null(ContextDemoChatLink.NeedsMac(links[0]));
         // The Mac's link stays in the file as it was.
         Assert.Equal(links[1], ProjectSerialization.Deserialize(ProjectSerialization.Serialize(project)).AgentThread!.Turns[0].Links![1]);
+    }
+
+    [Fact]
+    public void TheWindowsAppNamesNoCoreTypeThatIsInternal()
+    {
+        // Review 3c: the app is its own assembly and sees only Core's public types, and only the hosted Windows job compiles it, so a
+        // call into the internal HarnessChatTools broke the build while every Core test passed. Its sources may name no internal type.
+        var core = typeof(ContextDemoChatLink).Assembly;
+        var app = Path.Combine(Path.GetDirectoryName(FixtureLoader.SharedRoot)!, "apps", "windows", "src", "VoxClip.WinUI");
+        var name = Regex.Match(File.ReadAllText(Path.Combine(app, "VoxClip.App.csproj")), "<AssemblyName>([^<]+)</AssemblyName>").Groups[1].Value;
+        Assert.Equal("VoxClip", name);
+        Assert.DoesNotContain(core.GetCustomAttributes<InternalsVisibleToAttribute>(), grant => grant.AssemblyName.Split(',')[0] == name);
+        string[] generated = [$"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", $"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"];
+        var sources = Directory.EnumerateFiles(app, "*.cs", SearchOption.AllDirectories)
+            .Where(path => !generated.Any(part => path.Contains(part, StringComparison.Ordinal))).Select(File.ReadAllText).ToArray();
+        Assert.NotEmpty(sources);
+        // A type of the app's own with the same name is the app's.
+        var own = sources.SelectMany(text => Regex.Matches(text, @"\b(?:class|record|struct|enum|interface)\s+([A-Z]\w*)"))
+            .Select(match => match.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
+        var hidden = core.GetTypes().Where(type => !type.IsNested && !type.IsPublic).Select(type => type.Name.Split('`')[0])
+            .Where(type => Regex.IsMatch(type, @"^[A-Z]\w*$") && !own.Contains(type)).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("HarnessChatTools", hidden);
+        Assert.Empty(hidden.Where(type => sources.Any(text => Regex.IsMatch(text, $@"\b{type}\b"))).Order(StringComparer.Ordinal));
+        Assert.True(typeof(ContextDemoChatLink).IsPublic);
     }
 
     [Fact]

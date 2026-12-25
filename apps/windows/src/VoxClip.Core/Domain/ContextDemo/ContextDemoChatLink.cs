@@ -1,11 +1,23 @@
 using System.Text;
+using VoxClip.Core.Domain.Editing;
 
 namespace VoxClip.Core.Domain.ContextDemo;
 
 /// <summary>The creator's own web addresses in chat text (Mac <c>ContextDemoChatLink</c>): the thread the agent sees carries the ones
-/// written in turns older than its window, so an address pasted early in a long chat still reaches it.</summary>
+/// written in turns older than its window, so an address pasted early in a long chat still reaches it. Also what Windows says about
+/// an Open Context Demo link, which needs the Mac's recorder.</summary>
 public static class ContextDemoChatLink
 {
+    /// <summary>What point_to answers for Context demo on Windows (doc/spec/agent-chat-proposals.md, "Open Context Demo"): no link, and
+    /// words the chat passes on. A saved Mac link shows the same words in place of its button.</summary>
+    public const string NeedsMacText =
+        "This step needs VoxClip for Mac: recording a web page or an app window, or adding a picture over the video, isn't available on Windows.";
+
+    /// <summary>Why Windows can't follow a saved link, or null when it can: a Mac's Open Context Demo link stays in the file unchanged,
+    /// and the chat shows <see cref="NeedsMacText"/> in its place instead of a button that does nothing. Public because the Windows app,
+    /// which sees only Core's public types, calls it.</summary>
+    public static string? NeedsMac(AgentLink link) => link.Panel == "contextDemo" ? NeedsMacText : null;
+
     private const string Leading = "([{<\"'“‘«";
     private const string Trailing = ".,;:!?\"'”’»";
     private const string Closers = ")]}>";

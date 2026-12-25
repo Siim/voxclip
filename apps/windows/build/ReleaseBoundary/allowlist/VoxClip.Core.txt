@@ -6551,6 +6551,7 @@ member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Clos
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Leading
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Openers
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field private Trailing
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: field public NeedsMacText
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private Count(System.ReadOnlySpan`1<char>,char)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsAddress(string)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsLabel(string)
@@ -6559,6 +6560,7 @@ member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private IsP
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private Scheme(string)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method private Trimmed(string)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method public Addresses(string)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoChatLink :: method public NeedsMac(VoxClip.Core.Domain.Editing.AgentLink)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method private WriteSorted(System.Text.Json.Utf8JsonWriter,System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method public Decode(System.ReadOnlySpan`1<byte>)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoCodec :: method public Encode(VoxClip.Core.Domain.ContextDemo.ContextDemoDocument)
@@ -25064,7 +25066,6 @@ member VoxClip.Core.Services.Project.DataLocations :: method public set_Models(s
 member VoxClip.Core.Services.Project.DataLocations :: method public set_Root(string)
 member VoxClip.Core.Services.Project.DataLocations :: method public set_Secrets(string)
 member VoxClip.Core.Services.Project.DataLocations :: method public set_Settings(string)
-member VoxClip.Core.Services.Project.HarnessChatTools :: field public ContextDemoNeedsMac
 member VoxClip.Core.Services.Project.HarnessChatTools :: method internal Offer(System.Text.Json.JsonElement,VoxClip.Core.Domain.Shared.Project,string,System.Nullable`1<System.Decimal>)
 member VoxClip.Core.Services.Project.HarnessChatTools :: method internal PointTo(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.HarnessChatTools :: method internal Strings(System.Text.Json.JsonElement,string,int,int)
@@ -25074,7 +25075,6 @@ member VoxClip.Core.Services.Project.HarnessChatTools :: method private EditFiel
 member VoxClip.Core.Services.Project.HarnessChatTools :: method private TakeAlternates(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.HarnessChatTools :: method private TakeChecks(System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Services.Project.HarnessChatTools :: method private Text(System.Text.Json.JsonElement,int)
-member VoxClip.Core.Services.Project.HarnessChatTools :: method public NeedsMac(VoxClip.Core.Domain.Editing.AgentLink)
 member VoxClip.Core.Services.Project.HarnessConnection :: method internal get_Config()
 member VoxClip.Core.Services.Project.HarnessConnection :: method private .ctor(VoxClip.Core.Services.Project.HarnessConnection)
 member VoxClip.Core.Services.Project.HarnessConnection :: method private PrintMembers(System.Text.StringBuilder)
