@@ -135,6 +135,36 @@ extension HeavyMediaTests {
         #expect(other.error?.contains("isn't the one waiting for review") == true)
     }
 
+    /// The command line's `frames` takes the same choice as the MCP server: every asked time is listed with both times, each
+    /// shown frame carries its JPEG, the creator's own picture is left out and said, and nothing is written.
+    @Test(.timeLimit(.minutes(4)))
+    func theFramesCommandDrawsTheFinishedPictureToo() async throws {
+        let directory = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = try await Self.finishedProject(in: directory)
+        let projectBytes = try Data(contentsOf: input)
+        let run = try runCLI(["frames", "--project", input.path, "--time", "0.8", "--time", "1.45", "--picture", "finished", "--clip", "a"],
+                             directory: directory, timeout: 90)
+        try #require(run.status == 0, "CLI exit \(run.status): \(run.stderr)")
+        let reply = try JSONDecoder().decode(JSONValue.self, from: run.stdout)
+        #expect(reply[ai: "picture"] == .string("finished"))
+        #expect(reply[ai: "clipId"] == .string("a"))
+        let frames = reply[ai: "frames"].aiArray
+        try #require(frames.count == 2, "\(reply)")
+        #expect(frames[0][ai: "requested"] == .number(0.8))
+        #expect(frames[0][ai: "shown"] == .bool(false) && frames[0][ai: "jpeg"] == .null)
+        #expect(reply[ai: "notShown"].aiString?.contains("at 0.8,") == true)
+        #expect(frames[1][ai: "requested"] == .number(1.45) && frames[1][ai: "clipSeconds"].aiDouble != nil)
+        let jpeg = try #require(frames[1][ai: "jpeg"].aiString.flatMap { Data(base64Encoded: $0) })
+        #expect(jpeg.starts(with: [0xFF, 0xD8]))
+        #expect(try Data(contentsOf: input) == projectBytes)
+        #expect(!FileManager.default.fileExists(atPath: HarnessInbox.url(for: input).path))
+        // Without --picture finished, a clip is refused in the tool's words.
+        let source = try runCLI(["frames", "--project", input.path, "--time", "1", "--clip", "a"], directory: directory, timeout: 60)
+        #expect(source.status != 0)
+        #expect(source.stderr.contains("Give clipId and proposal only with picture finished."), "\(source.stderr)")
+    }
+
     // MARK: Helpers
 
     /// The finished-picture project: bars and tone, clip "a" over seven words in 9:16, vox-bold captions, a title over the

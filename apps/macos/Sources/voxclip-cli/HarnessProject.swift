@@ -118,7 +118,17 @@ struct HarnessProject {
 extension HarnessResult {
     func writeCLI() throws {
         var result = fields
-        if !images.isEmpty { result["frames"] = try HarnessTools.json(images) }
+        if case .array(let entries)? = fields["frames"] {
+            // The finished picture lists every asked time; each frame it shows carries its JPEG, in order.
+            var shown = images.makeIterator()
+            result["frames"] = .array(entries.map { entry in
+                guard case .object(var frame) = entry, frame["shown"] != .bool(false), let image = shown.next() else { return entry }
+                frame["jpeg"] = .string(image.jpeg)
+                return .object(frame)
+            })
+        } else if !images.isEmpty {
+            result["frames"] = try HarnessTools.json(images)
+        }
         try HarnessMCP.write(.object(result))
     }
 }
@@ -166,11 +176,20 @@ struct HarnessDecisions: AsyncParsableCommand {
 }
 
 struct HarnessFrames: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "frames", abstract: "Read local JPEG thumbnails at project times as JSON.")
+    static let configuration = CommandConfiguration(commandName: "frames",
+        abstract: "Read local JPEG frames at project times as JSON: source thumbnails, or a clip's finished picture.")
     @OptionGroup var scope: HarnessProjectOptions
     @Option(name: .customLong("time"), help: "Source seconds. Repeat up to four times.") var times: [Double]
+    @Option(help: "source (the default): the recording as filmed. finished: the clip's finished frames.") var picture: String?
+    @Option(name: .customLong("clip"), help: "With --picture finished, the clip to draw; it may be left out for a proposal of one clip.")
+    var clipID: String?
+    @Option(help: "With --picture finished, the staged proposal's id, drawn before anyone keeps it.") var proposal: String?
     func run() async throws {
-        try await HarnessProject(path: scope.project).call(.readFrames, arguments: .object(["times": .array(times.map(JSONValue.number))])).writeCLI()
+        var fields: [String: JSONValue] = ["times": .array(times.map(JSONValue.number))]
+        fields["picture"] = picture.map(JSONValue.string)
+        fields["clipId"] = clipID.map(JSONValue.string)
+        fields["proposal"] = proposal.map(JSONValue.string)
+        try await HarnessProject(path: scope.project).call(.readFrames, arguments: .object(fields)).writeCLI()
     }
 }
 
