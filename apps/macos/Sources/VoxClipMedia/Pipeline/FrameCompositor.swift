@@ -180,8 +180,9 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                 throw FrameFailure(reason: .demoFrame, error: VoxClipError.decodeFailed("Missing context-demo video frame"))
             }
             let captured = CIImage(cvPixelBuffer: demo).oriented(layer.orientation)
-            image = CompositionFrameGeometry.fill(captured,
-                crop: Self.centerCrop(source: captured.extent, output: size), output: size)
+            // The creator's own picture shows whole, never cropped: a chart with its axis cut off is useless.
+            image = layer.whole ? CompositionFrameGeometry.whole(captured, output: size)
+                : CompositionFrameGeometry.fill(captured, crop: Self.centerCrop(source: captured.extent, output: size), output: size)
         }
         let sourceTime = instruction.request.timeline.sourceTime(editedTime)
         if let illustration = instruction.effects?.illustration(at: sourceTime, output: size, over: image) { image = illustration }

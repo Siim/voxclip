@@ -6664,6 +6664,26 @@ member VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationSnapshot :: method pu
 member VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationSnapshot :: method public set_OutputSamples(long)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationSnapshot :: method public set_Pieces(System.Collections.Immutable.ImmutableArray`1<VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationPiece>)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationSnapshot :: method public set_SampleRate(double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPicture :: field public Locator
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPicture :: method public Fit(double,double,double,double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPicture :: method public IsPicture(VoxClip.Core.Domain.ContextDemo.ContextDemoTarget)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public .ctor(double,double,double,double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public Deconstruct(double&,double&,double&,double&)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public Equals(VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public Equals(object)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public GetHashCode()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public ToString()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public get_Height()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public get_Width()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public get_X()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public get_Y()
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public op_Equality(VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame,VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public op_Inequality(VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame,VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public set_Height(double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public set_Width(double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public set_X(double)
+member VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame :: method public set_Y(double)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoPlacement :: method private .ctor(VoxClip.Core.Domain.ContextDemo.ContextDemoPlacement)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoPlacement :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.ContextDemo.ContextDemoPlacement :: method private get_EqualityContract()
@@ -27283,6 +27303,8 @@ type VoxClip.Core.Domain.ContextDemo.ContextDemoLayerFrame
 type VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationMapping
 type VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationPiece
 type VoxClip.Core.Domain.ContextDemo.ContextDemoNarrationSnapshot
+type VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPicture
+type VoxClip.Core.Domain.ContextDemo.ContextDemoOwnPictureFrame
 type VoxClip.Core.Domain.ContextDemo.ContextDemoPlacement
 type VoxClip.Core.Domain.ContextDemo.ContextDemoPlanner
 type VoxClip.Core.Domain.ContextDemo.ContextDemoPreparedPlacement

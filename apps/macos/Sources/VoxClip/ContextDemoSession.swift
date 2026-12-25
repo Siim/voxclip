@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 import VoxClipCore
 import VoxClipMedia
 
@@ -81,9 +82,20 @@ enum ContextDemoUIError: Error {
         let editor: ContextDemoEditorSnapshot
     }
 
+    /// The panel's starting points: the three recorded kinds, and the creator's own picture, which is stored as a still under
+    /// `ContextDemoOwnPicture.target` rather than as a fourth target kind (schema v4 has three).
+    enum StartingPoint: String, CaseIterable {
+        case webPage, picture, codeProject, desktopApp
+    }
+
+    static let pictureTypes: [UTType] = [.png, .jpeg, .heic, .heif]
+
     private(set) var phase = Phase.choosing
     var illustrationReviewRequest: IllustrativeCutawayReviewRequest?
     private(set) var targetKind = ContextDemoTargetKind.webPage
+    /// The Image file starting point is chosen: no recording, review or permission, only a local still of the chosen file.
+    private(set) var usesPicture = false
+    private(set) var pictureName: String?
     private(set) var urlText = ""
     private(set) var projectURL: URL?
     let projectLaunch: ContextDemoProjectLaunchSession
@@ -106,6 +118,7 @@ enum ContextDemoUIError: Error {
     private var pendingPermission: PendingPermission?
     @ObservationIgnored private weak var model: EditorModel?
     @ObservationIgnored private let backend: any ContextDemoRecording
+    @ObservationIgnored private let pictures: IllustrativeCutawayAssets
     @ObservationIgnored private let permissions: any ContextDemoPermissions
     @ObservationIgnored private var operation: Task<Void, Never>?
     @ObservationIgnored private var windowOperation: Task<Void, Never>?
@@ -126,11 +139,12 @@ enum ContextDemoUIError: Error {
 
     init(model: EditorModel, backend: any ContextDemoRecording, permissions: any ContextDemoPermissions,
          projectLaunch: ContextDemoProjectLaunchSession? = nil,
-         desktopReview: ContextDemoDesktopReviewSession? = nil) {
+         desktopReview: ContextDemoDesktopReviewSession? = nil, pictures: IllustrativeCutawayAssets? = nil) {
         self.model = model
         self.projectLaunch = projectLaunch ?? ContextDemoProjectLaunchSession()
         self.desktopReview = desktopReview ?? ContextDemoDesktopReviewSession()
         self.backend = backend
+        self.pictures = pictures ?? IllustrativeCutawayAssets(root: model.app.locations.root)
         self.permissions = permissions
         self.document = model.contextDemoDocument
     }
@@ -141,7 +155,11 @@ enum ContextDemoUIError: Error {
         guard let model else { return "The source project is no longer open." }
         return model.contextDemoUnavailableReason ?? backend.unavailableReason(for: targetKind)
     }
-    var showsReview: Bool { phase == .choosing || phase == .stale || phase == .failed }
+    var showsReview: Bool { !usesPicture && (phase == .choosing || phase == .stale || phase == .failed) }
+    var startingPoint: StartingPoint { usesPicture ? .picture : StartingPoint(rawValue: targetKind.rawValue) ?? .webPage }
+    /// The result or placement on show is the creator's own picture.
+    var showsPicture: Bool { selectedAsset.map { ContextDemoOwnPicture.isPicture($0.target) } ?? usesPicture }
+    var canChoosePicture: Bool { usesPicture && !busy && phase != .closed && unavailableReason == nil }
     var canReview: Bool {
         showsReview && pendingPermission?.step != .review && !projectLaunch.busy && !desktopReview.isDraining && unavailableReason == nil && captureSeconds.isFinite
             && (1...30).contains(captureSeconds) && (try? target()) != nil
@@ -199,10 +217,80 @@ enum ContextDemoUIError: Error {
     }
 
     func chooseKind(_ kind: ContextDemoTargetKind) {
-        guard kind != targetKind, !busy, phase != .closed else { return }
+        guard kind != targetKind || usesPicture, !busy, phase != .closed else { return }
         projectLaunch.stop()
         invalidateReview()
+        usesPicture = false
+        pictureName = nil
         targetKind = kind
+    }
+    func chooseStartingPoint(_ point: StartingPoint) {
+        guard point != startingPoint, !busy, phase != .closed else { return }
+        guard point == .picture else {
+            if let kind = ContextDemoTargetKind(rawValue: point.rawValue) { chooseKind(kind) }
+            return
+        }
+        projectLaunch.stop()
+        invalidateReview()
+        usesPicture = true
+    }
+
+    /// Makes the chosen PNG, JPEG or HEIF file a draft still at the narration position, ready to trim and place like a
+    /// recording. Nothing is recorded and no permission is asked; the draft file is removed unless it is placed.
+    func choosePicture(_ url: URL) {
+        guard !busy, phase != .closed, let model else { return }
+        if !usesPicture { chooseStartingPoint(.picture) }
+        guard usesPicture else { return }
+        invalidateReview()
+        pictureName = url.lastPathComponent
+        if let reason = unavailableReason { message = reason; return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let bytes = try IllustrativeCutawayAssets.readImage(at: url)
+            let document = try model.contextDemoDraftDocument()
+            let position = try replacingPlacementID.flatMap { id in document.placements.first { $0.id == id }?.editedStartSeconds }
+                ?? model.contextDemoPlayheadPosition()
+            let token = generation
+            snapshot = model.contextDemoSnapshot()
+            self.document = document
+            editedStart = (position * document.narration.sampleRate).rounded() / document.narration.sampleRate
+            phase = .preparing
+            let pictures = self.pictures
+            operation = Task { [weak self] in
+                do {
+                    // The still runs the longest a placement may, so a longer length never needs the file chosen again.
+                    let draft = try await pictures.preparePicture(bytes, projectID: document.projectId, reviewID: UUID(),
+                        duration: IllustrativeCutawayAssets.pictureMaximumSeconds)
+                    guard let self, self.generation == token, !Task.isCancelled else {
+                        try? pictures.discard(draft.asset)
+                        return
+                    }
+                    guard self.isCurrent else {
+                        try? pictures.discard(draft.asset)
+                        self.followEditor()
+                        return
+                    }
+                    do { _ = try document.addingAsset(draft.asset, expectedRevision: document.revision) }
+                    catch { try? pictures.discard(draft.asset); throw error }
+                    self.recordedAsset = draft.asset
+                    self.previewURL = draft.url
+                    self.trimStart = 0
+                    self.trimEnd = self.pictureLength(self.captureSeconds, asset: draft.asset, document: document)
+                    self.phase = .result
+                    self.operation = nil
+                } catch {
+                    guard let self, self.generation == token, !Task.isCancelled else { return }
+                    self.fail(error)
+                }
+            }
+        } catch { fail(error) }
+    }
+
+    /// How long a picture shows: the chosen seconds, within its still and the narration after its position, on the sample grid.
+    private func pictureLength(_ seconds: Double, asset: ContextDemoAsset, document: ContextDemoDocument) -> Double {
+        let available = min(seconds, asset.durationSeconds, max(0, document.narration.durationSeconds - editedStart))
+        return floor(available * document.narration.sampleRate) / document.narration.sampleRate
     }
     func setURL(_ text: String) {
         guard text != urlText, !busy, phase != .closed else { return }
@@ -259,6 +347,13 @@ enum ContextDemoUIError: Error {
     }
     func setCaptureSeconds(_ value: Double) {
         guard value.isFinite, (1...30).contains(value), value != captureSeconds, !busy, phase != .closed else { return }
+        if phase == .result, let asset = recordedAsset, ContextDemoOwnPicture.isPicture(asset.target), let document {
+            // A chosen picture keeps its draft: only how long it shows changes.
+            captureSeconds = value
+            trimStart = 0
+            trimEnd = pictureLength(value, asset: asset, document: document)
+            return
+        }
         invalidateReview(preservingDesktopInspection: true)
         captureSeconds = value
     }
@@ -538,7 +633,7 @@ enum ContextDemoUIError: Error {
         guard let document, let placement = document.placements.first(where: { $0.id == id }),
               let asset = document.assets.first(where: { $0.id == placement.assetId }) else { return }
         do {
-            previewURL = try backend.verifiedURL(for: asset)
+            previewURL = try verifiedURL(for: asset)
             selectedPlacementID = id
             trimStart = placement.source.start
             trimEnd = placement.source.end
@@ -553,8 +648,9 @@ enum ContextDemoUIError: Error {
         do {
             if let recordedAsset { next = try next.placing(asset: recordedAsset, placement: placement, expectedRevision: next.revision) }
             else { next = try next.replacingPlacement(placement, expectedRevision: next.revision) }
-            let name = selectedPlacementID == nil ? "Place context demonstration" : recordedAsset == nil
-                ? "Trim context demonstration" : "Replace context demonstration"
+            let picture = (recordedAsset ?? selectedAsset).map { ContextDemoOwnPicture.isPicture($0.target) } ?? false
+            let name = selectedPlacementID == nil ? (picture ? "Place picture" : "Place context demonstration") : recordedAsset == nil
+                ? (picture ? "Trim picture" : "Trim context demonstration") : (picture ? "Replace with picture" : "Replace context demonstration")
             guard try model.commitContextDemoDocument(next, expected: snapshot, name: name) else { return false }
             document = model.contextDemoDocument
             recordedAsset = nil
@@ -563,7 +659,8 @@ enum ContextDemoUIError: Error {
             self.snapshot = model.contextDemoSnapshot()
             request = nil
             phase = .placed
-            message = "Demonstration placed. Your source narration continues underneath; capture audio is muted."
+            message = picture ? "Picture placed. Your narration continues underneath. Undo removes it."
+                : "Demonstration placed. Your source narration continues underneath; capture audio is muted."
             return true
         } catch {
             if !isCurrent { followEditor() }
@@ -625,6 +722,7 @@ enum ContextDemoUIError: Error {
     }
 
     private func target() throws -> ContextDemoTarget {
+        if usesPicture { throw ContextDemoUIError.unavailable("Choose a PNG, JPEG or HEIF picture, or drop one on this panel.") }
         switch targetKind {
         case .webPage:
             let url = try ContextDemoURLPolicy.validate(urlText)
@@ -662,8 +760,14 @@ enum ContextDemoUIError: Error {
     }
     private func discardDraft() {
         previewURL = nil
-        if let recordedAsset { backend.discard(recordedAsset) }
+        if let recordedAsset {
+            if ContextDemoOwnPicture.isPicture(recordedAsset.target) { try? pictures.discard(recordedAsset) }
+            else { backend.discard(recordedAsset) }
+        }
         recordedAsset = nil
+    }
+    private func verifiedURL(for asset: ContextDemoAsset) throws -> URL {
+        ContextDemoOwnPicture.isPicture(asset.target) ? try pictures.verifiedURL(for: asset) : try backend.verifiedURL(for: asset)
     }
     private func fail(_ error: Error) {
         operation = nil
@@ -702,6 +806,10 @@ enum ContextDemoUIError: Error {
             case .startTimedOut, .finalizationTimedOut, .failedToStart, .interrupted, .invalidRequest:
                 "The local recording did not complete safely. Review a shorter capture and try again. Your source media and edits are safe."
             }
+        case IllustrativeCutawayAssetError.invalidImage:
+            "Couldn’t use this picture. Choose a PNG, JPEG or HEIF file of up to 16 MB, at least 64 pixels on each side. Your media and edits are safe."
+        case IllustrativeCutawayAssetError.invalidVideo:
+            "Couldn’t prepare this picture. Nothing was placed. Your media and edits are safe."
         case ContextDemoUIError.unavailable(let reason): reason
         case ContextDemoUIError.staleReview, ContextDemoError.staleRevision, ContextDemoError.staleNarration:
             "The reviewed capture or source narration changed. Review it again before continuing. Your media and edits are safe."

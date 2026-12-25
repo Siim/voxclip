@@ -2,6 +2,10 @@
 
 User-facing changes, newest first, one line each. The release scripts read the section whose heading starts with `## <version>` (doc/release.md section 4); replace "Unreleased" with the release date (`YYYY-MM-DD`) in the release commit.
 
+## Unreleased
+
+- Context demo can place your own picture, such as a chart screenshot, over your narration, shown whole in 16:9, 9:16 and 1:1.
+
 ## 0.1.0-beta.1 - 2026-12-23
 
 The first public test build of VoxClip, for Macs with Apple silicon and macOS 26 or later. Windows follows with 0.1.0.

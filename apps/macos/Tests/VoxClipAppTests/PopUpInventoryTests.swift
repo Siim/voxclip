@@ -20,7 +20,7 @@ struct PopUpInventoryTests {
         "VoiceLabSettings.swift": (1, "Settings-only saved-voice deletion; enrollment is inline"),
         "EditorView.swift": (1, "the onboarding tour; editor jobs are inline"),
         "VoxClipApp.swift": (4, "Open's system picker, ownerless Help privacy alert and the Settings window"),
-        "ContextDemoPanel.swift": (1, "Code-project folder selection uses the system folder picker; setup and editing stay inline"),
+        "ContextDemoPanel.swift": (2, "Code-project folder selection uses the system folder picker and Image file selection the system file picker beside a drop target; setup and editing stay inline"),
         "ContextDemoBrowserSession.swift": (1, "The explicitly approved webpage capture needs its own exact window/process target; review and editing stay in the Context demo job"),
         "EditorShell.swift": (1, "Pre-existing Find Clips chooser at the clip bar; impl-plan item 17, outside this motion-editor replacement"),
         "ExplorerView.swift": (3, "Clip strip Outline and clip actions (ADR-R56); pre-existing Find Clips chooser at Suggested (impl-plan item 17)"),

@@ -1461,7 +1461,8 @@ member VoxClip.Media.Pipeline.ContextDemoFrames :: method private Snapshot(VoxCl
 member VoxClip.Media.Pipeline.ContextDemoFrames :: method private Unavailable()
 member VoxClip.Media.Pipeline.ContextDemoFrames :: method public Dispose()
 member VoxClip.Media.Pipeline.ContextDemoFrames :: method public Read(string,double,System.Threading.CancellationToken)
-member VoxClip.Media.Pipeline.ContextDemoPicture :: method internal Fill(VoxClip.Core.Domain.Captions.PixelBuffer,int,VoxClip.Core.Domain.Captions.PixelBuffer,bool,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.ContextDemoPicture :: method internal Fill(VoxClip.Core.Domain.Captions.PixelBuffer,int,VoxClip.Core.Domain.Captions.PixelBuffer,bool,System.Threading.CancellationToken,bool)
+member VoxClip.Media.Pipeline.ContextDemoPicture :: method private WholeCrop(int,int,int,int)
 member VoxClip.Media.Pipeline.EffectFrames :: field internal Accent
 member VoxClip.Media.Pipeline.EffectFrames :: field internal LowerThirdFontPath
 member VoxClip.Media.Pipeline.EffectFrames :: field internal TitleFontPath

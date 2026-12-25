@@ -134,7 +134,10 @@ public sealed class FrameComposer : IFrameComposer
             frames = demos.TryGetValue(DemoKey(snapshot)!, out var shared) ? shared.Frames
                 : throw new InvalidOperationException("Prepare the context demo before composing frames.");
         var (frame, rotation) = frames.Read(layer.AssetId, layer.SourceTime, ct);
-        ContextDemoPicture.Fill(frame, rotation, output, forPreview, ct);
+        // The creator's own picture shows whole, never cropped (doc/spec/context-demo.md, "Your own picture").
+        var whole = snapshot.ContextDemo!.Input.Assets.FirstOrDefault(asset => asset.Id == layer.AssetId) is { } asset
+            && ContextDemoOwnPicture.IsPicture(asset.Target);
+        ContextDemoPicture.Fill(frame, rotation, output, forPreview, ct, whole);
     }
 
     private void DrawFootage(PixelBuffer output, ComposeSnapshot snapshot, double editedTime, bool forPreview, CancellationToken ct,
