@@ -109,10 +109,10 @@ extension HeavyMediaTests {
             if let footage { request.footage = [ClipFootageRenderInput(entry: footage, url: companion)] }
             let graph = try await CompositionBuilder().build(request)
             let still = try await ClipStillCapturer(graph).frame(at: 1)
-            let geometry = try withExtendedLifetime(graph) { try still.textGeometry(kinds: [.effect("fx-title-1"): .title], faceEdge: 640) }
+            let geometry = try withExtendedLifetime(graph) { try still.textGeometry(kinds: [.effect("fx-title-1"): .title]) }
             #expect(geometry.boxes.map(\.key) == [.effect("fx-title-1")])
             guard let camera = geometry.camera else { return nil }
-            return try await VisionQueue.run(camera) { try AppleFrameVision.faceFeatures($0) }
+            return try await VisionQueue.run(camera) { try AppleFrameVision.faceFeatures(try $0.bitmap(edge: TextOverFaceCheck.faceEdge)) }
         }
         let alone = try #require(try await face(nil))
         let stacked = try #require(try await face(ClipFootage(id: "stack", clipID: "a", kind: .videoStack, start: 0, end: 2,

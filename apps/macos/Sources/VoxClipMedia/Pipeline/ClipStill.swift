@@ -77,7 +77,7 @@ public final class ClipStillFrame: @unchecked Sendable {
     /// left, with the boxes the tools' moves would draw; and the compositor's own picture before text, for the face, scaled
     /// to at most `faceEdge` pixels: with the stack, the cutaway's region and its fade as they are, so a speaker a cutaway
     /// covers isn't measured and a stacked one is. No picture when the creator's own picture fills the frame.
-    func textGeometry(kinds: [TextOverFace.Key: TextOverFace.Kind], faceEdge: Int) throws -> (boxes: [TextOverFace.Box], camera: CGImage?) {
+    func textGeometry(kinds: [TextOverFace.Key: TextOverFace.Kind]) throws -> (boxes: [TextOverFace.Box], camera: StillPicture?) {
         let request = request()
         let framed: FrameCompositor.FramedPicture
         do { framed = try FrameCompositor.framedPicture(request, instruction: instruction) }
@@ -113,13 +113,10 @@ public final class ClipStillFrame: @unchecked Sendable {
         }
         if kinds[.captions] != nil, let caption { boxes.append(.init(key: .captions, rect: caption)) }
         guard instruction.demoLayer?.whole != true else { return (boxes, nil) }
-        var camera: CIImage
+        let camera: CIImage
         do { camera = try FrameCompositor.compose(request, instruction: instruction, text: false) }
         catch let failure as FrameCompositor.FrameFailure { throw failure.error }
-        let scale = min(1, Double(faceEdge) / Double(max(size.width, size.height)))
-        let scaled = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
-        camera = camera.transformed(by: CGAffineTransform(scaleX: scaled.width / size.width, y: scaled.height / size.height))
-        return (boxes, try Self.image(camera, size: scaled))
+        return (boxes, StillPicture(image: camera, size: size))
     }
 
     /// The positions the tools can give a text instead of `current`: a title to the bottom or the top (a region picks the
@@ -294,6 +291,20 @@ public final class ClipStillFrame: @unchecked Sendable {
     }
 }
 
+/// A still's picture not drawn yet: `bitmap` draws it, at most `edge` pixels on its long edge, where the caller runs it
+/// (the Vision queue), never on a Swift worker.
+struct StillPicture: @unchecked Sendable {
+    let image: CIImage
+    let size: CGSize
+
+    func bitmap(edge: Int) throws -> CGImage {
+        let scale = min(1, Double(edge) / Double(max(size.width, size.height)))
+        let scaled = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+        let picture = image.transformed(by: CGAffineTransform(scaleX: scaled.width / size.width, y: scaled.height / size.height))
+        return try ClipStillFrame.image(picture, size: scaled)
+    }
+}
+
 /// Takes stills of one render's composition with one image generator, one time after another, so a caller that needs
 /// several frames builds the render once and holds one frame's buffers at a time. A cancelled task cancels the generator.
 public final class ClipStillCapturer: @unchecked Sendable {
@@ -378,6 +389,10 @@ final class StillFrameRequest: CompositorFrame, @unchecked Sendable {
     private let frames: [CMPersistentTrackID: CVPixelBuffer]
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Drawn, any Error>?
+    private var stopped = false
+
+    /// The caller stopped: the queued draw finishes cancelled without drawing.
+    var isCancelled: Bool { lock.withLock { stopped } }
 
     struct Drawn: @unchecked Sendable { let buffer: CVPixelBuffer }
 
@@ -386,10 +401,21 @@ final class StillFrameRequest: CompositorFrame, @unchecked Sendable {
     }
 
     func rendered(by compositor: FrameCompositor, instruction: RenderInstruction) async throws -> CVPixelBuffer {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Drawn, any Error>) in
-            lock.withLock { self.continuation = continuation }
-            compositor.renderStill(self, instruction: instruction)
-        }.buffer
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Drawn, any Error>) in
+                let queued = lock.withLock { () -> Bool in
+                    guard !stopped else { return false }
+                    self.continuation = continuation
+                    return true
+                }
+                guard queued else { continuation.resume(throwing: CancellationError()); return }
+                compositor.renderStill(self, instruction: instruction)
+            }.buffer
+        } onCancel: {
+            // Only this still: the compositor's other work, and its generation, stay as they are.
+            lock.withLock { stopped = true }
+            finishCancelledRequest()
+        }
     }
 
     func newPixelBuffer() -> CVPixelBuffer? {

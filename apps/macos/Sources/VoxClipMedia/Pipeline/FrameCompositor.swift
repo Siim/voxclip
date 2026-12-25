@@ -75,11 +75,22 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
         }
     }
 
-    /// Renders a still (`ClipStillFrame`) through the same path as preview and export.
+    /// Stills this compositor drew, for the tests that check a stopped one draws nothing.
+    static let drawnStills = Mutex(0)
+
+    /// Renders a still (`ClipStillFrame`) through the same path as preview and export. A still whose caller stopped while
+    /// it waited in the queue finishes cancelled without drawing.
     func renderStill(_ request: StillFrameRequest, instruction: RenderInstruction) {
         let current = generation.withLock { $0 }
-        renderQueue.async { self.render(request, instruction: instruction, generation: current) }
+        renderQueue.async {
+            guard !request.isCancelled else { request.finishCancelledRequest(); return }
+            Self.drawnStills.withLock { $0 += 1 }
+            self.render(request, instruction: instruction, generation: current)
+        }
     }
+
+    /// Runs `work` on the compositor's own queue, as a draw would: the tests use it to hold the queue.
+    func onRenderQueue(_ work: @escaping @Sendable () -> Void) { renderQueue.async(execute: work) }
 
     private func render(_ request: any CompositorFrame, instruction: RenderInstruction, generation current: UInt64) {
         autoreleasepool {

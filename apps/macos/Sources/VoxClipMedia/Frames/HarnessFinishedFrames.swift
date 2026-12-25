@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Synchronization
 import VoxClipCore
@@ -42,7 +43,7 @@ public enum HarnessFinishedFrames {
                        drawn: (@Sendable (Int) async -> Void)? = nil) async throws -> [HarnessFinishedFrame] {
         try Task.checkCancellation()
         let renderedSeconds = try frames(times, fps: request.output.fps)
-        let graph = try await CompositionBuilder().build(request)
+        let graph = try await CompositionBuilder().build(request, pictureOnly: true)
         openRenders.withLock { $0 += 1 }
         defer { openRenders.withLock { $0 -= 1 } }
         let capturer = try ClipStillCapturer(graph)
@@ -53,9 +54,10 @@ public enum HarnessFinishedFrames {
             let hidden = still.showsContextDemo || still.footageKey.map { !readableFootage.contains($0) } ?? false
             var jpeg = ""
             if !hidden || HarnessFinishedPicture.showsPrivatePictures {
-                let image = try await still.finished()
+                let image = Drawn(image: try await still.finished())
                 try Task.checkCancellation()
-                jpeg = try FrameJPEG.encode(image, edge: longEdge, quality: quality).base64EncodedString()
+                // The JPEG is encoded on a media queue, never on a Swift worker.
+                jpeg = try await MediaIO.run { try FrameJPEG.encode(image.image, edge: longEdge, quality: quality).base64EncodedString() }
             }
             frames.append(.init(renderedSeconds: still.renderedTime.seconds, jpeg: jpeg, showsPrivatePicture: hidden))
             await drawn?(index)
@@ -63,6 +65,9 @@ public enum HarnessFinishedFrames {
         return withExtendedLifetime(graph) { frames }
     }
 }
+
+/// A drawn frame on its way to the JPEG encoder; only that queue reads it.
+private struct Drawn: @unchecked Sendable { let image: CGImage }
 
 /// Blocking file work, such as checking and hashing a project's files, off the Swift concurrency pool and the main actor.
 enum MediaIO {

@@ -89,7 +89,7 @@ enum TextOverFaceCheck {
         }
         guard !items.isEmpty else { return [] }
         let times = sampleTimes(visible)
-        let graph = try await CompositionBuilder().build(request)
+        let graph = try await CompositionBuilder().build(request, pictureOnly: true)
         let capturer = try ClipStillCapturer(graph)
         // Two items never share a key: an effect is its id and the captions their own case, so no id can collide with them.
         let kinds = Dictionary(items.map { ($0.key, $0.kind) }, uniquingKeysWith: { first, _ in first })
@@ -97,10 +97,11 @@ enum TextOverFaceCheck {
         for time in times {
             try Task.checkCancellation()
             let still = try await capturer.frame(at: time)
-            let geometry = try still.textGeometry(kinds: kinds, faceEdge: faceEdge)
+            // The picture is drawn into a bitmap on the Vision queue too, never on a Swift worker.
+            let geometry = try still.textGeometry(kinds: kinds)
             var face: ClipEffect.Rect?
             if let camera = geometry.camera, !geometry.boxes.isEmpty {
-                face = try await VisionQueue.run(camera) { try AppleFrameVision.faceFeatures($0) }
+                face = try await VisionQueue.run(camera) { try AppleFrameVision.faceFeatures(try $0.bitmap(edge: faceEdge)) }
             }
             samples.append(.init(time: still.renderedTime.seconds, face: face, boxes: geometry.boxes))
         }

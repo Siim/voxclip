@@ -112,7 +112,7 @@ extension EditorModel {
                                             reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
         let styleID = scoped.captionSettings(forClip: clipID).styleId
         guard styleID == "off" || app.styles.contains(where: { $0.id == styleID }) else { throw HarnessFinishedPicture.Failure.captionStyle }
-        return try await renderRequest(target: .clip(clipID), snapshot: snapshot)
+        return try await renderRequest(target: .clip(clipID), snapshot: snapshot, bindsFilesLater: true)
     }
 
     func changePreviewReason(for cursor: ProposalCursor) -> String? {
