@@ -16,7 +16,7 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 /// <summary>A proposal never lands on an effect by its position (scene plan, package 2, look and fix), as on the Mac. Planned
 /// effect and punch-in ids count from 0 in every proposal, so a later proposal never takes an id the project already uses for
 /// another item; a fix that proposes this turn's text again replaces it, and nothing kept or made by the creator is touched.
-///</summary>
+/// The final summary is checked against the titles the turn added.</summary>
 [Trait("Track", "win-ai")]
 public sealed class AgentChatProposalIdsTests
 {
@@ -169,5 +169,23 @@ public sealed class AgentChatProposalIdsTests
         var reviewed = proposal.Review(project, FixtureLoader.SharedRoot).Project;
         Assert.Contains(reviewed.ClipEffects, effect => JsonElement.DeepEquals(effect, kept));
         Assert.Equal(["Kept title", "What comes next"], Texts(reviewed));
+    }
+
+    [Fact]
+    public async Task AddedTitlesMatchTheTitlesTheProposalAdded()
+    {
+        var (session, requests) = await TurnAsync(Fixture(), Reply("Adding the titles.", false, Propose(Titles())), Reply("Added two titles.", true));
+        Assert.Equal(2, requests.Count);
+        Assert.DoesNotContain(requests, request => request.Contains("Your summary mentions", StringComparison.Ordinal));
+        Assert.Equal("Added two titles.", session.Project.AgentThread!.Turns[^1].Summary);
+    }
+
+    [Fact]
+    public async Task ATitleTheTurnDidntAddStillGetsTheRetry()
+    {
+        var (_, requests) = await TurnAsync(Fixture(), Reply("Adding the name.", false, Propose([Effect("lowerThird", 13, 16, "Ada Example")])),
+            Reply("Added a title.", true), Reply("Added a lower third with the name.", true));
+        Assert.Equal(3, requests.Count);
+        Assert.Contains("Your summary mentions title, but no title change was made.", requests[2], StringComparison.Ordinal);
     }
 }

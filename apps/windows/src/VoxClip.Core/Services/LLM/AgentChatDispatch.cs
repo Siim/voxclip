@@ -1108,8 +1108,14 @@ internal static class AgentChatMatch
 
     internal static IEnumerable<string> Kinds(IReadOnlyList<AgentChange> changes)
     {
-        var paths = changes.Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).Select(patch => patch.Path.ToLowerInvariant()).ToArray();
-        return Categories.Where(category => paths.Any(path => category.Paths.Any(path.Contains))).Select(category => category.Name);
+        var patches = changes.Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
+        var paths = patches.Select(patch => patch.Path.ToLowerInvariant()).ToArray();
+        // An effect's path names only its id, so a title effect added, changed or removed counts as a title by its kind.
+        var title = patches.Any(patch => patch.Path.StartsWith("/clipEffects[", StringComparison.Ordinal) && (IsTitle(patch.Before) || IsTitle(patch.After)));
+        return Categories.Where(category => paths.Any(path => category.Paths.Any(path.Contains)) || category.Name == "title" && title)
+            .Select(category => category.Name);
+        static bool IsTitle(JsonElement value) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty("kind", out var kind) &&
+            kind.ValueKind == JsonValueKind.String && kind.GetString() == "title";
     }
 
     internal static string? Missing(string summary, IReadOnlyList<AgentChange> changes, IReadOnlyList<string> revised)

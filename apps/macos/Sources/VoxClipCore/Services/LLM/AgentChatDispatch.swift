@@ -961,8 +961,15 @@ enum AgentChatMatch {
     ]
 
     static func kinds(in changes: [AgentChange]) -> [String] {
-        let paths = changes.filter { $0.state == .applied }.flatMap(\.patch).map { $0.path.lowercased() }
-        return categories.filter { category in paths.contains { path in category.paths.contains { path.contains($0) } } }.map(\.name)
+        let patches = changes.filter { $0.state == .applied }.flatMap(\.patch)
+        let paths = patches.map { $0.path.lowercased() }
+        // An effect's path names only its id, so a title effect added, changed or removed counts as a title by its kind.
+        let title = patches.contains { patch in
+            patch.path.hasPrefix("/clipEffects[") && [patch.before, patch.after].contains { $0[ai: "kind"] == .string(ClipEffect.Kind.title.rawValue) }
+        }
+        return categories.filter { category in
+            paths.contains { path in category.paths.contains { path.contains($0) } } || category.name == "title" && title
+        }.map(\.name)
     }
 
     static func missing(in summary: String, changes: [AgentChange], revised: [String]) -> String? {
