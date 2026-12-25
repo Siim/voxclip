@@ -19,33 +19,42 @@ public enum MusicBedLayout {
         return max(referenceEnd, segmentEnd)
     }
 
-    /// The most loop pieces a bed may make (about 8 MB of pieces): a one-second track loops 2 400 times under 30 minutes.
-    public static let maximumLoopPieces = 200_000
-
-    /// An upper bound on the loop pieces a bed would make, counted before any is made: the whole bed's, or every looping
-    /// segment's together. After the first piece each one adds the track's length less its crossfade.
-    public static func loopPieceCount(_ entry: ProjectMusic, trackFrames: Int, outputFrames: Int, rate: Double) -> Int {
-        func count(trackFrames: Int, offset: Int, frames: Int, crossfadeFrames: Int) -> Int {
-            guard trackFrames >= 4, frames > 0, offset >= 0, offset < trackFrames else { return 0 }
-            let first = min(trackFrames - offset, frames)
-            guard first < frames else { return 1 }
-            let crossfade = max(1, min(crossfadeFrames, trackFrames / 4))
-            return 2 + (frames - first) / (trackFrames - crossfade)
-        }
+    /// The pieces `pieces` makes, counted without making any (a placement counts before it lays a bed out to check it):
+    /// each segment from its own start and length, as `MusicMix.segmentPieces` places it, each loop with its first
+    /// piece's own overlap, rounded up. Exactly the number made.
+    public static func pieceCount(_ entry: ProjectMusic, trackFrames: Int, outputFrames: Int, rate: Double,
+                                  mapTime: (Double) -> Double) -> Int {
         if let segments = entry.segments {
+            guard trackFrames >= 4 else { return 0 }
             let frames = min(Int((entry.asset.durationSeconds * rate).rounded()), trackFrames)
-            let horizon = Double(outputFrames) / rate + 2
             let crossfade = Int((MusicMix.loopCrossfadeSeconds * rate).rounded())
             var total = 0
-            for segment in segments where segment.loop {
+            for segment in segments {
+                let start = Int((mapTime(segment.anchorSeconds) * rate).rounded())
                 let offset = Int((segment.songFromSeconds * rate).rounded())
-                let length = Int((min(segment.lengthSeconds, horizon) * rate).rounded())
-                total += count(trackFrames: frames, offset: offset, frames: length, crossfadeFrames: crossfade)
+                guard start >= 0, start < outputFrames, offset >= 0, offset < frames else { continue }
+                let length = Int((min(segment.lengthSeconds, Double(outputFrames - start) / rate + 2) * rate).rounded())
+                guard length > 0 else { continue }
+                total += segment.loop
+                    ? loopPieceCount(trackFrames: frames, offsetFrames: offset, outputFrames: length, crossfadeFrames: crossfade) : 1
             }
             return total
         }
-        return count(trackFrames: trackFrames, offset: firstFrame(entry, trackFrames: trackFrames, rate: rate), frames: outputFrames,
-                     crossfadeFrames: Int(MusicMix.loopCrossfadeSeconds * rate))
+        return loopPieceCount(trackFrames: trackFrames, offsetFrames: firstFrame(entry, trackFrames: trackFrames, rate: rate),
+                              outputFrames: outputFrames, crossfadeFrames: Int(MusicMix.loopCrossfadeSeconds * rate))
+    }
+
+    /// How many pieces `MusicMix.loopPieces` makes for the same numbers: the first from the offset; the second overlaps
+    /// it by up to half its length; every later one adds the track less its crossfade, the last one cut at the end.
+    static func loopPieceCount(trackFrames: Int, offsetFrames: Int, outputFrames: Int, crossfadeFrames: Int) -> Int {
+        guard trackFrames >= 4, outputFrames > 0, offsetFrames >= 0, offsetFrames < trackFrames else { return 0 }
+        let first = min(trackFrames - offsetFrames, outputFrames)
+        guard first < outputFrames else { return 1 }
+        let crossfade = max(1, min(crossfadeFrames, trackFrames / 4))
+        let secondEnd = first - min(crossfade, first / 2) + trackFrames
+        guard secondEnd < outputFrames else { return 2 }
+        let step = trackFrames - crossfade
+        return 2 + (outputFrames - secondEnd + step - 1) / step
     }
 
     /// The frame of the track a whole bed starts on: its start offset, inside the decoded track.
@@ -64,7 +73,6 @@ public enum MusicBedLayout {
     /// `mapTime` takes a segment's anchor (source seconds) to the bed's seconds.
     public static func pieces(_ entry: ProjectMusic, trackFrames: Int, outputFrames: Int, rate: Double,
                               mapTime: (Double) -> Double) -> Pieces? {
-        guard loopPieceCount(entry, trackFrames: trackFrames, outputFrames: outputFrames, rate: rate) <= maximumLoopPieces else { return nil }
         if let segments = entry.segments {
             guard trackFrames >= 4 else { return nil }
             let assetFrames = Int((entry.asset.durationSeconds * rate).rounded())

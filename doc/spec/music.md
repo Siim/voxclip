@@ -165,8 +165,8 @@ play the same mix:
 The rules that say what plays where live in Core (`MusicBedLayout`, `MusicBedClock`), and the Mac renderer and the
 pipeline call them: the bed's length (the clip's rendered samples on the timeline's clock, rounded to 48 kHz frames), its
 clock (the edit, then the clip's speed), how far the track is decoded, the trim, loop or segments, and each passage's own
-fade and hand-off weight. A music placement (§9.5) asks the same functions. Loops are counted before they are made: a bed
-that would need more than 200 000 loop pieces (a track of a few frames under a long clip) is refused as too short to use.
+fade and hand-off weight. A music placement (§9.5) asks the same functions. Preview and export play every saved bed,
+however many loops a short track makes.
 
 The bed is a 48 kHz stereo float CAF in the render's scratch folder, kept by a lease while a player or reader uses it.
 Without music nothing changes: no second track, the same audio mix, so every golden and bit-exact test is unchanged.
@@ -314,9 +314,10 @@ as `MusicRenderInput.resolve` gives it to a render (segments anchored outside th
 length and clock (`MusicBedClock`, which the pipeline stages the bed with), and the trim, loop or segments
 (`MusicBedLayout.pieces`, which `MusicBedPlan` uses). Only the passage that plays the moment counts: its own segment
 gain, envelope, fades and hand-off weights at that frame (`MusicBedLayout.segmentWeights` and `bedFade`, which the mix
-uses), within one frame, at least −6 dB against the bed's level (before ducking). Loops are counted before they are
-made: above `MusicBedLayout.maximumLoopPieces` (200 000) the answer is "This track is too short to loop here", and the
-renderer refuses such a bed as too short to use.
+uses), within one frame, at least −6 dB against the bed's level (before ducking). A check counts a bed's pieces before
+it lays the bed out (`MusicBedLayout.pieceCount`: each segment from its own start, rounded up, exactly the number made);
+above `MusicMomentCheck.maximumPieces` (200 000, a track of a few frames looped under a long clip) the answer is "This
+track is too short to loop here". Only the placement refuses: preview and export still play such a bed.
 
 `MusicMomentRandomTests` renders 200 seeded random clips (parts in any order, cut words, speeds, timed speeds, present
 beds with segments and gains) on a track whose samples tell their own position, and finds every exact moment at the

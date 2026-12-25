@@ -5,7 +5,6 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## Unreleased
 
 - Home keeps each project's picture while the project is read again, instead of flashing back to its caption card.
-- A music track only a few milliseconds long is refused as too short to use, instead of an export building millions of loops first.
 
 ## 0.1.0-beta.1 - 2026-12-23
 

@@ -32,7 +32,12 @@ struct MusicMomentCheck {
         }
     }
 
-    /// The passages `entry` plays, or why it plays none: too many loops of a short track, or a track too short to use.
+    /// The most pieces a check lays out (about 8 MB): a one-second track loops 2 400 times under 30 minutes. A bed with
+    /// more is neither proposed nor said to play a moment; preview and export still play it.
+    static let maximumPieces = 200_000
+
+    /// The passages `entry` plays, or why it plays none: too many loops of a short track to lay out here, or a track too
+    /// short to use.
     func pieces(_ given: ProjectMusic) -> Result<(ProjectMusic, MusicBedLayout.Pieces), Refusal> {
         let entry: ProjectMusic
         switch rendered(given) {
@@ -40,7 +45,7 @@ struct MusicMomentCheck {
         case .failure(let refusal): return .failure(refusal)
         }
         let outputFrames = clock.outputFrames
-        if MusicBedLayout.loopPieceCount(entry, trackFrames: trackFrames, outputFrames: outputFrames, rate: rate) > MusicBedLayout.maximumLoopPieces {
+        if MusicBedLayout.pieceCount(entry, trackFrames: trackFrames, outputFrames: outputFrames, rate: rate, mapTime: clock.time) > Self.maximumPieces {
             return .failure(.init("This track is too short to loop here."))
         }
         guard let pieces = MusicBedLayout.pieces(entry, trackFrames: trackFrames, outputFrames: outputFrames, rate: rate, mapTime: clock.time) else {
