@@ -24,7 +24,7 @@ public final class VoiceLabAssetActivity: Sendable {
         return descriptor
     }
     private static func open(_ root: Int32) throws -> Int32 {
-        let descriptor = openat(root, ".asset-activity.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let descriptor = VoiceLabPaidRoot.openLock(".asset-activity.lock", in: root)
         guard descriptor >= 0 else { throw VoiceLabAssetStoreError.unwritable("asset activity") }
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else {
