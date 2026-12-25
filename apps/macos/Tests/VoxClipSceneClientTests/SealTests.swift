@@ -52,7 +52,7 @@ final class Canary: Sendable {
     deinit { close(tcp); close(udp) }
 }
 
-@Suite(.serialized) struct SealTests {
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10))) struct SealTests {
     /// Runs the hostile page and returns what it drew ("name" -> "result"), plus the canary's hits.
     func attack(phase: String, helper: URL, disable: [String] = [], outside: String = "/nonexistent.png", canary: Canary) async throws -> ([String: String], [String]) {
         let data = Fixture.json(["tcp": Int(canary.tcpPort), "udp": Int(canary.udpPort), "phase": phase, "outside": outside])

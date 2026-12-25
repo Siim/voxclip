@@ -5,7 +5,7 @@ import VideoToolbox
 import Testing
 @testable import VoxClipSceneClient
 
-@Suite(.serialized) struct CheckerTests {
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10))) struct CheckerTests {
     @Test func aPageThatFollowsTheContractPasses() async throws {
         let r = await SceneChecker.check(SceneSpec(folder: Fixture.page("good"), width: 1080, height: 1920, fps: 30, frameCount: 240), helper: Fixture.helper)
         print(r.text)
@@ -181,7 +181,7 @@ import Testing
 /// and tags its output BT.709, the same way it draws captions, so the scene is composited as is and the encoder applies
 /// only the BT.709 matrix. No transfer-function conversion: that would shift the scene's tones away from the page and
 /// from VoxClip's own captions.
-@Suite(.serialized) struct ColorTests {
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10))) struct ColorTests {
     static let patches: [(x: Int, rgb: (Double, Double, Double))] = [(60, (0, 0, 0)), (180, (255, 255, 255)), (300, (128, 128, 128)),
         (420, (255, 0, 0)), (540, (0, 255, 0)), (660, (0, 0, 255)), (780, (0x51, 0x67, 0xfc)), (900, (0x10, 0x20, 0x30)), (1020, (0xf0, 0xe0, 0xd0))]
 

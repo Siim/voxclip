@@ -6,7 +6,7 @@ import Synchronization
 
 /// The client side of a session: its writer, export, slots, previews, close, cancelled opens, descriptors, sleep and
 /// liveness. Every process here was started by the code under test and is ended only by its own number.
-@Suite(.serialized) struct SessionTests {
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10))) struct SessionTests {
     func stamp(views: Int = 1, limits: SceneLimits = .standard, delayMs: Int? = nil) async throws -> SceneSession {
         try await SceneSession.open(SceneSpec(folder: Fixture.page(delayMs == nil ? "stamp" : "slow"), width: 1080, height: 1920, frameCount: 4096,
                                               sceneJSON: delayMs.map { Fixture.json(["delayMs": $0]) }, layers: [.front], views: views),
@@ -224,7 +224,7 @@ import Synchronization
 }
 
 /// Export's buffers, a failure in the middle, and cancelled calls (round 4). Each test fails on round 3's code.
-@Suite(.serialized) struct ExportTests {
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10))) struct ExportTests {
     func stamp(layers: [SceneLayer] = [.behind, .front], delayMs: Int? = nil) async throws -> SceneSession {
         try await SceneSession.open(SceneSpec(folder: Fixture.page(delayMs == nil ? "stamp" : "slow"), width: 1080, height: 1920, frameCount: 4096,
                                               sceneJSON: delayMs.map { Fixture.json(["delayMs": $0]) }, layers: layers),
@@ -346,7 +346,7 @@ import Synchronization
 
 /// The keep-awake navigation (REPORT.md): a windowless page's process stays at foreground priority, at rest and at work.
 /// Read with `ps` in the tests only.
-@Suite(.serialized) struct AwakeTests {
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10))) struct AwakeTests {
     @Test func thePageStaysAtForegroundPriority() async throws {
         let s = try await SceneSession.open(SceneSpec(folder: Fixture.page("stamp"), width: 1080, height: 1920, frameCount: 4096, layers: [.front]),
                                             helper: Fixture.helper)
@@ -375,7 +375,8 @@ import Synchronization
     /// WebKit keeps a loading page at foreground priority for only about 30 s per navigation. A preview left idle longer
     /// naps (fine: it saves power), and the next frame must not: it starts a fresh keep-awake navigation. (Keeping the
     /// first one stopped exactly here: the next seek ran at priority 4 and hit the 60 s backstop at a busy Mac.)
-    @Test func theFirstFrameAfterALongPauseRunsAwake() async throws {
+    @Test(.enabled(if: SceneTestHost.longTests, "naps 40 s before its frame; set VOXCLIP_SCENE_LONG_TESTS=1"))
+    func theFirstFrameAfterALongPauseRunsAwake() async throws {
         let s = try await SceneSession.open(SceneSpec(folder: Fixture.page("stamp"), width: 1080, height: 1920, frameCount: 4096, layers: [.front]),
                                             helper: Fixture.helper)
         let view = try #require(s.viewProcesses[0], "not matched: \(s.core.state.withLock { $0.matchNotes }), members \(s.members)")

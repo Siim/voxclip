@@ -10,7 +10,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root"
 lanes=(python-setup swift-debug-build swift-release-build dotnet-build hygiene recorder hevc-fixture
-       release-checks swift-app swift-media swift-caption swift-core macos-e2e caption-parity
+       release-checks swift-app swift-media swift-caption swift-core swift-scene macos-e2e caption-parity
        dotnet-core dotnet-media dotnet-ui harness plan-parity release-boundary release-bundle)
 
 usage() { echo 'Usage: tools/ci-local.sh [--list | --only <lane>]'; }
@@ -51,6 +51,9 @@ ui='tests/VoxClip.Core.Tests/Tracks/win-ui'
 jobs=4
 swift_jobs=${VOXCLIP_SWIFT_JOBS:-$jobs}
 max_lanes=4
+# The scene client's tests without a web view run with the core tests; every other scene suite draws pages in
+# swift-scene. Both run one test at a time (doc/spec/scenes.md section 16).
+scene_fast='VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)'
 
 while IFS= read -r name; do
   case "$name" in VOXCLIP_*) [[ $name == VOXCLIP_CI_PYTHON ]] || unset "$name" ;; esac
@@ -86,6 +89,9 @@ swift_tests() (
   config=$1 target=$2 include=$3 exclude=${4:-}
   if [[ $target == VoxClipCoreTests || $target == VoxClipAppTests ]]; then
     export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-4}
+  fi
+  if [[ $target == VoxClipSceneClientTests ]]; then
+    export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 VOXCLIP_REQUIRE_SCENE_PAGES=1
   fi
   cd "$mac"
   bin=$(cat "$scratch/$config.bin")
@@ -284,9 +290,16 @@ run_lane() {
     swift-release-build) swift_build release ;;
     dotnet-build) dotnet_build ;;
     swift-app) swift_tests debug VoxClipAppTests VoxClipAppTests ;;
-    swift-core) swift_tests debug VoxClipCoreTests VoxClipCoreTests ;;
-    swift-media) swift_tests debug VoxClipMediaTests VoxClipMediaTests CaptionParityTests ;;
-    swift-caption) swift_tests debug VoxClipMediaTests CaptionParityTests ;;
+    swift-core)
+      swift_tests debug VoxClipCoreTests VoxClipCoreTests
+      swift_tests debug VoxClipSceneClientTests "$scene_fast"
+      ;;
+    swift-scene) swift_tests debug VoxClipSceneClientTests VoxClipSceneClientTests "$scene_fast" ;;
+    swift-media) swift_tests debug VoxClipMediaTests VoxClipMediaTests 'CaptionParityTests|PersonMask' ;;
+    swift-caption)
+      swift_tests debug VoxClipMediaTests CaptionParityTests
+      swift_tests debug VoxClipMediaTests PersonMask
+      ;;
     macos-e2e) e2e ;;
     dotnet-*) dotnet_tests "${lane#dotnet-}" ;;
     harness)
@@ -321,7 +334,7 @@ run_lane() {
 deps() {
   case "$1" in
     swift-release-build) echo swift-debug-build ;;
-    swift-app|swift-media|swift-caption|swift-core) echo python-setup swift-debug-build ;;
+    swift-app|swift-media|swift-caption|swift-core|swift-scene) echo python-setup swift-debug-build ;;
     macos-e2e) echo python-setup swift-release-build ;;
     dotnet-core|dotnet-media) echo python-setup dotnet-build ;;
     dotnet-ui) echo dotnet-build ;;
@@ -390,7 +403,7 @@ while :; do
       active=$((active - 1))
       count=$(count_tests "$logs/$lane.log")
       case "$lane:$count" in
-        swift-app:0|swift-media:0|swift-caption:0|swift-core:0|macos-e2e:0|dotnet-core:0|dotnet-media:0|dotnet-ui:0|recorder:0)
+        swift-app:0|swift-media:0|swift-caption:0|swift-core:0|swift-scene:0|macos-e2e:0|dotnet-core:0|dotnet-media:0|dotnet-ui:0|recorder:0)
           echo 'No tests reported' >> "$logs/$lane.log"; result=FAIL ;;
       esac
       report "$lane" "$result" "$((SECONDS - starts[index]))" "$count"
@@ -399,7 +412,7 @@ while :; do
     fi
     dependencies=$(deps "$lane")
     if [[ $lane == release-bundle ]]; then
-      for reader in swift-debug-build swift-release-build swift-app swift-media swift-caption swift-core \
+      for reader in swift-debug-build swift-release-build swift-app swift-media swift-caption swift-core swift-scene \
                     macos-e2e harness plan-parity caption-parity release-boundary; do
         case " $selected " in *" $reader "*) dependencies="$dependencies $reader" ;; esac
       done

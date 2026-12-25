@@ -1065,7 +1065,7 @@ run does not satisfy the merge gate.
 | Local lanes | Coverage |
 |---|---|
 | `python-setup`, `swift-debug-build`, `swift-release-build`, `dotnet-build` | Shared test prerequisites and builds |
-| `swift-core`, `swift-app`, `swift-media`, `swift-caption` | Swift Core, headless app, Media and caption golden tests |
+| `swift-core`, `swift-app`, `swift-media`, `swift-caption`, `swift-scene` | Swift Core with the scene client's suites without a web view, headless app, Media, caption golden tests with the person mask, and the scene pages one at a time (scenes spec section 16) |
 | `dotnet-core`, `dotnet-media`, `dotnet-ui` | Portable .NET Core, Media and WinUI view-model tests |
 | `macos-e2e`, `harness`, `plan-parity`, `caption-parity` | Ten macOS Release CLI E2E reports, offline harness replay, and Swift/C# plan and caption comparisons |
 | `hygiene`, `recorder`, `hevc-fixture`, `release-checks`, `release-boundary`, `release-bundle` | Fixture and repo checks, standalone recorder tests, Windows Main 10 fixture generation and verification, and macOS release safety, access and licence checks |
@@ -1082,7 +1082,7 @@ The local gate cannot replace those results.
 
 | Job | Runner | Steps |
 |---|---|---|
-| `macos` | `macos-26` (arm64), newest Xcode on the image | Four independent Swift jobs run Core with offline harness replay, the headless app suite, Media without caption parity, and caption golden tests. Media also probes VideoToolbox encoders for diagnostics. Each job can upload stacks if its Swift test hangs. |
+| `macos` | `macos-26` (arm64), newest Xcode on the image | Four independent Swift jobs run Core with offline harness replay and the scene engine (its suites without a web view, then the pages one at a time), the headless app suite, Media without caption parity or the person mask, and caption golden tests followed by the person mask. Media also probes VideoToolbox encoders for diagnostics. Each job can upload stacks if its Swift test hangs. |
 | `macos-e2e` | `macos-26` (arm64) | Builds the Release CLI, checks the own-voice access boundary, and validates and uploads ten structured CLI E2E reports. |
 | `macos-dotnet` | `macos-26` (arm64) | Runs .NET Core, portable Media and WinUI view-model tests. |
 | `macos-parity` | `macos-26` (arm64) | Builds both CLIs, replays the .NET overlay proposal offline, checks shared plan and caption parity, and uploads caption differences. |

@@ -4,7 +4,7 @@ import Testing
 
 /// The lead's check: does the dead proxy also catch addresses on the home network? Uses only this Mac's own address and
 /// name, so nothing leaves it. `lan` listens on that address; `proxy` stands in for the dead proxy.
-@Suite(.serialized) struct LocalNetTests {
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10))) struct LocalNetTests {
     static func own() -> String? {
         var list: UnsafeMutablePointer<ifaddrs>?; guard getifaddrs(&list) == 0 else { return nil }; defer { freeifaddrs(list) }
         var p = list

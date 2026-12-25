@@ -6,7 +6,8 @@ import AppKit
 
 /// Limits, crashes and the helper's lifetime. Every process here was started by the code under test or by the test,
 /// and is ended only by the number its start returned.
-@Suite(.serialized) struct LimitTests {
+// 30 minutes, not 10: the opt-in 5,000-frame run took more than 10 at load 150 to 215 (2026-12-25).
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(30))) struct LimitTests {
     func runaway(_ mode: String, limits: SceneLimits = .standard) async throws -> SceneSession {
         try await SceneSession.open(SceneSpec(folder: Fixture.page("runaway"), width: 1080, height: 1920, frameCount: 10,
                                               sceneJSON: Fixture.json(["mode": mode]), layers: [.front]), helper: Fixture.helper, limits: limits)
@@ -277,7 +278,7 @@ import AppKit
     /// 5,000 frames in a row without growing memory: the helper, the snapshots, the matte and the shared memory keep
     /// nothing. A static page, so the page's own garbage doesn't blur the result (scene-bench long measures the graphics
     /// page too). Opt-in (one to three minutes): VOXCLIP_SCENE_LONG_TESTS=1.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_SCENE_LONG_TESTS"] == "1"))
+    @Test(.enabled(if: SceneTestHost.longTests, "a long run (5,000 frames, one to three minutes); set VOXCLIP_SCENE_LONG_TESTS=1"))
     func fiveThousandFrames() async throws {
         let s = try await SceneSession.open(SceneSpec(folder: Fixture.page("patches"), width: 1080, height: 1920, frameCount: 844, views: 4),
                                             helper: Fixture.helper)

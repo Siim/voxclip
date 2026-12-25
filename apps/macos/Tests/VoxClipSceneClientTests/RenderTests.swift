@@ -4,7 +4,7 @@ import Testing
 @testable import VoxClipSceneClient
 
 /// The proof's rendering checks (RESULT.md "Proofs"), now automatic, against the real helper (sandboxed copy).
-@Suite(.serialized) struct RenderTests {
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10))) struct RenderTests {
     static let frames = [20, 88, 200, 354, 380, 446, 520, 656, 786, 843]
 
     func graphics(views: Int = 1, layers: [SceneLayer] = [.behind, .front], w: Int = 1080, h: Int = 1920) async throws -> SceneSession {

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import CoreVideo
 import Testing
 import Synchronization
@@ -89,6 +90,17 @@ enum Fixture {
     }
 
     static func json(_ obj: Any) -> Data { try! JSONSerialization.data(withJSONObject: obj) }
+}
+
+/// What the page tests need from this Mac.
+enum SceneTestHost {
+    /// The helper's NSApplication and WebKit's views need a login session with a window server.
+    static let hasWindowServer = CGSessionCopyCurrentDictionary() != nil
+    /// CI sets VOXCLIP_REQUIRE_SCENE_PAGES=1: without a window server the page tests then run and fail instead of skipping.
+    static let canDrawPages = hasWindowServer || ProcessInfo.processInfo.environment["VOXCLIP_REQUIRE_SCENE_PAGES"] == "1"
+    static let noWindowServer: Comment = "draws pages: needs a login session with a window server (not a plain ssh session)"
+    /// The long runs (5,000 frames, a 40 s nap) run only on request.
+    static let longTests = ProcessInfo.processInfo.environment["VOXCLIP_SCENE_LONG_TESTS"] == "1"
 }
 
 func makeBuffer(_ w: Int = 1080, _ h: Int = 1920) -> CVPixelBuffer { SceneSession.makeBuffer(width: w, height: h)! }

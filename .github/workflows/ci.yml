@@ -156,6 +156,37 @@ jobs:
           VOXCLIP_REQUIRE_SCHEMA_PYTHON: "1"
         run: python3 scripts/test-watchdog.py --label core -- swift test --jobs 2 --filter VoxClipCoreTests
 
+      # The scene engine (doc/spec/scenes.md section 16), in the core job because it already builds the test targets and
+      # ran 31 of its 105 minutes on 2026-12-25. One test at a time: CheckerMemoryTests measures this process, and the
+      # page suites start real helpers whose limits count processor time. First the suites without a web view.
+      - name: Swift test (scene client, no web view)
+        if: ${{ !cancelled() && matrix.suite == 'core' && steps.swift_build.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: apps/macos
+        env:
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "1"
+          VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
+        run: >-
+          python3 scripts/test-watchdog.py --label scene-client -- swift test --jobs 2 --no-parallel
+          --filter 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)'
+
+      # The pages: sealed helpers with WebKit, so they need the runner's login session (a missing window server fails
+      # here instead of skipping). 72 tests ran 17 min at load 77 to 245 on a 14-core Mac, two thirds of it the checker
+      # (one reload and three frames per data value it changes); the 5,000-frame run and the 40 s nap run only on request.
+      - name: Swift test (scene pages)
+        if: ${{ !cancelled() && matrix.suite == 'core' && steps.swift_build.outcome == 'success' }}
+        timeout-minutes: 45
+        working-directory: apps/macos
+        env:
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "1"
+          VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
+          VOXCLIP_DATA_DIR: ${{ runner.temp }}/voxclip-scene-tests
+          VOXCLIP_REQUIRE_SCENE_PAGES: "1"
+        run: >-
+          python3 scripts/test-watchdog.py --label scene-pages -- swift test --jobs 2 --no-parallel
+          --filter VoxClipSceneClientTests
+          --skip 'VoxClipSceneClientTests\.(FolderTests|WireAndPixelTests|PageTextTests|CheckerLogicTests|CheckerMemoryTests|MatchTests|HelperLocationTests)'
+
       - name: Swift test (headless Voice Lab app model)
         if: ${{ !cancelled() && matrix.suite == 'app' && steps.swift_build.outcome == 'success' }}
         # 814 tests ran 592 s on 2026-11-03; 1,012 ran 15 min on 2026-11-05 and 1,060 ran 19 min 58 s on 2026-11-06
@@ -188,7 +219,8 @@ jobs:
         # 42770795464), so every perform now runs on VisionQueue. test-watchdog.py ends a run that is silent and idle for
         # 6 min and uploads its stacks (macos-swift-test-stacks). The test process's stdout is block-buffered, so the log
         # can stop a whole buffer of lines before the hang: read the stacks, not the last tests that started.
-        run: python3 scripts/test-watchdog.py --label media -- swift test --jobs 2 --filter VoxClipMediaTests --skip CaptionParityTests
+        # The person mask's Vision tests run in the caption job (below): this step used 42 of its 60 minutes on 2026-12-25.
+        run: python3 scripts/test-watchdog.py --label media -- swift test --jobs 2 --filter VoxClipMediaTests --skip 'CaptionParityTests|PersonMask'
 
       # The caption golden renders keep all three runner cores busy for minutes, so they run alone instead
       # of beside the one-minute heavy media tests.
@@ -203,6 +235,17 @@ jobs:
           VOXCLIP_SCHEMA_PYTHON: ${{ steps.py.outputs.python-path }}
           VOXCLIP_REQUIRE_SCHEMA_PYTHON: "1"
         run: python3 scripts/test-watchdog.py --label caption-parity -- swift test --jobs 2 --filter CaptionParityTests
+
+      # The person mask (VoxClipMedia/PersonMask): Vision on real test videos, one at a time (HeavyMediaTests). Here because
+      # the caption job had built the test targets and ran 31 of its 105 minutes on 2026-12-25; the 53 tests took 78 min
+      # at load 65 to 425 on a 14-core Mac.
+      - name: Swift test (person mask)
+        if: ${{ !cancelled() && matrix.suite == 'caption' && steps.swift_build.outcome == 'success' }}
+        timeout-minutes: 60
+        working-directory: apps/macos
+        env:
+          VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
+        run: python3 scripts/test-watchdog.py --label person-mask -- swift test --jobs 2 --filter PersonMask
 
       # test-watchdog.py writes here only when a Swift test step hung: no output and no CPU for 6 min, or no output for
       # 20 min. See apps/macos/CONTRACTS.md for how to read it.

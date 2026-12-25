@@ -7,7 +7,7 @@ import Testing
 /// own executable, then `SceneSession.open`. It draws the contract's example, so the bundle's signature, identifier and
 /// App Sandbox work together. Opt-in: VOXCLIP_SCENE_APP names the app (bundle.sh's output). This uses the shipped
 /// helper's own container, ~/Library/Containers/com.voxconvo.voxclip.scene.
-@Suite(.serialized)
+@Suite(.serialized, .enabled(if: SceneTestHost.canDrawPages, SceneTestHost.noWindowServer), .timeLimit(.minutes(10)))
 struct BundleTests {
     static let app = ProcessInfo.processInfo.environment["VOXCLIP_SCENE_APP"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
 
